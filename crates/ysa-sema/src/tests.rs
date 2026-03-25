@@ -1102,3 +1102,28 @@ fn analyzes_while_statements_with_bool_conditions() {
     assert_eq!(while_stmt.condition.ty, Type::Bool);
     assert_eq!(while_stmt.body.statements.len(), 2);
 }
+
+#[test]
+fn rejects_address_of_non_place_expressions() {
+    let source = r#"
+            add_one :: proc(value: i32) i32 {
+                return value + 1
+            }
+
+            main :: proc() i32 {
+                ptr :: ^add_one(1)
+                return 0
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diag| diag.message.contains("cannot take the address of a non-place expression")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}

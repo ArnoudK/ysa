@@ -228,3 +228,29 @@ fn run_main_executes_direct_proc_calls() {
 
     assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(5)));
 }
+
+#[test]
+fn run_main_executes_inclusive_max_bound_range_once() {
+    let source = r#"
+            main :: proc() i32 {
+                start : i32 = 2147483647
+                count : i32 = 0
+                for start..=start |value| {
+                    count = count + 1
+                }
+                match count {
+                    1 => {
+                        return 0
+                    }
+                    _ => {
+                        return 1
+                    }
+                }
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(0)));
+}

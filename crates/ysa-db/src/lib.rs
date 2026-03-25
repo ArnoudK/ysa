@@ -727,6 +727,30 @@ mod tests {
     }
 
     #[test]
+    fn invalid_address_of_reports_a_diagnostic_without_crashing_mir_queries() {
+        let source = r#"
+            add_one :: proc(value: i32) i32 {
+                return value + 1
+            }
+
+            main :: proc() i32 {
+                ptr :: ^add_one(1)
+                return 0
+            }
+        "#;
+
+        let (db, source_id) = Database::from_source("<test>", source);
+        let diagnostics = db.diagnostics(source_id);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diag| diag.message.contains("cannot take the address of a non-place expression")),
+            "{diagnostics:?}"
+        );
+        let _ = db.mir(source_id);
+    }
+
+    #[test]
     fn goto_definition_finds_local_binding_and_param() {
         let source = r#"
             ; proc note

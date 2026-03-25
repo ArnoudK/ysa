@@ -523,12 +523,33 @@ impl FunctionLowerer<'_> {
                 },
             },
         );
+        let end_local = self.alloc_temp_local(ty.clone());
         let end_operand = self.lower_value_operand(end, current, local_ids);
+        self.push_statement(
+            current,
+            Statement::Assign {
+                source: SourceInfo {
+                    span: statement.span,
+                },
+                target: Place {
+                    local: end_local,
+                    projections: Vec::new(),
+                },
+                value: Rvalue::Use {
+                    source: SourceInfo {
+                        span: statement.span,
+                    },
+                    ty: ty.clone(),
+                    operand: end_operand,
+                },
+            },
+        );
         let cond_local = self.alloc_temp_local(Type::Bool);
         let update_block = self.alloc_block();
         let condition_block = self.alloc_block();
         let body_block = self.alloc_block();
         let join_block = self.alloc_block();
+        let increment_block = inclusive.then(|| self.alloc_block());
 
         self.set_terminator(
             current,
@@ -560,7 +581,10 @@ impl FunctionLowerer<'_> {
                     } else {
                         CompareOp::Lt
                     },
-                    rhs: end_operand,
+                    rhs: Operand::Copy(Place {
+                        local: end_local,
+                        projections: Vec::new(),
+                    }),
                 },
             },
         );
@@ -590,36 +614,110 @@ impl FunctionLowerer<'_> {
                 },
             );
         }
-        self.push_statement(
-            update_block,
-            Statement::Assign {
-                source: SourceInfo {
-                    span: statement.span,
-                },
-                target: Place {
-                    local: loop_local,
-                    projections: Vec::new(),
-                },
-                value: Rvalue::Binary {
+        if let Some(increment_block) = increment_block {
+            self.push_statement(
+                update_block,
+                Statement::Assign {
                     source: SourceInfo {
                         span: statement.span,
                     },
-                    ty: ty.clone(),
-                    lhs: Operand::Copy(Place {
-                        local: loop_local,
+                    target: Place {
+                        local: cond_local,
+                        projections: Vec::new(),
+                    },
+                    value: Rvalue::Compare {
+                        source: SourceInfo {
+                            span: statement.span,
+                        },
+                        ty: ty.clone(),
+                        lhs: Operand::Copy(Place {
+                            local: loop_local,
+                            projections: Vec::new(),
+                        }),
+                        op: CompareOp::Lt,
+                        rhs: Operand::Copy(Place {
+                            local: end_local,
+                            projections: Vec::new(),
+                        }),
+                    },
+                },
+            );
+            self.set_terminator(
+                update_block,
+                Terminator::Switch {
+                    source: SourceInfo {
+                        span: statement.span,
+                    },
+                    discr: Operand::Copy(Place {
+                        local: cond_local,
                         projections: Vec::new(),
                     }),
-                    op: BinaryOp::Add,
-                    rhs: Operand::Const(Constant::Int(1)),
+                    arms: vec![(Constant::Bool(true), increment_block)],
+                    otherwise: Some(join_block),
                 },
-            },
-        );
-        self.set_terminator(
-            update_block,
-            Terminator::Goto {
-                target: condition_block,
-            },
-        );
+            );
+            self.push_statement(
+                increment_block,
+                Statement::Assign {
+                    source: SourceInfo {
+                        span: statement.span,
+                    },
+                    target: Place {
+                        local: loop_local,
+                        projections: Vec::new(),
+                    },
+                    value: Rvalue::Binary {
+                        source: SourceInfo {
+                            span: statement.span,
+                        },
+                        ty: ty.clone(),
+                        lhs: Operand::Copy(Place {
+                            local: loop_local,
+                            projections: Vec::new(),
+                        }),
+                        op: BinaryOp::AddWrap,
+                        rhs: Operand::Const(Constant::Int(1)),
+                    },
+                },
+            );
+            self.set_terminator(
+                increment_block,
+                Terminator::Goto {
+                    target: condition_block,
+                },
+            );
+        } else {
+            self.push_statement(
+                update_block,
+                Statement::Assign {
+                    source: SourceInfo {
+                        span: statement.span,
+                    },
+                    target: Place {
+                        local: loop_local,
+                        projections: Vec::new(),
+                    },
+                    value: Rvalue::Binary {
+                        source: SourceInfo {
+                            span: statement.span,
+                        },
+                        ty: ty.clone(),
+                        lhs: Operand::Copy(Place {
+                            local: loop_local,
+                            projections: Vec::new(),
+                        }),
+                        op: BinaryOp::AddWrap,
+                        rhs: Operand::Const(Constant::Int(1)),
+                    },
+                },
+            );
+            self.set_terminator(
+                update_block,
+                Terminator::Goto {
+                    target: condition_block,
+                },
+            );
+        }
 
         join_block
     }
@@ -789,7 +887,7 @@ impl FunctionLowerer<'_> {
                         local: index_local,
                         projections: Vec::new(),
                     }),
-                    op: BinaryOp::Add,
+                    op: BinaryOp::AddWrap,
                     rhs: Operand::Const(Constant::Int(1)),
                 },
             },
@@ -1244,6 +1342,47 @@ mod tests {
                     }
                 )
             })
+        }));
+    }
+
+    #[test]
+    fn lowers_inclusive_for_range_without_unconditional_terminal_increment() {
+        let source = r#"
+            main :: proc() u8 {
+                start : u8 = 255
+                seen : bool = false
+                for start..=start |value| {
+                    seen = true
+                }
+                match seen {
+                    true => {
+                        return 0
+                    }
+                    _ => {
+                        return 1
+                    }
+                }
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[0];
+
+        assert!(function.blocks.iter().any(|block| {
+            matches!(block.terminator, Terminator::Switch { otherwise: Some(_), .. })
+                && block.statements.iter().any(|statement| {
+                    matches!(
+                        statement,
+                        Statement::Assign {
+                            value: Rvalue::Compare {
+                                op: CompareOp::Lt,
+                                ..
+                            },
+                            ..
+                        }
+                    )
+                })
         }));
     }
 

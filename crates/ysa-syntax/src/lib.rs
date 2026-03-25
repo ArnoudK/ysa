@@ -1322,10 +1322,6 @@ impl Parser {
         self.at(&TokenKind::Newline) || self.at(&TokenKind::RBrace) || self.at(&TokenKind::Eof)
     }
 
-    fn expect_ident(&mut self, message: &str) -> Option<String> {
-        self.expect_ident_with_span(message).map(|(name, _)| name)
-    }
-
     fn expect_ident_with_span(&mut self, message: &str) -> Option<(String, Span)> {
         match self.current_kind() {
             TokenKind::Ident(name) => {

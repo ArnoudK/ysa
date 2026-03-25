@@ -498,6 +498,52 @@ fn builds_and_runs_a_native_host_executable_with_mut_struct_param_calls() {
 }
 
 #[test]
+fn builds_and_runs_a_native_host_executable_with_inclusive_max_bound_range() {
+    let temp_dir = unique_temp_dir("ysa-driver-inclusive-range-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                main :: proc() i32 {
+                    start : i32 = 2147483647
+                    count : i32 = 0
+                    for start..=start |value| {
+                        count = count + 1
+                    }
+                    match count {
+                        1 => {
+                            return 0
+                        }
+                        _ => {
+                            return 1
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+}
+
+
+#[test]
 fn rejects_top_level_non_proc_main_during_native_build() {
     let temp_dir = unique_temp_dir("ysa-driver-main-reserved-test");
     fs::create_dir_all(&temp_dir).unwrap();

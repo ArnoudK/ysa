@@ -1060,6 +1060,20 @@ impl Analyzer {
                     current_container_id,
                     env,
                 );
+                if !expr_is_place(&inner) {
+                    self.diagnostics.push(Diagnostic::error(
+                        "cannot take the address of a non-place expression",
+                        Some(*span),
+                    ));
+                    return Expr {
+                        expr_id,
+                        span: *span,
+                        kind: ExprKind::Int(0),
+                        ty: Type::Unknown,
+                        const_value: None,
+                        resolved_to: None,
+                    };
+                }
                 let mutable = expr_place_is_mutable(&inner, env);
                 Expr {
                     expr_id,
@@ -1703,6 +1717,15 @@ fn expr_place_is_mutable(expr: &Expr, env: &ScopeStack) -> bool {
             _ => false,
         },
         ExprKind::Field(base, _) => expr_place_is_mutable(base, env),
+        _ => false,
+    }
+}
+
+fn expr_is_place(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Name(_) => true,
+        ExprKind::Deref(base) => matches!(base.ty, Type::Pointer { .. } | Type::Unknown),
+        ExprKind::Field(base, _) => expr_is_place(base),
         _ => false,
     }
 }

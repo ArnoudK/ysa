@@ -678,7 +678,8 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
         match statement {
             Statement::Assign { target, value, .. } => {
                 let ptr = self.lower_place_ptr(target)?;
-                let value = self.lower_rvalue(value)?;
+                let target_ty = self.place_type(target)?;
+                let value = self.lower_rvalue(value, Some(&target_ty))?;
                 self.builder
                     .build_store(ptr, value)
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;
@@ -723,7 +724,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                     Ok(())
                 }
                 _ => {
-                    let _ = self.lower_rvalue(value)?;
+                    let _ = self.lower_rvalue(value, None)?;
                     Ok(())
                 }
             },
@@ -911,9 +912,19 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
         Ok((len, ptr))
     }
 
-    fn lower_rvalue(&mut self, rvalue: &Rvalue) -> Result<BasicValueEnum<'ctx>, BackendError> {
+    fn lower_rvalue(
+        &mut self,
+        rvalue: &Rvalue,
+        expected_ty: Option<&Type>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         match rvalue {
-            Rvalue::Use { operand, ty, .. } => self.lower_operand_with_type(operand, Some(ty)),
+            Rvalue::Use { operand, ty, .. } => self.lower_operand_with_type(
+                operand,
+                match (ty, expected_ty) {
+                    (Type::ConstInt, Some(expected_ty)) => Some(expected_ty),
+                    _ => Some(ty),
+                },
+            ),
             Rvalue::Binary {
                 ty, lhs, op, rhs, ..
             } => self.lower_binary(ty, *op, lhs, rhs),
@@ -1702,6 +1713,7 @@ mod tests {
         assert!(ir.contains("call i32 @memcmp"));
         assert!(ir.contains("str_match_check_0"));
     }
+
 
     #[test]
     fn emits_object_for_x86_64() {
