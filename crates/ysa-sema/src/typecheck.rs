@@ -415,6 +415,215 @@ impl Analyzer {
                         arms,
                     });
                 }
+                syntax::StmtSyntax::For(statement) => {
+                    let span = match &statement.source {
+                        syntax::ForSourceSyntax::Expr(expr) => syntax_expr_span(expr),
+                        syntax::ForSourceSyntax::Range { start, .. } => syntax_expr_span(start),
+                    };
+                    let (source, bindings) = match &statement.source {
+                        syntax::ForSourceSyntax::Expr(expr) => {
+                            let value = self.analyze_expr(
+                                expr,
+                                ctx.struct_table,
+                                ctx.decl_table,
+                                ctx.heads,
+                                ctx.module_registry,
+                                ctx.current_container_id,
+                                env,
+                            );
+                            self.diagnose_runtime_only_value_use(
+                                &value.ty,
+                                syntax_expr_span(expr),
+                                "`for` requires a runtime source",
+                                ctx,
+                            );
+                            let value_ty = value.ty.clone();
+                            match value_ty {
+                                Type::Slice(element) => {
+                                    let element_ty = (*element).clone();
+                                    let bindings = match statement.bindings.as_slice() {
+                                        [item] => vec![Binding {
+                                            name: item.name.clone(),
+                                            definition_span: item.span,
+                                            note: None,
+                                            ty: element_ty.clone(),
+                                            mutable: false,
+                                        }],
+                                        [index, item] => vec![
+                                            Binding {
+                                                name: index.name.clone(),
+                                                definition_span: index.span,
+                                                note: None,
+                                                ty: Type::U64,
+                                                mutable: false,
+                                            },
+                                            Binding {
+                                                name: item.name.clone(),
+                                                definition_span: item.span,
+                                                note: None,
+                                                ty: element_ty.clone(),
+                                                mutable: false,
+                                            },
+                                        ],
+                                        _ => {
+                                            self.diagnostics.push(Diagnostic::error(
+                                                "slice `for` expects `|item|` or `|index, item|`",
+                                                Some(span),
+                                            ));
+                                            Vec::new()
+                                        }
+                                    };
+                                    (ForSource::Slice { value, element_ty }, bindings)
+                                }
+                                Type::Unknown => (
+                                    ForSource::Slice {
+                                        value,
+                                        element_ty: Type::Unknown,
+                                    },
+                                    Vec::new(),
+                                ),
+                                other => {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        format!(
+                                            "`for` only accepts slices or ranges, got `{}`",
+                                            other.display()
+                                        ),
+                                        Some(span),
+                                    ));
+                                    (
+                                        ForSource::Slice {
+                                            value,
+                                            element_ty: Type::Unknown,
+                                        },
+                                        Vec::new(),
+                                    )
+                                }
+                            }
+                        }
+                        syntax::ForSourceSyntax::Range {
+                            start,
+                            end,
+                            inclusive,
+                        } => {
+                            let start = self.analyze_expr(
+                                start,
+                                ctx.struct_table,
+                                ctx.decl_table,
+                                ctx.heads,
+                                ctx.module_registry,
+                                ctx.current_container_id,
+                                env,
+                            );
+                            let end = self.analyze_expr(
+                                end,
+                                ctx.struct_table,
+                                ctx.decl_table,
+                                ctx.heads,
+                                ctx.module_registry,
+                                ctx.current_container_id,
+                                env,
+                            );
+                            self.diagnose_runtime_only_value_use(
+                                &start.ty,
+                                start.span,
+                                "`for` range start must be runtime-lowerable",
+                                ctx,
+                            );
+                            self.diagnose_runtime_only_value_use(
+                                &end.ty,
+                                end.span,
+                                "`for` range end must be runtime-lowerable",
+                                ctx,
+                            );
+                            let range_ty =
+                                resolve_for_range_type(&start, &end, &mut self.diagnostics, span);
+                            if statement.bindings.len() != 1 {
+                                self.diagnostics.push(Diagnostic::error(
+                                    "range `for` expects exactly one binding",
+                                    Some(span),
+                                ));
+                            }
+                            let bindings = statement
+                                .bindings
+                                .first()
+                                .map(|binding| {
+                                    vec![Binding {
+                                        name: binding.name.clone(),
+                                        definition_span: binding.span,
+                                        note: None,
+                                        ty: range_ty.clone(),
+                                        mutable: false,
+                                    }]
+                                })
+                                .unwrap_or_default();
+                            (
+                                ForSource::Range {
+                                    start,
+                                    end,
+                                    inclusive: *inclusive,
+                                    ty: range_ty,
+                                },
+                                bindings,
+                            )
+                        }
+                    };
+
+                    env.push_scope();
+                    for binding in &bindings {
+                        env.insert(
+                            binding.name.clone(),
+                            BindingInfo {
+                                ty: binding.ty.clone(),
+                                mutable: false,
+                                const_value: None,
+                                definition_span: binding.definition_span,
+                            },
+                        );
+                    }
+                    let body = self.analyze_block(&statement.body, ctx, env);
+                    env.pop_scope();
+
+                    statements.push(Stmt::For(ForStmt {
+                        span,
+                        source,
+                        bindings,
+                        body,
+                    }));
+                }
+                syntax::StmtSyntax::While(statement) => {
+                    let condition = self.analyze_expr(
+                        &statement.condition,
+                        ctx.struct_table,
+                        ctx.decl_table,
+                        ctx.heads,
+                        ctx.module_registry,
+                        ctx.current_container_id,
+                        env,
+                    );
+                    self.diagnose_runtime_only_value_use(
+                        &condition.ty,
+                        syntax_expr_span(&statement.condition),
+                        "`while` requires a runtime condition",
+                        ctx,
+                    );
+                    if condition.ty != Type::Bool && condition.ty != Type::Unknown {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!(
+                                "`while` condition must be `bool`, got `{}`",
+                                condition.ty.display()
+                            ),
+                            Some(syntax_expr_span(&statement.condition)),
+                        ));
+                    }
+                    env.push_scope();
+                    let body = self.analyze_block(&statement.body, ctx, env);
+                    env.pop_scope();
+                    statements.push(Stmt::While(WhileStmt {
+                        span: syntax_expr_span(&statement.condition),
+                        condition,
+                        body,
+                    }));
+                }
                 syntax::StmtSyntax::Return(expr) => {
                     let expr = expr.as_ref().map(|expr| {
                         self.analyze_expr(
@@ -497,29 +706,67 @@ impl Analyzer {
             ));
             return Place {
                 root: place.root.clone(),
-                fields: place.fields.clone(),
+                projections: place
+                    .projections
+                    .iter()
+                    .map(|projection| match projection {
+                        syntax::PlaceProjectionSyntax::Deref(_) => PlaceProjection::Deref,
+                        syntax::PlaceProjectionSyntax::Field(field, _) => {
+                            PlaceProjection::Field(field.clone())
+                        }
+                    })
+                    .collect(),
                 ty: Type::Unknown,
             };
         };
 
-        if !binding.mutable {
+        let mut current = binding.ty.clone();
+        let mut can_assign = binding.mutable;
+        for projection in &place.projections {
+            match projection {
+                syntax::PlaceProjectionSyntax::Deref(_) => match current.clone() {
+                    Type::Pointer { pointee, mutable } => {
+                        current = pointee.as_ref().clone();
+                        can_assign = mutable;
+                    }
+                    Type::Unknown => current = Type::Unknown,
+                    other => {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!("cannot dereference non-pointer type `{}`", other.display()),
+                            None,
+                        ));
+                        current = Type::Unknown;
+                    }
+                },
+                syntax::PlaceProjectionSyntax::Field(field, _) => {
+                    current =
+                        lookup_field_type(&current, field, struct_table, &mut self.diagnostics);
+                }
+            }
+        }
+
+        if !can_assign {
             self.diagnostics.push(Diagnostic::error(
                 format!(
-                    "cannot assign through `{}` because bindings are immutable by default; use `:=`, `: mut Type :`, or `mut` parameters for mutable roots",
+                    "cannot assign through `{}` because bindings are immutable by default; use `:=`, `: Type =`, or `mut` parameters for mutable roots",
                     place.root
                 ),
                 None,
             ));
         }
 
-        let mut current = binding.ty.clone();
-        for field in &place.fields {
-            current = lookup_field_type(&current, field, struct_table, &mut self.diagnostics);
-        }
-
         Place {
             root: place.root.clone(),
-            fields: place.fields.clone(),
+            projections: place
+                .projections
+                .iter()
+                .map(|projection| match projection {
+                    syntax::PlaceProjectionSyntax::Deref(_) => PlaceProjection::Deref,
+                    syntax::PlaceProjectionSyntax::Field(field, _) => {
+                        PlaceProjection::Field(field.clone())
+                    }
+                })
+                .collect(),
             ty: current,
         }
     }
@@ -803,6 +1050,73 @@ impl Analyzer {
                     resolved_to: None,
                 },
             },
+            syntax::ExprSyntax::AddressOf(inner, span) => {
+                let inner = self.analyze_expr(
+                    inner,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    env,
+                );
+                if !expr_is_place(&inner) {
+                    self.diagnostics.push(Diagnostic::error(
+                        "cannot take the address of a non-place expression",
+                        Some(*span),
+                    ));
+                    return Expr {
+                        expr_id,
+                        span: *span,
+                        kind: ExprKind::Int(0),
+                        ty: Type::Unknown,
+                        const_value: None,
+                        resolved_to: None,
+                    };
+                }
+                let mutable = expr_place_is_mutable(&inner, env);
+                Expr {
+                    expr_id,
+                    span: *span,
+                    kind: ExprKind::AddressOf(Box::new(inner.clone())),
+                    ty: Type::Pointer {
+                        pointee: Arc::new(inner.ty.clone()),
+                        mutable,
+                    },
+                    const_value: None,
+                    resolved_to: None,
+                }
+            }
+            syntax::ExprSyntax::Deref(inner, span) => {
+                let inner = self.analyze_expr(
+                    inner,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    env,
+                );
+                let ty = match &inner.ty {
+                    Type::Pointer { pointee, .. } => pointee.as_ref().clone(),
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!("cannot dereference non-pointer type `{}`", other.display()),
+                            Some(*span),
+                        ));
+                        Type::Unknown
+                    }
+                };
+                Expr {
+                    expr_id,
+                    span: *span,
+                    kind: ExprKind::Deref(Box::new(inner)),
+                    ty,
+                    const_value: None,
+                    resolved_to: None,
+                }
+            }
             syntax::ExprSyntax::Field(base, field) => {
                 let base = self.analyze_expr(
                     base,
@@ -1014,7 +1328,10 @@ fn lookup_field_type(
             }),
         Type::Slice(element) => match field {
             "len" => Type::U64,
-            "ptr" => Type::Pointer(element.clone()),
+            "ptr" => Type::Pointer {
+                pointee: element.clone(),
+                mutable: false,
+            },
             _ => {
                 diagnostics.push(Diagnostic::error(
                     format!("slice has no field `{field}`"),
@@ -1025,7 +1342,10 @@ fn lookup_field_type(
         },
         Type::String => match field {
             "len" => Type::U64,
-            "ptr" => Type::Pointer(Arc::new(Type::U8)),
+            "ptr" => Type::Pointer {
+                pointee: Arc::new(Type::U8),
+                mutable: false,
+            },
             _ => {
                 diagnostics.push(Diagnostic::error(
                     format!("string has no field `{field}`"),
@@ -1311,12 +1631,69 @@ fn can_coerce_const_int(value: i64, target: &Type) -> bool {
     }
 }
 
+fn resolve_for_range_type(
+    start: &Expr,
+    end: &Expr,
+    diagnostics: &mut Vec<Diagnostic>,
+    span: Span,
+) -> Type {
+    let ty = match (&start.ty, &end.ty) {
+        (Type::Unknown, _) | (_, Type::Unknown) => Type::Unknown,
+        (Type::ConstInt, Type::ConstInt) => Type::Isize,
+        (Type::ConstInt, other) => other.clone(),
+        (other, Type::ConstInt) => other.clone(),
+        (lhs, rhs) if lhs == rhs => lhs.clone(),
+        _ => {
+            diagnostics.push(Diagnostic::error(
+                format!(
+                    "`for` range bounds `{}` and `{}` are not compatible",
+                    start.ty.display(),
+                    end.ty.display()
+                ),
+                Some(span),
+            ));
+            Type::Unknown
+        }
+    };
+
+    if ty != Type::Unknown && !is_integer_like(&ty) {
+        diagnostics.push(Diagnostic::error(
+            format!(
+                "`for` ranges require integer bounds, got `{}`",
+                ty.display()
+            ),
+            Some(span),
+        ));
+        return Type::Unknown;
+    }
+
+    if ty != Type::Unknown
+        && (!types_compatible_with_value(&ty, &start.ty, start.const_value.as_ref())
+            || !types_compatible_with_value(&ty, &end.ty, end.const_value.as_ref()))
+    {
+        diagnostics.push(Diagnostic::error(
+            format!(
+                "`for` range bounds `{}` and `{}` are not compatible with `{}`",
+                start.ty.display(),
+                end.ty.display(),
+                ty.display()
+            ),
+            Some(span),
+        ));
+        return Type::Unknown;
+    }
+
+    ty
+}
+
 pub(crate) fn syntax_expr_span(expr: &syntax::ExprSyntax) -> Span {
     match expr {
         syntax::ExprSyntax::Int(_) | syntax::ExprSyntax::Bool(_) => Span::new(0, 0),
         syntax::ExprSyntax::String(_, span)
         | syntax::ExprSyntax::StructType(_, span)
         | syntax::ExprSyntax::StructValue(_, _, span)
+        | syntax::ExprSyntax::AddressOf(_, span)
+        | syntax::ExprSyntax::Deref(_, span)
         | syntax::ExprSyntax::Neg(_, span)
         | syntax::ExprSyntax::Binary(_, _, _, span) => *span,
         syntax::ExprSyntax::Name(name) => name.span,
@@ -1326,6 +1703,30 @@ pub(crate) fn syntax_expr_span(expr: &syntax::ExprSyntax) -> Span {
             .last()
             .map(syntax_expr_span)
             .unwrap_or_else(|| syntax_expr_span(callee)),
+    }
+}
+
+fn expr_place_is_mutable(expr: &Expr, env: &ScopeStack) -> bool {
+    match &expr.kind {
+        ExprKind::Name(name) => env
+            .get(name)
+            .map(|binding| binding.mutable)
+            .unwrap_or(false),
+        ExprKind::Deref(base) => match &base.ty {
+            Type::Pointer { mutable, .. } => *mutable,
+            _ => false,
+        },
+        ExprKind::Field(base, _) => expr_place_is_mutable(base, env),
+        _ => false,
+    }
+}
+
+fn expr_is_place(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Name(_) => true,
+        ExprKind::Deref(base) => matches!(base.ty, Type::Pointer { .. } | Type::Unknown),
+        ExprKind::Field(base, _) => expr_is_place(base),
+        _ => false,
     }
 }
 
@@ -1377,7 +1778,12 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
         syntax::TypeSyntax::Named { name, .. } => Type::Struct(name.clone()),
         syntax::TypeSyntax::Call { .. } => Type::Struct(format_type_syntax(ty)),
         syntax::TypeSyntax::Slice { element, .. } => Type::Slice(Arc::new(lower_type(element))),
-        syntax::TypeSyntax::Pointer { pointee, .. } => Type::Pointer(Arc::new(lower_type(pointee))),
+        syntax::TypeSyntax::Pointer {
+            pointee, mutable, ..
+        } => Type::Pointer {
+            pointee: Arc::new(lower_type(pointee)),
+            mutable: *mutable,
+        },
     }
 }
 
@@ -1393,7 +1799,15 @@ pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
                 .join(", ")
         ),
         syntax::TypeSyntax::Slice { element, .. } => format!("[]{}", format_type_syntax(element)),
-        syntax::TypeSyntax::Pointer { pointee, .. } => format!("^{}", format_type_syntax(pointee)),
+        syntax::TypeSyntax::Pointer {
+            pointee, mutable, ..
+        } => {
+            if *mutable {
+                format!("^mut {}", format_type_syntax(pointee))
+            } else {
+                format!("^{}", format_type_syntax(pointee))
+            }
+        }
     }
 }
 
@@ -1480,7 +1894,11 @@ fn resolve_type_reference_in_expr(
             }
             None
         }
-        syntax::ExprSyntax::Field(base, _) => resolve_type_reference_in_expr(base, struct_table),
+        syntax::ExprSyntax::AddressOf(inner, _)
+        | syntax::ExprSyntax::Deref(inner, _)
+        | syntax::ExprSyntax::Field(inner, _) => {
+            resolve_type_reference_in_expr(inner, struct_table)
+        }
         syntax::ExprSyntax::Neg(inner, _) => resolve_type_reference_in_expr(inner, struct_table),
         syntax::ExprSyntax::Binary(lhs, _, rhs, _) => {
             resolve_type_reference_in_expr(lhs, struct_table)
@@ -1543,6 +1961,26 @@ fn collect_block_type_references(
                 for arm in &match_stmt.arms {
                     collect_block_type_references(&arm.block, struct_table, refs);
                 }
+            }
+            syntax::StmtSyntax::For(for_stmt) => {
+                match &for_stmt.source {
+                    syntax::ForSourceSyntax::Expr(expr) => {
+                        if let Some(reference) = resolve_type_reference_in_expr(expr, struct_table)
+                        {
+                            refs.push(reference);
+                        }
+                    }
+                    syntax::ForSourceSyntax::Range { start, end, .. } => {
+                        if let Some(reference) = resolve_type_reference_in_expr(start, struct_table)
+                        {
+                            refs.push(reference);
+                        }
+                        if let Some(reference) = resolve_type_reference_in_expr(end, struct_table) {
+                            refs.push(reference);
+                        }
+                    }
+                }
+                collect_block_type_references(&for_stmt.body, struct_table, refs);
             }
             _ => {}
         }

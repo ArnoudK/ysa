@@ -122,7 +122,7 @@ pub fn layout_of_type(
             size: target.isize_size,
             align: target.isize_align,
         }),
-        Type::Pointer(_) => Some(TypeLayout {
+        Type::Pointer { .. } => Some(TypeLayout {
             size: target.pointer_size,
             align: target.pointer_align,
         }),

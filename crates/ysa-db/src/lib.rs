@@ -631,7 +631,13 @@ fn display_type(ty: &Type) -> String {
         Type::F64 => "f64".to_string(),
         Type::String => "string".to_string(),
         Type::Slice(element) => format!("[]{}", display_type(element)),
-        Type::Pointer(pointee) => format!("^{}", display_type(pointee)),
+        Type::Pointer { pointee, mutable } => {
+            if *mutable {
+                format!("^mut {}", display_type(pointee))
+            } else {
+                format!("^{}", display_type(pointee))
+            }
+        }
         Type::Struct(name) => name.clone(),
         Type::Module(_) => "module".to_string(),
         Type::ConstInt => "untyped int".to_string(),
@@ -718,6 +724,30 @@ mod tests {
                 .any(|diag| diag.message.contains("return type mismatch")),
             "{diagnostics:?}"
         );
+    }
+
+    #[test]
+    fn invalid_address_of_reports_a_diagnostic_without_crashing_mir_queries() {
+        let source = r#"
+            add_one :: proc(value: i32) i32 {
+                return value + 1
+            }
+
+            main :: proc() i32 {
+                ptr :: ^add_one(1)
+                return 0
+            }
+        "#;
+
+        let (db, source_id) = Database::from_source("<test>", source);
+        let diagnostics = db.diagnostics(source_id);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diag| diag.message.contains("cannot take the address of a non-place expression")),
+            "{diagnostics:?}"
+        );
+        let _ = db.mir(source_id);
     }
 
     #[test]

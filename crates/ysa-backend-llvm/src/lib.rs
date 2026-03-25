@@ -14,8 +14,8 @@ use inkwell::{
     values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue, IntValue, PointerValue},
 };
 use ysa_mir::{
-    BasicBlockId, Constant, MirFunction, MirModule, Operand, Place, Projection, Rvalue, Statement,
-    Terminator,
+    BasicBlockId, CompareOp, Constant, MirFunction, MirModule, Operand, Place, Projection, Rvalue,
+    Statement, Terminator,
 };
 use ysa_sema::{BinaryOp, Type};
 
@@ -463,7 +463,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             }
             Type::F32 => Ok(self.context.f32_type().into()),
             Type::F64 => Ok(self.context.f64_type().into()),
-            Type::Pointer(_) => Ok(self.context.ptr_type(AddressSpace::default()).into()),
+            Type::Pointer { .. } => Ok(self.context.ptr_type(AddressSpace::default()).into()),
             Type::Slice(_element) => {
                 let len = self.context.i64_type().into();
                 let ptr = self.context.ptr_type(AddressSpace::default()).into();
@@ -678,16 +678,56 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
         match statement {
             Statement::Assign { target, value, .. } => {
                 let ptr = self.lower_place_ptr(target)?;
-                let value = self.lower_rvalue(value)?;
+                let target_ty = self.place_type(target)?;
+                let value = self.lower_rvalue(value, Some(&target_ty))?;
                 self.builder
                     .build_store(ptr, value)
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;
                 Ok(())
             }
-            Statement::Eval { value, .. } => {
-                let _ = self.lower_rvalue(value)?;
-                Ok(())
-            }
+            Statement::Eval { value, .. } => match value {
+                Rvalue::Call {
+                    ty: Type::Unit,
+                    callee,
+                    args,
+                    ..
+                } => {
+                    let function = self
+                        .module
+                        .function_values
+                        .get(callee)
+                        .copied()
+                        .ok_or_else(|| {
+                            BackendError::InvalidMir(format!("missing declared callee `{callee}`"))
+                        })?;
+                    let args = args
+                        .iter()
+                        .enumerate()
+                        .map(|(index, operand)| {
+                            let param_ty = function
+                                .get_nth_param(index as u32)
+                                .ok_or_else(|| {
+                                    BackendError::InvalidMir(format!(
+                                        "missing LLVM param {} for `{callee}`",
+                                        index
+                                    ))
+                                })?
+                                .get_type();
+                            self.lower_operand_with_llvm_type(operand, param_ty)
+                                .map(Into::into)
+                        })
+                        .collect::<Result<Vec<BasicMetadataValueEnum<'ctx>>, _>>()?;
+                    let _ = self
+                        .builder
+                        .build_call(function, &args, "call")
+                        .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                    Ok(())
+                }
+                _ => {
+                    let _ = self.lower_rvalue(value, None)?;
+                    Ok(())
+                }
+            },
         }
     }
 
@@ -872,12 +912,25 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
         Ok((len, ptr))
     }
 
-    fn lower_rvalue(&mut self, rvalue: &Rvalue) -> Result<BasicValueEnum<'ctx>, BackendError> {
+    fn lower_rvalue(
+        &mut self,
+        rvalue: &Rvalue,
+        expected_ty: Option<&Type>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         match rvalue {
-            Rvalue::Use { operand, ty, .. } => self.lower_operand_with_type(operand, Some(ty)),
+            Rvalue::Use { operand, ty, .. } => self.lower_operand_with_type(
+                operand,
+                match (ty, expected_ty) {
+                    (Type::ConstInt, Some(expected_ty)) => Some(expected_ty),
+                    _ => Some(ty),
+                },
+            ),
             Rvalue::Binary {
                 ty, lhs, op, rhs, ..
             } => self.lower_binary(ty, *op, lhs, rhs),
+            Rvalue::Compare {
+                ty, lhs, op, rhs, ..
+            } => self.lower_compare(ty, *op, lhs, rhs),
             Rvalue::AggregateStruct { ty, fields, .. } => {
                 let Type::Struct(name) = ty else {
                     return Err(BackendError::InvalidMir(
@@ -907,6 +960,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 }
                 Ok(aggregate.into())
             }
+            Rvalue::AddressOf { place, .. } => Ok(self.lower_place_ptr(place)?.into()),
             Rvalue::Call {
                 ty, callee, args, ..
             } => {
@@ -950,6 +1004,12 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                     }),
                 }
             }
+            Rvalue::SliceIndex {
+                element_ty,
+                slice,
+                index,
+                ..
+            } => self.lower_slice_index(element_ty, slice, index),
         }
     }
 
@@ -1004,6 +1064,65 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             BinaryOp::BitShl => self.lower_wrapping_shift(ty, true, lhs, rhs),
             BinaryOp::BitShr => self.lower_wrapping_shift(ty, false, lhs, rhs),
         }
+    }
+
+    fn lower_compare(
+        &mut self,
+        ty: &Type,
+        op: CompareOp,
+        lhs: &Operand,
+        rhs: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let lhs = self
+            .lower_operand_with_type(lhs, Some(ty))?
+            .into_int_value();
+        let rhs = self
+            .lower_operand_with_type(rhs, Some(ty))?
+            .into_int_value();
+        let predicate = if self.module.is_signed_int(ty) {
+            match op {
+                CompareOp::Lt => inkwell::IntPredicate::SLT,
+                CompareOp::Le => inkwell::IntPredicate::SLE,
+            }
+        } else {
+            match op {
+                CompareOp::Lt => inkwell::IntPredicate::ULT,
+                CompareOp::Le => inkwell::IntPredicate::ULE,
+            }
+        };
+        Ok(self
+            .builder
+            .build_int_compare(predicate, lhs, rhs, "cmp")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into())
+    }
+
+    fn lower_slice_index(
+        &mut self,
+        element_ty: &Type,
+        slice: &Operand,
+        index: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let slice = self
+            .lower_operand_with_type(slice, Some(&Type::Slice(Arc::new(element_ty.clone()))))?
+            .into_struct_value();
+        let ptr = self
+            .builder
+            .build_extract_value(slice, 1, "slice_ptr")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_pointer_value();
+        let index = self
+            .lower_operand_with_type(index, Some(&Type::U64))?
+            .into_int_value();
+        let element_type = self.module.lower_basic_type(element_ty)?;
+        let element_ptr = unsafe {
+            self.builder
+                .build_in_bounds_gep(element_type, ptr, &[index], "slice_index_ptr")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+        };
+        self.builder
+            .build_load(element_type, element_ptr, "slice_index_load")
+            .map_err(|error| BackendError::Llvm(error.to_string()))
     }
 
     fn lower_checked_arithmetic(
@@ -1350,6 +1469,25 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
 
         for projection in &place.projections {
             match projection {
+                Projection::Deref => {
+                    let Type::Pointer { pointee, .. } = &current_ty else {
+                        return Err(BackendError::InvalidMir(
+                            "deref projection requires a pointer-typed place".to_string(),
+                        ));
+                    };
+                    ptr = self
+                        .builder
+                        .build_load(
+                            self.module
+                                .lower_basic_type(&current_ty)?
+                                .into_pointer_type(),
+                            ptr,
+                            "deref_ptr",
+                        )
+                        .map_err(|error| BackendError::Llvm(error.to_string()))?
+                        .into_pointer_value();
+                    current_ty = pointee.as_ref().clone();
+                }
                 Projection::Field(index) => {
                     let aggregate_ty = self.module.lower_basic_type(&current_ty)?;
                     let struct_ty = aggregate_ty.into_struct_type();
@@ -1375,6 +1513,14 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             })?;
         for projection in &place.projections {
             match projection {
+                Projection::Deref => match current_ty {
+                    Type::Pointer { pointee, .. } => current_ty = pointee.as_ref().clone(),
+                    _ => {
+                        return Err(BackendError::InvalidMir(
+                            "deref projection requires a pointer-typed place".to_string(),
+                        ));
+                    }
+                },
                 Projection::Field(index) => {
                     current_ty = projected_field_type(&current_ty, *index, self.module.mir)?;
                 }
@@ -1430,7 +1576,7 @@ fn display_type(ty: &Type) -> &'static str {
         Type::F64 => "f64",
         Type::String => "string",
         Type::Slice(_) => "slice",
-        Type::Pointer(_) => "pointer",
+        Type::Pointer { .. } => "pointer",
         Type::Struct(_) => "struct",
         Type::Module(_) => "module",
         Type::ConstInt => "untyped int",
@@ -1458,14 +1604,20 @@ fn projected_field_type(ty: &Type, index: u32, mir: &MirModule) -> Result<Type, 
         }
         Type::Slice(element) => match index {
             0 => Ok(Type::U64),
-            1 => Ok(Type::Pointer(element.clone())),
+            1 => Ok(Type::Pointer {
+                pointee: element.clone(),
+                mutable: false,
+            }),
             other => Err(BackendError::InvalidMir(format!(
                 "slice field index {other} out of bounds"
             ))),
         },
         Type::String => match index {
             0 => Ok(Type::U64),
-            1 => Ok(Type::Pointer(Arc::new(Type::U8))),
+            1 => Ok(Type::Pointer {
+                pointee: Arc::new(Type::U8),
+                mutable: false,
+            }),
             other => Err(BackendError::InvalidMir(format!(
                 "string field index {other} out of bounds"
             ))),
@@ -1561,6 +1713,7 @@ mod tests {
         assert!(ir.contains("call i32 @memcmp"));
         assert!(ir.contains("str_match_check_0"));
     }
+
 
     #[test]
     fn emits_object_for_x86_64() {

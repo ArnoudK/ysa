@@ -3,10 +3,10 @@ use std::sync::Arc;
 use ysa_syntax::parse;
 
 use super::{
-    CanonicalPath, Container, ContainerId, ContainerKind, Decl, DeclHead, ModuleKey, ParamMode,
-    ProcHead, Provenance, RegistrationRequest, Stmt, Type, Value, analyze_proc_body,
-    analyze_with_module_key, build_declared_module, builtin_module_registry, collect_decl_heads,
-    collect_decl_table, collect_registration_requests, collect_struct_table,
+    CanonicalPath, Container, ContainerId, ContainerKind, Decl, DeclHead, ForSource, ModuleKey,
+    ParamMode, ProcHead, Provenance, RegistrationRequest, Stmt, Type, Value, analyze,
+    analyze_proc_body, analyze_with_module_key, build_declared_module, builtin_module_registry,
+    collect_decl_heads, collect_decl_table, collect_registration_requests, collect_struct_table,
     collect_type_references, default_target_layout, elaborate_declared_module_with_requests,
     layout_of_type, typecheck_elaborated_module, validate_struct_layouts_from_heads,
 };
@@ -999,4 +999,131 @@ fn reports_recursive_struct_layouts_as_diagnostics() {
         diag.message
             .contains("recursive struct layout is not supported")
     }));
+}
+
+#[test]
+fn analyzes_for_range_and_slice_bindings() {
+    let source = r#"
+            main :: proc(args: []string) u64 {
+                total : isize = 0
+                for 0..<5 |index| {
+                    total = total + index
+                }
+                count : u64 = 0
+                for args |item| {
+                    match item {
+                        "x" => {
+                            count = count + 1
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                for args |index, item| {
+                    count = index + 1
+                }
+                return count
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let Decl::Proc(main) = &analyzed.module.decls[0] else {
+        panic!("expected proc");
+    };
+
+    let Stmt::For(range_for) = &main.body.statements[1] else {
+        panic!("expected range for");
+    };
+    assert!(matches!(
+        range_for.source,
+        ForSource::Range {
+            inclusive: false,
+            ref ty,
+            ..
+        } if *ty == Type::Isize
+    ));
+    assert_eq!(range_for.bindings.len(), 1);
+    assert_eq!(range_for.bindings[0].ty, Type::Isize);
+
+    let Stmt::For(slice_item_for) = &main.body.statements[3] else {
+        panic!("expected slice item for");
+    };
+    assert!(matches!(
+        slice_item_for.source,
+        ForSource::Slice {
+            ref element_ty,
+            ..
+        } if *element_ty == Type::String
+    ));
+    assert_eq!(slice_item_for.bindings.len(), 1);
+    assert_eq!(slice_item_for.bindings[0].ty, Type::String);
+
+    let Stmt::For(slice_index_for) = &main.body.statements[4] else {
+        panic!("expected slice index for");
+    };
+    assert_eq!(slice_index_for.bindings.len(), 2);
+    assert_eq!(slice_index_for.bindings[0].ty, Type::U64);
+    assert_eq!(slice_index_for.bindings[1].ty, Type::String);
+}
+
+#[test]
+fn analyzes_while_statements_with_bool_conditions() {
+    let source = r#"
+            main :: proc() i32 {
+                count : i32 = 0
+                keep_going : bool = true
+                while keep_going {
+                    count = count + 1
+                    keep_going = false
+                }
+                return count
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let Decl::Proc(main) = &analyzed.module.decls[0] else {
+        panic!("expected proc");
+    };
+    let Stmt::While(while_stmt) = &main.body.statements[2] else {
+        panic!("expected while");
+    };
+    assert_eq!(while_stmt.condition.ty, Type::Bool);
+    assert_eq!(while_stmt.body.statements.len(), 2);
+}
+
+#[test]
+fn rejects_address_of_non_place_expressions() {
+    let source = r#"
+            add_one :: proc(value: i32) i32 {
+                return value + 1
+            }
+
+            main :: proc() i32 {
+                ptr :: ^add_one(1)
+                return 0
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diag| diag.message.contains("cannot take the address of a non-place expression")),
+        "{:?}",
+        analyzed.diagnostics
+    );
 }
