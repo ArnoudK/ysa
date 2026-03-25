@@ -1,0 +1,15 @@
+[package]
+name = "ysa-midend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+ysa-mir.workspace = true
+ysa-diagnostics.workspace = true
+ysa-sema.workspace = true
+
+[lib]
+path = "src/lib.rs"
+doctest = false

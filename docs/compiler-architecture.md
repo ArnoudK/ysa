@@ -1,0 +1,708 @@
+# YSA Compiler Architecture
+
+This document defines the intended compiler architecture for YSA.
+
+It is the source of truth for:
+
+- compiler stages,
+- canonical compiler data,
+- compile-time evaluation,
+- LSP integration,
+- REPL integration,
+- incremental query boundaries.
+
+The source-of-truth document for how file modules and `struct` containers work is [modules-and-containers.md](./modules-and-containers.md).
+The source-of-truth document for declaration elaboration and compile-time registration is [elaboration-and-comptime.md](./elaboration-and-comptime.md).
+The source-of-truth document for `type`, type functions, and generated types is [type-functions-and-generated-types.md](./type-functions-and-generated-types.md).
+The source-of-truth document for the comptime VM is [comptime-vm.md](./comptime-vm.md).
+The source-of-truth document for MIR direction is [mir.md](./mir.md).
+The source-of-truth document for native target support and LLVM backend direction is [llvm-backend.md](./llvm-backend.md).
+
+The central rule is simple:
+
+YSA has one compiler core.
+
+`ysa build`, `ysa run`, `ysa repl`, and `ysa lsp` must all use the same semantic engine, the same compile-time evaluator, and the same incremental database.
+
+## Current Active Pipeline
+
+The current repository already uses this active path:
+
+`ysa-cli -> ysa-driver -> ysa-db -> ysa-syntax -> ysa-sema -> ysa-mir`
+
+What `ysa-db` currently provides:
+
+- source input storage,
+- `SourceId`-keyed source management,
+- parse query,
+- semantic query,
+- MIR query,
+- merged diagnostics query.
+
+It also supports cached stage reuse and invalidation on source updates.
+
+It is not yet a full dependency-tracking query engine, but it is now the correct architectural boundary for future LSP and REPL work.
+
+## Goals
+
+YSA should support all of the following from the beginning:
+
+- name-first source syntax,
+- explicit mutability,
+- compiler-reserved `@` builtins,
+- compile-time evaluation that can resolve types and values,
+- LSP features that see compile-time-resolved types and values,
+- REPL execution on top of the same compiler core,
+- later a full runtime interpreter or VM,
+- later native code generation.
+
+The architecture must therefore avoid a split between:
+
+- a "real" compiler,
+- a simplified LSP analyzer,
+- a separate REPL evaluator.
+
+That split would make compile-time behavior inconsistent and painful to maintain.
+
+## Core Principle
+
+Compile-time evaluation is part of semantic analysis.
+
+That means:
+
+1. The semantic pipeline resolves names and types.
+2. When semantic analysis requires compile-time execution, it runs the compile-time VM.
+3. The results become canonical compiler objects.
+4. LSP queries those same canonical objects.
+5. REPL uses those same canonical objects and execution infrastructure.
+
+This is closer to Zig than to a macro-first Lisp model.
+
+YSA should not start from "AST rewriting macros". It should start from a typed semantic model with an embedded compile-time evaluator.
+
+## Execution Domains
+
+YSA has three execution domains:
+
+### Parse-time
+
+Responsible for:
+
+- lexing,
+- parsing,
+- syntax recovery,
+- source mapping.
+
+This domain does not execute user code.
+
+### Comptime
+
+Responsible for:
+
+- constant evaluation,
+- type computation,
+- builtin-driven semantic construction,
+- declaration instantiation,
+- compile-time diagnostics.
+
+This domain runs inside the compiler and has access to compiler-reserved operations.
+
+### Runtime
+
+Responsible for:
+
+- normal execution of compiled programs,
+- REPL runtime evaluation,
+- future native backend lowering.
+
+Runtime code must not have unrestricted access to compiler-only operations.
+
+## Compiler Stages
+
+The intended stage pipeline is:
+
+1. Source and syntax
+2. Declaration collection
+3. Signature resolution
+4. Elaboration and compile-time registration
+5. Final body typechecking
+6. Final semantic graph
+7. MIR lowering
+8. Runtime execution or native code generation
+
+These stages are described below.
+
+### 1. Source and Syntax
+
+Inputs:
+
+- source text,
+- file identity,
+- module membership,
+- compilation options.
+
+Responsibilities:
+
+- lexing,
+- parsing,
+- syntax recovery,
+- building CST/AST,
+- producing syntax diagnostics.
+
+Outputs:
+
+- parsed module trees,
+- syntax node IDs,
+- syntax diagnostics,
+- source locations.
+
+Requirements:
+
+- must be resilient enough for incomplete LSP edits,
+- must be reusable for REPL cells,
+- must preserve enough identity for incremental updates.
+
+### 2. Declaration Collection
+
+Inputs:
+
+- parsed modules.
+
+Responsibilities:
+
+- collect top-level declarations,
+- register names in modules and scopes,
+- assign stable declaration IDs,
+- create placeholders for items before full body analysis.
+
+Outputs:
+
+- `ModuleId`,
+- future `ContainerId`,
+- `DeclId`,
+- top-level symbol tables,
+- declaration skeletons.
+
+Examples of collected declarations:
+
+- structs,
+- procedures,
+- constants,
+- future enums, unions, traits, aliases, and modules.
+
+This stage exists so later stages can resolve names and signatures without requiring every body to be fully analyzed first.
+It should also build the initial container graph for:
+
+- file-level module containers,
+- type containers such as `struct`.
+
+### 3. Signature Resolution
+
+Inputs:
+
+- declaration skeletons,
+- scope information,
+- type names.
+
+Responsibilities:
+
+- resolve declared parameter types,
+- resolve declared return types,
+- resolve struct field types,
+- build canonical signature information.
+
+Outputs:
+
+- `TypeId` for declared types,
+- procedure signatures,
+- struct layouts at the semantic level,
+- signature diagnostics.
+
+This stage must run before elaboration so that later calls, field lookups, completions, and hover can use declaration signatures immediately.
+
+### 4. Elaboration And Compile-Time Registration
+
+Inputs:
+
+- declaration tables,
+- scope graph,
+- resolved signatures.
+
+Responsibilities:
+
+- execute comptime code that affects the declaration graph,
+- accept registration requests from the comptime VM,
+- register generated structs, procedures, and container members,
+- canonicalize generated identities,
+- attach provenance,
+- freeze the declaration graph before final body typechecking.
+
+Outputs:
+
+- elaborated declarations,
+- elaborated container membership,
+- elaboration diagnostics.
+
+This stage should not mutate arbitrary compiler state. It should go through explicit registration APIs so the resulting declaration graph is stable and queryable.
+
+### 5. Final Body Typechecking
+
+Inputs:
+
+- parsed bodies,
+- elaborated declarations,
+- elaborated container graph,
+- resolved signatures.
+
+Responsibilities:
+
+- name resolution inside bodies,
+- expression typing,
+- mutability checking,
+- field lookup on values,
+- member lookup on containers,
+- final compile-time-known value resolution,
+- building typed semantic expressions and statements.
+
+Outputs:
+
+- typed semantic bodies,
+- expression facts,
+- body diagnostics.
+
+This stage must run against a frozen elaborated declaration graph, not a graph that is still changing during analysis.
+
+### 6. Final Semantic Graph
+
+Inputs:
+
+- elaborated declarations,
+- typed bodies,
+- final diagnostics.
+
+Responsibilities:
+
+- finalize canonical semantic objects,
+- expose resolved type and value facts,
+- expose generated declarations,
+- store provenance and dependency information,
+- provide the primary query surface for IDE tooling.
+
+Outputs:
+
+- final semantic graph,
+- semantic diagnostics,
+- queryable types, declarations, expressions, and values.
+
+This is the stage the LSP should read.
+
+### 7. MIR Lowering
+
+Inputs:
+
+- final semantic graph.
+
+Responsibilities:
+
+- lower executable runtime bodies into a typed mid-level IR,
+- preserve mutability and type information needed for execution and codegen,
+- build a stable representation for the VM and backend.
+
+Outputs:
+
+- MIR functions,
+- control-flow graphs,
+- runtime-lowerable bodies.
+
+Compile-time execution should not be modeled as "just MIR later". It must already have been resolved semantically before runtime MIR lowering.
+
+### 8. Runtime Execution or Native Code Generation
+
+Inputs:
+
+- MIR,
+- runtime configuration,
+- target configuration.
+
+Responsibilities:
+
+- execute YSA via interpreter or VM,
+- or lower MIR to native backend later.
+
+Outputs:
+
+- runtime results,
+- executable artifacts,
+- runtime diagnostics.
+
+The bootstrap path should prefer a runtime VM first. That will help both `ysa run` and `ysa repl`.
+
+## Canonical Compiler Objects
+
+The compiler should center around canonical IDs and canonical semantic objects.
+
+These should be stable early and treated as architectural primitives.
+
+### Required IDs
+
+- `SourceId`
+- `ModuleId`
+- `DeclId`
+- `ScopeId`
+- `TypeId`
+- `ProcId`
+- `ExprId`
+- `BodyId`
+- `BuiltinId`
+
+Not every one of these must be implemented immediately, but the architecture should assume them.
+
+### Required Semantic Objects
+
+- `Decl`
+- `Signature`
+- `TypeInfo`
+- `ExprFacts`
+- `Value`
+- `Member`
+- `Instantiation`
+- `Diagnostic`
+
+### `Value`
+
+The compile-time and interpreter layers should share a common value model where possible.
+
+Initial `Value` space:
+
+- `Int`
+- `Bool`
+- `Type(TypeId)`
+- `Function(ProcId)`
+- `Struct(...)`
+- `Builtin(BuiltinId)`
+- `Module(ModuleId)`
+- `Void`
+- `Unknown`
+
+This should be a compiler value model, not a syntax model.
+
+### `ExprFacts`
+
+Every resolved expression should eventually be able to expose:
+
+- resolved type,
+- optional compile-time-known value,
+- whether it requires comptime,
+- resolved declaration or member reference where applicable,
+- provenance for diagnostics and tooling.
+
+Suggested shape:
+
+```text
+ExprFacts {
+    type_id: TypeId,
+    const_value: Option<Value>,
+    is_comptime: bool,
+    resolved_to: Option<ResolvedEntity>,
+}
+```
+
+This is the sort of data LSP hover and completion should consume.
+
+## Query Model
+
+YSA should use an incremental query-oriented compiler core.
+
+The specific framework can be decided later, but the architectural shape should be:
+
+- inputs are source files, cells, and options,
+- derived queries compute syntax, declarations, semantic facts, comptime values, and MIR,
+- dependencies are tracked automatically so LSP and REPL can reuse work.
+
+### Core Query Families
+
+Syntax:
+
+- `source_text(source_id)`
+- `parse(source_id)`
+- `syntax_diagnostics(source_id)`
+
+Declarations and scopes:
+
+- `module_of(source_id)`
+- `module_decls(module_id)`
+- `decl_name(decl_id)`
+- `scope_of(decl_id)`
+- `scope_at(source_id, position)`
+
+Signatures and types:
+
+- `decl_signature(decl_id)`
+- `type_of_expr(expr_id)`
+- `type_info(type_id)`
+- `members_of(type_id)`
+
+Semantic bodies:
+
+- `decl_body_sema(decl_id)`
+- `expr_facts(expr_id)`
+- `body_diagnostics(body_id)`
+
+Comptime:
+
+- `comptime_value(expr_id)`
+- `comptime_type(expr_id)`
+- `instantiated_decl(instantiation_key)`
+- `generated_members(type_id)`
+
+Lowering and execution:
+
+- `mir_of(proc_id)`
+- `runtime_entry(module_id)`
+
+IDE:
+
+- `diagnostics(source_id)`
+- `hover_info(source_id, position)`
+- `completion_items(source_id, position)`
+- `goto_definition(source_id, position)`
+
+### Required Property
+
+LSP queries must depend on comptime queries through the same graph as build queries.
+
+For example:
+
+- `hover_info` may depend on `expr_facts`
+- `expr_facts` may depend on `comptime_value`
+- `comptime_value` may depend on a semantic body and declaration signature
+
+That dependency chain is required if the LSP is expected to show compile-time-resolved information accurately.
+
+## Comptime VM
+
+The compile-time VM is an internal compiler component, not a separate language.
+
+Its job is to execute semantic YSA expressions in `Comptime` mode and return canonical compiler results.
+
+### Responsibilities
+
+- evaluate compile-time expressions,
+- call compiler-reserved builtins,
+- construct canonical `Value`s,
+- ask the semantic layer for declaration, type, and member information,
+- request reification of compiler-generated results.
+
+### Non-Responsibilities
+
+The comptime VM should not:
+
+- mutate raw syntax trees,
+- directly rewrite AST by hand,
+- bypass semantic identity and create anonymous compiler objects with no IDs,
+- use a separate ad hoc type model from the compiler.
+
+### Execution Modes
+
+The interpreter infrastructure should support at least:
+
+- `ExecMode::Comptime`
+- `ExecMode::Runtime`
+
+Shared pieces:
+
+- call frames,
+- values,
+- some instruction or evaluation model.
+
+Different pieces:
+
+- allowed builtins,
+- visibility of compiler-only objects,
+- side-effect policy,
+- diagnostics behavior.
+
+### Builtins
+
+All `@...` names are compiler-reserved.
+
+That means the compiler is free to add builtins later without colliding with user code.
+
+Likely builtin categories:
+
+- type builtins: `@Self`, `@TypeOf`
+- layout builtins: `@sizeOf`, `@alignOf`
+- diagnostics: `@compileError`
+- reflection: `@field`, `@fieldCount`
+- construction: future type or declaration builders
+
+The important rule is that these operate on canonical semantic objects, not on raw text fragments.
+
+## Reification
+
+Reification is the explicit step where compile-time results become semantic compiler objects.
+
+This must be a first-class concept.
+
+Examples:
+
+- a comptime-produced type becomes a canonical `TypeId`,
+- a specialization becomes a canonical `ProcId`,
+- a generated declaration gets a `DeclId`,
+- generated members become canonical members of a type.
+
+Why this matters:
+
+- LSP needs stable identity,
+- diagnostics need provenance,
+- incremental recomputation needs keys,
+- REPL needs durable results across cells.
+
+Suggested provenance fields:
+
+- `generated_by_expr: ExprId`
+- `generated_in_decl: DeclId`
+- `instantiation_key`
+
+## LSP Integration
+
+The LSP must be built on top of the final semantic graph, not on raw syntax and not on a simplified type checker.
+
+### LSP Requirements
+
+The LSP should be able to answer:
+
+- what is the type here,
+- what is the compile-time-known value here,
+- what members exist on this type,
+- which declaration does this name refer to,
+- what generated declarations or members exist here,
+- what diagnostics apply to this file.
+
+### Tolerant Semantic Mode
+
+The LSP needs semantic analysis that can continue through incomplete or invalid code.
+
+That implies a tolerant mode:
+
+- unresolved names may become placeholder entities,
+- invalid expressions may produce `Unknown`,
+- comptime may be skipped or degraded when prerequisites are invalid,
+- diagnostics are recorded without collapsing the whole analysis.
+
+This is still the same semantic engine, not a second one.
+
+The difference is policy, not architecture.
+
+### LSP Rule
+
+There must never be a separate "LSP-only resolver" that disagrees with the build pipeline on comptime-resolved results.
+
+## REPL Integration
+
+The REPL should be incremental compilation plus runtime evaluation, not a separate mini-language.
+
+### Model
+
+Each REPL cell is treated as a synthetic source unit or synthetic module fragment.
+
+The incremental database stores:
+
+- cell source,
+- cell declarations,
+- cell semantic bodies,
+- comptime results,
+- runtime results.
+
+Later cells can depend on earlier declarations and values through the same semantic graph.
+
+### REPL Rule
+
+The REPL should reuse:
+
+- syntax stage,
+- declaration collection,
+- semantic analysis,
+- comptime VM,
+- runtime VM.
+
+That is what keeps REPL behavior aligned with file-based compilation and LSP.
+
+## Runtime VM
+
+YSA should plan for a small runtime VM early.
+
+Why:
+
+- `ysa run` can work before native codegen,
+- `ysa repl` becomes practical sooner,
+- interpreter infrastructure can share pieces with comptime execution,
+- debugging the language is easier before introducing a native backend.
+
+The runtime VM should execute MIR or a similarly lowered runtime IR.
+
+The comptime VM may share machinery with it, but compile-time semantic reification must remain a compiler responsibility.
+
+## Recommended Crate Responsibilities
+
+The current crate layout is a scaffold. The intended long-term responsibilities should look closer to this:
+
+- `ysa-syntax`
+  - lexer, parser, syntax trees, recovery
+- `ysa-sema`
+  - scopes, declarations, signatures, semantic bodies, canonical IDs, diagnostics
+- `ysa-comptime`
+  - compile-time evaluator over semantic objects
+- `ysa-mir`
+  - runtime-lowerable IR
+- `ysa-vm`
+  - runtime interpreter or VM
+- `ysa-driver`
+  - orchestration for CLI, REPL, LSP
+- `ysa-ide`
+  - LSP-facing query adapters
+- `ysa-backend-llvm`
+  - later native backend only
+
+The older split semantic layers were intentionally removed in favor of `ysa-sema`.
+
+## Immediate Architectural Priorities
+
+The next refactors should follow this order:
+
+1. Introduce a real semantic crate that owns canonical IDs and semantic facts.
+2. Define the incremental query surface around declared, elaborated, and typed semantic states.
+3. Add an explicit elaboration stage that can register generated declarations and containers before final typechecking.
+4. Introduce a minimal compile-time evaluator for simple expressions and builtins.
+5. Introduce a minimal runtime VM for MIR execution.
+6. Build REPL and LSP on top of those shared queries.
+
+## Non-Goals For The First Implementation
+
+The first implementation does not need:
+
+- broad generated declaration APIs beyond a narrow registration surface,
+- arbitrary AST rewriting by user code,
+- native codegen,
+- advanced optimizer passes,
+- complete macro-style metaprogramming.
+
+It does need:
+
+- one semantic engine,
+- compile-time-aware expression facts,
+- stable canonical identity,
+- a query model that LSP and REPL can share.
+
+## Summary
+
+YSA should be built as a single incremental compiler core where compile-time evaluation is a first-class part of semantic analysis.
+
+That core should produce canonical semantic objects that:
+
+- `ysa build` uses,
+- `ysa run` lowers and executes,
+- `ysa repl` extends incrementally,
+- `ysa lsp` queries directly.
+
+If this rule is kept intact, compile-time features, LSP correctness, and REPL usability will reinforce each other instead of fighting each other.

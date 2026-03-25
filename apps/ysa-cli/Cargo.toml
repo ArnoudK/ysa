@@ -1,0 +1,17 @@
+[package]
+name = "ysa-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+ysa-backend-llvm.workspace = true
+ysa-diagnostics.workspace = true
+ysa-driver.workspace = true
+ysa-format.workspace = true
+ysa-runtime.workspace = true
+
+[[bin]]
+name = "ysa"
+path = "src/main.rs"

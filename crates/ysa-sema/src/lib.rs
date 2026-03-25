@@ -1,0 +1,151 @@
+use ysa_diagnostics::Diagnostic;
+use ysa_syntax as syntax;
+
+mod builtins;
+mod comptime;
+mod decls;
+mod elaboration;
+mod layout;
+mod model;
+mod typecheck;
+
+pub use builtins::{builtin_module_registry, source_module_members};
+pub use comptime::collect_registration_requests;
+pub use decls::{collect_containers, collect_decl_heads, collect_decl_table};
+pub use elaboration::{
+    elaborate_declared_module_with_requests, elaborated_containers, register_generated_container,
+    register_generated_decl,
+};
+pub use layout::{
+    collect_struct_table, collect_struct_table_from_heads, default_target_layout, elaborated_heads,
+    layout_of_type, validate_struct_layouts_from_heads,
+};
+pub use model::*;
+pub use typecheck::{
+    analyze_proc_body, collect_type_references, format_type_syntax, typecheck_elaborated_module,
+};
+
+pub fn analyze(module: &syntax::ModuleSyntax) -> AnalysisResult {
+    analyze_with_module_key(module, ModuleKey::SourcePath("<memory>".to_string()))
+}
+
+pub fn analyze_with_module_key(
+    module: &syntax::ModuleSyntax,
+    module_key: ModuleKey,
+) -> AnalysisResult {
+    analyze_with_registry(module, module_key, &builtin_module_registry())
+}
+
+pub fn analyze_with_registry(
+    module: &syntax::ModuleSyntax,
+    module_key: ModuleKey,
+    module_registry: &ModuleRegistry,
+) -> AnalysisResult {
+    let declared = build_declared_module(module, module_key.clone());
+    let RequestCollectionResult {
+        requests,
+        diagnostics: collected_diagnostics,
+    } = collect_registration_requests(module, &declared);
+    let elaborated = elaborate_declared_module_with_requests(&declared, requests);
+    let typed = typecheck_elaborated_module(module, &elaborated.module, module_registry);
+    let reserved_name_diagnostics = validate_semantic_module(&typed.module);
+
+    AnalysisResult {
+        module: typed.module,
+        diagnostics: [
+            collected_diagnostics,
+            elaborated.diagnostics,
+            typed.diagnostics,
+            reserved_name_diagnostics,
+        ]
+        .concat(),
+    }
+}
+
+pub fn build_declared_module(
+    module: &syntax::ModuleSyntax,
+    module_key: ModuleKey,
+) -> DeclaredModule {
+    let canonical_path = CanonicalPath::new(module_key.clone());
+    let decl_heads = collect_decl_heads(module, &module_key);
+    let containers = collect_containers(&decl_heads, canonical_path.clone());
+    DeclaredModule {
+        module_id: ModuleId(0),
+        module_key,
+        canonical_path,
+        root_container: ContainerId(0),
+        package: module.package.clone(),
+        containers,
+        source_heads: decl_heads,
+    }
+}
+
+pub fn elaborate_declared_module(module: &DeclaredModule) -> ElaborationResult {
+    elaborate_declared_module_with_requests(module, Vec::new())
+}
+
+pub fn validate_semantic_module(module: &SemanticModule) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let mut top_level_main_procs = Vec::new();
+
+    for decl in &module.decls {
+        match decl {
+            Decl::Struct(item)
+                if item.parent_container_id == module.root_container && item.name == "main" =>
+            {
+                diagnostics.push(Diagnostic::error(
+                    "top-level `main` is reserved for the program entry proc",
+                    Some(item.definition_span),
+                ));
+            }
+            Decl::Proc(proc)
+                if proc.container_id == module.root_container && proc.name == "main" =>
+            {
+                top_level_main_procs.push(proc);
+            }
+            _ => {}
+        }
+    }
+
+    if top_level_main_procs.len() > 1 {
+        for proc in &top_level_main_procs {
+            diagnostics.push(Diagnostic::error(
+                "top-level `main` must be the unique program entry proc",
+                Some(proc.definition_span),
+            ));
+        }
+    }
+
+    for proc in top_level_main_procs {
+        if proc.comptime {
+            diagnostics.push(Diagnostic::error(
+                "top-level `main` cannot be a comptime proc",
+                Some(proc.definition_span),
+            ));
+        }
+        if proc
+            .params
+            .iter()
+            .any(|param| matches!(param.mode, ParamMode::Comptime))
+        {
+            diagnostics.push(Diagnostic::error(
+                "top-level `main` cannot have comptime-only parameters",
+                Some(proc.definition_span),
+            ));
+        }
+        if matches!(proc.return_type, Type::Type | Type::Module(_)) {
+            diagnostics.push(Diagnostic::error(
+                format!(
+                    "top-level `main` must return a runtime value, got `{}`",
+                    proc.return_type.display()
+                ),
+                Some(proc.definition_span),
+            ));
+        }
+    }
+
+    diagnostics
+}
+
+#[cfg(test)]
+mod tests;
