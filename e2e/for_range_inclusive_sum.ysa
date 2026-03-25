@@ -1,0 +1,7 @@
+main :: proc() isize {
+    sum : isize = 0
+    for 0..=4 |index| {
+        sum = sum + index
+    }
+    return sum
+}

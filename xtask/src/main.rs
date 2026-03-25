@@ -8,7 +8,8 @@ use std::{
 use serde::Deserialize;
 use ysa_backend_llvm::Target;
 use ysa_driver::{
-    BuildProfile, NativeBuildOptions, build_native_executable, host_target, parse_target_name,
+    BuildProfile, NativeBuildOptions, NativeToolchainOptions, build_native_executable, host_target,
+    parse_target_name,
 };
 
 fn main() -> ExitCode {
@@ -35,6 +36,7 @@ fn run() -> Result<(), String> {
 fn run_e2e(args: Vec<String>) -> Result<(), String> {
     let mut target = None;
     let mut profile = BuildProfile::Dev;
+    let mut toolchain = NativeToolchainOptions::default();
     let mut selected = Vec::new();
     let mut list_only = false;
 
@@ -50,6 +52,25 @@ fn run_e2e(args: Vec<String>) -> Result<(), String> {
                 );
             }
             "--release" => profile = BuildProfile::Release,
+            "--sysroot" => {
+                let Some(value) = iter.next() else {
+                    return Err("missing value after `--sysroot`".to_string());
+                };
+                toolchain.sysroot = Some(PathBuf::from(value));
+            }
+            "--runner" => {
+                let Some(value) = iter.next() else {
+                    return Err("missing value after `--runner`".to_string());
+                };
+                let mut runner = vec![value];
+                while let Some(next) = iter.next() {
+                    if next == "--" {
+                        break;
+                    }
+                    runner.push(next);
+                }
+                toolchain.runner = Some(runner);
+            }
             "--list" => list_only = true,
             other => selected.push(other.to_string()),
         }
@@ -88,7 +109,7 @@ fn run_e2e(args: Vec<String>) -> Result<(), String> {
     }
 
     for case in &cases {
-        run_case(case, target, profile)?;
+        run_case(case, target, profile, &toolchain)?;
     }
 
     println!(
@@ -157,7 +178,12 @@ fn discover_cases(dir: &Path) -> Result<Vec<E2eCase>, String> {
     Ok(cases)
 }
 
-fn run_case(case: &E2eCase, target: Target, profile: BuildProfile) -> Result<(), String> {
+fn run_case(
+    case: &E2eCase,
+    target: Target,
+    profile: BuildProfile,
+    toolchain: &NativeToolchainOptions,
+) -> Result<(), String> {
     let output_path = unique_temp_dir("ysa-e2e")
         .join(case.name.replace('-', "_"))
         .with_extension(target.executable_extension());
@@ -169,6 +195,7 @@ fn run_case(case: &E2eCase, target: Target, profile: BuildProfile) -> Result<(),
             target,
             output_path: Some(output_path),
             profile,
+            toolchain: toolchain.clone(),
             ..NativeBuildOptions::default()
         },
     )
@@ -238,12 +265,13 @@ fn format_target(target: Target) -> &'static str {
 fn print_usage() {
     println!("usage:");
     println!(
-        "  cargo run -p xtask -- e2e [--target <x86_64-linux|aarch64-linux>] [--release] [--list] [case...]"
+        "  cargo run -p xtask -- e2e [--target <x86_64-linux|aarch64-linux>] [--sysroot <path>] [--runner <cmd...>] [--release] [--list] [case...]"
     );
     println!();
     println!("notes:");
     println!(
         "  - cross-target execution uses the existing runner/toolchain resolution in `ysa-driver`"
     );
-    println!("  - aarch64 runs require the same sysroot setup as `ysa build` and `ysa run`");
+    println!("  - aarch64 runs default to `qemu-aarch64 -L <sysroot>` when given a sysroot");
+    println!("  - `--runner` overrides the default QEMU resolution entirely");
 }

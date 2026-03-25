@@ -211,6 +211,35 @@ pub struct MatchArm {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WhileStmt {
+    pub span: Span,
+    pub condition: Expr,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForStmt {
+    pub span: Span,
+    pub source: ForSource,
+    pub bindings: Vec<Binding>,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForSource {
+    Slice {
+        value: Expr,
+        element_ty: Type,
+    },
+    Range {
+        start: Expr,
+        end: Expr,
+        inclusive: bool,
+        ty: Type,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MatchPattern {
     Wildcard(Span),
     Int(i64, Span),
@@ -235,6 +264,8 @@ pub enum Stmt {
         value: Expr,
         arms: Vec<MatchArm>,
     },
+    For(ForStmt),
+    While(WhileStmt),
     Return {
         span: Option<Span>,
         value: Option<Expr>,
@@ -245,8 +276,14 @@ pub enum Stmt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     pub root: String,
-    pub fields: Vec<String>,
+    pub projections: Vec<PlaceProjection>,
     pub ty: Type,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaceProjection {
+    Deref,
+    Field(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,6 +305,8 @@ pub enum ExprKind {
     StructValueLiteral(Vec<FieldValueExpr>),
     Name(String),
     Builtin(String),
+    AddressOf(Box<Expr>),
+    Deref(Box<Expr>),
     Field(Box<Expr>, String),
     Call(Box<Expr>, Vec<Expr>),
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
@@ -291,7 +330,7 @@ pub enum Type {
     F64,
     String,
     Slice(Arc<Type>),
-    Pointer(Arc<Type>),
+    Pointer { pointee: Arc<Type>, mutable: bool },
     Struct(String),
     Module(CanonicalPath),
     ConstInt,
@@ -495,7 +534,13 @@ impl Type {
             Type::F64 => "f64".to_string(),
             Type::String => "string".to_string(),
             Type::Slice(element) => format!("[]{}", element.display()),
-            Type::Pointer(pointee) => format!("^{}", pointee.display()),
+            Type::Pointer { pointee, mutable } => {
+                if *mutable {
+                    format!("^mut {}", pointee.display())
+                } else {
+                    format!("^{}", pointee.display())
+                }
+            }
             Type::Struct(name) => name.clone(),
             Type::Module(_) => "module".to_string(),
             Type::ConstInt => "untyped int".to_string(),

@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use ysa_diagnostics::Span;
 use ysa_sema::{
-    BinaryOp, Block, Decl, Expr, ExprKind, MatchPattern, ParamMode, SemanticModule, Stmt, Type,
+    BinaryOp, Block, Decl, Expr, ExprKind, ForSource, MatchPattern, ParamMode, SemanticModule,
+    Stmt, Type,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,6 +93,7 @@ pub struct Place {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Projection {
+    Deref,
     Field(u32),
 }
 
@@ -109,10 +111,28 @@ pub enum Rvalue {
         op: BinaryOp,
         rhs: Operand,
     },
+    Compare {
+        source: SourceInfo,
+        ty: Type,
+        lhs: Operand,
+        op: CompareOp,
+        rhs: Operand,
+    },
     AggregateStruct {
         source: SourceInfo,
         ty: Type,
         fields: Vec<Operand>,
+    },
+    AddressOf {
+        source: SourceInfo,
+        ty: Type,
+        place: Place,
+    },
+    SliceIndex {
+        source: SourceInfo,
+        element_ty: Type,
+        slice: Operand,
+        index: Operand,
     },
     Call {
         source: SourceInfo,
@@ -133,6 +153,12 @@ pub enum Constant {
     Int(i64),
     Bool(bool),
     String(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompareOp {
+    Lt,
+    Le,
 }
 
 pub fn lower_to_mir(module: &SemanticModule) -> MirModule {
@@ -301,7 +327,7 @@ impl FunctionLowerer<'_> {
                         source: SourceInfo { span: *span },
                         target: lower_place(
                             target.root.as_str(),
-                            &target.fields,
+                            &target.projections,
                             self.struct_info,
                             local_ids,
                             &self.locals,
@@ -316,6 +342,13 @@ impl FunctionLowerer<'_> {
                     return current;
                 }
                 self.lower_match(*span, value, arms, current, local_ids)
+            }
+            Stmt::For(statement) => self.lower_for(statement, current, local_ids),
+            Stmt::While(statement) => {
+                if is_compile_time_only_type(&statement.condition.ty) {
+                    return current;
+                }
+                self.lower_while(statement, current, local_ids)
             }
             Stmt::Return { span, value } => {
                 let value = value
@@ -387,6 +420,390 @@ impl FunctionLowerer<'_> {
         join.unwrap_or(current)
     }
 
+    fn lower_while(
+        &mut self,
+        statement: &ysa_sema::WhileStmt,
+        current: BasicBlockId,
+        local_ids: &mut HashMap<String, LocalId>,
+    ) -> BasicBlockId {
+        let condition_block = self.alloc_block();
+        let body_block = self.alloc_block();
+        let join_block = self.alloc_block();
+
+        self.set_terminator(
+            current,
+            Terminator::Goto {
+                target: condition_block,
+            },
+        );
+
+        let discr = self.lower_expr_operand(&statement.condition, condition_block, local_ids);
+        self.set_terminator(
+            condition_block,
+            Terminator::Switch {
+                source: SourceInfo {
+                    span: statement.span,
+                },
+                discr,
+                arms: vec![(Constant::Bool(true), body_block)],
+                otherwise: Some(join_block),
+            },
+        );
+
+        let mut body_locals = local_ids.clone();
+        let body_end = self.lower_block(&statement.body, body_block, &mut body_locals);
+        if !self.is_terminated(body_end) {
+            self.set_terminator(
+                body_end,
+                Terminator::Goto {
+                    target: condition_block,
+                },
+            );
+        }
+
+        join_block
+    }
+
+    fn lower_for(
+        &mut self,
+        statement: &ysa_sema::ForStmt,
+        current: BasicBlockId,
+        local_ids: &mut HashMap<String, LocalId>,
+    ) -> BasicBlockId {
+        match &statement.source {
+            ForSource::Range {
+                start,
+                end,
+                inclusive,
+                ty,
+            } => self.lower_for_range(statement, start, end, *inclusive, ty, current, local_ids),
+            ForSource::Slice { value, element_ty } => {
+                self.lower_for_slice(statement, value, element_ty, current, local_ids)
+            }
+        }
+    }
+
+    fn lower_for_range(
+        &mut self,
+        statement: &ysa_sema::ForStmt,
+        start: &Expr,
+        end: &Expr,
+        inclusive: bool,
+        ty: &Type,
+        current: BasicBlockId,
+        local_ids: &mut HashMap<String, LocalId>,
+    ) -> BasicBlockId {
+        let binding = statement
+            .bindings
+            .first()
+            .expect("range for must have a binding");
+        let loop_local = LocalId(self.locals.len() as u32);
+        self.locals.push(Local {
+            name: binding.name.clone(),
+            ty: binding.ty.clone(),
+            mutable: false,
+        });
+        let start_operand = self.lower_value_operand(start, current, local_ids);
+        self.push_statement(
+            current,
+            Statement::Assign {
+                source: SourceInfo {
+                    span: statement.span,
+                },
+                target: Place {
+                    local: loop_local,
+                    projections: Vec::new(),
+                },
+                value: Rvalue::Use {
+                    source: SourceInfo {
+                        span: statement.span,
+                    },
+                    ty: binding.ty.clone(),
+                    operand: start_operand,
+                },
+            },
+        );
+        let end_operand = self.lower_value_operand(end, current, local_ids);
+        let cond_local = self.alloc_temp_local(Type::Bool);
+        let update_block = self.alloc_block();
+        let condition_block = self.alloc_block();
+        let body_block = self.alloc_block();
+        let join_block = self.alloc_block();
+
+        self.set_terminator(
+            current,
+            Terminator::Goto {
+                target: condition_block,
+            },
+        );
+        self.push_statement(
+            condition_block,
+            Statement::Assign {
+                source: SourceInfo {
+                    span: statement.span,
+                },
+                target: Place {
+                    local: cond_local,
+                    projections: Vec::new(),
+                },
+                value: Rvalue::Compare {
+                    source: SourceInfo {
+                        span: statement.span,
+                    },
+                    ty: ty.clone(),
+                    lhs: Operand::Copy(Place {
+                        local: loop_local,
+                        projections: Vec::new(),
+                    }),
+                    op: if inclusive {
+                        CompareOp::Le
+                    } else {
+                        CompareOp::Lt
+                    },
+                    rhs: end_operand,
+                },
+            },
+        );
+        self.set_terminator(
+            condition_block,
+            Terminator::Switch {
+                source: SourceInfo {
+                    span: statement.span,
+                },
+                discr: Operand::Copy(Place {
+                    local: cond_local,
+                    projections: Vec::new(),
+                }),
+                arms: vec![(Constant::Bool(true), body_block)],
+                otherwise: Some(join_block),
+            },
+        );
+
+        let mut body_locals = local_ids.clone();
+        body_locals.insert(binding.name.clone(), loop_local);
+        let body_end = self.lower_block(&statement.body, body_block, &mut body_locals);
+        if !self.is_terminated(body_end) {
+            self.set_terminator(
+                body_end,
+                Terminator::Goto {
+                    target: update_block,
+                },
+            );
+        }
+        self.push_statement(
+            update_block,
+            Statement::Assign {
+                source: SourceInfo {
+                    span: statement.span,
+                },
+                target: Place {
+                    local: loop_local,
+                    projections: Vec::new(),
+                },
+                value: Rvalue::Binary {
+                    source: SourceInfo {
+                        span: statement.span,
+                    },
+                    ty: ty.clone(),
+                    lhs: Operand::Copy(Place {
+                        local: loop_local,
+                        projections: Vec::new(),
+                    }),
+                    op: BinaryOp::Add,
+                    rhs: Operand::Const(Constant::Int(1)),
+                },
+            },
+        );
+        self.set_terminator(
+            update_block,
+            Terminator::Goto {
+                target: condition_block,
+            },
+        );
+
+        join_block
+    }
+
+    fn lower_for_slice(
+        &mut self,
+        statement: &ysa_sema::ForStmt,
+        value: &Expr,
+        element_ty: &Type,
+        current: BasicBlockId,
+        local_ids: &mut HashMap<String, LocalId>,
+    ) -> BasicBlockId {
+        let source_operand = self.lower_value_operand(value, current, local_ids);
+        let Operand::Copy(slice_place) = source_operand else {
+            panic!("slice for source must lower to a place-backed operand");
+        };
+
+        let index_local = LocalId(self.locals.len() as u32);
+        self.locals.push(Local {
+            name: if statement.bindings.len() == 2 {
+                statement.bindings[0].name.clone()
+            } else {
+                format!("tmp{}", index_local.0)
+            },
+            ty: Type::U64,
+            mutable: false,
+        });
+        self.push_statement(
+            current,
+            Statement::Assign {
+                source: SourceInfo {
+                    span: statement.span,
+                },
+                target: Place {
+                    local: index_local,
+                    projections: Vec::new(),
+                },
+                value: Rvalue::Use {
+                    source: SourceInfo {
+                        span: statement.span,
+                    },
+                    ty: Type::U64,
+                    operand: Operand::Const(Constant::Int(0)),
+                },
+            },
+        );
+
+        let item_binding = statement
+            .bindings
+            .last()
+            .expect("slice for must have an item binding");
+        let item_local = LocalId(self.locals.len() as u32);
+        self.locals.push(Local {
+            name: item_binding.name.clone(),
+            ty: item_binding.ty.clone(),
+            mutable: false,
+        });
+
+        let cond_local = self.alloc_temp_local(Type::Bool);
+        let update_block = self.alloc_block();
+        let condition_block = self.alloc_block();
+        let body_block = self.alloc_block();
+        let join_block = self.alloc_block();
+
+        self.set_terminator(
+            current,
+            Terminator::Goto {
+                target: condition_block,
+            },
+        );
+        self.push_statement(
+            condition_block,
+            Statement::Assign {
+                source: SourceInfo {
+                    span: statement.span,
+                },
+                target: Place {
+                    local: cond_local,
+                    projections: Vec::new(),
+                },
+                value: Rvalue::Compare {
+                    source: SourceInfo {
+                        span: statement.span,
+                    },
+                    ty: Type::U64,
+                    lhs: Operand::Copy(Place {
+                        local: index_local,
+                        projections: Vec::new(),
+                    }),
+                    op: CompareOp::Lt,
+                    rhs: Operand::Copy(Place {
+                        local: slice_place.local,
+                        projections: [slice_place.projections.clone(), vec![Projection::Field(0)]]
+                            .concat(),
+                    }),
+                },
+            },
+        );
+        self.set_terminator(
+            condition_block,
+            Terminator::Switch {
+                source: SourceInfo {
+                    span: statement.span,
+                },
+                discr: Operand::Copy(Place {
+                    local: cond_local,
+                    projections: Vec::new(),
+                }),
+                arms: vec![(Constant::Bool(true), body_block)],
+                otherwise: Some(join_block),
+            },
+        );
+        self.push_statement(
+            body_block,
+            Statement::Assign {
+                source: SourceInfo {
+                    span: statement.span,
+                },
+                target: Place {
+                    local: item_local,
+                    projections: Vec::new(),
+                },
+                value: Rvalue::SliceIndex {
+                    source: SourceInfo {
+                        span: statement.span,
+                    },
+                    element_ty: element_ty.clone(),
+                    slice: Operand::Copy(slice_place.clone()),
+                    index: Operand::Copy(Place {
+                        local: index_local,
+                        projections: Vec::new(),
+                    }),
+                },
+            },
+        );
+
+        let mut body_locals = local_ids.clone();
+        if statement.bindings.len() == 2 {
+            body_locals.insert(statement.bindings[0].name.clone(), index_local);
+        }
+        body_locals.insert(item_binding.name.clone(), item_local);
+        let body_end = self.lower_block(&statement.body, body_block, &mut body_locals);
+        if !self.is_terminated(body_end) {
+            self.set_terminator(
+                body_end,
+                Terminator::Goto {
+                    target: update_block,
+                },
+            );
+        }
+        self.push_statement(
+            update_block,
+            Statement::Assign {
+                source: SourceInfo {
+                    span: statement.span,
+                },
+                target: Place {
+                    local: index_local,
+                    projections: Vec::new(),
+                },
+                value: Rvalue::Binary {
+                    source: SourceInfo {
+                        span: statement.span,
+                    },
+                    ty: Type::U64,
+                    lhs: Operand::Copy(Place {
+                        local: index_local,
+                        projections: Vec::new(),
+                    }),
+                    op: BinaryOp::Add,
+                    rhs: Operand::Const(Constant::Int(1)),
+                },
+            },
+        );
+        self.set_terminator(
+            update_block,
+            Terminator::Goto {
+                target: condition_block,
+            },
+        );
+
+        join_block
+    }
+
     fn alloc_block(&mut self) -> BasicBlockId {
         let id = BasicBlockId(self.blocks.len() as u32);
         self.blocks.push(BasicBlockDraft {
@@ -394,6 +811,16 @@ impl FunctionLowerer<'_> {
             terminator: None,
         });
         id
+    }
+
+    fn alloc_temp_local(&mut self, ty: Type) -> LocalId {
+        let local_id = LocalId(self.locals.len() as u32);
+        self.locals.push(Local {
+            name: format!("tmp{}", local_id.0),
+            ty,
+            mutable: false,
+        });
+        local_id
     }
 
     fn push_statement(&mut self, block: BasicBlockId, statement: Statement) {
@@ -497,6 +924,11 @@ impl FunctionLowerer<'_> {
                     fields: operands,
                 }
             }
+            ExprKind::AddressOf(inner) => Rvalue::AddressOf {
+                source: SourceInfo { span: expr.span },
+                ty: expr.ty.clone(),
+                place: lower_expr_place(inner, self.struct_info, local_ids, &self.locals),
+            },
             ExprKind::Call(callee, args) => {
                 let Some(canonical_name) = callee
                     .resolved_to
@@ -543,6 +975,7 @@ fn expr_can_lower_to_operand(expr: &Expr) -> bool {
             | ExprKind::Bool(_)
             | ExprKind::String(_)
             | ExprKind::Name(_)
+            | ExprKind::Deref(_)
             | ExprKind::Field(_, _)
     )
 }
@@ -553,7 +986,9 @@ mod tests {
     use ysa_sema::{Stmt, analyze};
     use ysa_syntax::parse;
 
-    use super::{Operand, Projection, Rvalue, Statement, Terminator, lower_to_mir};
+    use super::{
+        CompareOp, Constant, Operand, Projection, Rvalue, Statement, Terminator, lower_to_mir,
+    };
 
     #[test]
     fn lower_to_mir_preserves_source_path_and_binary_span() {
@@ -599,7 +1034,7 @@ mod tests {
             }
 
             main :: proc(input: mut Vec2) isize {
-                point : mut Vec2 : input
+                point : Vec2 = input
                 value :: point.x
                 point.x = value
                 return value
@@ -748,6 +1183,100 @@ mod tests {
         assert_eq!(callee, "<memory>::add_one");
         assert_eq!(args, &vec![Operand::Const(super::Constant::Int(4))]);
     }
+
+    #[test]
+    fn lowers_for_range_to_counted_cfg() {
+        let source = r#"
+            main :: proc() isize {
+                sum : isize = 0
+                for 0..<5 |index| {
+                    sum = sum + index
+                }
+                return sum
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[0];
+
+        assert_eq!(function.blocks.len(), 5);
+        assert!(function.blocks.iter().any(|block| {
+            block.statements.iter().any(|statement| {
+                matches!(
+                    statement,
+                    Statement::Assign {
+                        value: Rvalue::Compare {
+                            op: CompareOp::Lt,
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+        }));
+    }
+
+    #[test]
+    fn lowers_for_slice_to_index_and_element_access() {
+        let source = r#"
+            main :: proc(args: []string) u64 {
+                count : u64 = 0
+                for args |index, item| {
+                    count = index + 1
+                }
+                return count
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[0];
+
+        assert_eq!(function.blocks.len(), 5);
+        assert!(function.blocks.iter().any(|block| {
+            block.statements.iter().any(|statement| {
+                matches!(
+                    statement,
+                    Statement::Assign {
+                        value: Rvalue::SliceIndex { .. },
+                        ..
+                    }
+                )
+            })
+        }));
+    }
+
+    #[test]
+    fn lowers_while_to_loop_cfg() {
+        let source = r#"
+            main :: proc() i32 {
+                count : i32 = 0
+                keep_going : bool = true
+                while keep_going {
+                    count = count + 1
+                    keep_going = false
+                }
+                return count
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[0];
+
+        assert!(function.blocks.len() >= 4);
+        assert!(function.blocks.iter().any(|block| {
+            matches!(
+                block.terminator,
+                Terminator::Switch {
+                    ref arms,
+                    otherwise: Some(_),
+                    ..
+                } if arms.len() == 1 && arms[0].0 == Constant::Bool(true)
+            )
+        }));
+    }
 }
 
 fn lower_simple_operand(
@@ -775,6 +1304,14 @@ fn lower_simple_operand(
         ExprKind::Builtin(name) => {
             unreachable!("compile-time-only builtin `@{name}` must not lower into MIR")
         }
+        ExprKind::AddressOf(_) => {
+            panic!("TODO: MIR address-of operands must lower through Rvalue::AddressOf")
+        }
+        ExprKind::Deref(base) => {
+            let mut place = lower_expr_place(base, struct_info, local_ids, locals);
+            place.projections.push(Projection::Deref);
+            Operand::Copy(place)
+        }
         ExprKind::Field(base, field) => {
             let mut place = lower_expr_place(base, struct_info, local_ids, locals);
             let index = field_projection_index(&base.ty, field, struct_info);
@@ -792,7 +1329,7 @@ fn lower_simple_operand(
 
 fn lower_place(
     root: &str,
-    fields: &[String],
+    sema_projections: &[ysa_sema::PlaceProjection],
     struct_info: &HashMap<String, StructLoweringInfo>,
     local_ids: &HashMap<String, LocalId>,
     locals: &[Local],
@@ -803,10 +1340,21 @@ fn lower_place(
     let mut projections = Vec::new();
     let mut current_ty = locals[local.0 as usize].ty.clone();
 
-    for field in fields {
-        let index = field_projection_index(&current_ty, field, struct_info);
-        projections.push(Projection::Field(index));
-        current_ty = current_field_type(&current_ty, field, struct_info);
+    for projection in sema_projections {
+        match projection {
+            ysa_sema::PlaceProjection::Deref => {
+                projections.push(Projection::Deref);
+                let Type::Pointer { pointee, .. } = &current_ty else {
+                    panic!("TODO: MIR deref projection on non-pointer place");
+                };
+                current_ty = pointee.as_ref().clone();
+            }
+            ysa_sema::PlaceProjection::Field(field) => {
+                let index = field_projection_index(&current_ty, field.as_str(), struct_info);
+                projections.push(Projection::Field(index));
+                current_ty = current_field_type(&current_ty, field.as_str(), struct_info);
+            }
+        }
     }
 
     Place { local, projections }
@@ -825,6 +1373,11 @@ fn lower_expr_place(
                 .unwrap_or_else(|| panic!("TODO: MIR local `{name}` not found")),
             projections: Vec::new(),
         },
+        ExprKind::Deref(base) => {
+            let mut place = lower_expr_place(base, struct_info, local_ids, locals);
+            place.projections.push(Projection::Deref);
+            place
+        }
         ExprKind::Field(base, field) => {
             let mut place = lower_expr_place(base, struct_info, local_ids, locals);
             let index = field_projection_index(&base.ty, field, struct_info);
@@ -848,12 +1401,18 @@ fn current_field_type(
             .unwrap_or_else(|| panic!("TODO: MIR field type missing for `{name}.{field}`")),
         Type::Slice(element) => match field {
             "len" => Type::U64,
-            "ptr" => Type::Pointer(element.clone()),
+            "ptr" => Type::Pointer {
+                pointee: element.clone(),
+                mutable: false,
+            },
             _ => panic!("TODO: MIR slice field type missing for `{field}`"),
         },
         Type::String => match field {
             "len" => Type::U64,
-            "ptr" => Type::Pointer(Arc::new(Type::U8)),
+            "ptr" => Type::Pointer {
+                pointee: Arc::new(Type::U8),
+                mutable: false,
+            },
             _ => panic!("TODO: MIR string field type missing for `{field}`"),
         },
         _ => panic!("TODO: MIR field type propagation for non-aggregate field access `{field}`"),

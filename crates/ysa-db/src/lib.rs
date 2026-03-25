@@ -631,7 +631,13 @@ fn display_type(ty: &Type) -> String {
         Type::F64 => "f64".to_string(),
         Type::String => "string".to_string(),
         Type::Slice(element) => format!("[]{}", display_type(element)),
-        Type::Pointer(pointee) => format!("^{}", display_type(pointee)),
+        Type::Pointer { pointee, mutable } => {
+            if *mutable {
+                format!("^mut {}", display_type(pointee))
+            } else {
+                format!("^{}", display_type(pointee))
+            }
+        }
         Type::Struct(name) => name.clone(),
         Type::Module(_) => "module".to_string(),
         Type::ConstInt => "untyped int".to_string(),

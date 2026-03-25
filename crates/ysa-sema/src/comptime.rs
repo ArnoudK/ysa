@@ -341,6 +341,8 @@ fn lower_comptime_stmt(statement: &syntax::StmtSyntax) -> Option<ComptimeStmtIr>
         syntax::StmtSyntax::Return(None)
         | syntax::StmtSyntax::Assign(_)
         | syntax::StmtSyntax::Match(_)
+        | syntax::StmtSyntax::For(_)
+        | syntax::StmtSyntax::While(_)
         | syntax::StmtSyntax::Expr(_) => None,
     }
 }
@@ -382,6 +384,8 @@ fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeExprIr> {
         }
         syntax::ExprSyntax::StructValue(_, _, _)
         | syntax::ExprSyntax::Builtin(_)
+        | syntax::ExprSyntax::AddressOf(_, _)
+        | syntax::ExprSyntax::Deref(_, _)
         | syntax::ExprSyntax::Field(_, _)
         | syntax::ExprSyntax::Binary(_, _, _, _) => None,
     }
@@ -632,9 +636,10 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
             ComptimeTypeIr::Slice(element) => Some(Type::Slice(Arc::new(
                 self.lower_type_in_frame(element, frame, effects)?,
             ))),
-            ComptimeTypeIr::Pointer(pointee) => Some(Type::Pointer(Arc::new(
-                self.lower_type_in_frame(pointee, frame, effects)?,
-            ))),
+            ComptimeTypeIr::Pointer(pointee) => Some(Type::Pointer {
+                pointee: Arc::new(self.lower_type_in_frame(pointee, frame, effects)?),
+                mutable: false,
+            }),
             ComptimeTypeIr::Named(name) => builtin_named_comptime_value(name)
                 .and_then(|value| match value {
                     ComptimeValue::Type(ty) => Some(ty),
@@ -756,6 +761,12 @@ pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
         syntax::ExprSyntax::String(value, _) => format!("{value:?}"),
         syntax::ExprSyntax::Name(name) => name.name.clone(),
         syntax::ExprSyntax::Builtin(name) => format!("@{}", name.name),
+        syntax::ExprSyntax::AddressOf(expr, _) => {
+            format!("^{}", format_comptime_arg_syntax(expr))
+        }
+        syntax::ExprSyntax::Deref(expr, _) => {
+            format!("{}^", format_comptime_arg_syntax(expr))
+        }
         syntax::ExprSyntax::Field(base, field) => {
             format!("{}.{}", format_comptime_arg_syntax(base), field.name)
         }
@@ -891,7 +902,15 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                     }
                 }
                 syntax::StmtSyntax::Match(match_stmt) => self.collect_expr(&match_stmt.value),
+                syntax::StmtSyntax::For(for_stmt) => match &for_stmt.source {
+                    syntax::ForSourceSyntax::Expr(expr) => self.collect_expr(expr),
+                    syntax::ForSourceSyntax::Range { start, end, .. } => {
+                        self.collect_expr(start);
+                        self.collect_expr(end);
+                    }
+                },
                 syntax::StmtSyntax::Assign(_)
+                | syntax::StmtSyntax::While(_)
                 | syntax::StmtSyntax::Return(_)
                 | syntax::StmtSyntax::Expr(_) => {}
             }
@@ -948,7 +967,9 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                     );
                 }
             }
-            syntax::ExprSyntax::Field(base, _) => self.collect_expr(base),
+            syntax::ExprSyntax::AddressOf(inner, _)
+            | syntax::ExprSyntax::Deref(inner, _)
+            | syntax::ExprSyntax::Field(inner, _) => self.collect_expr(inner),
             syntax::ExprSyntax::Neg(inner, _) => self.collect_expr(inner),
             syntax::ExprSyntax::Binary(lhs, _, rhs, _) => {
                 self.collect_expr(lhs);
