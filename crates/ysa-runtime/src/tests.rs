@@ -5,10 +5,17 @@ use ysa_mir::{
     BasicBlock, BasicBlockId, Constant, Local, LocalId, MirFunction, MirModule, MirStruct, Operand,
     Place, Projection, Rvalue, SourceInfo, Statement, Terminator, lower_to_mir,
 };
-use ysa_sema::{Type, analyze};
+use ysa_sema::{AggregateType, DeclId, Type, analyze};
 use ysa_syntax::parse;
 
 use crate::{RuntimeError, RuntimeValue, run_main};
+
+fn aggregate(name: &str) -> Type {
+    Type::Aggregate(AggregateType {
+        decl_id: DeclId(1),
+        name: name.to_string(),
+    })
+}
 
 #[test]
 fn runtime_error_renders_path_line_and_column() {
@@ -67,14 +74,17 @@ fn run_main_reports_divide_by_zero_with_location() {
 fn run_main_executes_struct_aggregate_and_field_projection() {
     let mut structs = HashMap::new();
     structs.insert(
-        "Vec2".to_string(),
+        DeclId(1),
         MirStruct {
+            name: "Vec2".to_string(),
+            kind: ysa_mir::MirAggregateKind::Struct,
             field_names: vec!["x".to_string(), "y".to_string()],
             field_types: vec![Type::I32, Type::I32],
         },
     );
     let module = MirModule {
         source_path: Some("vec2.ysa".to_string()),
+        line_starts: vec![0],
         structs,
         functions: vec![MirFunction {
             name: "main".to_string(),
@@ -83,11 +93,13 @@ fn run_main_executes_struct_aggregate_and_field_projection() {
             locals: vec![
                 Local {
                     name: "point".to_string(),
-                    ty: Type::Struct("Vec2".to_string()),
+                    definition_span: None,
+                    ty: aggregate("Vec2"),
                     mutable: true,
                 },
                 Local {
                     name: "result".to_string(),
+                    definition_span: None,
                     ty: Type::I32,
                     mutable: false,
                 },
@@ -107,7 +119,7 @@ fn run_main_executes_struct_aggregate_and_field_projection() {
                             source: SourceInfo {
                                 span: Span::new(0, 0),
                             },
-                            ty: Type::Struct("Vec2".to_string()),
+                            ty: aggregate("Vec2"),
                             fields: vec![
                                 Operand::Const(Constant::Int(1)),
                                 Operand::Const(Constant::Int(2)),
@@ -244,6 +256,217 @@ fn run_main_executes_inclusive_max_bound_range_once() {
                     }
                     _ => {
                         return 1
+                    }
+                }
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(0)));
+}
+
+#[test]
+fn run_main_executes_pointer_field_write() {
+    let source = r#"
+            Pair :: struct {
+                left : i32,
+                right : i32,
+            }
+
+            main :: proc() i32 {
+                pair : Pair = Pair.{
+                    left: 10,
+                    right: 32,
+                }
+                ptr :: ^pair
+                ptr^.left = ptr^.right
+                return pair.left
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(32)));
+}
+
+#[test]
+fn run_main_executes_nested_pointer_field_write() {
+    let source = r#"
+            Pair :: struct {
+                left : i32,
+                right : i32,
+            }
+
+            main :: proc() i32 {
+                pair : Pair = Pair.{
+                    left: 10,
+                    right: 32,
+                }
+                ptr :: ^pair
+                ptr_ptr :: ^ptr
+                ptr_ptr^^.left = 77
+                return pair.left
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(77)));
+}
+
+#[test]
+fn run_main_executes_nested_struct_pointer_chain() {
+    let source = r#"
+            Tail :: struct {
+                value : i32,
+            }
+
+            Node :: struct {
+                value : i32,
+                next : ^Tail,
+            }
+
+            List :: struct {
+                head : ^Node,
+            }
+
+            main :: proc() i32 {
+                tail : Tail = Tail.{
+                    value: 32,
+                }
+                head : Node = Node.{
+                    value: 10,
+                    next: ^tail,
+                }
+                list : List = List.{
+                    head: ^head,
+                }
+                return list.head^.value + list.head^.next^.value
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(42)));
+}
+
+#[test]
+fn run_main_executes_option_pointer_match_chain() {
+    let source = r#"
+            Node :: struct {
+                value : i32,
+                next : ?^Node,
+            }
+
+            main :: proc() i32 {
+                tail : Node = Node.{
+                    value: 32,
+                    next: None,
+                }
+                head : Node = Node.{
+                    value: 10,
+                    next: Some(^tail),
+                }
+                match head.next {
+                    Some(node) => {
+                        return head.value + node^.value
+                    }
+                    None => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(42)));
+}
+
+#[test]
+fn run_main_executes_tag_constructor_and_match() {
+    let source = r#"
+            MyTag :: tag {
+                num : i32,
+                flag : bool,
+            }
+
+            main :: proc() i32 {
+                value : MyTag = MyTag.num{7}
+                match value {
+                    .num |item| => {
+                        return item
+                    }
+                    .flag |_| => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(7)));
+}
+
+#[test]
+fn run_main_executes_tag_constructor_with_struct_payload() {
+    let source = r#"
+            Pair :: struct {
+                left : i32,
+                right : i32,
+            }
+
+            MyTag :: tag {
+                pair : Pair,
+                flag : bool,
+            }
+
+            main :: proc() i32 {
+                value : MyTag = MyTag.pair{Pair.{
+                    left: 10,
+                    right: 32,
+                }}
+                match value {
+                    .pair |item| => {
+                        return item.right
+                    }
+                    .flag |_| => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(32)));
+}
+
+#[test]
+fn run_main_executes_empty_tag_variant() {
+    let source = r#"
+            MyTag :: tag {
+                empty : void,
+                int : i32,
+            }
+
+            main :: proc() i32 {
+                value : MyTag = MyTag.empty{}
+                match value {
+                    .empty => {
+                        return 0
+                    }
+                    .int |item| => {
+                        return item
                     }
                 }
             }

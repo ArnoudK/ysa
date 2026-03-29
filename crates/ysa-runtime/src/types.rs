@@ -85,6 +85,7 @@ pub enum RuntimeValue {
     Bool(bool),
     String(String),
     Struct(Vec<RuntimeValue>),
+    Option(Option<Box<RuntimeValue>>),
     Slice(Vec<RuntimeValue>),
     Pointer(RuntimePointer),
     Unit,

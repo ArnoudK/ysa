@@ -11,6 +11,8 @@ pub struct ModuleSyntax {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ItemSyntax {
     Struct(StructSyntax),
+    Tag(TagSyntax),
+    Error(ErrorSyntax),
     Proc(ProcSyntax),
 }
 
@@ -26,6 +28,22 @@ pub struct StructSyntax {
     pub name_span: Span,
     pub note: Option<Note>,
     pub members: Vec<StructMemberSyntax>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagSyntax {
+    pub name: String,
+    pub name_span: Span,
+    pub note: Option<Note>,
+    pub variants: Vec<FieldSyntax>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErrorSyntax {
+    pub name: String,
+    pub name_span: Span,
+    pub note: Option<Note>,
+    pub variants: Vec<NameExprSyntax>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +85,7 @@ pub enum StmtSyntax {
     Match(MatchSyntax),
     For(ForSyntax),
     While(WhileSyntax),
+    Give(ExprSyntax),
     Return(Option<ExprSyntax>),
     Expr(ExprSyntax),
 }
@@ -134,6 +153,22 @@ pub enum MatchPatternSyntax {
     Int(i64, Span),
     Bool(bool, Span),
     String(String, Span),
+    TagVariant {
+        name: String,
+        binding: Option<OptionPatternBindingSyntax>,
+        span: Span,
+    },
+    OptionNone(Span),
+    OptionSome {
+        binding: OptionPatternBindingSyntax,
+        span: Span,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OptionPatternBindingSyntax {
+    Wildcard(Span),
+    Name(String, Span),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,8 +193,8 @@ pub struct StructValueFieldSyntax {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprSyntax {
-    Int(i64),
-    Bool(bool),
+    Int(i64, Span),
+    Bool(bool, Span),
     String(String, Span),
     StructType(Vec<FieldSyntax>, Span),
     StructValue(TypeSyntax, Vec<StructValueFieldSyntax>, Span),
@@ -168,7 +203,16 @@ pub enum ExprSyntax {
     AddressOf(Box<ExprSyntax>, Span),
     Deref(Box<ExprSyntax>, Span),
     Field(Box<ExprSyntax>, NameExprSyntax),
+    TagValue(Box<ExprSyntax>, Option<Box<ExprSyntax>>, Span),
     Call(Box<ExprSyntax>, Vec<ExprSyntax>),
+    Try(Box<ExprSyntax>, Span),
+    OrElse(Box<ExprSyntax>, Box<ExprSyntax>, Span),
+    Catch {
+        expr: Box<ExprSyntax>,
+        binding: Option<OptionPatternBindingSyntax>,
+        block: BlockSyntax,
+        span: Span,
+    },
     Neg(Box<ExprSyntax>, Span),
     Binary(Box<ExprSyntax>, BinaryOpSyntax, Box<ExprSyntax>, Span),
 }
@@ -218,6 +262,15 @@ pub enum TypeSyntax {
         span: Span,
         element: Box<TypeSyntax>,
     },
+    Option {
+        span: Span,
+        inner: Box<TypeSyntax>,
+    },
+    ErrorUnion {
+        span: Span,
+        error: Box<TypeSyntax>,
+        payload: Box<TypeSyntax>,
+    },
     Pointer {
         span: Span,
         mutable: bool,
@@ -244,8 +297,14 @@ enum TokenKind {
     Match,
     For,
     While,
+    Try,
+    Orelse,
+    Catch,
     Proc,
     Struct,
+    Tag,
+    Error,
+    Give,
     Return,
     Mut,
     True,
@@ -260,6 +319,8 @@ enum TokenKind {
     RBrace,
     LBracket,
     RBracket,
+    Question,
+    Bang,
     Colon,
     DoubleColon,
     ColonEqual,
@@ -332,6 +393,8 @@ impl<'a> Lexer<'a> {
                 '}' => tokens.push(self.simple_token(TokenKind::RBrace)),
                 '[' => tokens.push(self.simple_token(TokenKind::LBracket)),
                 ']' => tokens.push(self.simple_token(TokenKind::RBracket)),
+                '?' => tokens.push(self.simple_token(TokenKind::Question)),
+                '!' => tokens.push(self.simple_token(TokenKind::Bang)),
                 ',' => tokens.push(self.simple_token(TokenKind::Comma)),
                 '+' if self.peek_next() == Some('%') => {
                     let start = self.pos;
@@ -489,7 +552,13 @@ impl<'a> Lexer<'a> {
             "match" => TokenKind::Match,
             "for" => TokenKind::For,
             "while" => TokenKind::While,
+            "try" => TokenKind::Try,
+            "orelse" => TokenKind::Orelse,
+            "catch" => TokenKind::Catch,
             "struct" => TokenKind::Struct,
+            "tag" => TokenKind::Tag,
+            "error" => TokenKind::Error,
+            "give" => TokenKind::Give,
             "return" => TokenKind::Return,
             "mut" => TokenKind::Mut,
             "true" => TokenKind::True,
@@ -575,13 +644,27 @@ impl Parser {
             TokenKind::Struct if !comptime => {
                 Some(ItemSyntax::Struct(self.parse_struct(name, name_span)))
             }
+            TokenKind::Tag if !comptime => Some(ItemSyntax::Tag(self.parse_tag(name, name_span))),
+            TokenKind::Error if !comptime => {
+                Some(ItemSyntax::Error(self.parse_error(name, name_span)))
+            }
             TokenKind::Struct => {
+                self.error_here("`comptime` is only allowed before `proc`");
+                None
+            }
+            TokenKind::Tag => {
+                self.error_here("`comptime` is only allowed before `proc`");
+                None
+            }
+            TokenKind::Error => {
                 self.error_here("`comptime` is only allowed before `proc`");
                 None
             }
             TokenKind::Proc => Some(ItemSyntax::Proc(self.parse_proc(name, name_span, comptime))),
             _ => {
-                self.error_here("expected `struct`, `proc`, or `comptime proc` after `::`");
+                self.error_here(
+                    "expected `struct`, `tag`, `error`, `proc`, or `comptime proc` after `::`",
+                );
                 None
             }
         }
@@ -626,7 +709,15 @@ impl Parser {
                         TokenKind::Struct if !comptime => members.push(StructMemberSyntax::Item(
                             ItemSyntax::Struct(self.parse_struct(member_name, member_name_span)),
                         )),
+                        TokenKind::Error if !comptime => members.push(StructMemberSyntax::Item(
+                            ItemSyntax::Error(self.parse_error(member_name, member_name_span)),
+                        )),
                         TokenKind::Struct => {
+                            self.error_here("`comptime` is only allowed before `proc`");
+                            self.synchronize_brace();
+                            break;
+                        }
+                        TokenKind::Error => {
                             self.error_here("`comptime` is only allowed before `proc`");
                             self.synchronize_brace();
                             break;
@@ -638,7 +729,7 @@ impl Parser {
                         }
                         _ => {
                             self.error_here(
-                                "expected `struct`, `proc`, or `comptime proc` after `::`",
+                                "expected `struct`, `error`, `proc`, or `comptime proc` after `::`",
                             );
                             self.synchronize_brace();
                             break;
@@ -660,6 +751,73 @@ impl Parser {
             name_span,
             note: None,
             members,
+        }
+    }
+
+    fn parse_tag(&mut self, name: String, name_span: Span) -> TagSyntax {
+        self.bump();
+        self.expect(TokenKind::LBrace, "expected `{` after `tag`");
+        self.skip_newlines();
+
+        let mut variants = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let Some((variant_name, variant_name_span)) =
+                self.expect_ident_with_span("expected variant name")
+            else {
+                self.synchronize_brace();
+                break;
+            };
+            self.expect(TokenKind::Colon, "expected `:` after variant name");
+            let ty = self.parse_type();
+            variants.push(FieldSyntax {
+                name: variant_name,
+                name_span: variant_name_span,
+                ty,
+            });
+            if self.at(&TokenKind::Comma) {
+                self.bump();
+            }
+            self.skip_newlines();
+        }
+
+        self.expect(TokenKind::RBrace, "expected `}` after tag body");
+        TagSyntax {
+            name,
+            name_span,
+            note: None,
+            variants,
+        }
+    }
+
+    fn parse_error(&mut self, name: String, name_span: Span) -> ErrorSyntax {
+        self.bump();
+        self.expect(TokenKind::LBrace, "expected `{` after `error`");
+        self.skip_newlines();
+
+        let mut variants = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let Some((variant_name, variant_name_span)) =
+                self.expect_ident_with_span("expected error variant name")
+            else {
+                self.synchronize_brace();
+                break;
+            };
+            variants.push(NameExprSyntax {
+                name: variant_name,
+                span: variant_name_span,
+            });
+            if self.at(&TokenKind::Comma) {
+                self.bump();
+            }
+            self.skip_newlines();
+        }
+
+        self.expect(TokenKind::RBrace, "expected `}` after error body");
+        ErrorSyntax {
+            name,
+            name_span,
+            note: None,
+            variants,
         }
     }
 
@@ -742,6 +900,10 @@ impl Parser {
             TokenKind::Match => Some(StmtSyntax::Match(self.parse_match_statement()?)),
             TokenKind::For => Some(StmtSyntax::For(self.parse_for_statement()?)),
             TokenKind::While => Some(StmtSyntax::While(self.parse_while_statement()?)),
+            TokenKind::Give => {
+                self.bump();
+                Some(StmtSyntax::Give(self.parse_expr()?))
+            }
             TokenKind::Return => {
                 self.bump();
                 if self.is_stmt_terminator() {
@@ -765,7 +927,7 @@ impl Parser {
 
     fn parse_match_statement(&mut self) -> Option<MatchSyntax> {
         self.expect(TokenKind::Match, "expected `match`");
-        let value = self.parse_expr()?;
+        let value = self.parse_expr_before_block()?;
         self.skip_newlines();
         self.expect(TokenKind::LBrace, "expected `{` after match value");
         self.skip_newlines();
@@ -785,7 +947,7 @@ impl Parser {
 
     fn parse_while_statement(&mut self) -> Option<WhileSyntax> {
         self.expect(TokenKind::While, "expected `while`");
-        let condition = self.parse_expr()?;
+        let condition = self.parse_expr_before_block()?;
         self.skip_newlines();
         let body = self.parse_block();
         Some(WhileSyntax { condition, body })
@@ -845,6 +1007,84 @@ impl Parser {
                 self.bump();
                 Some(MatchPatternSyntax::Wildcard(span))
             }
+            TokenKind::Ident(name) if name == "None" => {
+                let span = self.current_span();
+                self.bump();
+                Some(MatchPatternSyntax::OptionNone(span))
+            }
+            TokenKind::Ident(name) if name == "Some" => {
+                let start = self.current_span().start;
+                self.bump();
+                self.expect(
+                    TokenKind::LParen,
+                    "expected `(` after `Some` in match pattern",
+                );
+                let binding = match self.current_kind() {
+                    TokenKind::Ident(name) if name == "_" => {
+                        let span = self.current_span();
+                        self.bump();
+                        OptionPatternBindingSyntax::Wildcard(span)
+                    }
+                    TokenKind::Ident(name) => {
+                        let name = name.clone();
+                        let span = self.current_span();
+                        self.bump();
+                        OptionPatternBindingSyntax::Name(name, span)
+                    }
+                    _ => {
+                        self.error_here("expected `_` or a binding name in `Some(...)`");
+                        return None;
+                    }
+                };
+                let end = self.current_span().end;
+                self.expect(TokenKind::RParen, "expected `)` after `Some(...)`");
+                Some(MatchPatternSyntax::OptionSome {
+                    binding,
+                    span: Span::new(start, end),
+                })
+            }
+            TokenKind::Dot => {
+                let start = self.current_span().start;
+                self.bump();
+                let Some((name, _)) =
+                    self.expect_ident_with_span("expected variant name after `.`")
+                else {
+                    return None;
+                };
+                let binding = if self.at(&TokenKind::Pipe) {
+                    self.bump();
+                    let binding = match self.current_kind() {
+                        TokenKind::Ident(name) if name == "_" => {
+                            let span = self.current_span();
+                            self.bump();
+                            OptionPatternBindingSyntax::Wildcard(span)
+                        }
+                        TokenKind::Ident(name) => {
+                            let name = name.clone();
+                            let span = self.current_span();
+                            self.bump();
+                            OptionPatternBindingSyntax::Name(name, span)
+                        }
+                        _ => {
+                            self.error_here("expected `_` or a binding name in variant capture");
+                            return None;
+                        }
+                    };
+                    self.expect(
+                        TokenKind::Pipe,
+                        "expected closing `|` after variant capture",
+                    );
+                    Some(binding)
+                } else {
+                    None
+                };
+                let end = self.tokens[self.index - 1].span.end;
+                Some(MatchPatternSyntax::TagVariant {
+                    name,
+                    binding,
+                    span: Span::new(start, end),
+                })
+            }
             TokenKind::Int(value) => {
                 let span = self.current_span();
                 let value = *value;
@@ -869,7 +1109,7 @@ impl Parser {
             }
             _ => {
                 self.error_here(
-                    "expected `true`, `false`, integer, string, or `_` in match pattern",
+                    "expected `.variant`, `.variant |binding|`, `true`, `false`, `None`, `Some(...)`, integer, string, or `_` in match pattern",
                 );
                 None
             }
@@ -956,55 +1196,79 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Option<ExprSyntax> {
-        self.parse_bitwise_expr()
+        self.parse_bitwise_expr(true)
     }
 
-    fn parse_bitwise_expr(&mut self) -> Option<ExprSyntax> {
-        let mut expr = self.parse_add_expr()?;
+    fn parse_expr_without_tag_value(&mut self) -> Option<ExprSyntax> {
+        self.parse_bitwise_expr(false)
+    }
+
+    fn parse_expr_before_block(&mut self) -> Option<ExprSyntax> {
+        let checkpoint = self.index;
+        let diagnostics_len = self.diagnostics.len();
+        if let Some(expr) = self.parse_expr()
+            && self.at(&TokenKind::LBrace)
+        {
+            return Some(expr);
+        }
+        self.index = checkpoint;
+        self.diagnostics.truncate(diagnostics_len);
+        self.parse_expr_without_tag_value()
+    }
+
+    fn parse_bitwise_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
+        let mut expr = self.parse_add_expr(allow_tag_value)?;
         while let Some(op) = self.current_bitwise_op() {
             let span = self.current_span();
             self.bump();
-            let rhs = self.parse_add_expr()?;
+            let rhs = self.parse_add_expr(allow_tag_value)?;
             expr = ExprSyntax::Binary(Box::new(expr), op, Box::new(rhs), span);
         }
         Some(expr)
     }
 
-    fn parse_add_expr(&mut self) -> Option<ExprSyntax> {
-        let mut expr = self.parse_mul_expr()?;
+    fn parse_add_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
+        let mut expr = self.parse_mul_expr(allow_tag_value)?;
         while let Some(op) = self.current_add_op() {
             let span = self.current_span();
             self.bump();
-            let rhs = self.parse_mul_expr()?;
+            let rhs = self.parse_mul_expr(allow_tag_value)?;
             expr = ExprSyntax::Binary(Box::new(expr), op, Box::new(rhs), span);
         }
         Some(expr)
     }
 
-    fn parse_mul_expr(&mut self) -> Option<ExprSyntax> {
-        let mut expr = self.parse_unary_expr()?;
+    fn parse_mul_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
+        let mut expr = self.parse_unary_expr(allow_tag_value)?;
         while let Some(op) = self.current_mul_op() {
             let span = self.current_span();
             self.bump();
-            let rhs = self.parse_unary_expr()?;
+            let rhs = self.parse_unary_expr(allow_tag_value)?;
             expr = ExprSyntax::Binary(Box::new(expr), op, Box::new(rhs), span);
         }
         Some(expr)
     }
 
-    fn parse_unary_expr(&mut self) -> Option<ExprSyntax> {
+    fn parse_unary_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
         if self.at(&TokenKind::Minus) {
             let span = self.current_span();
             self.bump();
-            let expr = self.parse_unary_expr()?;
+            let expr = self.parse_unary_expr(allow_tag_value)?;
             return Some(ExprSyntax::Neg(Box::new(expr), span));
         }
 
         if self.at(&TokenKind::Caret) {
             let span = self.current_span();
             self.bump();
-            let expr = self.parse_unary_expr()?;
+            let expr = self.parse_unary_expr(allow_tag_value)?;
             return Some(ExprSyntax::AddressOf(Box::new(expr), span));
+        }
+
+        if self.at(&TokenKind::Try) {
+            let span = self.current_span();
+            self.bump();
+            let expr = self.parse_unary_expr(allow_tag_value)?;
+            return Some(ExprSyntax::Try(Box::new(expr), span));
         }
 
         if matches!(
@@ -1018,16 +1282,19 @@ impl Parser {
         let mut expr = match self.current_kind() {
             TokenKind::Int(value) => {
                 let value = *value;
+                let span = self.current_span();
                 self.bump();
-                ExprSyntax::Int(value)
+                ExprSyntax::Int(value, span)
             }
             TokenKind::True => {
+                let span = self.current_span();
                 self.bump();
-                ExprSyntax::Bool(true)
+                ExprSyntax::Bool(true, span)
             }
             TokenKind::False => {
+                let span = self.current_span();
                 self.bump();
-                ExprSyntax::Bool(false)
+                ExprSyntax::Bool(false, span)
             }
             TokenKind::String(value) => {
                 let value = value.clone();
@@ -1099,6 +1366,21 @@ impl Parser {
                 expr = ExprSyntax::Field(Box::new(expr), NameExprSyntax { name: field, span });
                 continue;
             }
+            if allow_tag_value
+                && self.at(&TokenKind::LBrace)
+                && matches!(expr, ExprSyntax::Field(_, _))
+            {
+                let span = self.current_span();
+                self.bump();
+                let value = if self.at(&TokenKind::RBrace) {
+                    None
+                } else {
+                    Some(Box::new(self.parse_expr()?))
+                };
+                self.expect(TokenKind::RBrace, "expected `}` after tag payload");
+                expr = ExprSyntax::TagValue(Box::new(expr), value, span);
+                continue;
+            }
             if self.at(&TokenKind::LParen) {
                 self.bump();
                 let mut args = Vec::new();
@@ -1114,6 +1396,56 @@ impl Parser {
                 }
                 self.expect(TokenKind::RParen, "expected `)` after call arguments");
                 expr = ExprSyntax::Call(Box::new(expr), args);
+                continue;
+            }
+            if self.at(&TokenKind::Catch) {
+                let start = syntax_expr_span(&expr).start;
+                self.bump();
+                let binding = if self.at(&TokenKind::Pipe) {
+                    self.bump();
+                    let binding = match self.current_kind() {
+                        TokenKind::Ident(name) if name == "_" => {
+                            let span = self.current_span();
+                            self.bump();
+                            OptionPatternBindingSyntax::Wildcard(span)
+                        }
+                        TokenKind::Ident(name) => {
+                            let name = name.clone();
+                            let span = self.current_span();
+                            self.bump();
+                            OptionPatternBindingSyntax::Name(name, span)
+                        }
+                        _ => {
+                            self.error_here("expected `_` or a binding name in `catch` capture");
+                            return None;
+                        }
+                    };
+                    self.expect(
+                        TokenKind::Pipe,
+                        "expected closing `|` after `catch` capture",
+                    );
+                    Some(binding)
+                } else {
+                    None
+                };
+                self.skip_newlines();
+                let block = self.parse_block();
+                let end = self.tokens[self.index - 1].span.end;
+                expr = ExprSyntax::Catch {
+                    expr: Box::new(expr),
+                    binding,
+                    block,
+                    span: Span::new(start, end),
+                };
+                continue;
+            }
+            if self.at(&TokenKind::Orelse) {
+                let start = syntax_expr_span(&expr).start;
+                self.bump();
+                let fallback = self.parse_expr()?;
+                let end = syntax_expr_span(&fallback).end;
+                expr =
+                    ExprSyntax::OrElse(Box::new(expr), Box::new(fallback), Span::new(start, end));
                 continue;
             }
             break;
@@ -1201,18 +1533,26 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> TypeSyntax {
-        if self.at(&TokenKind::LBracket) {
+        let base = if self.at(&TokenKind::LBracket) {
             let start = self.current_span().start;
             self.bump();
             self.expect(TokenKind::RBracket, "expected `]` in slice type");
             let element = self.parse_type();
             let end = type_span(&element).end;
-            return TypeSyntax::Slice {
+            TypeSyntax::Slice {
                 span: Span::new(start, end),
                 element: Box::new(element),
-            };
-        }
-        if self.at(&TokenKind::Caret) {
+            }
+        } else if self.at(&TokenKind::Question) {
+            let start = self.current_span().start;
+            self.bump();
+            let inner = self.parse_type();
+            let end = type_span(&inner).end;
+            TypeSyntax::Option {
+                span: Span::new(start, end),
+                inner: Box::new(inner),
+            }
+        } else if self.at(&TokenKind::Caret) {
             let start = self.current_span().start;
             self.bump();
             let mutable = if self.at(&TokenKind::Mut) {
@@ -1223,44 +1563,58 @@ impl Parser {
             };
             let pointee = self.parse_type();
             let end = type_span(&pointee).end;
-            return TypeSyntax::Pointer {
+            TypeSyntax::Pointer {
                 span: Span::new(start, end),
                 mutable,
                 pointee: Box::new(pointee),
-            };
-        }
-        let (name, span) = self
-            .expect_ident_with_span("expected type name")
-            .unwrap_or_else(|| ("_".to_string(), Span::new(0, 0)));
-        if self.at(&TokenKind::LParen) {
-            let start = span.start;
-            self.bump();
-            let mut args = Vec::new();
-            self.skip_newlines();
-            while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-                args.push(self.parse_expr().unwrap_or_else(|| {
-                    ExprSyntax::Name(NameExprSyntax {
-                        name: "_".to_string(),
-                        span: Span::new(0, 0),
-                    })
-                }));
-                if self.at(&TokenKind::Comma) {
-                    self.bump();
-                    self.skip_newlines();
-                } else {
-                    break;
-                }
-            }
-            let end = self.current_span().end;
-            self.expect(TokenKind::RParen, "expected `)` after type arguments");
-            TypeSyntax::Call {
-                callee: name,
-                callee_span: span,
-                args,
-                span: Span::new(start, end),
             }
         } else {
-            TypeSyntax::Named { name, span }
+            let (name, span) = self
+                .expect_ident_with_span("expected type name")
+                .unwrap_or_else(|| ("_".to_string(), Span::new(0, 0)));
+            if self.at(&TokenKind::LParen) {
+                let start = span.start;
+                self.bump();
+                let mut args = Vec::new();
+                self.skip_newlines();
+                while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
+                    args.push(self.parse_expr().unwrap_or_else(|| {
+                        ExprSyntax::Name(NameExprSyntax {
+                            name: "_".to_string(),
+                            span: Span::new(0, 0),
+                        })
+                    }));
+                    if self.at(&TokenKind::Comma) {
+                        self.bump();
+                        self.skip_newlines();
+                    } else {
+                        break;
+                    }
+                }
+                let end = self.current_span().end;
+                self.expect(TokenKind::RParen, "expected `)` after type arguments");
+                TypeSyntax::Call {
+                    callee: name,
+                    callee_span: span,
+                    args,
+                    span: Span::new(start, end),
+                }
+            } else {
+                TypeSyntax::Named { name, span }
+            }
+        };
+
+        if self.at(&TokenKind::Bang) {
+            let start = type_span(&base).start;
+            self.bump();
+            let payload = self.parse_type();
+            TypeSyntax::ErrorUnion {
+                span: Span::new(start, type_span(&payload).end),
+                error: Box::new(base),
+                payload: Box::new(payload),
+            }
+        } else {
+            base
         }
     }
 
@@ -1308,7 +1662,7 @@ impl Parser {
     fn at_type_start(&self) -> bool {
         matches!(
             self.current_kind(),
-            TokenKind::Ident(_) | TokenKind::LBracket | TokenKind::Caret
+            TokenKind::Ident(_) | TokenKind::LBracket | TokenKind::Question | TokenKind::Caret
         )
     }
 
@@ -1415,6 +1769,12 @@ fn annotate_notes(source: &str, module: &mut ModuleSyntax) {
                 item.note = extract_note_before(source, item.name_span);
                 annotate_struct_member_notes(source, &mut item.members);
             }
+            ItemSyntax::Tag(item) => {
+                item.note = extract_note_before(source, item.name_span);
+            }
+            ItemSyntax::Error(item) => {
+                item.note = extract_note_before(source, item.name_span);
+            }
             ItemSyntax::Proc(item) => {
                 item.note = extract_note_before(source, item.name_span);
                 annotate_block_notes(source, &mut item.body);
@@ -1430,6 +1790,12 @@ fn annotate_struct_member_notes(source: &str, members: &mut [StructMemberSyntax]
                 ItemSyntax::Struct(item) => {
                     item.note = extract_note_before(source, item.name_span);
                     annotate_struct_member_notes(source, &mut item.members);
+                }
+                ItemSyntax::Tag(item) => {
+                    item.note = extract_note_before(source, item.name_span);
+                }
+                ItemSyntax::Error(item) => {
+                    item.note = extract_note_before(source, item.name_span);
                 }
                 ItemSyntax::Proc(item) => {
                     item.note = extract_note_before(source, item.name_span);
@@ -1494,7 +1860,34 @@ fn type_span(ty: &TypeSyntax) -> Span {
         TypeSyntax::Named { span, .. } => *span,
         TypeSyntax::Call { span, .. } => *span,
         TypeSyntax::Slice { span, .. } => *span,
+        TypeSyntax::Option { span, .. } => *span,
+        TypeSyntax::ErrorUnion { span, .. } => *span,
         TypeSyntax::Pointer { span, .. } => *span,
+    }
+}
+
+fn syntax_expr_span(expr: &ExprSyntax) -> Span {
+    match expr {
+        ExprSyntax::Int(_, span)
+        | ExprSyntax::Bool(_, span)
+        | ExprSyntax::String(_, span)
+        | ExprSyntax::StructType(_, span)
+        | ExprSyntax::StructValue(_, _, span)
+        | ExprSyntax::AddressOf(_, span)
+        | ExprSyntax::Deref(_, span)
+        | ExprSyntax::TagValue(_, _, span)
+        | ExprSyntax::Try(_, span)
+        | ExprSyntax::OrElse(_, _, span)
+        | ExprSyntax::Catch { span, .. }
+        | ExprSyntax::Neg(_, span)
+        | ExprSyntax::Binary(_, _, _, span) => *span,
+        ExprSyntax::Name(name) => name.span,
+        ExprSyntax::Builtin(name) => name.span,
+        ExprSyntax::Field(_, field) => field.span,
+        ExprSyntax::Call(callee, args) => args
+            .last()
+            .map(syntax_expr_span)
+            .unwrap_or_else(|| syntax_expr_span(callee)),
     }
 }
 
@@ -1761,7 +2154,7 @@ mod tests {
         assert_eq!(callee, "Array");
         assert_eq!(args.len(), 2);
         assert!(matches!(args[0], super::ExprSyntax::Name(_)));
-        assert!(matches!(args[1], super::ExprSyntax::Int(4)));
+        assert!(matches!(args[1], super::ExprSyntax::Int(4, _)));
     }
 
     #[test]
@@ -1908,6 +2301,240 @@ mod tests {
     }
 
     #[test]
+    fn parses_option_types_and_match_patterns() {
+        let source = r#"
+            Node :: struct {
+                next : ?^Node,
+            }
+
+            main :: proc(value: ?i32) i32 {
+                match value {
+                    Some(item) => {
+                        return item
+                    }
+                    None => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Struct(node) = &result.module.items[0] else {
+            panic!("expected struct");
+        };
+        assert!(matches!(
+            node.members[0],
+            StructMemberSyntax::Field(super::FieldSyntax {
+                ty: super::TypeSyntax::Option { .. },
+                ..
+            })
+        ));
+
+        let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
+            panic!("expected proc");
+        };
+        assert!(matches!(
+            main_proc.params[0].ty,
+            super::TypeSyntax::Option { .. }
+        ));
+        let super::StmtSyntax::Match(match_stmt) = &main_proc.body.statements[0] else {
+            panic!("expected match");
+        };
+        assert!(matches!(
+            match_stmt.arms[0].pattern,
+            super::MatchPatternSyntax::OptionSome {
+                binding: super::OptionPatternBindingSyntax::Name(_, _),
+                ..
+            }
+        ));
+        assert!(matches!(
+            match_stmt.arms[1].pattern,
+            super::MatchPatternSyntax::OptionNone(_)
+        ));
+    }
+
+    #[test]
+    fn parses_tag_declarations_constructors_and_patterns() {
+        let source = r#"
+            MyTag :: tag {
+                num : i32,
+                float : f32,
+            }
+
+            main :: proc() i32 {
+                value : MyTag = MyTag.num{7}
+                match value {
+                    .num |item| => {
+                        return item
+                    }
+                    .float |_| => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Tag(tag) = &result.module.items[0] else {
+            panic!("expected tag");
+        };
+        assert_eq!(tag.variants.len(), 2);
+        let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::Binding(binding) = &main_proc.body.statements[0] else {
+            panic!("expected binding");
+        };
+        assert!(matches!(
+            binding.value,
+            super::ExprSyntax::TagValue(_, _, _)
+        ));
+        let super::StmtSyntax::Match(match_stmt) = &main_proc.body.statements[1] else {
+            panic!("expected match");
+        };
+        assert!(matches!(
+            match_stmt.arms[0].pattern,
+            super::MatchPatternSyntax::TagVariant { ref name, binding: Some(_), .. } if name == "num"
+        ));
+        assert!(matches!(
+            match_stmt.arms[1].pattern,
+            super::MatchPatternSyntax::TagVariant { ref name, binding: Some(_), .. } if name == "float"
+        ));
+    }
+
+    #[test]
+    fn parses_empty_tag_variant_construction_and_pattern() {
+        let source = r#"
+            MyTag :: tag {
+                empty : void,
+                int : i32,
+            }
+
+            main :: proc() i32 {
+                value : MyTag = MyTag.empty{}
+                match value {
+                    .empty => {
+                        return 0
+                    }
+                    .int |item| => {
+                        return item
+                    }
+                }
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::Binding(binding) = &main_proc.body.statements[0] else {
+            panic!("expected binding");
+        };
+        assert!(matches!(
+            binding.value,
+            super::ExprSyntax::TagValue(_, None, _)
+        ));
+        let super::StmtSyntax::Match(match_stmt) = &main_proc.body.statements[1] else {
+            panic!("expected match");
+        };
+        assert!(matches!(
+            match_stmt.arms[0].pattern,
+            super::MatchPatternSyntax::TagVariant { ref name, binding: None, .. } if name == "empty"
+        ));
+    }
+
+    #[test]
+    fn parses_error_declarations_and_bare_variant_values() {
+        let source = r#"
+            MyError :: error {
+                not_found,
+                bad_input,
+            }
+
+            main :: proc() MyError {
+                return MyError.not_found
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Error(error) = &result.module.items[0] else {
+            panic!("expected error item");
+        };
+        assert_eq!(error.variants.len(), 2);
+        let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::Return(Some(super::ExprSyntax::Field(_, field))) =
+            &main_proc.body.statements[0]
+        else {
+            panic!("expected bare error variant field expression");
+        };
+        assert_eq!(field.name, "not_found");
+    }
+
+    #[test]
+    fn parses_direct_tag_constructors_in_match_scrutinees() {
+        let source = r#"
+            MyTag :: tag {
+                num : i32,
+                empty : void,
+            }
+
+            main :: proc() i32 {
+                match MyTag.num{7} {
+                    .num |item| => {
+                        return item
+                    }
+                    .empty => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::Match(match_stmt) = &main_proc.body.statements[0] else {
+            panic!("expected match");
+        };
+        assert!(matches!(
+            match_stmt.value,
+            super::ExprSyntax::TagValue(_, _, _)
+        ));
+    }
+
+    #[test]
+    fn parses_error_union_types() {
+        let source = r#"
+            MyError :: error {
+                not_found,
+            }
+
+            parse :: proc() MyError!i32 {
+                return 0
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(proc) = &result.module.items[1] else {
+            panic!("expected proc");
+        };
+        assert!(matches!(
+            proc.return_type,
+            Some(super::TypeSyntax::ErrorUnion { .. })
+        ));
+    }
+
+    #[test]
     fn rejects_old_typed_mutable_binding_syntax() {
         let source = r#"
             main :: proc() {
@@ -1917,5 +2544,64 @@ mod tests {
 
         let result = parse(source);
         assert!(!result.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn parses_try_catch_and_give() {
+        let source = r#"
+            MyError :: error {
+                not_found,
+            }
+
+            main :: proc() i32 {
+                value := try parse()
+                other := parse() catch |err| {
+                    match err {
+                        .not_found => {
+                            give 2
+                        }
+                    }
+                }
+                return other
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(proc) = &result.module.items[1] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::Binding(first) = &proc.body.statements[0] else {
+            panic!("expected binding");
+        };
+        assert!(matches!(first.value, super::ExprSyntax::Try(_, _)));
+        let super::StmtSyntax::Binding(second) = &proc.body.statements[1] else {
+            panic!("expected binding");
+        };
+        let super::ExprSyntax::Catch { block, .. } = &second.value else {
+            panic!("expected catch");
+        };
+        assert!(matches!(block.statements[0], super::StmtSyntax::Match(_)));
+    }
+
+    #[test]
+    fn parses_orelse() {
+        let source = r#"
+            main :: proc() i32 {
+                maybe : ?i32 = None
+                value := maybe orelse 2
+                return value
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::Binding(binding) = &proc.body.statements[1] else {
+            panic!("expected binding");
+        };
+        assert!(matches!(binding.value, super::ExprSyntax::OrElse(_, _, _)));
     }
 }

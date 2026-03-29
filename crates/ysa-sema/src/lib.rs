@@ -9,9 +9,11 @@ mod layout;
 mod model;
 mod typecheck;
 
-pub use builtins::{builtin_module_registry, source_module_members};
+pub use builtins::{
+    builtin_module_registry, source_module_members, source_module_members_from_heads,
+};
 pub use comptime::collect_registration_requests;
-pub use decls::{collect_containers, collect_decl_heads, collect_decl_table};
+pub use decls::{collect_containers, collect_decl_heads, collect_decl_table, normalize_decl_heads};
 pub use elaboration::{
     elaborate_declared_module_with_requests, elaborated_containers, register_generated_container,
     register_generated_decl,

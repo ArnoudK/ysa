@@ -1,0 +1,23 @@
+Node :: struct {
+    value : i32,
+    next : ?^Node,
+}
+
+main :: proc() i32 {
+    tail : Node = Node.{
+        value: 32,
+        next: None,
+    }
+    head : Node = Node.{
+        value: 10,
+        next: Some(^tail),
+    }
+    match head.next {
+        Some(node) => {
+            return head.value + node^.value
+        }
+        None => {
+            return 0
+        }
+    }
+}

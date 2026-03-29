@@ -1,7 +1,9 @@
 use std::{collections::HashMap, io, path::PathBuf, sync::Arc};
 
 use serde::Deserialize;
-use ysa_backend_llvm::{BackendError, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel, Target};
+use ysa_backend_llvm::{
+    BackendError, BackendFailure, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel, Target,
+};
 use ysa_db::{Database, SourceId};
 use ysa_diagnostics::{Diagnostic, SourceFile};
 use ysa_mir::MirModule;
@@ -164,10 +166,16 @@ pub(crate) struct ProjectLlvmConfig {
 pub enum NativeBuildError {
     Io(io::Error),
     Diagnostics(Vec<Diagnostic>),
-    Backend(BackendError),
+    Backend {
+        error: BackendError,
+        llvm_ir_path: Option<PathBuf>,
+    },
     Config(String),
     Unsupported(String),
-    LinkFailed { command: String, stderr: String },
+    LinkFailed {
+        command: String,
+        stderr: String,
+    },
 }
 
 impl From<io::Error> for NativeBuildError {
@@ -176,8 +184,11 @@ impl From<io::Error> for NativeBuildError {
     }
 }
 
-impl From<BackendError> for NativeBuildError {
-    fn from(value: BackendError) -> Self {
-        Self::Backend(value)
+impl From<BackendFailure> for NativeBuildError {
+    fn from(value: BackendFailure) -> Self {
+        Self::Backend {
+            error: value.error,
+            llvm_ir_path: None,
+        }
     }
 }

@@ -3,13 +3,17 @@ use std::sync::Arc;
 use ysa_syntax::parse;
 
 use super::{
-    CanonicalPath, Container, ContainerId, ContainerKind, Decl, DeclHead, ForSource, ModuleKey,
-    ParamMode, ProcHead, Provenance, RegistrationRequest, Stmt, Type, Value, analyze,
+    CanonicalPath, Container, ContainerId, ContainerKind, Decl, DeclHead, ForSource, MatchPattern,
+    ModuleKey, ParamMode, ProcHead, Provenance, RegistrationRequest, Stmt, Type, Value, analyze,
     analyze_proc_body, analyze_with_module_key, build_declared_module, builtin_module_registry,
     collect_decl_heads, collect_decl_table, collect_registration_requests, collect_struct_table,
     collect_type_references, default_target_layout, elaborate_declared_module_with_requests,
     layout_of_type, typecheck_elaborated_module, validate_struct_layouts_from_heads,
 };
+
+fn aggregate(name: &str) -> Type {
+    Type::Aggregate(super::AggregateType::unresolved(name.to_string()))
+}
 
 #[test]
 fn marks_mutable_parameters_and_const_values() {
@@ -95,10 +99,7 @@ fn resolves_self_inside_struct_containers_only() {
         panic!("expected return");
     };
     assert_eq!(expr.ty, Type::Type);
-    assert_eq!(
-        expr.const_value,
-        Some(Value::Type(Type::Struct("Vec2".to_string())))
-    );
+    assert_eq!(expr.const_value, Some(Value::Type(aggregate("Vec2"))));
 }
 
 #[test]
@@ -341,6 +342,44 @@ fn builds_canonical_paths_for_nested_items_and_instantiations() {
 }
 
 #[test]
+fn resolves_nested_container_members_lexically() {
+    let source = r#"
+            Outer :: struct {
+                Inner :: struct {
+                    value : i32,
+                }
+
+                make :: proc() i32 {
+                    item : Inner = Inner.{
+                        value: 7,
+                    }
+                    return item.value
+                }
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Proc(proc) = &analyzed.module.decls[2] else {
+        panic!("expected nested proc");
+    };
+    let Stmt::Bind { binding, value, .. } = &proc.body.statements[0] else {
+        panic!("expected nested bind");
+    };
+    assert_eq!(binding.ty.display(), "Inner");
+    assert_eq!(value.ty.display(), "Inner");
+}
+
+#[test]
 fn resolves_builtin_imports_to_canonical_module_paths() {
     let source = r#"
             main :: proc() {
@@ -536,6 +575,7 @@ fn typecheck_consumes_generated_heads_from_elaboration() {
                     parent_container_id: ContainerId(0),
                     canonical_path: generated_container.canonical_path.clone(),
                     name: "Generated".to_string(),
+                    kind: super::AggregateKind::Struct,
                     definition_span: ysa_diagnostics::Span::new(0, 0),
                     note: None,
                     fields: Vec::new(),
@@ -626,6 +666,7 @@ fn elaboration_rejects_conflicting_generated_structs() {
                 parent_container_id: ContainerId(0),
                 canonical_path: generated_container.canonical_path.clone(),
                 name: "main".to_string(),
+                kind: super::AggregateKind::Struct,
                 definition_span: ysa_diagnostics::Span::new(0, 0),
                 note: None,
                 fields: Vec::new(),
@@ -728,7 +769,7 @@ fn type_functions_generate_structs_for_type_positions() {
     };
     assert_eq!(main.params[0].mode, ParamMode::Runtime);
     assert!(
-        matches!(main.params[0].binding.ty, Type::Struct(ref name) if name == "ArrayList(i32)")
+        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name == "ArrayList(i32)")
     );
 }
 
@@ -841,7 +882,7 @@ fn type_functions_can_chain_nested_type_function_calls() {
     };
     assert!(matches!(
         array_list.fields[0].ty,
-        Type::Slice(ref element) if matches!(element.as_ref(), Type::Struct(name) if name == "Pair(i32)")
+        Type::Slice(ref element) if matches!(element.as_ref(), Type::Aggregate(aggregate) if aggregate.name == "Pair(i32)")
     ));
 }
 
@@ -880,7 +921,9 @@ fn comptime_proc_type_calls_accept_mixed_type_and_value_arguments() {
     let Decl::Proc(main) = &analyzed.module.decls[1] else {
         panic!("expected proc");
     };
-    assert!(matches!(main.params[0].binding.ty, Type::Struct(ref name) if name == "Array(i32, 4)"));
+    assert!(
+        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name == "Array(i32, 4)")
+    );
 }
 
 #[test]
@@ -920,7 +963,9 @@ fn local_struct_aliases_can_be_reused_in_later_local_type_fields() {
     else {
         unreachable!();
     };
-    assert!(matches!(wrap.fields[0].ty, Type::Struct(ref name) if name == "Wrap(i32)::Inner"));
+    assert!(
+        matches!(wrap.fields[0].ty, Type::Aggregate(ref aggregate) if aggregate.name == "Wrap(i32)::Inner")
+    );
 }
 
 #[test]
@@ -935,7 +980,7 @@ fn structs_use_c_style_field_order_and_padding_by_default() {
 
     let parsed = parse(source);
     let table = collect_struct_table(&parsed.module);
-    let layout = &table["Demo"].layout;
+    let layout = &table.get("Demo").unwrap().layout;
     assert_eq!(layout.align, 8);
     assert_eq!(layout.size, 24);
     assert_eq!(layout.fields[0].name, "a");
@@ -957,12 +1002,8 @@ fn nested_structs_and_builtin_views_have_layouts() {
 
     let parsed = parse(source);
     let table = collect_struct_table(&parsed.module);
-    let vec2 = layout_of_type(
-        &Type::Struct("Vec2".to_string()),
-        &table,
-        default_target_layout(),
-    )
-    .expect("Vec2 layout");
+    let vec2_ty = Type::Aggregate(table.aggregate_type("Vec2").expect("Vec2 aggregate type"));
+    let vec2 = layout_of_type(&vec2_ty, &table, default_target_layout()).expect("Vec2 layout");
     let slice = layout_of_type(
         &Type::Slice(Arc::new(Type::I32)),
         &table,
@@ -999,6 +1040,95 @@ fn reports_recursive_struct_layouts_as_diagnostics() {
         diag.message
             .contains("recursive struct layout is not supported")
     }));
+}
+
+#[test]
+fn allows_recursive_structs_through_pointer_fields() {
+    let source = r#"
+            Node :: struct {
+                value : i32,
+                next : ^Node,
+            }
+        "#;
+
+    let parsed = parse(source);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    let diagnostics = validate_struct_layouts_from_heads(heads.iter());
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let table = collect_struct_table(&parsed.module);
+    let node_ty = Type::Aggregate(table.aggregate_type("Node").expect("Node aggregate type"));
+    let node = layout_of_type(&node_ty, &table, default_target_layout()).expect("Node layout");
+    assert_eq!(node.align, 8);
+    assert_eq!(node.size, 16);
+}
+
+#[test]
+fn allows_mut_pointer_values_for_immutable_pointer_fields() {
+    let source = r#"
+            Tail :: struct {
+                value : i32,
+            }
+
+            Node :: struct {
+                next : ^Tail,
+            }
+
+            main :: proc() i32 {
+                tail : Tail = Tail.{
+                    value: 1,
+                }
+                node : Node = Node.{
+                    next: ^tail,
+                }
+                return node.next^.value
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_immutable_pointer_values_for_mut_pointer_fields() {
+    let source = r#"
+            Tail :: struct {
+                value : i32,
+            }
+
+            Node :: struct {
+                next : ^mut Tail,
+            }
+
+            main :: proc() i32 {
+                tail : Tail = Tail.{
+                    value: 1,
+                }
+                ptr : ^Tail : ^tail
+                node : Node = Node.{
+                    next: ptr,
+                }
+                return 0
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.iter().any(|diag| diag
+            .message
+            .contains("field `next` expects `^mut Tail` but got `^Tail`")),
+        "{:?}",
+        analyzed.diagnostics
+    );
 }
 
 #[test]
@@ -1119,10 +1249,570 @@ fn rejects_address_of_non_place_expressions() {
     let parsed = parse(source);
     let analyzed = analyze(&parsed.module);
     assert!(
+        analyzed.diagnostics.iter().any(|diag| diag
+            .message
+            .contains("cannot take the address of a non-place expression")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn analyzes_option_types_and_some_match_bindings() {
+    let source = r#"
+            Node :: struct {
+                value : i32,
+                next : ?^Node,
+            }
+
+            main :: proc() i32 {
+                tail : Node = Node.{
+                    value: 32,
+                    next: None,
+                }
+                head : Node = Node.{
+                    value: 10,
+                    next: Some(^tail),
+                }
+                match head.next {
+                    Some(node) => {
+                        return head.value + node^.value
+                    }
+                    None => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Struct(node) = &analyzed.module.decls[0] else {
+        panic!("expected struct");
+    };
+    assert!(matches!(
+        node.fields[1].ty,
+        Type::Option(ref inner)
+            if matches!(inner.as_ref(), Type::Pointer { pointee, mutable: false } if matches!(pointee.as_ref(), Type::Aggregate(aggregate) if aggregate.name == "Node"))
+    ));
+
+    let Decl::Proc(main) = &analyzed.module.decls[1] else {
+        panic!("expected proc");
+    };
+    let Stmt::Match { value, arms, .. } = &main.body.statements[2] else {
+        panic!("expected match");
+    };
+    assert!(matches!(value.ty, Type::Option(_)));
+    assert!(matches!(
+        arms[0].pattern,
+        MatchPattern::OptionSome {
+            binding: Some(ref binding),
+            ..
+        } if matches!(&binding.ty, Type::Pointer { pointee, mutable: false } if matches!(pointee.as_ref(), Type::Aggregate(aggregate) if aggregate.name == "Node"))
+    ));
+    let Stmt::Return {
+        value: Some(return_value),
+        ..
+    } = &arms[0].block.statements[0]
+    else {
+        panic!("expected return");
+    };
+    assert_eq!(return_value.ty, Type::I32);
+}
+
+#[test]
+fn rejects_dereferencing_nullable_pointers_without_match() {
+    let source = r#"
+            Node :: struct {
+                value : i32,
+                next : ?^Node,
+            }
+
+            main :: proc() i32 {
+                node : Node = Node.{
+                    value: 10,
+                    next: None,
+                }
+                return node.next^.value
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.iter().any(|diag| diag
+            .message
+            .contains("cannot dereference nullable pointer; handle `?T` with `match` first")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_field_access_on_nullable_values_without_match() {
+    let source = r#"
+            Pair :: struct {
+                left : i32,
+                right : i32,
+            }
+
+            main :: proc() i32 {
+                maybe : ?Pair = None
+                return maybe.left
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
         analyzed
             .diagnostics
             .iter()
-            .any(|diag| diag.message.contains("cannot take the address of a non-place expression")),
+            .any(|diag| diag.message.contains("handle it with `match` first")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_binding_nullable_value_as_nonnullable_without_match() {
+    let source = r#"
+            main :: proc() i32 {
+                maybe : ?i32 = None
+                value : i32 = maybe
+                return 0
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diag| diag.message.contains(
+                "Expected `i32`. Found nullable `?i32` instead. Handle `?T` with `match` first."
+            )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_assigning_nullable_value_to_nonnullable_without_match() {
+    let source = r#"
+            main :: proc() i32 {
+                value : i32 = 0
+                maybe : ?i32 = None
+                value = maybe
+                return 0
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diag| diag.message.contains(
+                "Expected `i32`. Found nullable `?i32` instead. Handle `?T` with `match` first."
+            )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_returning_nullable_value_as_nonnullable_without_match() {
+    let source = r#"
+            main :: proc() i32 {
+                maybe : ?i32 = None
+                return maybe
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diag| diag.message.contains(
+                "Expected `i32`. Found nullable `?i32` instead. Handle `?T` with `match` first."
+            )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_passing_nullable_argument_to_nonnullable_param_without_match() {
+    let source = r#"
+            use_value :: proc(value: i32) i32 {
+                return value
+            }
+
+            main :: proc() i32 {
+                maybe : ?i32 = None
+                return use_value(maybe)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diag| diag.message.contains(
+                "Expected `i32`. Found nullable `?i32` instead. Handle `?T` with `match` first."
+            )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn analyzes_tag_constructors_and_match_bindings() {
+    let source = r#"
+            MyTag :: tag {
+                num : i32,
+                flag : bool,
+            }
+
+            main :: proc() i32 {
+                value : MyTag = MyTag.num{7}
+                match value {
+                    .num |item| => {
+                        return item
+                    }
+                    .flag |_| => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let Decl::Struct(tag) = &analyzed.module.decls[0] else {
+        panic!("expected tag decl");
+    };
+    assert!(matches!(tag.kind, super::AggregateKind::Tag));
+
+    let Decl::Proc(main) = &analyzed.module.decls[1] else {
+        panic!("expected proc");
+    };
+    let Stmt::Bind { value, .. } = &main.body.statements[0] else {
+        panic!("expected binding");
+    };
+    assert!(matches!(
+        value.kind,
+        super::ExprKind::TagValueLiteral {
+            ref tag_name,
+            ref variant_name,
+            ..
+        } if tag_name == "MyTag" && variant_name == "num"
+    ));
+    let Stmt::Match { arms, .. } = &main.body.statements[1] else {
+        panic!("expected match");
+    };
+    assert!(matches!(
+        arms[0].pattern,
+        MatchPattern::TagVariant {
+            ref name,
+            binding: Some(ref binding),
+            ..
+        } if name == "num" && binding.ty == Type::I32
+    ));
+}
+
+#[test]
+fn analyzes_tag_constructor_with_struct_payload() {
+    let source = r#"
+            Pair :: struct {
+                left : i32,
+                right : i32,
+            }
+
+            MyTag :: tag {
+                pair : Pair,
+                flag : bool,
+            }
+
+            main :: proc() i32 {
+                value : MyTag = MyTag.pair{Pair.{
+                    left: 10,
+                    right: 32,
+                }}
+                match value {
+                    .pair |item| => {
+                        return item.right
+                    }
+                    .flag |_| => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let Decl::Proc(main) = &analyzed.module.decls[2] else {
+        panic!("expected proc");
+    };
+    let Stmt::Bind { value, .. } = &main.body.statements[0] else {
+        panic!("expected binding");
+    };
+    assert!(matches!(
+        value.kind,
+        super::ExprKind::TagValueLiteral {
+            ref tag_name,
+            ref variant_name,
+            value: Some(ref value),
+        } if tag_name == "MyTag"
+            && variant_name == "pair"
+            && value.ty == aggregate("Pair")
+    ));
+}
+
+#[test]
+fn analyzes_empty_tag_variant_construction_and_pattern() {
+    let source = r#"
+            MyTag :: tag {
+                empty : void,
+                int : i32,
+            }
+
+            main :: proc() i32 {
+                value : MyTag = MyTag.empty{}
+                match value {
+                    .empty => {
+                        return 0
+                    }
+                    .int |item| => {
+                        return item
+                    }
+                }
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let Decl::Proc(main) = &analyzed.module.decls[1] else {
+        panic!("expected proc");
+    };
+    let Stmt::Bind { value, .. } = &main.body.statements[0] else {
+        panic!("expected binding");
+    };
+    assert!(matches!(
+        value.kind,
+        super::ExprKind::TagValueLiteral {
+            ref tag_name,
+            ref variant_name,
+            value: None,
+        } if tag_name == "MyTag" && variant_name == "empty"
+    ));
+    let Stmt::Match { arms, .. } = &main.body.statements[1] else {
+        panic!("expected match");
+    };
+    assert!(matches!(
+        arms[0].pattern,
+        MatchPattern::TagVariant {
+            ref name,
+            binding: None,
+            ..
+        } if name == "empty"
+    ));
+}
+
+#[test]
+fn analyzes_error_declarations_and_bare_error_values() {
+    let source = r#"
+            MyError :: error {
+                not_found,
+                bad_input,
+            }
+
+            main :: proc() MyError {
+                return MyError.not_found
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Struct(error_set) = &analyzed.module.decls[0] else {
+        panic!("expected error decl");
+    };
+    assert!(matches!(error_set.kind, super::AggregateKind::Tag));
+    assert!(error_set.fields.iter().all(|field| field.ty == Type::Unit));
+
+    let Decl::Proc(main) = &analyzed.module.decls[1] else {
+        panic!("expected proc");
+    };
+    let Stmt::Return {
+        value: Some(value), ..
+    } = &main.body.statements[0]
+    else {
+        panic!("expected return");
+    };
+    assert!(matches!(
+        value.kind,
+        super::ExprKind::TagValueLiteral {
+            ref tag_name,
+            ref variant_name,
+            value: None,
+        } if tag_name == "MyError" && variant_name == "not_found"
+    ));
+}
+
+#[test]
+fn analyzes_error_union_wrapping_and_matching() {
+    let source = r#"
+            MyError :: error {
+                not_found,
+            }
+
+            parse :: proc(flag: bool) MyError!i32 {
+                match flag {
+                    true => {
+                        return 7
+                    }
+                    false => {
+                        return MyError.not_found
+                    }
+                }
+            }
+
+            main :: proc() i32 {
+                result : MyError!i32 = parse(false)
+                match result {
+                    .err |err| => {
+                        match err {
+                            .not_found => {
+                                return 42
+                            }
+                        }
+                    }
+                    .ok |value| => {
+                        return value
+                    }
+                }
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn analyzes_try_and_catch_give() {
+    let source = r#"
+            MyError :: error {
+                not_found,
+            }
+
+            parse :: proc(flag: bool) MyError!i32 {
+                match flag {
+                    true => {
+                        return 7
+                    }
+                    false => {
+                        return MyError.not_found
+                    }
+                }
+            }
+
+            wrap :: proc(flag: bool) MyError!i32 {
+                value := try parse(flag)
+                return value + 1
+            }
+
+            main :: proc() i32 {
+                value := wrap(false) catch |err| {
+                    match err {
+                        .not_found => {
+                            give 42
+                        }
+                    }
+                }
+                return value
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_give_outside_catch() {
+    let source = r#"
+            main :: proc() i32 {
+                give 1
+                return 0
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(analyzed.diagnostics.iter().any(|diag| {
+        diag.message
+            .contains("`give` is only valid inside `catch` blocks")
+    }));
+}
+
+#[test]
+fn analyzes_orelse() {
+    let source = r#"
+            main :: proc() i32 {
+                maybe : ?i32 = None
+                value := maybe orelse 2
+                return value
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
         "{:?}",
         analyzed.diagnostics
     );

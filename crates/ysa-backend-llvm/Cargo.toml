@@ -7,6 +7,7 @@ authors.workspace = true
 
 [dependencies]
 inkwell.workspace = true
+llvm-sys.workspace = true
 ysa-diagnostics.workspace = true
 ysa-mir.workspace = true
 ysa-sema.workspace = true

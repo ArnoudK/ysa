@@ -72,6 +72,7 @@ pub struct Container {
 pub enum ContainerKind {
     Module,
     Struct,
+    Tag,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,9 +94,16 @@ pub struct StructDecl {
     pub parent_container_id: ContainerId,
     pub canonical_path: CanonicalPath,
     pub name: String,
+    pub kind: AggregateKind,
     pub definition_span: Span,
     pub note: Option<syntax::Note>,
     pub fields: Vec<FieldDecl>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AggregateKind {
+    Struct,
+    Tag,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,6 +253,16 @@ pub enum MatchPattern {
     Int(i64, Span),
     Bool(bool, Span),
     String(String, Span),
+    TagVariant {
+        name: String,
+        binding: Option<Binding>,
+        span: Span,
+    },
+    OptionNone(Span),
+    OptionSome {
+        binding: Option<Binding>,
+        span: Span,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -266,6 +284,10 @@ pub enum Stmt {
     },
     For(ForStmt),
     While(WhileStmt),
+    Give {
+        span: Span,
+        value: Expr,
+    },
     Return {
         span: Option<Span>,
         value: Option<Expr>,
@@ -303,12 +325,28 @@ pub enum ExprKind {
     String(String),
     StructTypeLiteral(Vec<FieldDecl>),
     StructValueLiteral(Vec<FieldValueExpr>),
+    TagValueLiteral {
+        tag_name: String,
+        variant_name: String,
+        value: Option<Box<Expr>>,
+    },
+    ErrorUnionOk(Box<Expr>),
+    ErrorUnionErr(Box<Expr>),
+    OptionNone,
+    OptionSome(Box<Expr>),
     Name(String),
     Builtin(String),
     AddressOf(Box<Expr>),
     Deref(Box<Expr>),
     Field(Box<Expr>, String),
     Call(Box<Expr>, Vec<Expr>),
+    Try(Box<Expr>),
+    OrElse(Box<Expr>, Box<Expr>),
+    Catch {
+        expr: Box<Expr>,
+        binding: Option<Binding>,
+        block: Block,
+    },
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
 }
 
@@ -330,12 +368,26 @@ pub enum Type {
     F64,
     String,
     Slice(Arc<Type>),
-    Pointer { pointee: Arc<Type>, mutable: bool },
-    Struct(String),
+    Option(Arc<Type>),
+    ErrorUnion {
+        error: Arc<Type>,
+        payload: Arc<Type>,
+    },
+    Pointer {
+        pointee: Arc<Type>,
+        mutable: bool,
+    },
+    Aggregate(AggregateType),
     Module(CanonicalPath),
     ConstInt,
     Unit,
     Unknown,
+}
+
+#[derive(Clone, Debug)]
+pub struct AggregateType {
+    pub decl_id: DeclId,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -343,6 +395,8 @@ pub enum Value {
     Int(i64),
     Bool(bool),
     String(String),
+    OptionNone,
+    OptionSome(Box<Value>),
     Builtin(String),
     Type(Type),
 }
@@ -442,13 +496,27 @@ pub struct TypedModule {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-pub type StructTable = HashMap<String, StructInfo>;
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct StructTable {
+    by_name: HashMap<String, DeclId>,
+    infos: HashMap<DeclId, StructInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct DeclTable {
+    by_name: HashMap<String, DeclId>,
+    by_id: HashMap<DeclId, DeclInfo>,
+    by_owner_container: HashMap<ContainerId, HashMap<String, DeclId>>,
+    container_parents: HashMap<ContainerId, Option<ContainerId>>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructInfo {
+    pub name: String,
     pub decl_id: DeclId,
     pub container_id: ContainerId,
     pub definition_span: Span,
+    pub kind: AggregateKind,
     pub fields: HashMap<String, Type>,
     pub layout: StructLayout,
 }
@@ -482,24 +550,13 @@ pub struct TypeLayout {
     pub align: u64,
 }
 
-pub type DeclTable = HashMap<String, DeclInfo>;
-pub type ModuleRegistry = HashMap<CanonicalPath, ModuleMembers>;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModuleMembers {
-    pub members: HashMap<String, ModuleMemberInfo>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModuleMemberInfo {
-    pub canonical_path: CanonicalPath,
-    pub definition_span: Span,
-    pub ty: Type,
-}
+pub type ModuleRegistry = HashMap<CanonicalPath, DeclTable>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeclInfo {
     pub decl_id: DeclId,
+    pub name: String,
+    pub owner_container_id: ContainerId,
     pub container_id: ContainerId,
     pub definition_span: Span,
     pub canonical_path: CanonicalPath,
@@ -534,6 +591,10 @@ impl Type {
             Type::F64 => "f64".to_string(),
             Type::String => "string".to_string(),
             Type::Slice(element) => format!("[]{}", element.display()),
+            Type::Option(inner) => format!("?{}", inner.display()),
+            Type::ErrorUnion { error, payload } => {
+                format!("{}!{}", error.display(), payload.display())
+            }
             Type::Pointer { pointee, mutable } => {
                 if *mutable {
                     format!("^mut {}", pointee.display())
@@ -541,10 +602,10 @@ impl Type {
                     format!("^{}", pointee.display())
                 }
             }
-            Type::Struct(name) => name.clone(),
+            Type::Aggregate(aggregate) => aggregate.name.clone(),
             Type::Module(_) => "module".to_string(),
             Type::ConstInt => "untyped int".to_string(),
-            Type::Unit => "unit".to_string(),
+            Type::Unit => "void".to_string(),
             Type::Unknown => "_".to_string(),
         }
     }
@@ -557,6 +618,118 @@ impl ModuleKey {
             ModuleKey::Builtin(name) => name,
             ModuleKey::Synthetic(name) => name,
         }
+    }
+}
+
+impl AggregateType {
+    pub const UNRESOLVED_DECL_ID: DeclId = DeclId(u32::MAX);
+
+    pub fn unresolved(name: String) -> Self {
+        Self {
+            decl_id: Self::UNRESOLVED_DECL_ID,
+            name,
+        }
+    }
+
+    pub fn is_resolved(&self) -> bool {
+        self.decl_id != Self::UNRESOLVED_DECL_ID
+    }
+}
+
+impl PartialEq for AggregateType {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && (self.decl_id == other.decl_id || !self.is_resolved() || !other.is_resolved())
+    }
+}
+
+impl Eq for AggregateType {}
+
+impl StructTable {
+    pub fn insert(&mut self, info: StructInfo) {
+        self.by_name.insert(info.name.clone(), info.decl_id);
+        self.infos.insert(info.decl_id, info);
+    }
+
+    pub fn get(&self, name: &str) -> Option<&StructInfo> {
+        let decl_id = self.by_name.get(name)?;
+        self.infos.get(decl_id)
+    }
+
+    pub fn get_by_id(&self, decl_id: DeclId) -> Option<&StructInfo> {
+        self.infos.get(&decl_id)
+    }
+
+    pub fn get_aggregate(&self, aggregate: &AggregateType) -> Option<&StructInfo> {
+        self.get_by_id(aggregate.decl_id)
+    }
+
+    pub fn aggregate_type(&self, name: &str) -> Option<AggregateType> {
+        let info = self.get(name)?;
+        Some(AggregateType {
+            decl_id: info.decl_id,
+            name: info.name.clone(),
+        })
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &StructInfo> {
+        self.infos.values()
+    }
+}
+
+impl DeclTable {
+    pub fn insert(&mut self, info: DeclInfo) {
+        self.by_name.insert(info.name.clone(), info.decl_id);
+        self.by_owner_container
+            .entry(info.owner_container_id)
+            .or_default()
+            .insert(info.name.clone(), info.decl_id);
+        self.by_id.insert(info.decl_id, info);
+    }
+
+    pub fn register_container_parent(
+        &mut self,
+        container_id: ContainerId,
+        parent_container_id: Option<ContainerId>,
+    ) {
+        self.container_parents
+            .insert(container_id, parent_container_id);
+    }
+
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.by_name.contains_key(name)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&DeclInfo> {
+        let decl_id = self.by_name.get(name)?;
+        self.by_id.get(decl_id)
+    }
+
+    pub fn get_by_id(&self, decl_id: DeclId) -> Option<&DeclInfo> {
+        self.by_id.get(&decl_id)
+    }
+
+    pub fn resolve_in_scope(&self, container_id: ContainerId, name: &str) -> Option<&DeclInfo> {
+        let mut current = Some(container_id);
+        while let Some(scope) = current {
+            if let Some(decl_id) = self
+                .by_owner_container
+                .get(&scope)
+                .and_then(|members| members.get(name))
+            {
+                return self.by_id.get(decl_id);
+            }
+            current = self.container_parents.get(&scope).copied().flatten();
+        }
+        None
+    }
+
+    pub fn resolve_member(&self, container_id: ContainerId, name: &str) -> Option<&DeclInfo> {
+        let decl_id = self
+            .by_owner_container
+            .get(&container_id)
+            .and_then(|members| members.get(name))?;
+        self.by_id.get(decl_id)
     }
 }
 

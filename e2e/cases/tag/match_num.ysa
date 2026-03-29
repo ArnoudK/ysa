@@ -1,0 +1,16 @@
+MyTag :: tag {
+    num : i32,
+    flag : bool,
+}
+
+main :: proc() i32 {
+    value : MyTag = MyTag.num{7}
+    match value {
+        .num |item| => {
+            return item
+        }
+        .flag |_| => {
+            return 0
+        }
+    }
+}

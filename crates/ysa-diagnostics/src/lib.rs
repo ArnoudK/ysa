@@ -76,6 +76,10 @@ impl SourceFile {
         let start = self.line_col(span.start);
         format!("{}:{}:{}", self.path, start.line, start.column)
     }
+
+    pub fn line_text(&self, line_number: usize) -> Option<&str> {
+        self.text.lines().nth(line_number.saturating_sub(1))
+    }
 }
 
 impl fmt::Display for Diagnostic {
@@ -94,12 +98,28 @@ impl fmt::Display for Diagnostic {
 impl Diagnostic {
     pub fn render(&self, source: &SourceFile) -> String {
         match self.span {
-            Some(span) => format!(
-                "{}: {}: {}",
-                source.display_span(span),
-                self.severity.label(),
-                self.message
-            ),
+            Some(span) => {
+                let location = source.line_col(span.start);
+                let line = source.line_text(location.line).unwrap_or("");
+                let caret_width = span
+                    .end
+                    .saturating_sub(span.start)
+                    .max(1)
+                    .min(line.chars().count().max(1));
+                let caret_indent = " ".repeat(location.column.saturating_sub(1));
+                let caret_marks = "^".repeat(caret_width);
+                format!(
+                    "{path}:{line_no}:{column}: {severity}: {message}\n{line_no:>4} | {source_line}\n     | {indent}{carets}",
+                    path = source.path,
+                    line_no = location.line,
+                    column = location.column,
+                    severity = self.severity.label(),
+                    message = self.message,
+                    source_line = line,
+                    indent = caret_indent,
+                    carets = caret_marks,
+                )
+            }
             None => format!("{}: {}", self.severity.label(), self.message),
         }
     }
@@ -135,7 +155,7 @@ mod tests {
         let diagnostic = Diagnostic::error("overflowed", Some(Span::new(6, 10)));
         assert_eq!(
             diagnostic.render(&source),
-            "test.ysa:2:1: error: overflowed"
+            "test.ysa:2:1: error: overflowed\n   2 | beta\n     | ^^^^"
         );
     }
 }

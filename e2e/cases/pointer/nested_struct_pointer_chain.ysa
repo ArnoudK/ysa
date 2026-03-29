@@ -1,0 +1,26 @@
+Tail :: struct {
+    value : i32,
+}
+
+Node :: struct {
+    value : i32,
+    next : ^Tail,
+}
+
+List :: struct {
+    head : ^Node,
+}
+
+main :: proc() i32 {
+    tail : Tail = Tail.{
+        value: 32,
+    }
+    head : Node = Node.{
+        value: 10,
+        next: ^tail,
+    }
+    list : List = List.{
+        head: ^head,
+    }
+    return list.head^.value + list.head^.next^.value
+}

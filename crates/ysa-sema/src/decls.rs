@@ -2,6 +2,8 @@ use ysa_syntax as syntax;
 
 use crate::{typecheck::lower_type, *};
 
+use std::{collections::HashMap, sync::Arc};
+
 struct DeclCollector<'a> {
     module_key: &'a ModuleKey,
     heads: Vec<DeclHead>,
@@ -10,35 +12,57 @@ struct DeclCollector<'a> {
 }
 
 pub fn collect_decl_heads(module: &syntax::ModuleSyntax, module_key: &ModuleKey) -> Vec<DeclHead> {
-    DeclCollector::new(module_key).collect_module(module)
+    let mut heads = DeclCollector::new(module_key).collect_module(module);
+    normalize_decl_heads(&mut heads);
+    heads
+}
+
+pub fn normalize_decl_heads(heads: &mut [DeclHead]) {
+    let resolver = AggregateResolver::from_heads(heads.iter());
+    for head in heads {
+        normalize_decl_head(head, &resolver);
+    }
+}
+
+pub(crate) fn resolve_type_in_heads(ty: &mut Type, container_id: ContainerId, heads: &[&DeclHead]) {
+    let resolver = AggregateResolver::from_heads(heads.iter().copied());
+    normalize_type(ty, container_id, &resolver);
 }
 
 pub fn collect_decl_table<'a>(heads: impl IntoIterator<Item = &'a DeclHead>) -> DeclTable {
-    heads
-        .into_iter()
-        .map(|head| match head {
-            DeclHead::Struct(item) => (
-                item.name.clone(),
-                DeclInfo {
+    let mut table = DeclTable::default();
+    table.register_container_parent(ContainerId(0), None);
+    for head in heads {
+        match head {
+            DeclHead::Struct(item) => {
+                table.register_container_parent(item.container_id, Some(item.parent_container_id));
+                table.insert(DeclInfo {
                     decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: item.parent_container_id,
                     container_id: item.container_id,
                     definition_span: item.definition_span,
                     canonical_path: item.canonical_path.clone(),
-                    ty: Type::Struct(item.name.clone()),
-                },
-            ),
-            DeclHead::Proc(item) => (
-                item.name.clone(),
-                DeclInfo {
+                    ty: Type::Aggregate(AggregateType {
+                        decl_id: item.decl_id,
+                        name: item.name.clone(),
+                    }),
+                });
+            }
+            DeclHead::Proc(item) => {
+                table.insert(DeclInfo {
                     decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: item.container_id,
                     container_id: item.container_id,
                     definition_span: item.definition_span,
                     canonical_path: item.canonical_path.clone(),
                     ty: Type::Unknown,
-                },
-            ),
-        })
-        .collect()
+                });
+            }
+        }
+    }
+    table
 }
 
 pub fn collect_containers(heads: &[DeclHead], module_path: CanonicalPath) -> Vec<Container> {
@@ -59,7 +83,10 @@ pub fn collect_containers(heads: &[DeclHead], module_path: CanonicalPath) -> Vec
                 push_container_member(&mut containers, item.parent_container_id, item.decl_id);
                 containers.push(Container {
                     container_id: item.container_id,
-                    kind: ContainerKind::Struct,
+                    kind: match item.kind {
+                        AggregateKind::Struct => ContainerKind::Struct,
+                        AggregateKind::Tag => ContainerKind::Tag,
+                    },
                     name: Some(item.name.clone()),
                     decl_id: Some(item.decl_id),
                     parent_container_id: Some(item.parent_container_id),
@@ -134,6 +161,7 @@ pub(crate) fn collect_proc_syntaxes_from_items<'a>(
                     }
                 }
             }
+            syntax::ItemSyntax::Tag(_) | syntax::ItemSyntax::Error(_) => {}
         }
     }
 }
@@ -175,6 +203,12 @@ impl DeclCollector<'_> {
             syntax::ItemSyntax::Struct(item) => {
                 self.collect_struct(item, parent_container_id, parent_path)
             }
+            syntax::ItemSyntax::Tag(item) => {
+                self.collect_tag(item, parent_container_id, parent_path)
+            }
+            syntax::ItemSyntax::Error(item) => {
+                self.collect_error(item, parent_container_id, parent_path)
+            }
             syntax::ItemSyntax::Proc(item) => {
                 self.collect_proc(item, parent_container_id, parent_path)
             }
@@ -208,6 +242,7 @@ impl DeclCollector<'_> {
             parent_container_id,
             canonical_path: canonical_path.clone(),
             name: item.name.clone(),
+            kind: AggregateKind::Struct,
             definition_span: item.name_span,
             note: item.note.clone(),
             fields,
@@ -218,6 +253,68 @@ impl DeclCollector<'_> {
                 self.collect_item(nested_item, container_id, &canonical_path);
             }
         }
+    }
+
+    fn collect_tag(
+        &mut self,
+        item: &syntax::TagSyntax,
+        parent_container_id: ContainerId,
+        parent_path: &CanonicalPath,
+    ) {
+        let decl_id = self.next_decl_id();
+        let container_id = self.next_container_id();
+        let canonical_path = parent_path.child(&item.name);
+        let fields = item
+            .variants
+            .iter()
+            .map(|variant| FieldDecl {
+                name: variant.name.clone(),
+                definition_span: variant.name_span,
+                ty: lower_type(&variant.ty),
+            })
+            .collect::<Vec<_>>();
+        self.heads.push(DeclHead::Struct(StructDecl {
+            decl_id,
+            container_id,
+            parent_container_id,
+            canonical_path,
+            name: item.name.clone(),
+            kind: AggregateKind::Tag,
+            definition_span: item.name_span,
+            note: item.note.clone(),
+            fields,
+        }));
+    }
+
+    fn collect_error(
+        &mut self,
+        item: &syntax::ErrorSyntax,
+        parent_container_id: ContainerId,
+        parent_path: &CanonicalPath,
+    ) {
+        let decl_id = self.next_decl_id();
+        let container_id = self.next_container_id();
+        let canonical_path = parent_path.child(&item.name);
+        let fields = item
+            .variants
+            .iter()
+            .map(|variant| FieldDecl {
+                name: variant.name.clone(),
+                definition_span: variant.span,
+                ty: Type::Unit,
+            })
+            .collect::<Vec<_>>();
+        self.heads.push(DeclHead::Struct(StructDecl {
+            decl_id,
+            container_id,
+            parent_container_id,
+            canonical_path,
+            name: item.name.clone(),
+            kind: AggregateKind::Tag,
+            definition_span: item.name_span,
+            note: item.note.clone(),
+            fields,
+        }));
     }
 
     fn collect_proc(
@@ -270,5 +367,92 @@ impl DeclCollector<'_> {
         let id = ContainerId(self.next_container_id);
         self.next_container_id += 1;
         id
+    }
+}
+
+struct AggregateResolver {
+    container_parents: HashMap<ContainerId, Option<ContainerId>>,
+    container_aggregates: HashMap<ContainerId, HashMap<String, AggregateType>>,
+}
+
+impl AggregateResolver {
+    fn from_heads<'a>(heads: impl IntoIterator<Item = &'a DeclHead>) -> Self {
+        let mut container_parents = HashMap::from([(ContainerId(0), None)]);
+        let mut container_aggregates: HashMap<ContainerId, HashMap<String, AggregateType>> =
+            HashMap::new();
+
+        for head in heads {
+            if let DeclHead::Struct(item) = head {
+                container_parents.insert(item.container_id, Some(item.parent_container_id));
+                container_aggregates
+                    .entry(item.parent_container_id)
+                    .or_default()
+                    .insert(
+                        item.name.clone(),
+                        AggregateType {
+                            decl_id: item.decl_id,
+                            name: item.name.clone(),
+                        },
+                    );
+            }
+        }
+
+        Self {
+            container_parents,
+            container_aggregates,
+        }
+    }
+
+    fn resolve(&self, container_id: ContainerId, name: &str) -> Option<AggregateType> {
+        let mut current = Some(container_id);
+        while let Some(scope) = current {
+            if let Some(aggregate) = self
+                .container_aggregates
+                .get(&scope)
+                .and_then(|aggregates| aggregates.get(name))
+            {
+                return Some(aggregate.clone());
+            }
+            current = self.container_parents.get(&scope).copied().flatten();
+        }
+        None
+    }
+}
+
+fn normalize_decl_head(head: &mut DeclHead, resolver: &AggregateResolver) {
+    match head {
+        DeclHead::Struct(item) => {
+            for field in &mut item.fields {
+                normalize_type(&mut field.ty, item.container_id, resolver);
+            }
+        }
+        DeclHead::Proc(item) => {
+            for param in &mut item.params {
+                normalize_type(&mut param.binding.ty, item.container_id, resolver);
+                param.mode = classify_param_mode(item.comptime, &param.binding.ty);
+            }
+            normalize_type(&mut item.return_type, item.container_id, resolver);
+        }
+    }
+}
+
+fn normalize_type(ty: &mut Type, container_id: ContainerId, resolver: &AggregateResolver) {
+    match ty {
+        Type::Slice(element) | Type::Option(element) => {
+            normalize_type(Arc::make_mut(element), container_id, resolver);
+        }
+        Type::ErrorUnion { error, payload } => {
+            normalize_type(Arc::make_mut(error), container_id, resolver);
+            normalize_type(Arc::make_mut(payload), container_id, resolver);
+        }
+        Type::Pointer { pointee, .. } => {
+            normalize_type(Arc::make_mut(pointee), container_id, resolver);
+        }
+        Type::Aggregate(aggregate) if !aggregate.is_resolved() => {
+            if let Some(resolved) = resolver.resolve(container_id, &aggregate.name) {
+                *aggregate = resolved;
+            }
+        }
+        _ => {}
     }
 }

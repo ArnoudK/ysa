@@ -8,6 +8,7 @@ use ysa_mir::{
 pub fn optimize(module: MirModule) -> MirModule {
     MirModule {
         source_path: module.source_path,
+        line_starts: module.line_starts,
         structs: module.structs,
         functions: module
             .functions
@@ -86,7 +87,13 @@ fn used_locals(function: &MirFunction) -> HashSet<LocalId> {
     for block in &function.blocks {
         for statement in &block.statements {
             match statement {
-                Statement::Assign { value, .. } | Statement::Eval { value, .. } => {
+                Statement::Assign { target, value, .. } => {
+                    if !target.projections.is_empty() {
+                        collect_place_locals(target, &mut used);
+                    }
+                    collect_rvalue_uses(value, &mut used);
+                }
+                Statement::Eval { value, .. } => {
                     collect_rvalue_uses(value, &mut used);
                 }
             }
@@ -143,6 +150,11 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut HashSet<LocalId>) {
         Rvalue::AggregateStruct { fields, .. } => {
             for field in fields {
                 collect_operand_uses(field, locals);
+            }
+        }
+        Rvalue::Variant { payload, .. } => {
+            if let Some(payload) = payload {
+                collect_operand_uses(payload, locals);
             }
         }
         Rvalue::AddressOf { place, .. } => collect_place_locals(place, locals),
@@ -267,6 +279,17 @@ fn remap_rvalue(value: Rvalue, remap: &HashMap<LocalId, LocalId>) -> Rvalue {
                 .into_iter()
                 .map(|field| remap_operand(field, remap))
                 .collect(),
+        },
+        Rvalue::Variant {
+            source,
+            ty,
+            variant_index,
+            payload,
+        } => Rvalue::Variant {
+            source,
+            ty,
+            variant_index,
+            payload: payload.map(|payload| remap_operand(payload, remap)),
         },
         Rvalue::AddressOf { source, ty, place } => Rvalue::AddressOf {
             source,

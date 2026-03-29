@@ -13,6 +13,7 @@ use crate::optimize;
 fn removes_dead_pure_assignments_and_compacts_locals() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
+        line_starts: vec![0],
         structs: HashMap::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
@@ -21,11 +22,13 @@ fn removes_dead_pure_assignments_and_compacts_locals() {
             locals: vec![
                 Local {
                     name: "value".to_string(),
+                    definition_span: None,
                     ty: Type::I32,
                     mutable: false,
                 },
                 Local {
                     name: "unused".to_string(),
+                    definition_span: None,
                     ty: Type::I32,
                     mutable: false,
                 },
@@ -90,6 +93,7 @@ fn removes_dead_pure_assignments_and_compacts_locals() {
 fn keeps_calls_assigned_to_dead_locals() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
+        line_starts: vec![0],
         structs: HashMap::new(),
         functions: vec![
             MirFunction {
@@ -113,6 +117,7 @@ fn keeps_calls_assigned_to_dead_locals() {
                 param_count: 0,
                 locals: vec![Local {
                     name: "unused".to_string(),
+                    definition_span: None,
                     ty: Type::I32,
                     mutable: false,
                 }],
@@ -156,6 +161,7 @@ fn keeps_calls_assigned_to_dead_locals() {
 fn preserves_deref_projections_when_compacting_locals() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
+        line_starts: vec![0],
         structs: HashMap::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
@@ -164,6 +170,7 @@ fn preserves_deref_projections_when_compacting_locals() {
             locals: vec![
                 Local {
                     name: "ptr".to_string(),
+                    definition_span: None,
                     ty: Type::Pointer {
                         pointee: Type::I32.into(),
                         mutable: true,
@@ -172,6 +179,7 @@ fn preserves_deref_projections_when_compacting_locals() {
                 },
                 Local {
                     name: "tmp".to_string(),
+                    definition_span: None,
                     ty: Type::I32,
                     mutable: false,
                 },
@@ -223,4 +231,91 @@ fn preserves_deref_projections_when_compacting_locals() {
 
     assert_eq!(place.local, LocalId(0));
     assert_eq!(place.projections, vec![Projection::Deref]);
+}
+
+#[test]
+fn keeps_pointer_bindings_used_only_through_projection_targets() {
+    let module = MirModule {
+        source_path: Some("demo.ysa".to_string()),
+        line_starts: vec![0],
+        structs: HashMap::new(),
+        functions: vec![MirFunction {
+            name: "main".to_string(),
+            canonical_name: "demo.ysa::main".to_string(),
+            param_count: 0,
+            locals: vec![
+                Local {
+                    name: "ptr".to_string(),
+                    definition_span: None,
+                    ty: Type::Pointer {
+                        pointee: Type::I32.into(),
+                        mutable: true,
+                    },
+                    mutable: false,
+                },
+                Local {
+                    name: "value".to_string(),
+                    definition_span: None,
+                    ty: Type::I32,
+                    mutable: true,
+                },
+            ],
+            blocks: vec![BasicBlock {
+                id: BasicBlockId(0),
+                statements: vec![
+                    Statement::Assign {
+                        source: ysa_mir::SourceInfo {
+                            span: Span::new(0, 0),
+                        },
+                        target: Place {
+                            local: LocalId(0),
+                            projections: Vec::new(),
+                        },
+                        value: Rvalue::AddressOf {
+                            source: ysa_mir::SourceInfo {
+                                span: Span::new(0, 0),
+                            },
+                            ty: Type::Pointer {
+                                pointee: Type::I32.into(),
+                                mutable: true,
+                            },
+                            place: Place {
+                                local: LocalId(1),
+                                projections: Vec::new(),
+                            },
+                        },
+                    },
+                    Statement::Assign {
+                        source: ysa_mir::SourceInfo {
+                            span: Span::new(0, 0),
+                        },
+                        target: Place {
+                            local: LocalId(0),
+                            projections: vec![Projection::Deref],
+                        },
+                        value: Rvalue::Use {
+                            source: ysa_mir::SourceInfo {
+                                span: Span::new(0, 0),
+                            },
+                            ty: Type::I32,
+                            operand: Operand::Const(Constant::Int(77)),
+                        },
+                    },
+                ],
+                terminator: Terminator::Return {
+                    source: None,
+                    value: Some(Operand::Copy(Place {
+                        local: LocalId(1),
+                        projections: Vec::new(),
+                    })),
+                },
+            }],
+            return_type: Type::I32,
+        }],
+    };
+
+    let optimized = optimize(module);
+    let function = &optimized.functions[0];
+    assert_eq!(function.locals.len(), 2);
+    assert_eq!(function.blocks[0].statements.len(), 2);
 }

@@ -23,6 +23,7 @@ authors = ["ysa contributors"]
 
 [workspace.dependencies]
 inkwell = { version = "0.8.0", default-features = false, features = ["llvm21-1-prefer-dynamic", "target-x86", "target-aarch64"] }
+llvm-sys = "211.0.0"
 salsa = "0.26.0"
 serde = { version = "1.0.228", features = ["derive"] }
 toml = "0.8.23"

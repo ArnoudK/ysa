@@ -8,8 +8,8 @@ use std::{
 use serde::Deserialize;
 use ysa_backend_llvm::Target;
 use ysa_driver::{
-    BuildProfile, NativeBuildOptions, NativeToolchainOptions, build_native_executable, host_target,
-    parse_target_name,
+    BuildProfile, NativeBuildOptions, NativeToolchainOptions, build_native_executable,
+    compile_path, host_target, parse_target_name,
 };
 
 fn main() -> ExitCode {
@@ -76,10 +76,10 @@ fn run_e2e(args: Vec<String>) -> Result<(), String> {
         }
     }
 
-    let cases = discover_cases(&repo_root().join("e2e"))?;
+    let cases = discover_cases(&repo_root().join("e2e").join("cases"))?;
     if list_only {
         for case in &cases {
-            println!("{}", case.name);
+            println!("{}/{}", case.suite, case.name);
         }
         return Ok(());
     }
@@ -96,7 +96,10 @@ fn run_e2e(args: Vec<String>) -> Result<(), String> {
     } else {
         let mut filtered = Vec::new();
         for name in selected {
-            let Some(case) = cases.iter().find(|case| case.name == name) else {
+            let Some(case) = cases
+                .iter()
+                .find(|case| format!("{}/{}", case.suite, case.name) == name)
+            else {
                 return Err(format!("unknown e2e case `{name}`"));
             };
             filtered.push(case.clone());
@@ -122,6 +125,7 @@ fn run_e2e(args: Vec<String>) -> Result<(), String> {
 
 #[derive(Clone, Debug)]
 struct E2eCase {
+    suite: String,
     name: String,
     source_path: PathBuf,
     expectation: E2eExpectation,
@@ -130,6 +134,8 @@ struct E2eCase {
 #[derive(Clone, Debug, Default, Deserialize)]
 struct E2eExpectation {
     #[serde(default)]
+    kind: E2eExpectationKind,
+    #[serde(default)]
     stdout: String,
     #[serde(default)]
     stderr: String,
@@ -137,48 +143,102 @@ struct E2eExpectation {
     status: i32,
     #[serde(default)]
     args: Vec<String>,
+    #[serde(default)]
+    messages: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum E2eExpectationKind {
+    #[default]
+    Run,
+    CompileError,
 }
 
 fn discover_cases(dir: &Path) -> Result<Vec<E2eCase>, String> {
-    let entries = fs::read_dir(dir)
+    let suites = fs::read_dir(dir)
         .map_err(|error| format!("failed to read e2e directory {}: {error}", dir.display()))?;
     let mut cases = Vec::new();
 
-    for entry in entries {
-        let entry = entry.map_err(|error| format!("failed to read e2e entry: {error}"))?;
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("ysa") {
+    for suite in suites {
+        let suite = suite.map_err(|error| format!("failed to read e2e suite entry: {error}"))?;
+        let suite_path = suite.path();
+        if !suite_path.is_dir() {
             continue;
         }
-        let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
+        let Some(suite_name) = suite_path.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
-        let expectation_path = path.with_extension("toml");
-        let expectation_source = fs::read_to_string(&expectation_path).map_err(|error| {
-            format!(
-                "failed to read expectation {}: {error}",
-                expectation_path.display()
-            )
+        let entries = fs::read_dir(&suite_path).map_err(|error| {
+            format!("failed to read e2e suite {}: {error}", suite_path.display())
         })?;
-        let expectation =
-            toml::from_str::<E2eExpectation>(&expectation_source).map_err(|error| {
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("failed to read e2e case entry: {error}"))?;
+            let source_path = entry.path();
+            if source_path.extension().and_then(|value| value.to_str()) != Some("ysa") {
+                continue;
+            }
+            let Some(case_name) = source_path.file_stem().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            let expectation_path = source_path.with_extension("toml");
+            if !expectation_path.exists() {
+                return Err(format!(
+                    "e2e case `{suite_name}/{case_name}` must have expectation file {}",
+                    expectation_path.display()
+                ));
+            }
+            let expectation_source = fs::read_to_string(&expectation_path).map_err(|error| {
                 format!(
-                    "failed to parse expectation {}: {error}",
+                    "failed to read expectation {}: {error}",
                     expectation_path.display()
                 )
             })?;
-        cases.push(E2eCase {
-            name: stem.to_string(),
-            source_path: path,
-            expectation,
-        });
+            let expectation =
+                toml::from_str::<E2eExpectation>(&expectation_source).map_err(|error| {
+                    format!(
+                        "failed to parse expectation {}: {error}",
+                        expectation_path.display()
+                    )
+                })?;
+            cases.push(E2eCase {
+                suite: suite_name.to_string(),
+                name: case_name.to_string(),
+                source_path,
+                expectation,
+            });
+        }
     }
 
-    cases.sort_by(|lhs, rhs| lhs.name.cmp(&rhs.name));
+    cases.sort_by(|lhs, rhs| {
+        lhs.suite
+            .cmp(&rhs.suite)
+            .then_with(|| lhs.name.cmp(&rhs.name))
+    });
     Ok(cases)
 }
 
 fn run_case(
+    case: &E2eCase,
+    target: Target,
+    profile: BuildProfile,
+    toolchain: &NativeToolchainOptions,
+) -> Result<(), String> {
+    match case.expectation.kind {
+        E2eExpectationKind::Run => run_execution_case(case, target, profile, toolchain)?,
+        E2eExpectationKind::CompileError => run_compile_error_case(case)?,
+    }
+
+    println!(
+        "pass [{}] {}/{}",
+        format_target(target),
+        case.suite,
+        case.name
+    );
+    Ok(())
+}
+
+fn run_execution_case(
     case: &E2eCase,
     target: Target,
     profile: BuildProfile,
@@ -199,7 +259,12 @@ fn run_case(
             ..NativeBuildOptions::default()
         },
     )
-    .map_err(|error| format!("case `{}` failed to build: {error:?}", case.name))?;
+    .map_err(|error| {
+        format!(
+            "case `{}/{}` failed to build: {error:?}",
+            case.suite, case.name
+        )
+    })?;
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
@@ -207,8 +272,8 @@ fn run_case(
         .output()
         .map_err(|error| {
             format!(
-                "case `{}` failed to run {}: {error}",
-                case.name, artifact.execution_plan.program
+                "case `{}/{}` failed to run {}: {error}",
+                case.suite, case.name, artifact.execution_plan.program
             )
         })?;
 
@@ -217,24 +282,61 @@ fn run_case(
     let stderr = String::from_utf8_lossy(&output.stderr);
     if status != case.expectation.status {
         return Err(format!(
-            "case `{}` returned status {}, expected {}",
-            case.name, status, case.expectation.status
+            "case `{}/{}` returned status {}, expected {}",
+            case.suite, case.name, status, case.expectation.status
         ));
     }
     if stdout != case.expectation.stdout {
         return Err(format!(
-            "case `{}` produced unexpected stdout\nexpected: {:?}\nactual:   {:?}",
-            case.name, case.expectation.stdout, stdout
+            "case `{}/{}` produced unexpected stdout\nexpected: {:?}\nactual:   {:?}",
+            case.suite, case.name, case.expectation.stdout, stdout
         ));
     }
     if stderr != case.expectation.stderr {
         return Err(format!(
-            "case `{}` produced unexpected stderr\nexpected: {:?}\nactual:   {:?}",
-            case.name, case.expectation.stderr, stderr
+            "case `{}/{}` produced unexpected stderr\nexpected: {:?}\nactual:   {:?}",
+            case.suite, case.name, case.expectation.stderr, stderr
+        ));
+    }
+    Ok(())
+}
+
+fn run_compile_error_case(case: &E2eCase) -> Result<(), String> {
+    let output = compile_path(
+        case.source_path
+            .to_str()
+            .ok_or_else(|| format!("non-utf8 path {}", case.source_path.display()))?,
+    )
+    .map_err(|error| {
+        format!(
+            "case `{}/{}` failed to compile source: {error}",
+            case.suite, case.name
+        )
+    })?;
+
+    if output.diagnostics.is_empty() {
+        return Err(format!(
+            "case `{}/{}` compiled successfully but expected compile errors",
+            case.suite, case.name
         ));
     }
 
-    println!("pass [{}] {}", format_target(target), case.name);
+    let rendered = output
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.render(&output.source))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    for message in &case.expectation.messages {
+        if !rendered.contains(message) {
+            return Err(format!(
+                "case `{}/{}` did not contain expected diagnostic text\nmissing: {:?}\nactual diagnostics:\n{}",
+                case.suite, case.name, message, rendered
+            ));
+        }
+    }
+
     Ok(())
 }
 

@@ -449,8 +449,14 @@ fn emit_native_build_error(path: &str, error: NativeBuildError) -> ExitCode {
             Ok(output) => emit_diagnostics(&output.source, &diagnostics),
             Err(error) => eprintln!("failed to render diagnostics for {path}: {error}"),
         },
-        NativeBuildError::Backend(error) => {
+        NativeBuildError::Backend {
+            error,
+            llvm_ir_path,
+        } => {
             eprintln!("backend error: {error:?}");
+            if let Some(path) = llvm_ir_path {
+                eprintln!("saved LLVM IR to {}", path.display());
+            }
         }
         NativeBuildError::Config(message) => {
             eprintln!("{message}");

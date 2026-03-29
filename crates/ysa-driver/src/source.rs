@@ -46,6 +46,7 @@ fn collect_item_imports(item: &ItemSyntax, imports: &mut Vec<String>) {
                 }
             }
         }
+        ItemSyntax::Tag(_) | ItemSyntax::Error(_) => {}
         ItemSyntax::Proc(item) => {
             for statement in &item.body.statements {
                 collect_stmt_imports(statement, imports);
@@ -84,7 +85,7 @@ fn collect_stmt_imports(statement: &StmtSyntax, imports: &mut Vec<String>) {
                 collect_stmt_imports(statement, imports);
             }
         }
-        StmtSyntax::Return(Some(expr)) | StmtSyntax::Expr(expr) => {
+        StmtSyntax::Give(expr) | StmtSyntax::Return(Some(expr)) | StmtSyntax::Expr(expr) => {
             collect_expr_imports(expr, imports)
         }
         StmtSyntax::Return(None) => {}
@@ -108,6 +109,23 @@ fn collect_expr_imports(expr: &ExprSyntax, imports: &mut Vec<String>) {
             }
         }
         ExprSyntax::Field(base, _) => collect_expr_imports(base, imports),
+        ExprSyntax::TagValue(callee, value, _) => {
+            collect_expr_imports(callee, imports);
+            if let Some(value) = value {
+                collect_expr_imports(value, imports);
+            }
+        }
+        ExprSyntax::Try(expr, _) => collect_expr_imports(expr, imports),
+        ExprSyntax::OrElse(expr, fallback, _) => {
+            collect_expr_imports(expr, imports);
+            collect_expr_imports(fallback, imports);
+        }
+        ExprSyntax::Catch { expr, block, .. } => {
+            collect_expr_imports(expr, imports);
+            for statement in &block.statements {
+                collect_stmt_imports(statement, imports);
+            }
+        }
         ExprSyntax::StructValue(_, fields, _) => {
             for field in fields {
                 collect_expr_imports(&field.value, imports);

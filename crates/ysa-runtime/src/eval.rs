@@ -13,6 +13,13 @@ use crate::{
     types::{RuntimeError, RuntimePointer, RuntimeValue},
 };
 
+fn aggregate_shape<'a>(
+    module: &'a MirModule,
+    aggregate: &ysa_sema::AggregateType,
+) -> Option<&'a ysa_mir::MirStruct> {
+    module.structs.get(&aggregate.decl_id)
+}
+
 pub fn run_main(module: &MirModule) -> Result<RuntimeValue, RuntimeError> {
     let function = module
         .functions
@@ -170,16 +177,16 @@ fn eval_rvalue(
             eval_compare(module, source.span, ty, *op, lhs, rhs)
         }
         Rvalue::AggregateStruct { source, ty, fields } => {
-            let Type::Struct(name) = runtime_effective_type(ty, expected_ty) else {
+            let Type::Aggregate(aggregate) = runtime_effective_type(ty, expected_ty) else {
                 return Err(RuntimeError::message(
                     "runtime aggregate rvalue requires a struct type",
                     module.source_path.clone(),
                     Some(source.span),
                 ));
             };
-            let shape = module.structs.get(name).ok_or_else(|| {
+            let shape = aggregate_shape(module, &aggregate).ok_or_else(|| {
                 RuntimeError::message(
-                    format!("runtime struct shape missing for `{name}`"),
+                    format!("runtime struct shape missing for `{}`", aggregate.name),
                     module.source_path.clone(),
                     Some(source.span),
                 )
@@ -187,7 +194,8 @@ fn eval_rvalue(
             if shape.field_types.len() != fields.len() {
                 return Err(RuntimeError::message(
                     format!(
-                        "runtime aggregate field count mismatch for `{name}`: expected {}, got {}",
+                        "runtime aggregate field count mismatch for `{}`: expected {}, got {}",
+                        aggregate.name,
                         shape.field_types.len(),
                         fields.len()
                     ),
@@ -207,6 +215,19 @@ fn eval_rvalue(
             }
             Ok(RuntimeValue::Struct(values))
         }
+        Rvalue::Variant {
+            source,
+            ty,
+            variant_index,
+            payload,
+        } => eval_variant_rvalue(
+            module,
+            source.span,
+            runtime_effective_type(ty, expected_ty),
+            *variant_index,
+            payload.as_ref(),
+            locals,
+        ),
         Rvalue::AddressOf { place, .. } => Ok(RuntimeValue::Pointer(RuntimePointer {
             local: place.local,
             projections: place.projections.clone(),
@@ -444,11 +465,184 @@ pub(crate) fn display_type(ty: &Type) -> &'static str {
         Type::F64 => "f64",
         Type::String => "string",
         Type::Slice(_) => "slice",
+        Type::Option(_) => "option",
+        Type::ErrorUnion { .. } => "error union",
         Type::Pointer { .. } => "pointer",
-        Type::Struct(_) => "struct",
+        Type::Aggregate(_) => "struct",
         Type::Module(_) => "module",
         Type::ConstInt => "untyped int",
         Type::Unit => "unit",
         Type::Unknown => "_",
+    }
+}
+
+fn eval_variant_rvalue(
+    module: &MirModule,
+    span: Span,
+    ty: &Type,
+    variant_index: u32,
+    payload: Option<&Operand>,
+    locals: &HashMap<LocalId, RuntimeValue>,
+) -> Result<RuntimeValue, RuntimeError> {
+    match ty {
+        Type::Aggregate(aggregate) => {
+            let shape = aggregate_shape(module, aggregate).ok_or_else(|| {
+                RuntimeError::message(
+                    format!("runtime aggregate shape missing for `{}`", aggregate.name),
+                    module.source_path.clone(),
+                    Some(span),
+                )
+            })?;
+            let payload_slot = 1 + (variant_index as usize);
+            let payload_ty = shape.field_types.get(payload_slot).ok_or_else(|| {
+                RuntimeError::message(
+                    format!(
+                        "runtime tag payload slot out of bounds for `{}`",
+                        aggregate.name
+                    ),
+                    module.source_path.clone(),
+                    Some(span),
+                )
+            })?;
+            let mut values = Vec::with_capacity(shape.field_types.len());
+            values.push(RuntimeValue::Int(i64::from(variant_index)));
+            for field_ty in shape.field_types.iter().skip(1) {
+                values.push(default_runtime_value_for_type(module, field_ty)?);
+            }
+            if let Some(payload) = payload {
+                values[payload_slot] = coerce_runtime_value(
+                    eval_operand(payload, locals)?,
+                    payload_ty,
+                    module.source_path.clone(),
+                    Some(span),
+                )?;
+            }
+            Ok(RuntimeValue::Struct(values))
+        }
+        Type::Option(inner) => match (variant_index, payload) {
+            (0, None) => Ok(RuntimeValue::Option(None)),
+            (1, Some(payload)) => Ok(RuntimeValue::Option(Some(Box::new(coerce_runtime_value(
+                eval_operand(payload, locals)?,
+                inner,
+                module.source_path.clone(),
+                Some(span),
+            )?)))),
+            (0, Some(_)) => Err(RuntimeError::message(
+                "runtime none variant cannot carry a payload",
+                module.source_path.clone(),
+                Some(span),
+            )),
+            (1, None) => Err(RuntimeError::message(
+                "runtime some variant requires a payload",
+                module.source_path.clone(),
+                Some(span),
+            )),
+            _ => Err(RuntimeError::message(
+                "runtime option variant index out of bounds",
+                module.source_path.clone(),
+                Some(span),
+            )),
+        },
+        Type::ErrorUnion { error, payload: ok } => {
+            let mut values = Vec::with_capacity(3);
+            values.push(RuntimeValue::Bool(variant_index != 0));
+            values.push(default_runtime_value_for_type(module, error)?);
+            values.push(default_runtime_value_for_type(module, ok)?);
+            match (variant_index, payload) {
+                (0, Some(payload)) => {
+                    values[1] = coerce_runtime_value(
+                        eval_operand(payload, locals)?,
+                        error,
+                        module.source_path.clone(),
+                        Some(span),
+                    )?;
+                    Ok(RuntimeValue::Struct(values))
+                }
+                (1, Some(payload)) => {
+                    values[2] = coerce_runtime_value(
+                        eval_operand(payload, locals)?,
+                        ok,
+                        module.source_path.clone(),
+                        Some(span),
+                    )?;
+                    Ok(RuntimeValue::Struct(values))
+                }
+                (0 | 1, None) => Err(RuntimeError::message(
+                    "runtime error union variant requires a payload",
+                    module.source_path.clone(),
+                    Some(span),
+                )),
+                _ => Err(RuntimeError::message(
+                    "runtime error union variant index out of bounds",
+                    module.source_path.clone(),
+                    Some(span),
+                )),
+            }
+        }
+        _ => Err(RuntimeError::message(
+            format!(
+                "runtime variant rvalue requires a variant type, got `{}`",
+                display_type(ty)
+            ),
+            module.source_path.clone(),
+            Some(span),
+        )),
+    }
+}
+
+fn default_runtime_value_for_type(
+    module: &MirModule,
+    ty: &Type,
+) -> Result<RuntimeValue, RuntimeError> {
+    match ty {
+        Type::Bool => Ok(RuntimeValue::Bool(false)),
+        Type::I8
+        | Type::I16
+        | Type::I32
+        | Type::I64
+        | Type::U8
+        | Type::U16
+        | Type::U32
+        | Type::U64
+        | Type::Isize
+        | Type::Usize
+        | Type::ConstInt => Ok(RuntimeValue::Int(0)),
+        Type::String => Ok(RuntimeValue::String(String::new())),
+        Type::Slice(_) => Ok(RuntimeValue::Slice(Vec::new())),
+        Type::Pointer { .. } => Ok(RuntimeValue::Pointer(RuntimePointer {
+            local: LocalId(u32::MAX),
+            projections: Vec::new(),
+        })),
+        Type::Aggregate(aggregate) => {
+            let shape = aggregate_shape(module, &aggregate).ok_or_else(|| {
+                RuntimeError::message(
+                    format!("runtime aggregate shape missing for `{}`", aggregate.name),
+                    module.source_path.clone(),
+                    None,
+                )
+            })?;
+            let mut fields = Vec::with_capacity(shape.field_types.len());
+            for field_ty in &shape.field_types {
+                fields.push(default_runtime_value_for_type(module, field_ty)?);
+            }
+            Ok(RuntimeValue::Struct(fields))
+        }
+        Type::Option(_) => Ok(RuntimeValue::Option(None)),
+        Type::ErrorUnion { error, payload } => Ok(RuntimeValue::Struct(vec![
+            RuntimeValue::Bool(false),
+            default_runtime_value_for_type(module, error)?,
+            default_runtime_value_for_type(module, payload)?,
+        ])),
+        Type::Unit => Ok(RuntimeValue::Unit),
+        Type::Type | Type::Module(_) | Type::Unknown | Type::F32 | Type::F64 => {
+            Err(RuntimeError::message(
+                format!(
+                    "runtime default value for `{}` is not implemented",
+                    display_type(ty)
+                ),
+                module.source_path.clone(),
+                None,
+            ))
+        }
     }
 }

@@ -1,0 +1,24 @@
+Pair :: struct {
+    left : i32,
+    right : i32,
+}
+
+MyTag :: tag {
+    pair : Pair,
+    flag : bool,
+}
+
+main :: proc() i32 {
+    value : MyTag = MyTag.pair{Pair.{
+        left: 10,
+        right: 32,
+    }}
+    match value {
+        .pair |item| => {
+            return item.right
+        }
+        .flag |_| => {
+            return 0
+        }
+    }
+}

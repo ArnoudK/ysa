@@ -1,9 +1,9 @@
 use ysa_diagnostics::Diagnostic;
 use ysa_syntax::{
-    BinaryOpSyntax, BindingSyntax, BlockSyntax, ExprSyntax, FieldSyntax, ForSourceSyntax,
-    ForSyntax, ItemSyntax, MatchPatternSyntax, MatchSyntax, ModuleSyntax, ParamSyntax,
-    PlaceProjectionSyntax, PlaceSyntax, ProcSyntax, StmtSyntax, StructMemberSyntax, StructSyntax,
-    StructValueFieldSyntax, TypeSyntax, WhileSyntax, parse,
+    BinaryOpSyntax, BindingSyntax, BlockSyntax, ErrorSyntax, ExprSyntax, FieldSyntax,
+    ForSourceSyntax, ForSyntax, ItemSyntax, MatchPatternSyntax, MatchSyntax, ModuleSyntax,
+    ParamSyntax, PlaceProjectionSyntax, PlaceSyntax, ProcSyntax, StmtSyntax, StructMemberSyntax,
+    StructSyntax, StructValueFieldSyntax, TagSyntax, TypeSyntax, WhileSyntax, parse,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +29,8 @@ pub fn format_module(module: &ModuleSyntax) -> String {
         }
         match item {
             ItemSyntax::Struct(item) => format_struct(&mut out, item),
+            ItemSyntax::Tag(item) => format_tag(&mut out, item),
+            ItemSyntax::Error(item) => format_error(&mut out, item),
             ItemSyntax::Proc(item) => format_proc(&mut out, item),
         }
     }
@@ -38,6 +40,38 @@ pub fn format_module(module: &ModuleSyntax) -> String {
 
 fn format_struct(out: &mut String, item: &StructSyntax) {
     format_struct_with_indent(out, item, 0);
+}
+
+fn format_tag(out: &mut String, item: &TagSyntax) {
+    format_note(out, &item.note, 0);
+    out.push_str(&item.name);
+    out.push_str(" :: tag {\n");
+    for variant in &item.variants {
+        out.push_str("    ");
+        format_field(out, variant);
+        out.push_str(",\n");
+    }
+    out.push('}');
+    out.push('\n');
+}
+
+fn format_error(out: &mut String, item: &ErrorSyntax) {
+    format_error_with_indent(out, item, 0);
+}
+
+fn format_error_with_indent(out: &mut String, item: &ErrorSyntax, indent: usize) {
+    format_note(out, &item.note, indent);
+    out.push_str(&" ".repeat(indent));
+    out.push_str(&item.name);
+    out.push_str(" :: error {\n");
+    for variant in &item.variants {
+        out.push_str(&" ".repeat(indent + 4));
+        out.push_str(&variant.name);
+        out.push_str(",\n");
+    }
+    out.push_str(&" ".repeat(indent));
+    out.push('}');
+    out.push('\n');
 }
 
 fn format_struct_with_indent(out: &mut String, item: &StructSyntax, indent: usize) {
@@ -62,6 +96,10 @@ fn format_struct_member(out: &mut String, member: &StructMemberSyntax, indent: u
         }
         StructMemberSyntax::Item(ItemSyntax::Struct(item)) => {
             format_struct_with_indent(out, item, indent);
+        }
+        StructMemberSyntax::Item(ItemSyntax::Tag(_)) => {}
+        StructMemberSyntax::Item(ItemSyntax::Error(item)) => {
+            format_error_with_indent(out, item, indent);
         }
         StructMemberSyntax::Item(ItemSyntax::Proc(item)) => {
             format_proc_with_indent(out, item, indent);
@@ -173,6 +211,10 @@ fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
         StmtSyntax::Match(statement) => format_match(out, statement, indent),
         StmtSyntax::For(statement) => format_for(out, statement, indent),
         StmtSyntax::While(statement) => format_while(out, statement, indent),
+        StmtSyntax::Give(expr) => {
+            out.push_str("give ");
+            format_expr(out, expr);
+        }
         StmtSyntax::Return(Some(expr)) => {
             out.push_str("return ");
             format_expr(out, expr);
@@ -263,6 +305,27 @@ fn format_match_pattern(out: &mut String, pattern: &MatchPatternSyntax) {
             out.push_str(value);
             out.push('"');
         }
+        MatchPatternSyntax::TagVariant { name, binding, .. } => {
+            out.push('.');
+            out.push_str(name);
+            if let Some(binding) = binding {
+                out.push_str(" |");
+                match binding {
+                    ysa_syntax::OptionPatternBindingSyntax::Wildcard(_) => out.push('_'),
+                    ysa_syntax::OptionPatternBindingSyntax::Name(name, _) => out.push_str(name),
+                }
+                out.push('|');
+            }
+        }
+        MatchPatternSyntax::OptionNone(_) => out.push_str("None"),
+        MatchPatternSyntax::OptionSome { binding, .. } => {
+            out.push_str("Some(");
+            match binding {
+                ysa_syntax::OptionPatternBindingSyntax::Wildcard(_) => out.push('_'),
+                ysa_syntax::OptionPatternBindingSyntax::Name(name, _) => out.push_str(name),
+            }
+            out.push(')');
+        }
     }
 }
 
@@ -281,8 +344,8 @@ fn format_place(out: &mut String, place: &PlaceSyntax) {
 
 fn format_expr(out: &mut String, expr: &ExprSyntax) {
     match expr {
-        ExprSyntax::Int(value) => out.push_str(&value.to_string()),
-        ExprSyntax::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+        ExprSyntax::Int(value, _) => out.push_str(&value.to_string()),
+        ExprSyntax::Bool(value, _) => out.push_str(if *value { "true" } else { "false" }),
         ExprSyntax::String(value, _) => {
             out.push('"');
             out.push_str(value);
@@ -325,6 +388,14 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             out.push('.');
             out.push_str(&field.name);
         }
+        ExprSyntax::TagValue(callee, value, _) => {
+            format_expr(out, callee);
+            out.push('{');
+            if let Some(value) = value {
+                format_expr(out, value);
+            }
+            out.push('}');
+        }
         ExprSyntax::Call(callee, args) => {
             format_expr(out, callee);
             out.push('(');
@@ -335,6 +406,35 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
                 format_expr(out, arg);
             }
             out.push(')');
+        }
+        ExprSyntax::Try(expr, _) => {
+            out.push_str("try ");
+            format_expr(out, expr);
+        }
+        ExprSyntax::OrElse(expr, fallback, _) => {
+            format_expr(out, expr);
+            out.push_str(" orelse ");
+            format_expr(out, fallback);
+        }
+        ExprSyntax::Catch {
+            expr,
+            binding,
+            block,
+            ..
+        } => {
+            format_expr(out, expr);
+            out.push_str(" catch");
+            if let Some(binding) = binding {
+                out.push_str(" |");
+                match binding {
+                    ysa_syntax::OptionPatternBindingSyntax::Wildcard(_) => out.push('_'),
+                    ysa_syntax::OptionPatternBindingSyntax::Name(name, _) => out.push_str(name),
+                }
+                out.push('|');
+            }
+            out.push_str(" {\n");
+            format_block(out, block, 4);
+            out.push('}');
         }
         ExprSyntax::Neg(expr, _) => {
             out.push('-');
@@ -387,6 +487,15 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
         TypeSyntax::Slice { element, .. } => {
             out.push_str("[]");
             format_type(out, element);
+        }
+        TypeSyntax::Option { inner, .. } => {
+            out.push('?');
+            format_type(out, inner);
+        }
+        TypeSyntax::ErrorUnion { error, payload, .. } => {
+            format_type(out, error);
+            out.push('!');
+            format_type(out, payload);
         }
         TypeSyntax::Pointer {
             pointee, mutable, ..

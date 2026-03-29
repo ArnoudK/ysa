@@ -132,6 +132,15 @@ pub fn build_native_executable(
 
     validate_native_entry(&output.mir)?;
 
+    let executable_path = options
+        .output_path
+        .clone()
+        .unwrap_or_else(|| default_output_path(input_path, options.target));
+    let object_path = executable_path.with_extension(options.target.object_extension());
+    if let Some(parent) = object_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
     let object = match options.backend {
         BackendKind::Llvm => emit_object(
             &output.mir,
@@ -141,17 +150,9 @@ pub fn build_native_executable(
                 optimize: matches!(options.profile, BuildProfile::Release),
                 llvm: resolve_llvm_target_options(&merged_llvm),
             },
-        )?,
+        )
+        .map_err(|failure| persist_backend_failure(failure, &executable_path))?,
     };
-
-    let executable_path = options
-        .output_path
-        .clone()
-        .unwrap_or_else(|| default_output_path(input_path, options.target));
-    let object_path = executable_path.with_extension(options.target.object_extension());
-    if let Some(parent) = object_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     fs::write(&object_path, object)?;
 
     let shim_source = build_entry_shim(
@@ -174,6 +175,26 @@ pub fn build_native_executable(
         executable_path,
         object_path,
     })
+}
+
+pub(crate) fn persist_backend_failure(
+    failure: ysa_backend_llvm::BackendFailure,
+    executable_path: &Path,
+) -> NativeBuildError {
+    let llvm_ir_path = match failure.llvm_ir {
+        Some(llvm_ir) => {
+            let path = executable_path.with_extension("ll");
+            match fs::write(&path, llvm_ir) {
+                Ok(()) => Some(path),
+                Err(_) => None,
+            }
+        }
+        None => None,
+    };
+    NativeBuildError::Backend {
+        error: failure.error,
+        llvm_ir_path,
+    }
 }
 
 pub fn host_target() -> Result<Target, NativeBuildError> {

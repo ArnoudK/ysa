@@ -1,0 +1,16 @@
+MyError :: error {
+    not_found,
+    bad_input,
+}
+
+main :: proc() i32 {
+    value : MyError = MyError.not_found
+    match value {
+        .not_found => {
+            return 42
+        }
+        .bad_input => {
+            return 0
+        }
+    }
+}

@@ -16,44 +16,42 @@ pub fn collect_struct_table_from_heads<'a>(
     let struct_decls = heads
         .into_iter()
         .filter_map(|head| match head {
-            DeclHead::Struct(item) => Some((item.name.clone(), item.clone())),
+            DeclHead::Struct(item) => Some((item.decl_id, item.clone())),
             DeclHead::Proc(_) => None,
         })
         .collect::<HashMap<_, _>>();
     let mut layouts = HashMap::new();
     let mut visiting = Vec::new();
 
-    struct_decls
-        .iter()
-        .map(|(name, item)| {
-            let layout = compute_struct_layout(
-                name,
-                &struct_decls,
-                &mut layouts,
-                &mut visiting,
-                default_target_layout(),
-            )
-            .unwrap_or_else(|_| StructLayout {
-                size: 0,
-                align: 1,
-                fields: Vec::new(),
-            });
-            (
-                name.clone(),
-                StructInfo {
-                    decl_id: item.decl_id,
-                    container_id: item.container_id,
-                    definition_span: item.definition_span,
-                    fields: item
-                        .fields
-                        .iter()
-                        .map(|field| (field.name.clone(), field.ty.clone()))
-                        .collect(),
-                    layout,
-                },
-            )
-        })
-        .collect()
+    let mut table = StructTable::default();
+    for (decl_id, item) in &struct_decls {
+        let layout = compute_struct_layout(
+            *decl_id,
+            &struct_decls,
+            &mut layouts,
+            &mut visiting,
+            default_target_layout(),
+        )
+        .unwrap_or_else(|_| StructLayout {
+            size: 0,
+            align: 1,
+            fields: Vec::new(),
+        });
+        table.insert(StructInfo {
+            name: item.name.clone(),
+            decl_id: item.decl_id,
+            container_id: item.container_id,
+            definition_span: item.definition_span,
+            kind: item.kind,
+            fields: item
+                .fields
+                .iter()
+                .map(|field| (field.name.clone(), field.ty.clone()))
+                .collect(),
+            layout,
+        });
+    }
+    table
 }
 
 pub fn validate_struct_layouts_from_heads<'a>(
@@ -62,7 +60,7 @@ pub fn validate_struct_layouts_from_heads<'a>(
     let struct_decls = heads
         .into_iter()
         .filter_map(|head| match head {
-            DeclHead::Struct(item) => Some((item.name.clone(), item.clone())),
+            DeclHead::Struct(item) => Some((item.decl_id, item.clone())),
             DeclHead::Proc(_) => None,
         })
         .collect::<HashMap<_, _>>();
@@ -70,9 +68,9 @@ pub fn validate_struct_layouts_from_heads<'a>(
     let mut visiting = Vec::new();
     let mut diagnostics = Vec::new();
 
-    for (name, decl) in &struct_decls {
+    for (decl_id, decl) in &struct_decls {
         if let Err(error) = compute_struct_layout(
-            name,
+            *decl_id,
             &struct_decls,
             &mut layouts,
             &mut visiting,
@@ -88,13 +86,7 @@ pub fn validate_struct_layouts_from_heads<'a>(
 pub fn elaborated_heads(module: &ElaboratedModule) -> Vec<DeclHead> {
     let mut heads = module.source_heads.clone();
     heads.extend(module.generated_decls.iter().map(|decl| decl.head.clone()));
-    heads
-}
-
-pub(crate) fn elaborated_head_refs(module: &ElaboratedModule) -> Vec<&DeclHead> {
-    let mut heads = Vec::with_capacity(module.source_heads.len() + module.generated_decls.len());
-    heads.extend(module.source_heads.iter());
-    heads.extend(module.generated_decls.iter().map(|decl| &decl.head));
+    normalize_decl_heads(&mut heads);
     heads
 }
 
@@ -122,6 +114,27 @@ pub fn layout_of_type(
             size: target.isize_size,
             align: target.isize_align,
         }),
+        Type::Option(inner) => {
+            let payload = layout_of_type(inner, structs, target)?;
+            let tag = TypeLayout { size: 1, align: 1 };
+            let payload_offset = align_to(tag.size, payload.align);
+            Some(TypeLayout {
+                size: align_to(payload_offset + payload.size, payload.align.max(tag.align)),
+                align: payload.align.max(tag.align),
+            })
+        }
+        Type::ErrorUnion { error, payload } => {
+            let error = layout_of_type(error, structs, target)?;
+            let payload = layout_of_type(payload, structs, target)?;
+            let tag = TypeLayout { size: 1, align: 1 };
+            let error_offset = align_to(tag.size, error.align);
+            let payload_offset = align_to(error_offset + error.size, payload.align);
+            let align = tag.align.max(error.align).max(payload.align);
+            Some(TypeLayout {
+                size: align_to(payload_offset + payload.size, align),
+                align,
+            })
+        }
         Type::Pointer { .. } => Some(TypeLayout {
             size: target.pointer_size,
             align: target.pointer_align,
@@ -130,7 +143,7 @@ pub fn layout_of_type(
             size: 16,
             align: target.pointer_align.max(8),
         }),
-        Type::Struct(name) => structs.get(name).map(|item| TypeLayout {
+        Type::Aggregate(aggregate) => structs.get_aggregate(aggregate).map(|item| TypeLayout {
             size: item.layout.size,
             align: item.layout.align,
         }),
@@ -138,38 +151,61 @@ pub fn layout_of_type(
 }
 
 fn compute_struct_layout(
-    name: &str,
-    decls: &HashMap<String, StructDecl>,
-    layouts: &mut HashMap<String, StructLayout>,
-    visiting: &mut Vec<String>,
+    decl_id: DeclId,
+    decls: &HashMap<DeclId, StructDecl>,
+    layouts: &mut HashMap<DeclId, StructLayout>,
+    visiting: &mut Vec<DeclId>,
     target: TargetLayout,
 ) -> Result<StructLayout, LayoutError> {
-    if let Some(layout) = layouts.get(name) {
+    if let Some(layout) = layouts.get(&decl_id) {
         return Ok(layout.clone());
     }
-    if visiting.iter().any(|item| item == name) {
-        return Err(LayoutError::Recursive {
-            struct_name: name.to_string(),
-        });
+    if visiting.contains(&decl_id) {
+        let struct_name = decls
+            .get(&decl_id)
+            .map(|decl| decl.name.clone())
+            .unwrap_or_else(|| format!("<decl:{}>", decl_id.0));
+        return Err(LayoutError::Recursive { struct_name });
     }
-    let Some(decl) = decls.get(name) else {
+    let Some(decl) = decls.get(&decl_id) else {
         return Err(LayoutError::MissingDecl {
-            struct_name: name.to_string(),
+            struct_name: format!("<decl:{}>", decl_id.0),
         });
     };
-    visiting.push(name.to_string());
+    visiting.push(decl_id);
 
     let mut offset = 0u64;
     let mut max_align = 1u64;
-    let mut field_layouts = Vec::with_capacity(decl.fields.len());
+    let mut field_layouts = Vec::new();
+
+    if matches!(decl.kind, AggregateKind::Tag) {
+        let tag_layout = TypeLayout { size: 1, align: 1 };
+        field_layouts.push(FieldLayout {
+            name: "$tag".to_string(),
+            offset: 0,
+            size: tag_layout.size,
+            align: tag_layout.align,
+        });
+        offset = tag_layout.size;
+        max_align = tag_layout.align;
+    }
 
     for field in &decl.fields {
         let field_layout =
-            compute_type_layout_from_decls(&field.ty, decls, layouts, visiting, target)?
-                .ok_or_else(|| LayoutError::UnsupportedField {
-                    struct_name: name.to_string(),
-                    field_name: field.name.clone(),
-                })?;
+            match compute_type_layout_from_decls(&field.ty, decls, layouts, visiting, target)? {
+                Some(field_layout) => field_layout,
+                None if matches!(decl.kind, AggregateKind::Tag)
+                    && matches!(field.ty, Type::Unit) =>
+                {
+                    TypeLayout { size: 0, align: 1 }
+                }
+                None => {
+                    return Err(LayoutError::UnsupportedField {
+                        struct_name: decl.name.clone(),
+                        field_name: field.name.clone(),
+                    });
+                }
+            };
         offset = align_to(offset, field_layout.align);
         field_layouts.push(FieldLayout {
             name: field.name.clone(),
@@ -189,26 +225,55 @@ fn compute_struct_layout(
         align: max_align,
         fields: field_layouts,
     };
-    layouts.insert(name.to_string(), layout.clone());
+    layouts.insert(decl_id, layout.clone());
     Ok(layout)
 }
 
 fn compute_type_layout_from_decls(
     ty: &Type,
-    decls: &HashMap<String, StructDecl>,
-    layouts: &mut HashMap<String, StructLayout>,
-    visiting: &mut Vec<String>,
+    decls: &HashMap<DeclId, StructDecl>,
+    layouts: &mut HashMap<DeclId, StructLayout>,
+    visiting: &mut Vec<DeclId>,
     target: TargetLayout,
 ) -> Result<Option<TypeLayout>, LayoutError> {
     match ty {
-        Type::Struct(name) => {
-            let layout = compute_struct_layout(name, decls, layouts, visiting, target)?;
+        Type::Aggregate(aggregate) => {
+            let layout =
+                compute_struct_layout(aggregate.decl_id, decls, layouts, visiting, target)?;
             Ok(Some(TypeLayout {
                 size: layout.size,
                 align: layout.align,
             }))
         }
-        other => Ok(layout_of_type(other, &HashMap::new(), target)),
+        Type::Option(inner) => {
+            let payload = compute_type_layout_from_decls(inner, decls, layouts, visiting, target)?;
+            let Some(payload) = payload else {
+                return Ok(None);
+            };
+            let tag = TypeLayout { size: 1, align: 1 };
+            let payload_offset = align_to(tag.size, payload.align);
+            Ok(Some(TypeLayout {
+                size: align_to(payload_offset + payload.size, payload.align.max(tag.align)),
+                align: payload.align.max(tag.align),
+            }))
+        }
+        Type::ErrorUnion { error, payload } => {
+            let error = compute_type_layout_from_decls(error, decls, layouts, visiting, target)?;
+            let payload =
+                compute_type_layout_from_decls(payload, decls, layouts, visiting, target)?;
+            let (Some(error), Some(payload)) = (error, payload) else {
+                return Ok(None);
+            };
+            let tag = TypeLayout { size: 1, align: 1 };
+            let error_offset = align_to(tag.size, error.align);
+            let payload_offset = align_to(error_offset + error.size, payload.align);
+            let align = tag.align.max(error.align).max(payload.align);
+            Ok(Some(TypeLayout {
+                size: align_to(payload_offset + payload.size, align),
+                align,
+            }))
+        }
+        other => Ok(layout_of_type(other, &StructTable::default(), target)),
     }
 }
 

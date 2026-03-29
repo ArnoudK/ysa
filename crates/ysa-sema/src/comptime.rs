@@ -68,6 +68,8 @@ enum ComptimeTypeIr {
         span: Span,
     },
     Slice(Box<ComptimeTypeIr>),
+    Option(Box<ComptimeTypeIr>),
+    ErrorUnion(Box<ComptimeTypeIr>, Box<ComptimeTypeIr>),
     Pointer(Box<ComptimeTypeIr>),
 }
 
@@ -245,11 +247,12 @@ fn collect_comptime_call(
     };
     let fields = match value {
         ComptimeValue::StructLiteral(fields, _) => fields,
-        ComptimeValue::Type(Type::Struct(result_name)) => {
-            let Some(fields) = generated_fields(&result_name) else {
+        ComptimeValue::Type(Type::Aggregate(result_name)) => {
+            let Some(fields) = generated_fields(&result_name.name) else {
                 ctx.diagnostics.push(Diagnostic::error(
                     format!(
-                        "comptime proc `{display}` returned generated type `{result_name}` without a matching struct registration"
+                        "comptime proc `{display}` returned generated type `{}` without a matching struct registration",
+                        result_name.name
                     ),
                     Some(span),
                 ));
@@ -285,6 +288,7 @@ fn collect_comptime_call(
             parent_container_id: ctx.declared.root_container,
             canonical_path: canonical_path.clone(),
             name: display.clone(),
+            kind: AggregateKind::Struct,
             definition_span: span,
             note: None,
             fields,
@@ -339,6 +343,7 @@ fn lower_comptime_stmt(statement: &syntax::StmtSyntax) -> Option<ComptimeStmtIr>
             Some(ComptimeStmtIr::Return(lower_comptime_expr(expr)?))
         }
         syntax::StmtSyntax::Return(None)
+        | syntax::StmtSyntax::Give(_)
         | syntax::StmtSyntax::Assign(_)
         | syntax::StmtSyntax::Match(_)
         | syntax::StmtSyntax::For(_)
@@ -349,8 +354,8 @@ fn lower_comptime_stmt(statement: &syntax::StmtSyntax) -> Option<ComptimeStmtIr>
 
 fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeExprIr> {
     match expr {
-        syntax::ExprSyntax::Int(value) => Some(ComptimeExprIr::Int(*value)),
-        syntax::ExprSyntax::Bool(value) => Some(ComptimeExprIr::Bool(*value)),
+        syntax::ExprSyntax::Int(value, _) => Some(ComptimeExprIr::Int(*value)),
+        syntax::ExprSyntax::Bool(value, _) => Some(ComptimeExprIr::Bool(*value)),
         syntax::ExprSyntax::String(value, _) => Some(ComptimeExprIr::String(value.clone())),
         syntax::ExprSyntax::Name(name) => Some(ComptimeExprIr::Name(name.name.clone())),
         syntax::ExprSyntax::StructType(fields, span) => Some(ComptimeExprIr::StructType {
@@ -387,6 +392,10 @@ fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeExprIr> {
         | syntax::ExprSyntax::AddressOf(_, _)
         | syntax::ExprSyntax::Deref(_, _)
         | syntax::ExprSyntax::Field(_, _)
+        | syntax::ExprSyntax::TagValue(_, _, _)
+        | syntax::ExprSyntax::Try(_, _)
+        | syntax::ExprSyntax::OrElse(_, _, _)
+        | syntax::ExprSyntax::Catch { .. }
         | syntax::ExprSyntax::Binary(_, _, _, _) => None,
     }
 }
@@ -407,6 +416,13 @@ fn lower_comptime_type(ty: &syntax::TypeSyntax) -> Option<ComptimeTypeIr> {
         syntax::TypeSyntax::Slice { element, .. } => Some(ComptimeTypeIr::Slice(Box::new(
             lower_comptime_type(element)?,
         ))),
+        syntax::TypeSyntax::Option { inner, .. } => Some(ComptimeTypeIr::Option(Box::new(
+            lower_comptime_type(inner)?,
+        ))),
+        syntax::TypeSyntax::ErrorUnion { error, payload, .. } => Some(ComptimeTypeIr::ErrorUnion(
+            Box::new(lower_comptime_type(error)?),
+            Box::new(lower_comptime_type(payload)?),
+        )),
         syntax::TypeSyntax::Pointer { pointee, .. } => Some(ComptimeTypeIr::Pointer(Box::new(
             lower_comptime_type(pointee)?,
         ))),
@@ -588,7 +604,9 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
             ComptimeTypeIr::Named(name) if frame.locals.contains_key(name) => {
                 match frame.locals.get(name)? {
                     ComptimeValue::Type(ty) => Some(ty.clone()),
-                    ComptimeValue::StructLiteral(_, _) => Some(Type::Struct(name.clone())),
+                    ComptimeValue::StructLiteral(_, _) => {
+                        Some(Type::Aggregate(AggregateType::unresolved(name.clone())))
+                    }
                     ComptimeValue::Int(_) | ComptimeValue::Bool(_) | ComptimeValue::String(_) => {
                         None
                     }
@@ -627,7 +645,9 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 effects.append(&mut eval_result.effects);
                 match eval_result.value {
                     ComptimeValue::Type(ty) => Some(ty),
-                    ComptimeValue::StructLiteral(_, _) => Some(Type::Struct(display)),
+                    ComptimeValue::StructLiteral(_, _) => {
+                        Some(Type::Aggregate(AggregateType::unresolved(display)))
+                    }
                     ComptimeValue::Int(_) | ComptimeValue::Bool(_) | ComptimeValue::String(_) => {
                         None
                     }
@@ -636,6 +656,13 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
             ComptimeTypeIr::Slice(element) => Some(Type::Slice(Arc::new(
                 self.lower_type_in_frame(element, frame, effects)?,
             ))),
+            ComptimeTypeIr::Option(inner) => Some(Type::Option(Arc::new(
+                self.lower_type_in_frame(inner, frame, effects)?,
+            ))),
+            ComptimeTypeIr::ErrorUnion(error, payload) => Some(Type::ErrorUnion {
+                error: Arc::new(self.lower_type_in_frame(error, frame, effects)?),
+                payload: Arc::new(self.lower_type_in_frame(payload, frame, effects)?),
+            }),
             ComptimeTypeIr::Pointer(pointee) => Some(Type::Pointer {
                 pointee: Arc::new(self.lower_type_in_frame(pointee, frame, effects)?),
                 mutable: false,
@@ -645,7 +672,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                     ComptimeValue::Type(ty) => Some(ty),
                     _ => None,
                 })
-                .or_else(|| Some(Type::Struct(name.clone()))),
+                .or_else(|| Some(Type::Aggregate(AggregateType::unresolved(name.clone())))),
         }
     }
 
@@ -672,6 +699,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                     parent_container_id: self.declared.root_container,
                     canonical_path: canonical_path.clone(),
                     name: display.clone(),
+                    kind: AggregateKind::Struct,
                     definition_span: span,
                     note: None,
                     fields,
@@ -688,7 +716,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 provenance,
             }));
         }
-        ComptimeValue::Type(Type::Struct(display))
+        ComptimeValue::Type(Type::Aggregate(AggregateType::unresolved(display)))
     }
 
     fn local_struct_display(&self, frame: &ComptimeFrame<'a>, binding_name: &str) -> String {
@@ -756,8 +784,8 @@ fn call_provenance(call: &ComptimeCall<'_>, declared: &DeclaredModule) -> Proven
 
 pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
     match expr {
-        syntax::ExprSyntax::Int(value) => value.to_string(),
-        syntax::ExprSyntax::Bool(value) => value.to_string(),
+        syntax::ExprSyntax::Int(value, _) => value.to_string(),
+        syntax::ExprSyntax::Bool(value, _) => value.to_string(),
         syntax::ExprSyntax::String(value, _) => format!("{value:?}"),
         syntax::ExprSyntax::Name(name) => name.name.clone(),
         syntax::ExprSyntax::Builtin(name) => format!("@{}", name.name),
@@ -778,6 +806,25 @@ pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        syntax::ExprSyntax::TagValue(callee, value, _) => {
+            let mut formatted = format!("{}{{", format_comptime_arg_syntax(callee));
+            if let Some(value) = value {
+                formatted.push_str(&format_comptime_arg_syntax(value));
+            }
+            formatted.push('}');
+            formatted
+        }
+        syntax::ExprSyntax::Try(expr, _) => {
+            format!("try {}", format_comptime_arg_syntax(expr))
+        }
+        syntax::ExprSyntax::OrElse(expr, fallback, _) => format!(
+            "{} orelse {}",
+            format_comptime_arg_syntax(expr),
+            format_comptime_arg_syntax(fallback)
+        ),
+        syntax::ExprSyntax::Catch { expr, .. } => {
+            format!("{} catch {{ ... }}", format_comptime_arg_syntax(expr))
+        }
         syntax::ExprSyntax::Neg(expr, _) => format!("-{}", format_comptime_arg_syntax(expr)),
         syntax::ExprSyntax::Binary(lhs, op, rhs, _) => format!(
             "{} {} {}",
@@ -829,7 +876,10 @@ fn resolve_named_comptime_value(name: &str, declared: &DeclaredModule) -> Option
     }
     declared.source_heads.iter().find_map(|head| match head {
         DeclHead::Struct(item) if item.name == name => {
-            Some(ComptimeValue::Type(Type::Struct(item.name.clone())))
+            Some(ComptimeValue::Type(Type::Aggregate(AggregateType {
+                decl_id: item.decl_id,
+                name: item.name.clone(),
+            })))
         }
         DeclHead::Proc(_) | DeclHead::Struct(_) => None,
     })
@@ -852,6 +902,7 @@ fn builtin_named_comptime_value(name: &str) -> Option<ComptimeValue> {
         "f32" => Type::F32,
         "f64" => Type::F64,
         "string" => Type::String,
+        "void" => Type::Unit,
         _ => return None,
     }))
 }
@@ -874,6 +925,7 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
     fn collect_item(&mut self, item: &syntax::ItemSyntax) {
         match item {
             syntax::ItemSyntax::Struct(item) => self.collect_struct(item),
+            syntax::ItemSyntax::Tag(_) | syntax::ItemSyntax::Error(_) => {}
             syntax::ItemSyntax::Proc(proc) => self.collect_proc(proc),
         }
     }
@@ -910,6 +962,7 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                     }
                 },
                 syntax::StmtSyntax::Assign(_)
+                | syntax::StmtSyntax::Give(_)
                 | syntax::StmtSyntax::While(_)
                 | syntax::StmtSyntax::Return(_)
                 | syntax::StmtSyntax::Expr(_) => {}
@@ -928,6 +981,11 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 collect_comptime_call(callee, args, *span, format_type_syntax(ty), self.ctx);
             }
             syntax::TypeSyntax::Slice { element, .. } => self.collect_type(element),
+            syntax::TypeSyntax::Option { inner, .. } => self.collect_type(inner),
+            syntax::TypeSyntax::ErrorUnion { error, payload, .. } => {
+                self.collect_type(error);
+                self.collect_type(payload);
+            }
             syntax::TypeSyntax::Pointer { pointee, .. } => self.collect_type(pointee),
             syntax::TypeSyntax::Named { .. } => {}
         }
@@ -967,6 +1025,30 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                     );
                 }
             }
+            syntax::ExprSyntax::TagValue(callee, value, _) => {
+                self.collect_expr(callee);
+                if let Some(value) = value {
+                    self.collect_expr(value);
+                }
+            }
+            syntax::ExprSyntax::Try(inner, _) => self.collect_expr(inner),
+            syntax::ExprSyntax::OrElse(inner, fallback, _) => {
+                self.collect_expr(inner);
+                self.collect_expr(fallback);
+            }
+            syntax::ExprSyntax::Catch {
+                expr,
+                binding: _,
+                block,
+                ..
+            } => {
+                self.collect_expr(expr);
+                for statement in &block.statements {
+                    if let syntax::StmtSyntax::Give(value) = statement {
+                        self.collect_expr(value);
+                    }
+                }
+            }
             syntax::ExprSyntax::AddressOf(inner, _)
             | syntax::ExprSyntax::Deref(inner, _)
             | syntax::ExprSyntax::Field(inner, _) => self.collect_expr(inner),
@@ -975,8 +1057,8 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 self.collect_expr(lhs);
                 self.collect_expr(rhs);
             }
-            syntax::ExprSyntax::Int(_)
-            | syntax::ExprSyntax::Bool(_)
+            syntax::ExprSyntax::Int(_, _)
+            | syntax::ExprSyntax::Bool(_, _)
             | syntax::ExprSyntax::String(_, _)
             | syntax::ExprSyntax::Name(_)
             | syntax::ExprSyntax::Builtin(_) => {}

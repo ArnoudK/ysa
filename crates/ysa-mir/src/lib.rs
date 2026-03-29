@@ -3,21 +3,45 @@ use std::sync::Arc;
 
 use ysa_diagnostics::Span;
 use ysa_sema::{
-    BinaryOp, Block, Decl, Expr, ExprKind, ForSource, MatchPattern, ParamMode, SemanticModule,
-    Stmt, Type,
+    AggregateKind, BinaryOp, Block, Decl, DeclId, Expr, ExprKind, ForSource, MatchPattern,
+    ParamMode, SemanticModule, Stmt, Type,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MirModule {
     pub source_path: Option<String>,
-    pub structs: HashMap<String, MirStruct>,
+    pub line_starts: Vec<usize>,
+    pub structs: HashMap<DeclId, MirStruct>,
     pub functions: Vec<MirFunction>,
+}
+
+impl MirModule {
+    pub fn line_col(&self, offset: usize) -> (u32, u32) {
+        if self.line_starts.is_empty() {
+            return (1, 1);
+        }
+
+        let line_index = self.line_starts.partition_point(|start| *start <= offset);
+        let line_start_index = line_index.saturating_sub(1);
+        let line_start = self.line_starts[line_start_index];
+        let line = u32::try_from(line_start_index + 1).unwrap_or(u32::MAX);
+        let column = u32::try_from(offset.saturating_sub(line_start) + 1).unwrap_or(u32::MAX);
+        (line, column)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MirStruct {
+    pub name: String,
+    pub kind: MirAggregateKind,
     pub field_names: Vec<String>,
     pub field_types: Vec<Type>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirAggregateKind {
+    Struct,
+    Tag,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +63,7 @@ pub struct BasicBlockId(pub u32);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Local {
     pub name: String,
+    pub definition_span: Option<Span>,
     pub ty: Type,
     pub mutable: bool,
 }
@@ -123,6 +148,12 @@ pub enum Rvalue {
         ty: Type,
         fields: Vec<Operand>,
     },
+    Variant {
+        source: SourceInfo,
+        ty: Type,
+        variant_index: u32,
+        payload: Option<Operand>,
+    },
     AddressOf {
         source: SourceInfo,
         ty: Type,
@@ -168,6 +199,7 @@ pub fn lower_to_mir(module: &SemanticModule) -> MirModule {
             ysa_sema::ModuleKey::SourcePath(path) => Some(path.clone()),
             _ => None,
         },
+        line_starts: vec![0],
         structs: build_struct_shapes(&struct_info),
         functions: module
             .decls
@@ -190,24 +222,28 @@ struct BasicBlockDraft {
 
 #[derive(Clone, Debug)]
 struct StructLoweringInfo {
+    name: String,
+    kind: AggregateKind,
     field_order: Vec<String>,
     field_indices: HashMap<String, u32>,
     field_types: HashMap<String, Type>,
 }
 
 struct FunctionLowerer<'a> {
-    struct_info: &'a HashMap<String, StructLoweringInfo>,
+    struct_info: &'a HashMap<DeclId, StructLoweringInfo>,
+    return_type: Type,
     locals: Vec<Local>,
     blocks: Vec<BasicBlockDraft>,
 }
 
 fn lower_function_to_mir(
     proc: &ysa_sema::ProcDecl,
-    struct_info: &HashMap<String, StructLoweringInfo>,
+    struct_info: &HashMap<DeclId, StructLoweringInfo>,
 ) -> MirFunction {
     let mut local_ids = HashMap::new();
     let mut lowerer = FunctionLowerer {
         struct_info,
+        return_type: proc.return_type.clone(),
         locals: proc
             .params
             .iter()
@@ -217,6 +253,7 @@ fn lower_function_to_mir(
                 local_ids.insert(param.binding.name.clone(), id);
                 Local {
                     name: param.binding.name.clone(),
+                    definition_span: Some(param.binding.definition_span),
                     ty: param.binding.ty.clone(),
                     mutable: param.binding.mutable,
                 }
@@ -264,14 +301,24 @@ impl FunctionLowerer<'_> {
     fn lower_block(
         &mut self,
         block: &Block,
+        current: BasicBlockId,
+        local_ids: &mut HashMap<String, LocalId>,
+    ) -> BasicBlockId {
+        self.lower_block_with_give(block, current, local_ids, None)
+    }
+
+    fn lower_block_with_give(
+        &mut self,
+        block: &Block,
         mut current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
+        give_target: Option<(LocalId, BasicBlockId)>,
     ) -> BasicBlockId {
         for statement in &block.statements {
             if self.is_terminated(current) {
                 break;
             }
-            current = self.lower_statement(statement, current, local_ids);
+            current = self.lower_statement(statement, current, local_ids, give_target);
         }
         current
     }
@@ -279,8 +326,9 @@ impl FunctionLowerer<'_> {
     fn lower_statement(
         &mut self,
         statement: &Stmt,
-        current: BasicBlockId,
+        mut current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
+        give_target: Option<(LocalId, BasicBlockId)>,
     ) -> BasicBlockId {
         match statement {
             Stmt::Bind {
@@ -288,17 +336,18 @@ impl FunctionLowerer<'_> {
                 binding,
                 value,
             } => {
-                if is_compile_time_only_type(&binding.ty) || is_compile_time_only_type(&value.ty) {
+                if !is_mir_lowerable_type(&binding.ty) || !is_mir_lowerable_type(&value.ty) {
                     return current;
                 }
                 let local_id = LocalId(self.locals.len() as u32);
                 self.locals.push(Local {
                     name: binding.name.clone(),
+                    definition_span: Some(binding.definition_span),
                     ty: binding.ty.clone(),
                     mutable: binding.mutable,
                 });
                 local_ids.insert(binding.name.clone(), local_id);
-                let value = self.lower_rvalue(value, current, local_ids);
+                let value = self.lower_rvalue(value, &mut current, local_ids);
                 self.push_statement(
                     current,
                     Statement::Assign {
@@ -317,10 +366,10 @@ impl FunctionLowerer<'_> {
                 target,
                 value,
             } => {
-                if is_compile_time_only_type(&target.ty) || is_compile_time_only_type(&value.ty) {
+                if !is_mir_lowerable_type(&target.ty) || !is_mir_lowerable_type(&value.ty) {
                     return current;
                 }
-                let value = self.lower_rvalue(value, current, local_ids);
+                let value = self.lower_rvalue(value, &mut current, local_ids);
                 self.push_statement(
                     current,
                     Statement::Assign {
@@ -338,23 +387,59 @@ impl FunctionLowerer<'_> {
                 current
             }
             Stmt::Match { span, value, arms } => {
-                if is_compile_time_only_type(&value.ty) {
+                if !is_mir_lowerable_type(&value.ty) {
                     return current;
                 }
-                self.lower_match(*span, value, arms, current, local_ids)
+                if type_uses_variant_match(&value.ty, self.struct_info) {
+                    return self.lower_tag_match(
+                        *span,
+                        value,
+                        arms,
+                        current,
+                        local_ids,
+                        give_target,
+                    );
+                }
+                self.lower_match(*span, value, arms, current, local_ids, give_target)
             }
-            Stmt::For(statement) => self.lower_for(statement, current, local_ids),
-            Stmt::While(statement) => {
-                if is_compile_time_only_type(&statement.condition.ty) {
+            Stmt::For(statement) => {
+                if !for_stmt_is_mir_lowerable(statement) {
                     return current;
                 }
-                self.lower_while(statement, current, local_ids)
+                self.lower_for(statement, current, local_ids, give_target)
+            }
+            Stmt::While(statement) => {
+                if !is_mir_lowerable_type(&statement.condition.ty) {
+                    return current;
+                }
+                self.lower_while(statement, current, local_ids, give_target)
+            }
+            Stmt::Give { value, .. } => {
+                let Some((target_local, join_block)) = give_target else {
+                    return current;
+                };
+                let value = self.lower_rvalue(value, &mut current, local_ids);
+                self.push_statement(
+                    current,
+                    Statement::Assign {
+                        source: SourceInfo {
+                            span: value_source_span(&value),
+                        },
+                        target: Place {
+                            local: target_local,
+                            projections: Vec::new(),
+                        },
+                        value,
+                    },
+                );
+                self.set_terminator(current, Terminator::Goto { target: join_block });
+                current
             }
             Stmt::Return { span, value } => {
                 let value = value
                     .as_ref()
-                    .filter(|expr| !is_compile_time_only_type(&expr.ty))
-                    .map(|expr| self.lower_value_operand(expr, current, local_ids));
+                    .filter(|expr| is_mir_lowerable_type(&expr.ty))
+                    .map(|expr| self.lower_value_operand(expr, &mut current, local_ids));
                 self.set_terminator(
                     current,
                     Terminator::Return {
@@ -365,10 +450,10 @@ impl FunctionLowerer<'_> {
                 current
             }
             Stmt::Expr(expr) => {
-                if is_compile_time_only_type(&expr.ty) {
+                if !is_mir_lowerable_type(&expr.ty) {
                     return current;
                 }
-                let value = self.lower_rvalue(expr, current, local_ids);
+                let value = self.lower_rvalue(expr, &mut current, local_ids);
                 self.push_statement(
                     current,
                     Statement::Eval {
@@ -386,10 +471,14 @@ impl FunctionLowerer<'_> {
         span: Span,
         value: &Expr,
         arms: &[ysa_sema::MatchArm],
-        current: BasicBlockId,
+        mut current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
+        give_target: Option<(LocalId, BasicBlockId)>,
     ) -> BasicBlockId {
-        let discr = self.lower_expr_operand(value, current, local_ids);
+        if matches!(value.ty, Type::Option(_)) {
+            return self.lower_option_match(span, value, arms, current, local_ids, give_target);
+        }
+        let discr = self.lower_expr_operand(value, &mut current, local_ids);
         let mut join = None;
         let mut switch_arms = Vec::new();
         let mut otherwise = None;
@@ -397,15 +486,192 @@ impl FunctionLowerer<'_> {
         for arm in arms {
             let arm_block = self.alloc_block();
             let mut arm_locals = local_ids.clone();
-            let arm_end = self.lower_block(&arm.block, arm_block, &mut arm_locals);
+            let arm_end =
+                self.lower_block_with_give(&arm.block, arm_block, &mut arm_locals, give_target);
             if !self.is_terminated(arm_end) {
                 let join_block = *join.get_or_insert_with(|| self.alloc_block());
                 self.set_terminator(arm_end, Terminator::Goto { target: join_block });
             }
-            match lower_match_pattern(&arm.pattern) {
+            match lower_match_pattern(&arm.pattern, &value.ty, self.struct_info) {
                 Some(constant) => switch_arms.push((constant, arm_block)),
                 None => otherwise = Some(arm_block),
             }
+        }
+        if otherwise.is_none() {
+            otherwise = exhaustive_bool_switch_default(&switch_arms);
+        }
+
+        self.set_terminator(
+            current,
+            Terminator::Switch {
+                source: SourceInfo { span },
+                discr,
+                arms: switch_arms,
+                otherwise,
+            },
+        );
+        join.unwrap_or(current)
+    }
+
+    fn lower_option_match(
+        &mut self,
+        span: Span,
+        value: &Expr,
+        arms: &[ysa_sema::MatchArm],
+        mut current: BasicBlockId,
+        local_ids: &mut HashMap<String, LocalId>,
+        give_target: Option<(LocalId, BasicBlockId)>,
+    ) -> BasicBlockId {
+        let discr_operand = self.lower_expr_operand(value, &mut current, local_ids);
+        let Operand::Copy(option_place) = discr_operand else {
+            panic!("option match discr must lower to a place-backed operand");
+        };
+        let discr = Operand::Copy(Place {
+            local: option_place.local,
+            projections: [option_place.projections.clone(), vec![Projection::Field(0)]].concat(),
+        });
+        let payload_place = Place {
+            local: option_place.local,
+            projections: [option_place.projections, vec![Projection::Field(1)]].concat(),
+        };
+        let mut join = None;
+        let mut switch_arms = Vec::new();
+        let mut otherwise = None;
+
+        for arm in arms {
+            let arm_block = self.alloc_block();
+            let mut arm_locals = local_ids.clone();
+            if let MatchPattern::OptionSome {
+                binding: Some(binding),
+                ..
+            } = &arm.pattern
+            {
+                let local_id = LocalId(self.locals.len() as u32);
+                self.locals.push(Local {
+                    name: binding.name.clone(),
+                    definition_span: Some(binding.definition_span),
+                    ty: binding.ty.clone(),
+                    mutable: false,
+                });
+                arm_locals.insert(binding.name.clone(), local_id);
+                self.push_statement(
+                    arm_block,
+                    Statement::Assign {
+                        source: SourceInfo { span },
+                        target: Place {
+                            local: local_id,
+                            projections: Vec::new(),
+                        },
+                        value: Rvalue::Use {
+                            source: SourceInfo { span },
+                            ty: binding.ty.clone(),
+                            operand: Operand::Copy(payload_place.clone()),
+                        },
+                    },
+                );
+            }
+            let arm_end =
+                self.lower_block_with_give(&arm.block, arm_block, &mut arm_locals, give_target);
+            if !self.is_terminated(arm_end) {
+                let join_block = *join.get_or_insert_with(|| self.alloc_block());
+                self.set_terminator(arm_end, Terminator::Goto { target: join_block });
+            }
+            match lower_match_pattern(&arm.pattern, &value.ty, self.struct_info) {
+                Some(constant) => switch_arms.push((constant, arm_block)),
+                None => otherwise = Some(arm_block),
+            }
+        }
+        if otherwise.is_none() {
+            otherwise = exhaustive_bool_switch_default(&switch_arms);
+        }
+
+        self.set_terminator(
+            current,
+            Terminator::Switch {
+                source: SourceInfo { span },
+                discr,
+                arms: switch_arms,
+                otherwise,
+            },
+        );
+        join.unwrap_or(current)
+    }
+
+    fn lower_tag_match(
+        &mut self,
+        span: Span,
+        value: &Expr,
+        arms: &[ysa_sema::MatchArm],
+        mut current: BasicBlockId,
+        local_ids: &mut HashMap<String, LocalId>,
+        give_target: Option<(LocalId, BasicBlockId)>,
+    ) -> BasicBlockId {
+        let discr_operand = self.lower_expr_operand(value, &mut current, local_ids);
+        let Operand::Copy(tag_place) = discr_operand else {
+            panic!("tag match discr must lower to a place-backed operand");
+        };
+        let discr = Operand::Copy(Place {
+            local: tag_place.local,
+            projections: [tag_place.projections.clone(), vec![Projection::Field(0)]].concat(),
+        });
+        let mut join = None;
+        let mut switch_arms = Vec::new();
+        let mut otherwise = None;
+
+        for arm in arms {
+            let arm_block = self.alloc_block();
+            let mut arm_locals = local_ids.clone();
+            if let MatchPattern::TagVariant {
+                name,
+                binding: Some(binding),
+                ..
+            } = &arm.pattern
+            {
+                let local_id = LocalId(self.locals.len() as u32);
+                self.locals.push(Local {
+                    name: binding.name.clone(),
+                    definition_span: Some(binding.definition_span),
+                    ty: binding.ty.clone(),
+                    mutable: false,
+                });
+                arm_locals.insert(binding.name.clone(), local_id);
+                let payload_index = tag_variant_payload_index(&value.ty, name, self.struct_info);
+                self.push_statement(
+                    arm_block,
+                    Statement::Assign {
+                        source: SourceInfo { span },
+                        target: Place {
+                            local: local_id,
+                            projections: Vec::new(),
+                        },
+                        value: Rvalue::Use {
+                            source: SourceInfo { span },
+                            ty: binding.ty.clone(),
+                            operand: Operand::Copy(Place {
+                                local: tag_place.local,
+                                projections: [
+                                    tag_place.projections.clone(),
+                                    vec![Projection::Field(payload_index)],
+                                ]
+                                .concat(),
+                            }),
+                        },
+                    },
+                );
+            }
+            let arm_end =
+                self.lower_block_with_give(&arm.block, arm_block, &mut arm_locals, give_target);
+            if !self.is_terminated(arm_end) {
+                let join_block = *join.get_or_insert_with(|| self.alloc_block());
+                self.set_terminator(arm_end, Terminator::Goto { target: join_block });
+            }
+            match lower_match_pattern(&arm.pattern, &value.ty, self.struct_info) {
+                Some(constant) => switch_arms.push((constant, arm_block)),
+                None => otherwise = Some(arm_block),
+            }
+        }
+        if otherwise.is_none() && !switch_arms.is_empty() {
+            otherwise = Some(switch_arms[0].1);
         }
 
         self.set_terminator(
@@ -425,6 +691,7 @@ impl FunctionLowerer<'_> {
         statement: &ysa_sema::WhileStmt,
         current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
+        give_target: Option<(LocalId, BasicBlockId)>,
     ) -> BasicBlockId {
         let condition_block = self.alloc_block();
         let body_block = self.alloc_block();
@@ -437,7 +704,9 @@ impl FunctionLowerer<'_> {
             },
         );
 
-        let discr = self.lower_expr_operand(&statement.condition, condition_block, local_ids);
+        let mut condition_current = condition_block;
+        let discr =
+            self.lower_expr_operand(&statement.condition, &mut condition_current, local_ids);
         self.set_terminator(
             condition_block,
             Terminator::Switch {
@@ -451,7 +720,8 @@ impl FunctionLowerer<'_> {
         );
 
         let mut body_locals = local_ids.clone();
-        let body_end = self.lower_block(&statement.body, body_block, &mut body_locals);
+        let body_end =
+            self.lower_block_with_give(&statement.body, body_block, &mut body_locals, give_target);
         if !self.is_terminated(body_end) {
             self.set_terminator(
                 body_end,
@@ -469,6 +739,7 @@ impl FunctionLowerer<'_> {
         statement: &ysa_sema::ForStmt,
         current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
+        give_target: Option<(LocalId, BasicBlockId)>,
     ) -> BasicBlockId {
         match &statement.source {
             ForSource::Range {
@@ -476,10 +747,24 @@ impl FunctionLowerer<'_> {
                 end,
                 inclusive,
                 ty,
-            } => self.lower_for_range(statement, start, end, *inclusive, ty, current, local_ids),
-            ForSource::Slice { value, element_ty } => {
-                self.lower_for_slice(statement, value, element_ty, current, local_ids)
-            }
+            } => self.lower_for_range(
+                statement,
+                start,
+                end,
+                *inclusive,
+                ty,
+                current,
+                local_ids,
+                give_target,
+            ),
+            ForSource::Slice { value, element_ty } => self.lower_for_slice(
+                statement,
+                value,
+                element_ty,
+                current,
+                local_ids,
+                give_target,
+            ),
         }
     }
 
@@ -492,6 +777,7 @@ impl FunctionLowerer<'_> {
         ty: &Type,
         current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
+        give_target: Option<(LocalId, BasicBlockId)>,
     ) -> BasicBlockId {
         let binding = statement
             .bindings
@@ -500,10 +786,12 @@ impl FunctionLowerer<'_> {
         let loop_local = LocalId(self.locals.len() as u32);
         self.locals.push(Local {
             name: binding.name.clone(),
+            definition_span: Some(binding.definition_span),
             ty: binding.ty.clone(),
             mutable: false,
         });
-        let start_operand = self.lower_value_operand(start, current, local_ids);
+        let mut current = current;
+        let start_operand = self.lower_value_operand(start, &mut current, local_ids);
         self.push_statement(
             current,
             Statement::Assign {
@@ -524,7 +812,7 @@ impl FunctionLowerer<'_> {
             },
         );
         let end_local = self.alloc_temp_local(ty.clone());
-        let end_operand = self.lower_value_operand(end, current, local_ids);
+        let end_operand = self.lower_value_operand(end, &mut current, local_ids);
         self.push_statement(
             current,
             Statement::Assign {
@@ -605,7 +893,8 @@ impl FunctionLowerer<'_> {
 
         let mut body_locals = local_ids.clone();
         body_locals.insert(binding.name.clone(), loop_local);
-        let body_end = self.lower_block(&statement.body, body_block, &mut body_locals);
+        let body_end =
+            self.lower_block_with_give(&statement.body, body_block, &mut body_locals, give_target);
         if !self.is_terminated(body_end) {
             self.set_terminator(
                 body_end,
@@ -729,8 +1018,10 @@ impl FunctionLowerer<'_> {
         element_ty: &Type,
         current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
+        give_target: Option<(LocalId, BasicBlockId)>,
     ) -> BasicBlockId {
-        let source_operand = self.lower_value_operand(value, current, local_ids);
+        let mut current = current;
+        let source_operand = self.lower_value_operand(value, &mut current, local_ids);
         let Operand::Copy(slice_place) = source_operand else {
             panic!("slice for source must lower to a place-backed operand");
         };
@@ -742,6 +1033,7 @@ impl FunctionLowerer<'_> {
             } else {
                 format!("tmp{}", index_local.0)
             },
+            definition_span: statement.bindings.first().map(|binding| binding.definition_span),
             ty: Type::U64,
             mutable: false,
         });
@@ -772,6 +1064,7 @@ impl FunctionLowerer<'_> {
         let item_local = LocalId(self.locals.len() as u32);
         self.locals.push(Local {
             name: item_binding.name.clone(),
+            definition_span: Some(item_binding.definition_span),
             ty: item_binding.ty.clone(),
             mutable: false,
         });
@@ -859,7 +1152,8 @@ impl FunctionLowerer<'_> {
             body_locals.insert(statement.bindings[0].name.clone(), index_local);
         }
         body_locals.insert(item_binding.name.clone(), item_local);
-        let body_end = self.lower_block(&statement.body, body_block, &mut body_locals);
+        let body_end =
+            self.lower_block_with_give(&statement.body, body_block, &mut body_locals, give_target);
         if !self.is_terminated(body_end) {
             self.set_terminator(
                 body_end,
@@ -915,6 +1209,7 @@ impl FunctionLowerer<'_> {
         let local_id = LocalId(self.locals.len() as u32);
         self.locals.push(Local {
             name: format!("tmp{}", local_id.0),
+            definition_span: None,
             ty,
             mutable: false,
         });
@@ -928,7 +1223,7 @@ impl FunctionLowerer<'_> {
     fn lower_value_operand(
         &mut self,
         expr: &Expr,
-        current: BasicBlockId,
+        current: &mut BasicBlockId,
         local_ids: &HashMap<String, LocalId>,
     ) -> Operand {
         if expr_can_lower_to_operand(expr) {
@@ -941,22 +1236,60 @@ impl FunctionLowerer<'_> {
     fn lower_expr_operand(
         &mut self,
         expr: &Expr,
-        current: BasicBlockId,
+        current: &mut BasicBlockId,
         local_ids: &HashMap<String, LocalId>,
     ) -> Operand {
         if expr_can_lower_to_operand(expr) {
             return lower_simple_operand(expr, self.struct_info, local_ids, &self.locals);
         }
+        match &expr.kind {
+            ExprKind::Try(inner) => {
+                return self.lower_try_operand(
+                    expr.span,
+                    inner,
+                    expr.ty.clone(),
+                    current,
+                    local_ids,
+                );
+            }
+            ExprKind::OrElse(inner, fallback) => {
+                return self.lower_orelse_operand(
+                    expr.span,
+                    inner,
+                    fallback,
+                    expr.ty.clone(),
+                    current,
+                    local_ids,
+                );
+            }
+            ExprKind::Catch {
+                expr: source,
+                binding,
+                block,
+            } => {
+                return self.lower_catch_operand(
+                    expr.span,
+                    source,
+                    binding.as_ref(),
+                    block,
+                    expr.ty.clone(),
+                    current,
+                    local_ids,
+                );
+            }
+            _ => {}
+        }
 
         let local_id = LocalId(self.locals.len() as u32);
         self.locals.push(Local {
             name: format!("tmp{}", local_id.0),
+            definition_span: None,
             ty: expr.ty.clone(),
             mutable: false,
         });
         let value = self.lower_rvalue(expr, current, local_ids);
         self.push_statement(
-            current,
+            *current,
             Statement::Assign {
                 source: SourceInfo { span: expr.span },
                 target: Place {
@@ -983,7 +1316,7 @@ impl FunctionLowerer<'_> {
     fn lower_rvalue(
         &mut self,
         expr: &Expr,
-        current: BasicBlockId,
+        current: &mut BasicBlockId,
         local_ids: &HashMap<String, LocalId>,
     ) -> Rvalue {
         match &expr.kind {
@@ -998,10 +1331,10 @@ impl FunctionLowerer<'_> {
                 unreachable!("compile-time-only struct type literals must not lower into MIR")
             }
             ExprKind::StructValueLiteral(fields) => {
-                let Type::Struct(struct_name) = &expr.ty else {
+                let Type::Aggregate(aggregate) = &expr.ty else {
                     panic!("TODO: MIR struct value literal without struct type");
                 };
-                let shape = struct_field_order(self.struct_info, struct_name);
+                let shape = struct_field_order(self.struct_info, aggregate);
                 let operands = shape
                     .iter()
                     .map(|field_name| {
@@ -1010,7 +1343,8 @@ impl FunctionLowerer<'_> {
                             .find(|field| field.name == *field_name)
                             .unwrap_or_else(|| {
                                 panic!(
-                                    "TODO: MIR missing struct value field `{struct_name}.{field_name}`"
+                                    "TODO: MIR missing struct value field `{}.{field_name}`",
+                                    aggregate.name
                                 )
                             });
                         self.lower_expr_operand(&field.value, current, local_ids)
@@ -1022,6 +1356,46 @@ impl FunctionLowerer<'_> {
                     fields: operands,
                 }
             }
+            ExprKind::TagValueLiteral {
+                tag_name: _,
+                variant_name,
+                value,
+            } => Rvalue::Variant {
+                source: SourceInfo { span: expr.span },
+                ty: expr.ty.clone(),
+                variant_index: tag_variant_index_from_type(
+                    &expr.ty,
+                    variant_name,
+                    self.struct_info,
+                ),
+                payload: value
+                    .as_ref()
+                    .map(|value| self.lower_expr_operand(value, current, local_ids)),
+            },
+            ExprKind::OptionNone => Rvalue::Variant {
+                source: SourceInfo { span: expr.span },
+                ty: expr.ty.clone(),
+                variant_index: 0,
+                payload: None,
+            },
+            ExprKind::OptionSome(inner) => Rvalue::Variant {
+                source: SourceInfo { span: expr.span },
+                ty: expr.ty.clone(),
+                variant_index: 1,
+                payload: Some(self.lower_expr_operand(inner, current, local_ids)),
+            },
+            ExprKind::ErrorUnionErr(inner) => Rvalue::Variant {
+                source: SourceInfo { span: expr.span },
+                ty: expr.ty.clone(),
+                variant_index: 0,
+                payload: Some(self.lower_expr_operand(inner, current, local_ids)),
+            },
+            ExprKind::ErrorUnionOk(inner) => Rvalue::Variant {
+                source: SourceInfo { span: expr.span },
+                ty: expr.ty.clone(),
+                variant_index: 1,
+                payload: Some(self.lower_expr_operand(inner, current, local_ids)),
+            },
             ExprKind::AddressOf(inner) => Rvalue::AddressOf {
                 source: SourceInfo { span: expr.span },
                 ty: expr.ty.clone(),
@@ -1055,15 +1429,326 @@ impl FunctionLowerer<'_> {
             },
         }
     }
+
+    fn lower_try_operand(
+        &mut self,
+        span: Span,
+        inner: &Expr,
+        payload_ty: Type,
+        current: &mut BasicBlockId,
+        local_ids: &HashMap<String, LocalId>,
+    ) -> Operand {
+        let source = self.lower_expr_operand(inner, current, local_ids);
+        let Operand::Copy(source_place) = source else {
+            panic!("error union `try` source must lower to a place-backed operand");
+        };
+        let result_local = self.alloc_temp_local(payload_ty.clone());
+        let ok_block = self.alloc_block();
+        let err_block = self.alloc_block();
+        let join_block = self.alloc_block();
+        self.set_terminator(
+            *current,
+            Terminator::Switch {
+                source: SourceInfo { span },
+                discr: Operand::Copy(Place {
+                    local: source_place.local,
+                    projections: [source_place.projections.clone(), vec![Projection::Field(0)]]
+                        .concat(),
+                }),
+                arms: vec![(Constant::Bool(true), ok_block)],
+                otherwise: Some(err_block),
+            },
+        );
+        self.push_statement(
+            ok_block,
+            Statement::Assign {
+                source: SourceInfo { span },
+                target: Place {
+                    local: result_local,
+                    projections: Vec::new(),
+                },
+                value: Rvalue::Use {
+                    source: SourceInfo { span },
+                    ty: payload_ty,
+                    operand: Operand::Copy(Place {
+                        local: source_place.local,
+                        projections: [source_place.projections.clone(), vec![Projection::Field(2)]]
+                            .concat(),
+                    }),
+                },
+            },
+        );
+        self.set_terminator(ok_block, Terminator::Goto { target: join_block });
+
+        let return_local = self.alloc_temp_local(self.return_type.clone());
+        self.push_statement(
+            err_block,
+            Statement::Assign {
+                source: SourceInfo { span },
+                target: Place {
+                    local: return_local,
+                    projections: Vec::new(),
+                },
+                value: Rvalue::Variant {
+                    source: SourceInfo { span },
+                    ty: self.return_type.clone(),
+                    variant_index: 0,
+                    payload: Some(Operand::Copy(Place {
+                        local: source_place.local,
+                        projections: [source_place.projections, vec![Projection::Field(1)]]
+                            .concat(),
+                    })),
+                },
+            },
+        );
+        self.set_terminator(
+            err_block,
+            Terminator::Return {
+                source: Some(SourceInfo { span }),
+                value: Some(Operand::Copy(Place {
+                    local: return_local,
+                    projections: Vec::new(),
+                })),
+            },
+        );
+        *current = join_block;
+        Operand::Copy(Place {
+            local: result_local,
+            projections: Vec::new(),
+        })
+    }
+
+    fn lower_catch_operand(
+        &mut self,
+        span: Span,
+        source: &Expr,
+        binding: Option<&ysa_sema::Binding>,
+        block: &Block,
+        payload_ty: Type,
+        current: &mut BasicBlockId,
+        local_ids: &HashMap<String, LocalId>,
+    ) -> Operand {
+        let source = self.lower_expr_operand(source, current, local_ids);
+        let Operand::Copy(source_place) = source else {
+            panic!("error union `catch` source must lower to a place-backed operand");
+        };
+        let result_local = self.alloc_temp_local(payload_ty.clone());
+        let ok_block = self.alloc_block();
+        let err_block = self.alloc_block();
+        let join_block = self.alloc_block();
+        self.set_terminator(
+            *current,
+            Terminator::Switch {
+                source: SourceInfo { span },
+                discr: Operand::Copy(Place {
+                    local: source_place.local,
+                    projections: [source_place.projections.clone(), vec![Projection::Field(0)]]
+                        .concat(),
+                }),
+                arms: vec![(Constant::Bool(true), ok_block)],
+                otherwise: Some(err_block),
+            },
+        );
+        self.push_statement(
+            ok_block,
+            Statement::Assign {
+                source: SourceInfo { span },
+                target: Place {
+                    local: result_local,
+                    projections: Vec::new(),
+                },
+                value: Rvalue::Use {
+                    source: SourceInfo { span },
+                    ty: payload_ty,
+                    operand: Operand::Copy(Place {
+                        local: source_place.local,
+                        projections: [source_place.projections.clone(), vec![Projection::Field(2)]]
+                            .concat(),
+                    }),
+                },
+            },
+        );
+        self.set_terminator(ok_block, Terminator::Goto { target: join_block });
+
+        let mut err_locals = local_ids.clone();
+        if let Some(binding) = binding {
+            let local_id = LocalId(self.locals.len() as u32);
+            self.locals.push(Local {
+                name: binding.name.clone(),
+                definition_span: Some(binding.definition_span),
+                ty: binding.ty.clone(),
+                mutable: false,
+            });
+            err_locals.insert(binding.name.clone(), local_id);
+            self.push_statement(
+                err_block,
+                Statement::Assign {
+                    source: SourceInfo { span },
+                    target: Place {
+                        local: local_id,
+                        projections: Vec::new(),
+                    },
+                    value: Rvalue::Use {
+                        source: SourceInfo { span },
+                        ty: binding.ty.clone(),
+                        operand: Operand::Copy(Place {
+                            local: source_place.local,
+                            projections: [source_place.projections, vec![Projection::Field(1)]]
+                                .concat(),
+                        }),
+                    },
+                },
+            );
+        }
+        let err_end = self.lower_block_with_give(
+            block,
+            err_block,
+            &mut err_locals,
+            Some((result_local, join_block)),
+        );
+        if !self.is_terminated(err_end) {
+            self.set_terminator(err_end, Terminator::Goto { target: join_block });
+        }
+        *current = join_block;
+        Operand::Copy(Place {
+            local: result_local,
+            projections: Vec::new(),
+        })
+    }
+
+    fn lower_orelse_operand(
+        &mut self,
+        span: Span,
+        source: &Expr,
+        fallback: &Expr,
+        payload_ty: Type,
+        current: &mut BasicBlockId,
+        local_ids: &HashMap<String, LocalId>,
+    ) -> Operand {
+        let source = self.lower_expr_operand(source, current, local_ids);
+        let Operand::Copy(source_place) = source else {
+            panic!("option `orelse` source must lower to a place-backed operand");
+        };
+        let result_local = self.alloc_temp_local(payload_ty.clone());
+        let some_block = self.alloc_block();
+        let none_block = self.alloc_block();
+        let join_block = self.alloc_block();
+        self.set_terminator(
+            *current,
+            Terminator::Switch {
+                source: SourceInfo { span },
+                discr: Operand::Copy(Place {
+                    local: source_place.local,
+                    projections: [source_place.projections.clone(), vec![Projection::Field(0)]]
+                        .concat(),
+                }),
+                arms: vec![(Constant::Bool(true), some_block)],
+                otherwise: Some(none_block),
+            },
+        );
+        self.push_statement(
+            some_block,
+            Statement::Assign {
+                source: SourceInfo { span },
+                target: Place {
+                    local: result_local,
+                    projections: Vec::new(),
+                },
+                value: Rvalue::Use {
+                    source: SourceInfo { span },
+                    ty: payload_ty.clone(),
+                    operand: Operand::Copy(Place {
+                        local: source_place.local,
+                        projections: [source_place.projections.clone(), vec![Projection::Field(1)]]
+                            .concat(),
+                    }),
+                },
+            },
+        );
+        self.set_terminator(some_block, Terminator::Goto { target: join_block });
+
+        let mut none_current = none_block;
+        let fallback_value = self.lower_rvalue(fallback, &mut none_current, local_ids);
+        self.push_statement(
+            none_current,
+            Statement::Assign {
+                source: SourceInfo { span },
+                target: Place {
+                    local: result_local,
+                    projections: Vec::new(),
+                },
+                value: fallback_value,
+            },
+        );
+        if !self.is_terminated(none_current) {
+            self.set_terminator(none_current, Terminator::Goto { target: join_block });
+        }
+        *current = join_block;
+        Operand::Copy(Place {
+            local: result_local,
+            projections: Vec::new(),
+        })
+    }
 }
 
-fn lower_match_pattern(pattern: &MatchPattern) -> Option<Constant> {
+fn lower_match_pattern(
+    pattern: &MatchPattern,
+    value_ty: &Type,
+    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+) -> Option<Constant> {
     match pattern {
         MatchPattern::Wildcard(_) => None,
         MatchPattern::Int(value, _) => Some(Constant::Int(*value)),
         MatchPattern::Bool(value, _) => Some(Constant::Bool(*value)),
         MatchPattern::String(value, _) => Some(Constant::String(value.clone())),
+        MatchPattern::TagVariant { name, .. } => {
+            if let Type::ErrorUnion { .. } = value_ty {
+                return match name.as_str() {
+                    "err" => Some(Constant::Bool(false)),
+                    "ok" => Some(Constant::Bool(true)),
+                    _ => None,
+                };
+            }
+            if !type_is_tag(value_ty, struct_info) {
+                return None;
+            }
+            Some(Constant::Int(i64::from(tag_variant_index_from_type(
+                value_ty,
+                name,
+                struct_info,
+            ))))
+        }
+        MatchPattern::OptionNone(_) => Some(Constant::Bool(false)),
+        MatchPattern::OptionSome { .. } => Some(Constant::Bool(true)),
     }
+}
+
+fn value_source_span(value: &Rvalue) -> Span {
+    match value {
+        Rvalue::Use { source, .. }
+        | Rvalue::Binary { source, .. }
+        | Rvalue::Compare { source, .. }
+        | Rvalue::AggregateStruct { source, .. }
+        | Rvalue::Variant { source, .. }
+        | Rvalue::AddressOf { source, .. }
+        | Rvalue::SliceIndex { source, .. }
+        | Rvalue::Call { source, .. } => source.span,
+    }
+}
+
+fn exhaustive_bool_switch_default(arms: &[(Constant, BasicBlockId)]) -> Option<BasicBlockId> {
+    let mut true_target = None;
+    let mut false_target = None;
+    for (constant, target) in arms {
+        match constant {
+            Constant::Bool(true) => true_target = Some(*target),
+            Constant::Bool(false) => false_target = Some(*target),
+            Constant::Int(_) | Constant::String(_) => return None,
+        }
+    }
+    true_target
+        .or(false_target)
+        .filter(|_| true_target.is_some() && false_target.is_some())
 }
 
 fn expr_can_lower_to_operand(expr: &Expr) -> bool {
@@ -1081,11 +1766,12 @@ fn expr_can_lower_to_operand(expr: &Expr) -> bool {
 #[cfg(test)]
 mod tests {
     use ysa_diagnostics::Span;
-    use ysa_sema::{Stmt, analyze};
+    use ysa_sema::{Stmt, Type, analyze};
     use ysa_syntax::parse;
 
     use super::{
-        CompareOp, Constant, Operand, Projection, Rvalue, Statement, Terminator, lower_to_mir,
+        CompareOp, Constant, Operand, Place, Projection, Rvalue, Statement, Terminator,
+        lower_to_mir,
     };
 
     #[test]
@@ -1370,19 +2056,24 @@ mod tests {
         let function = &mir.functions[0];
 
         assert!(function.blocks.iter().any(|block| {
-            matches!(block.terminator, Terminator::Switch { otherwise: Some(_), .. })
-                && block.statements.iter().any(|statement| {
-                    matches!(
-                        statement,
-                        Statement::Assign {
-                            value: Rvalue::Compare {
-                                op: CompareOp::Lt,
-                                ..
-                            },
+            matches!(
+                block.terminator,
+                Terminator::Switch {
+                    otherwise: Some(_),
+                    ..
+                }
+            ) && block.statements.iter().any(|statement| {
+                matches!(
+                    statement,
+                    Statement::Assign {
+                        value: Rvalue::Compare {
+                            op: CompareOp::Lt,
                             ..
-                        }
-                    )
-                })
+                        },
+                        ..
+                    }
+                )
+            })
         }));
     }
 
@@ -1416,11 +2107,284 @@ mod tests {
             )
         }));
     }
+
+    #[test]
+    fn lowers_option_match_to_tag_switch_and_payload_binding() {
+        let source = r#"
+            Node :: struct {
+                value : i32,
+                next : ?^Node,
+            }
+
+            main :: proc() i32 {
+                tail : Node = Node.{
+                    value: 32,
+                    next: None,
+                }
+                head : Node = Node.{
+                    value: 10,
+                    next: Some(^tail),
+                }
+                match head.next {
+                    Some(node) => {
+                        return node^.value
+                    }
+                    None => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[0];
+
+        assert!(function.blocks.iter().any(|block| {
+            matches!(
+                block.terminator,
+                Terminator::Switch {
+                    ref arms,
+                    otherwise: Some(_),
+                    ..
+                } if arms.iter().any(|(constant, _)| *constant == Constant::Bool(true))
+                    && arms.iter().any(|(constant, _)| *constant == Constant::Bool(false))
+            )
+        }));
+        assert!(function.blocks.iter().any(|block| {
+            block.statements.iter().any(|statement| {
+                matches!(
+                    statement,
+                    Statement::Assign {
+                        value: Rvalue::Use {
+                            operand: Operand::Copy(Place {
+                                projections,
+                                ..
+                            }),
+                            ..
+                        },
+                        ..
+                    } if projections.last() == Some(&Projection::Field(1))
+                )
+            })
+        }));
+    }
+
+    #[test]
+    fn lowers_tag_constructor_and_match() {
+        let source = r#"
+            MyTag :: tag {
+                num : i32,
+                flag : bool,
+            }
+
+            main :: proc() i32 {
+                value : MyTag = MyTag.num{7}
+                match value {
+                    .num |item| => {
+                        return item
+                    }
+                    .flag |_| => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[0];
+
+        assert!(matches!(
+            function.blocks[0].statements[0],
+            Statement::Assign {
+                value: Rvalue::Variant {
+                    variant_index: 0,
+                    ..
+                },
+                ..
+            }
+        ));
+        assert!(function.blocks.iter().any(|block| {
+            matches!(
+                block.terminator,
+                Terminator::Switch {
+                    ref arms,
+                    otherwise: Some(_),
+                    ..
+                } if arms.iter().any(|(constant, _)| *constant == Constant::Int(0))
+                    && arms.iter().any(|(constant, _)| *constant == Constant::Int(1))
+            )
+        }));
+    }
+
+    #[test]
+    fn lowers_tag_constructor_with_struct_payload() {
+        let source = r#"
+            Pair :: struct {
+                left : i32,
+                right : i32,
+            }
+
+            MyTag :: tag {
+                pair : Pair,
+                flag : bool,
+            }
+
+            main :: proc() i32 {
+                value : MyTag = MyTag.pair{Pair.{
+                    left: 10,
+                    right: 32,
+                }}
+                match value {
+                    .pair |item| => {
+                        return item.right
+                    }
+                    .flag |_| => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[0];
+
+        assert!(function.blocks.iter().any(|block| {
+            block.statements.iter().any(|statement| {
+                matches!(
+                    statement,
+                    Statement::Assign {
+                        value: Rvalue::Variant {
+                            variant_index: 0,
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+        }));
+    }
+
+    #[test]
+    fn lowers_empty_tag_variant() {
+        let source = r#"
+            MyTag :: tag {
+                empty : void,
+                int : i32,
+            }
+
+            main :: proc() i32 {
+                value : MyTag = MyTag.empty{}
+                match value {
+                    .empty => {
+                        return 0
+                    }
+                    .int |item| => {
+                        return item
+                    }
+                }
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[0];
+
+        assert!(function.blocks.iter().any(|block| {
+            block.statements.iter().any(|statement| {
+                matches!(
+                    statement,
+                    Statement::Assign {
+                        value: Rvalue::Variant {
+                            variant_index: 0,
+                            payload: None,
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+        }));
+    }
+
+    #[test]
+    fn lowers_error_union_match_binding() {
+        let source = r#"
+            MyError :: error {
+                not_found,
+            }
+
+            parse :: proc(flag: bool) MyError!i32 {
+                match flag {
+                    true => {
+                        return 7
+                    }
+                    false => {
+                        return MyError.not_found
+                    }
+                }
+            }
+
+            main :: proc() i32 {
+                result : MyError!i32 = parse(false)
+                match result {
+                    .err |err| => {
+                        match err {
+                            .not_found => {
+                                return 42
+                            }
+                        }
+                    }
+                    .ok |value| => {
+                        return value
+                    }
+                }
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[1];
+
+        assert!(function.locals.iter().any(|local| local.name == "err"));
+        assert!(function.blocks.iter().any(|block| {
+            matches!(
+                block.terminator,
+                Terminator::Switch {
+                    ref arms,
+                    otherwise: Some(_),
+                    ..
+                } if arms.iter().any(|(constant, _)| *constant == Constant::Bool(false))
+                    && arms.iter().any(|(constant, _)| *constant == Constant::Bool(true))
+            )
+        }));
+    }
+
+    #[test]
+    fn widens_large_tag_discriminants() {
+        let mut source = String::from("Big :: tag {\n");
+        for index in 0..260 {
+            source.push_str(&format!("    v{index} : void,\n"));
+        }
+        source.push_str("}\n");
+
+        let parsed = parse(&source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let big = mir
+            .structs
+            .values()
+            .find(|shape| shape.name == "Big")
+            .expect("Big shape");
+        assert_eq!(big.field_types[0], Type::U16);
+    }
 }
 
 fn lower_simple_operand(
     expr: &Expr,
-    struct_info: &HashMap<String, StructLoweringInfo>,
+    struct_info: &HashMap<DeclId, StructLoweringInfo>,
     local_ids: &HashMap<String, LocalId>,
     locals: &[Local],
 ) -> Operand {
@@ -1433,6 +2397,21 @@ fn lower_simple_operand(
         }
         ExprKind::StructValueLiteral(_) => {
             panic!("TODO: MIR struct value literals must lower through Rvalue::AggregateStruct")
+        }
+        ExprKind::TagValueLiteral { .. } => {
+            panic!("TODO: MIR tag value literals must lower through Rvalue::Variant")
+        }
+        ExprKind::OptionNone => {
+            panic!("TODO: MIR option none operands must lower through Rvalue::Variant")
+        }
+        ExprKind::OptionSome(_) => {
+            panic!("TODO: MIR option some operands must lower through Rvalue::Variant")
+        }
+        ExprKind::ErrorUnionErr(_) | ExprKind::ErrorUnionOk(_) => {
+            panic!("TODO: MIR error unions must lower through Rvalue::Variant")
+        }
+        ExprKind::Try(_) | ExprKind::OrElse(_, _) | ExprKind::Catch { .. } => {
+            panic!("TODO: MIR try/orelse/catch must lower through control-flow operand lowering")
         }
         ExprKind::Name(name) => Operand::Copy(Place {
             local: *local_ids
@@ -1469,7 +2448,7 @@ fn lower_simple_operand(
 fn lower_place(
     root: &str,
     sema_projections: &[ysa_sema::PlaceProjection],
-    struct_info: &HashMap<String, StructLoweringInfo>,
+    struct_info: &HashMap<DeclId, StructLoweringInfo>,
     local_ids: &HashMap<String, LocalId>,
     locals: &[Local],
 ) -> Place {
@@ -1501,7 +2480,7 @@ fn lower_place(
 
 fn lower_expr_place(
     expr: &Expr,
-    struct_info: &HashMap<String, StructLoweringInfo>,
+    struct_info: &HashMap<DeclId, StructLoweringInfo>,
     local_ids: &HashMap<String, LocalId>,
     locals: &[Local],
 ) -> Place {
@@ -1530,14 +2509,19 @@ fn lower_expr_place(
 fn current_field_type(
     ty: &Type,
     field: &str,
-    struct_info: &HashMap<String, StructLoweringInfo>,
+    struct_info: &HashMap<DeclId, StructLoweringInfo>,
 ) -> Type {
     match ty {
-        Type::Struct(name) => struct_info
-            .get(name)
+        Type::Aggregate(aggregate) => struct_info
+            .get(&aggregate.decl_id)
             .and_then(|info| info.field_types.get(field))
             .cloned()
-            .unwrap_or_else(|| panic!("TODO: MIR field type missing for `{name}.{field}`")),
+            .unwrap_or_else(|| {
+                panic!(
+                    "TODO: MIR field type missing for `{}.{field}`",
+                    aggregate.name
+                )
+            }),
         Type::Slice(element) => match field {
             "len" => Type::U64,
             "ptr" => Type::Pointer {
@@ -1561,14 +2545,19 @@ fn current_field_type(
 fn field_projection_index(
     ty: &Type,
     field: &str,
-    struct_info: &HashMap<String, StructLoweringInfo>,
+    struct_info: &HashMap<DeclId, StructLoweringInfo>,
 ) -> u32 {
     match ty {
-        Type::Struct(name) => struct_info
-            .get(name)
+        Type::Aggregate(aggregate) => struct_info
+            .get(&aggregate.decl_id)
             .and_then(|info| info.field_indices.get(field))
             .copied()
-            .unwrap_or_else(|| panic!("TODO: MIR field index missing for `{name}.{field}`")),
+            .unwrap_or_else(|| {
+                panic!(
+                    "TODO: MIR field index missing for `{}.{field}`",
+                    aggregate.name
+                )
+            }),
         Type::Slice(_) | Type::String => match field {
             "len" => 0,
             "ptr" => 1,
@@ -1578,14 +2567,16 @@ fn field_projection_index(
     }
 }
 
-fn build_struct_lowering_info(module: &SemanticModule) -> HashMap<String, StructLoweringInfo> {
+fn build_struct_lowering_info(module: &SemanticModule) -> HashMap<DeclId, StructLoweringInfo> {
     module
         .decls
         .iter()
         .filter_map(|decl| match decl {
             Decl::Struct(item) => Some((
-                item.name.clone(),
+                item.decl_id,
                 StructLoweringInfo {
+                    name: item.name.clone(),
+                    kind: item.kind,
                     field_order: item.fields.iter().map(|field| field.name.clone()).collect(),
                     field_indices: item
                         .fields
@@ -1611,44 +2602,173 @@ fn proc_is_runtime_lowerable(proc: &ysa_sema::ProcDecl) -> bool {
             .params
             .iter()
             .all(|param| matches!(param.mode, ParamMode::Runtime))
-        && !is_compile_time_only_type(&proc.return_type)
+        && is_mir_lowerable_type(&proc.return_type)
 }
 
 fn is_compile_time_only_type(ty: &Type) -> bool {
     matches!(ty, Type::Type | Type::Module(_))
 }
 
+fn is_mir_lowerable_type(ty: &Type) -> bool {
+    match ty {
+        Type::Unknown => false,
+        Type::Slice(element) | Type::Option(element) => is_mir_lowerable_type(element),
+        Type::ErrorUnion { error, payload } => {
+            is_mir_lowerable_type(error) && is_mir_lowerable_type(payload)
+        }
+        Type::Pointer { pointee, .. } => is_mir_lowerable_type(pointee),
+        other => !is_compile_time_only_type(other),
+    }
+}
+
+fn for_stmt_is_mir_lowerable(statement: &ysa_sema::ForStmt) -> bool {
+    match &statement.source {
+        ForSource::Slice { value, element_ty } => {
+            is_mir_lowerable_type(&value.ty)
+                && is_mir_lowerable_type(element_ty)
+                && statement
+                    .bindings
+                    .iter()
+                    .all(|binding| is_mir_lowerable_type(&binding.ty))
+        }
+        ForSource::Range { start, end, ty, .. } => {
+            is_mir_lowerable_type(&start.ty)
+                && is_mir_lowerable_type(&end.ty)
+                && is_mir_lowerable_type(ty)
+                && statement
+                    .bindings
+                    .iter()
+                    .all(|binding| is_mir_lowerable_type(&binding.ty))
+        }
+    }
+}
+
 fn build_struct_shapes(
-    struct_info: &HashMap<String, StructLoweringInfo>,
-) -> HashMap<String, MirStruct> {
+    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+) -> HashMap<DeclId, MirStruct> {
     struct_info
         .iter()
-        .map(|(name, info)| {
-            (
-                name.clone(),
-                MirStruct {
-                    field_names: info.field_order.clone(),
-                    field_types: info
-                        .field_order
+        .map(|(decl_id, info)| {
+            let (field_names, field_types, kind) = match info.kind {
+                AggregateKind::Struct => (
+                    info.field_order.clone(),
+                    info.field_order
                         .iter()
                         .map(|field| {
                             info.field_types.get(field).cloned().unwrap_or_else(|| {
-                                panic!("TODO: MIR field type missing for `{name}.{field}`")
+                                panic!("TODO: MIR field type missing for `{}.{field}`", info.name)
                             })
                         })
                         .collect(),
+                    MirAggregateKind::Struct,
+                ),
+                AggregateKind::Tag => {
+                    let mut field_names = vec!["$tag".to_string()];
+                    field_names.extend(info.field_order.clone());
+                    let mut field_types = vec![tag_discriminant_type(info.field_order.len())];
+                    field_types.extend(
+                        info.field_order
+                            .iter()
+                            .map(|field| {
+                                info.field_types.get(field).cloned().unwrap_or_else(|| {
+                                    panic!(
+                                        "TODO: MIR field type missing for `{}.{field}`",
+                                        info.name
+                                    )
+                                })
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    (field_names, field_types, MirAggregateKind::Tag)
+                }
+            };
+            (
+                *decl_id,
+                MirStruct {
+                    name: info.name.clone(),
+                    kind,
+                    field_names,
+                    field_types,
                 },
             )
         })
         .collect()
 }
 
+fn tag_discriminant_type(variant_count: usize) -> Type {
+    if u8::try_from(variant_count.saturating_sub(1)).is_ok() {
+        Type::U8
+    } else if u16::try_from(variant_count.saturating_sub(1)).is_ok() {
+        Type::U16
+    } else if u32::try_from(variant_count.saturating_sub(1)).is_ok() {
+        Type::U32
+    } else {
+        Type::U64
+    }
+}
+
 fn struct_field_order<'a>(
-    struct_info: &'a HashMap<String, StructLoweringInfo>,
-    struct_name: &str,
+    struct_info: &'a HashMap<DeclId, StructLoweringInfo>,
+    aggregate: &ysa_sema::AggregateType,
 ) -> &'a [String] {
-    let Some(fields) = struct_info.get(struct_name) else {
-        panic!("TODO: MIR struct shape missing for `{struct_name}`");
+    let Some(fields) = struct_info.get(&aggregate.decl_id) else {
+        panic!("TODO: MIR struct shape missing for `{}`", aggregate.name);
     };
     &fields.field_order
+}
+
+fn type_is_tag(ty: &Type, struct_info: &HashMap<DeclId, StructLoweringInfo>) -> bool {
+    match ty {
+        Type::Aggregate(aggregate) => struct_info
+            .get(&aggregate.decl_id)
+            .map(|info| matches!(info.kind, AggregateKind::Tag))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+fn type_uses_variant_match(ty: &Type, struct_info: &HashMap<DeclId, StructLoweringInfo>) -> bool {
+    matches!(ty, Type::ErrorUnion { .. }) || type_is_tag(ty, struct_info)
+}
+
+fn tag_variant_index_from_type(
+    ty: &Type,
+    variant_name: &str,
+    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+) -> u32 {
+    if let Type::ErrorUnion { .. } = ty {
+        return match variant_name {
+            "err" => 0,
+            "ok" => 1,
+            _ => panic!("TODO: MIR error union has no variant `{variant_name}`"),
+        };
+    }
+    let Type::Aggregate(aggregate) = ty else {
+        panic!("TODO: MIR tag variant index requires tag type");
+    };
+    struct_info
+        .get(&aggregate.decl_id)
+        .and_then(|info| info.field_indices.get(variant_name))
+        .copied()
+        .unwrap_or_else(|| {
+            panic!(
+                "TODO: MIR tag variant index missing for `{}.{}`",
+                aggregate.name, variant_name
+            )
+        })
+}
+
+fn tag_variant_payload_index(
+    ty: &Type,
+    variant_name: &str,
+    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+) -> u32 {
+    if let Type::ErrorUnion { .. } = ty {
+        return match variant_name {
+            "err" => 1,
+            "ok" => 2,
+            _ => panic!("TODO: MIR error union has no payload slot `{variant_name}`"),
+        };
+    }
+    1 + tag_variant_index_from_type(ty, variant_name, struct_info)
 }

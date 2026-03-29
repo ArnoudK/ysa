@@ -9,7 +9,128 @@ use crate::{
     types::{RuntimeError, RuntimePointer, RuntimeValue},
 };
 
+fn aggregate_shape<'a>(
+    module: &'a MirModule,
+    aggregate: &ysa_sema::AggregateType,
+) -> Option<&'a ysa_mir::MirStruct> {
+    module.structs.get(&aggregate.decl_id)
+}
+
 pub(crate) fn eval_place(
+    place: &Place,
+    locals: &HashMap<LocalId, RuntimeValue>,
+) -> Result<RuntimeValue, RuntimeError> {
+    let resolved = resolve_runtime_place(place, locals, None, None)?;
+    eval_resolved_place(&resolved, locals)
+}
+
+pub(crate) fn assign_place(
+    module: &MirModule,
+    place: &Place,
+    value: RuntimeValue,
+    locals: &mut HashMap<LocalId, RuntimeValue>,
+    root_ty: &Type,
+    source_path: Option<String>,
+    span: Option<Span>,
+) -> Result<(), RuntimeError> {
+    let resolved = resolve_runtime_place(place, locals, source_path.clone(), span)?;
+    let target_ty = place_target_type(module, place, root_ty, source_path.clone(), span)?;
+    let value = coerce_runtime_value(value, &target_ty, source_path.clone(), span)?;
+    if resolved.projections.is_empty() {
+        locals.insert(resolved.local, value);
+        return Ok(());
+    }
+
+    let root = locals
+        .get_mut(&resolved.local)
+        .ok_or_else(|| RuntimeError::message("uninitialized local", source_path.clone(), span))?;
+    assign_projected_value(root, &resolved.projections, value, source_path, span)
+}
+
+fn assign_projected_value(
+    current: &mut RuntimeValue,
+    projections: &[Projection],
+    value: RuntimeValue,
+    source_path: Option<String>,
+    span: Option<Span>,
+) -> Result<(), RuntimeError> {
+    let Some((first, rest)) = projections.split_first() else {
+        *current = value;
+        return Ok(());
+    };
+
+    match first {
+        Projection::Deref => Err(RuntimeError::message(
+            "runtime pointer assignment must be resolved before projection assignment",
+            source_path,
+            span,
+        )),
+        Projection::Field(index) => match current {
+            RuntimeValue::Struct(fields) => {
+                let field = fields.get_mut(*index as usize).ok_or_else(|| {
+                    RuntimeError::message(
+                        "runtime field index out of bounds",
+                        source_path.clone(),
+                        span,
+                    )
+                })?;
+                assign_projected_value(field, rest, value, source_path, span)
+            }
+            RuntimeValue::Option(Some(payload)) => match index {
+                1 => assign_projected_value(payload.as_mut(), rest, value, source_path, span),
+                _ => Err(RuntimeError::message(
+                    "runtime option field assignment on unsupported field",
+                    source_path,
+                    span,
+                )),
+            },
+            RuntimeValue::Option(None) => Err(RuntimeError::message(
+                "runtime option payload assignment requires `Some`",
+                source_path,
+                span,
+            )),
+            _ => Err(RuntimeError::message(
+                "runtime field assignment on non-struct value",
+                source_path,
+                span,
+            )),
+        },
+    }
+}
+
+fn resolve_runtime_place(
+    place: &Place,
+    locals: &HashMap<LocalId, RuntimeValue>,
+    source_path: Option<String>,
+    span: Option<Span>,
+) -> Result<Place, RuntimeError> {
+    let mut resolved = Place {
+        local: place.local,
+        projections: Vec::new(),
+    };
+
+    for projection in &place.projections {
+        match projection {
+            Projection::Field(index) => resolved.projections.push(Projection::Field(*index)),
+            Projection::Deref => {
+                let pointer_value = eval_resolved_place(&resolved, locals)?;
+                let RuntimeValue::Pointer(RuntimePointer { local, projections }) = pointer_value
+                else {
+                    return Err(RuntimeError::message(
+                        "runtime dereference on non-pointer value",
+                        source_path,
+                        span,
+                    ));
+                };
+                resolved = Place { local, projections };
+            }
+        }
+    }
+
+    Ok(resolved)
+}
+
+fn eval_resolved_place(
     place: &Place,
     locals: &HashMap<LocalId, RuntimeValue>,
 ) -> Result<RuntimeValue, RuntimeError> {
@@ -18,25 +139,14 @@ pub(crate) fn eval_place(
         .cloned()
         .ok_or_else(|| RuntimeError::message("uninitialized local", None, None))?;
 
-    let mut index = 0usize;
-    while index < place.projections.len() {
-        match &place.projections[index] {
+    for projection in &place.projections {
+        match projection {
             Projection::Deref => {
-                let RuntimeValue::Pointer(pointer) = value else {
-                    return Err(RuntimeError::message(
-                        "runtime dereference on non-pointer value",
-                        None,
-                        None,
-                    ));
-                };
-                let mut deref_place = Place {
-                    local: pointer.local,
-                    projections: pointer.projections.clone(),
-                };
-                deref_place
-                    .projections
-                    .extend_from_slice(&place.projections[index + 1..]);
-                return eval_place(&deref_place, locals);
+                return Err(RuntimeError::message(
+                    "runtime dereference must be resolved before place evaluation",
+                    None,
+                    None,
+                ));
             }
             Projection::Field(index) => match value {
                 RuntimeValue::Struct(fields) => {
@@ -44,6 +154,25 @@ pub(crate) fn eval_place(
                         RuntimeError::message("runtime field index out of bounds", None, None)
                     })?;
                 }
+                RuntimeValue::Option(payload) => match index {
+                    0 => value = RuntimeValue::Bool(payload.is_some()),
+                    1 => {
+                        value = payload.map(|value| *value).ok_or_else(|| {
+                            RuntimeError::message(
+                                "runtime option payload access requires `Some`",
+                                None,
+                                None,
+                            )
+                        })?;
+                    }
+                    _ => {
+                        return Err(RuntimeError::message(
+                            "runtime option field projection on unsupported field",
+                            None,
+                            None,
+                        ));
+                    }
+                },
                 RuntimeValue::Slice(items) => match index {
                     0 => value = RuntimeValue::Int(items.len() as i64),
                     _ => {
@@ -63,106 +192,9 @@ pub(crate) fn eval_place(
                 }
             },
         }
-        index += 1;
     }
 
     Ok(value)
-}
-
-pub(crate) fn assign_place(
-    module: &MirModule,
-    place: &Place,
-    value: RuntimeValue,
-    locals: &mut HashMap<LocalId, RuntimeValue>,
-    root_ty: &Type,
-    source_path: Option<String>,
-    span: Option<Span>,
-) -> Result<(), RuntimeError> {
-    let target_ty = place_target_type(module, place, root_ty, source_path.clone(), span)?;
-    let value = coerce_runtime_value(value, &target_ty, source_path.clone(), span)?;
-    if place.projections.is_empty() {
-        locals.insert(place.local, value);
-        return Ok(());
-    }
-
-    if matches!(place.projections.first(), Some(Projection::Deref)) {
-        let pointer = locals.get(&place.local).cloned().ok_or_else(|| {
-            RuntimeError::message("uninitialized local", source_path.clone(), span)
-        })?;
-        let RuntimeValue::Pointer(RuntimePointer { local, projections }) = pointer else {
-            return Err(RuntimeError::message(
-                "runtime dereference on non-pointer value",
-                source_path,
-                span,
-            ));
-        };
-        let mut deref_place = Place { local, projections };
-        deref_place
-            .projections
-            .extend_from_slice(&place.projections[1..]);
-        let deref_root_ty = match root_ty {
-            Type::Pointer { pointee, .. } => pointee.as_ref(),
-            _ => {
-                return Err(RuntimeError::message(
-                    "runtime dereference requires a pointer-typed place",
-                    source_path,
-                    span,
-                ));
-            }
-        };
-        return assign_place(
-            module,
-            &deref_place,
-            value,
-            locals,
-            deref_root_ty,
-            source_path,
-            span,
-        );
-    }
-
-    let root = locals
-        .get_mut(&place.local)
-        .ok_or_else(|| RuntimeError::message("uninitialized local", source_path.clone(), span))?;
-    assign_projected_value(root, &place.projections, value, source_path, span)
-}
-
-fn assign_projected_value(
-    current: &mut RuntimeValue,
-    projections: &[Projection],
-    value: RuntimeValue,
-    source_path: Option<String>,
-    span: Option<Span>,
-) -> Result<(), RuntimeError> {
-    let Some((first, rest)) = projections.split_first() else {
-        *current = value;
-        return Ok(());
-    };
-
-    match first {
-        Projection::Deref => Err(RuntimeError::message(
-            "runtime pointer assignment is not implemented yet",
-            source_path,
-            span,
-        )),
-        Projection::Field(index) => match current {
-            RuntimeValue::Struct(fields) => {
-                let field = fields.get_mut(*index as usize).ok_or_else(|| {
-                    RuntimeError::message(
-                        "runtime field index out of bounds",
-                        source_path.clone(),
-                        span,
-                    )
-                })?;
-                assign_projected_value(field, rest, value, source_path, span)
-            }
-            _ => Err(RuntimeError::message(
-                "runtime field assignment on non-struct value",
-                source_path,
-                span,
-            )),
-        },
-    }
 }
 
 pub(crate) fn place_target_type(
@@ -186,31 +218,61 @@ pub(crate) fn place_target_type(
                 }
             },
             Projection::Field(index) => {
-                let Type::Struct(name) = &current_ty else {
-                    return Err(RuntimeError::message(
-                        "runtime field projection requires a struct-typed place",
-                        source_path.clone(),
-                        span,
-                    ));
-                };
-                let shape = module.structs.get(name).ok_or_else(|| {
-                    RuntimeError::message(
-                        format!("runtime struct shape missing for `{name}`"),
-                        source_path.clone(),
-                        span,
-                    )
-                })?;
-                current_ty = shape
-                    .field_types
-                    .get(*index as usize)
-                    .cloned()
-                    .ok_or_else(|| {
-                        RuntimeError::message(
-                            format!("runtime field index out of bounds for `{name}`"),
+                current_ty = match &current_ty {
+                    Type::Aggregate(aggregate) => {
+                        let shape = aggregate_shape(module, aggregate).ok_or_else(|| {
+                            RuntimeError::message(
+                                format!("runtime struct shape missing for `{}`", aggregate.name),
+                                source_path.clone(),
+                                span,
+                            )
+                        })?;
+                        shape
+                            .field_types
+                            .get(*index as usize)
+                            .cloned()
+                            .ok_or_else(|| {
+                                RuntimeError::message(
+                                    format!(
+                                        "runtime field index out of bounds for `{}`",
+                                        aggregate.name
+                                    ),
+                                    source_path.clone(),
+                                    span,
+                                )
+                            })?
+                    }
+                    Type::Option(inner) => match index {
+                        0 => Type::Bool,
+                        1 => inner.as_ref().clone(),
+                        _ => {
+                            return Err(RuntimeError::message(
+                                "runtime option field projection on unsupported field",
+                                source_path.clone(),
+                                span,
+                            ));
+                        }
+                    },
+                    Type::ErrorUnion { error, payload } => match index {
+                        0 => Type::Bool,
+                        1 => error.as_ref().clone(),
+                        2 => payload.as_ref().clone(),
+                        _ => {
+                            return Err(RuntimeError::message(
+                                "runtime error union field projection on unsupported field",
+                                source_path.clone(),
+                                span,
+                            ));
+                        }
+                    },
+                    _ => {
+                        return Err(RuntimeError::message(
+                            "runtime field projection requires an aggregate-typed place",
                             source_path.clone(),
                             span,
-                        )
-                    })?;
+                        ));
+                    }
+                };
             }
         }
     }
@@ -276,10 +338,23 @@ pub(crate) fn coerce_runtime_value(
             }),
         (value @ RuntimeValue::Bool(_), Type::Bool)
         | (value @ RuntimeValue::String(_), Type::String)
-        | (value @ RuntimeValue::Struct(_), Type::Struct(_))
+        | (value @ RuntimeValue::Struct(_), Type::Aggregate(_))
         | (value @ RuntimeValue::Slice(_), Type::Slice(_))
         | (value @ RuntimeValue::Pointer(_), Type::Pointer { .. })
         | (value @ RuntimeValue::Unit, Type::Unit) => Ok(value),
+        (RuntimeValue::Option(None), Type::Option(_)) => Ok(RuntimeValue::Option(None)),
+        (RuntimeValue::Option(Some(value)), Type::Option(inner)) => Ok(RuntimeValue::Option(Some(
+            Box::new(coerce_runtime_value(*value, inner, source_path, span)?),
+        ))),
+        (RuntimeValue::Struct(fields), Type::ErrorUnion { error, payload })
+            if fields.len() == 3 =>
+        {
+            Ok(RuntimeValue::Struct(vec![
+                coerce_runtime_value(fields[0].clone(), &Type::Bool, source_path.clone(), span)?,
+                coerce_runtime_value(fields[1].clone(), error, source_path.clone(), span)?,
+                coerce_runtime_value(fields[2].clone(), payload, source_path, span)?,
+            ]))
+        }
         (_, Type::Unknown) => Ok(RuntimeValue::Unit),
         (_, other) => Err(RuntimeError::message(
             format!("cannot coerce runtime value into `{}`", display_type(other)),

@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    path::{Component, Path, PathBuf},
-};
+use std::path::{Component, Path, PathBuf};
 
 use ysa_diagnostics::{Diagnostic, Span};
 
@@ -66,79 +63,100 @@ pub fn builtin_module_registry() -> ModuleRegistry {
 
     registry.insert(
         std_root.clone(),
-        ModuleMembers {
-            members: HashMap::from([
-                (
-                    "debug".to_string(),
-                    ModuleMemberInfo {
-                        canonical_path: std_debug.clone(),
-                        definition_span: Span::new(0, 0),
-                        ty: Type::Module(std_debug.clone()),
-                    },
-                ),
-                (
-                    "mem".to_string(),
-                    ModuleMemberInfo {
-                        canonical_path: std_mem.clone(),
-                        definition_span: Span::new(0, 0),
-                        ty: Type::Module(std_mem),
-                    },
-                ),
-                (
-                    "builtin".to_string(),
-                    ModuleMemberInfo {
-                        canonical_path: std_builtin.clone(),
-                        definition_span: Span::new(0, 0),
-                        ty: Type::Module(std_builtin),
-                    },
-                ),
-            ]),
-        },
+        builtin_module_members(&[
+            ("debug", Type::Module(std_debug.clone()), std_debug.clone()),
+            ("mem", Type::Module(std_mem.clone()), std_mem),
+            ("builtin", Type::Module(std_builtin.clone()), std_builtin),
+        ]),
     );
 
     registry.insert(
         std_debug.clone(),
-        ModuleMembers {
-            members: HashMap::from([(
-                "print".to_string(),
-                ModuleMemberInfo {
-                    canonical_path: std_debug.child("print"),
-                    definition_span: Span::new(0, 0),
-                    ty: Type::Unknown,
-                },
-            )]),
-        },
+        builtin_module_members(&[("print", Type::Unknown, std_debug.child("print"))]),
     );
 
     registry
 }
 
-pub fn source_module_members(module: &SemanticModule) -> ModuleMembers {
-    let mut members = HashMap::new();
-    for decl in &module.decls {
+pub fn source_module_members(module: &SemanticModule) -> DeclTable {
+    source_module_members_from_decls(
+        module.root_container,
+        module.decls.iter().map(|decl| match decl {
+            Decl::Struct(item) => DeclHead::Struct(item.clone()),
+            Decl::Proc(item) => DeclHead::Proc(ProcHead {
+                decl_id: item.decl_id,
+                container_id: item.container_id,
+                canonical_path: item.canonical_path.clone(),
+                name: item.name.clone(),
+                definition_span: item.definition_span,
+                note: item.note.clone(),
+                comptime: item.comptime,
+                params: item.params.clone(),
+                return_type: item.return_type.clone(),
+            }),
+        }),
+    )
+}
+
+pub fn source_module_members_from_heads<'a>(
+    root_container_id: ContainerId,
+    heads: impl IntoIterator<Item = &'a DeclHead>,
+) -> DeclTable {
+    source_module_members_from_decls(root_container_id, heads.into_iter().cloned())
+}
+
+fn source_module_members_from_decls(
+    root_container_id: ContainerId,
+    decls: impl IntoIterator<Item = DeclHead>,
+) -> DeclTable {
+    let mut members = DeclTable::default();
+    members.register_container_parent(root_container_id, None);
+    for decl in decls {
         match decl {
-            Decl::Struct(item) if item.parent_container_id == module.root_container => {
-                members.insert(
-                    item.name.clone(),
-                    ModuleMemberInfo {
-                        canonical_path: item.canonical_path.clone(),
-                        definition_span: item.definition_span,
-                        ty: Type::Struct(item.name.clone()),
-                    },
-                );
+            DeclHead::Struct(item) if item.parent_container_id == root_container_id => {
+                members.insert(DeclInfo {
+                    decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: root_container_id,
+                    container_id: item.container_id,
+                    definition_span: item.definition_span,
+                    canonical_path: item.canonical_path.clone(),
+                    ty: Type::Aggregate(AggregateType {
+                        decl_id: item.decl_id,
+                        name: item.name.clone(),
+                    }),
+                });
             }
-            Decl::Proc(item) if item.container_id == module.root_container => {
-                members.insert(
-                    item.name.clone(),
-                    ModuleMemberInfo {
-                        canonical_path: item.canonical_path.clone(),
-                        definition_span: item.definition_span,
-                        ty: Type::Unknown,
-                    },
-                );
+            DeclHead::Proc(item) if item.container_id == root_container_id => {
+                members.insert(DeclInfo {
+                    decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: root_container_id,
+                    container_id: item.container_id,
+                    definition_span: item.definition_span,
+                    canonical_path: item.canonical_path.clone(),
+                    ty: Type::Unknown,
+                });
             }
             _ => {}
         }
     }
-    ModuleMembers { members }
+    members
+}
+
+fn builtin_module_members(entries: &[(&str, Type, CanonicalPath)]) -> DeclTable {
+    let mut table = DeclTable::default();
+    table.register_container_parent(ContainerId(0), None);
+    for (index, (name, ty, canonical_path)) in entries.iter().enumerate() {
+        table.insert(DeclInfo {
+            decl_id: DeclId(index as u32),
+            name: (*name).to_string(),
+            owner_container_id: ContainerId(0),
+            container_id: ContainerId(0),
+            definition_span: Span::new(0, 0),
+            canonical_path: canonical_path.clone(),
+            ty: ty.clone(),
+        });
+    }
+    table
 }

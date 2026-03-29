@@ -9,10 +9,10 @@ use ysa_syntax as syntax;
 use crate::{
     builtins::resolve_import_target,
     comptime::format_comptime_arg_syntax,
-    decls::collect_proc_syntaxes,
+    decls::{collect_proc_syntaxes, resolve_type_in_heads},
     elaboration::elaborated_containers,
     layout::{
-        collect_struct_table_from_heads, elaborated_head_refs, validate_struct_layouts_from_heads,
+        collect_struct_table_from_heads, elaborated_heads, validate_struct_layouts_from_heads,
     },
     *,
 };
@@ -42,6 +42,7 @@ struct BodyAnalysisCtx<'a> {
     heads: &'a [&'a DeclHead],
     module_registry: &'a ModuleRegistry,
     return_type: &'a Type,
+    give_type: Option<&'a Type>,
     current_container_id: ContainerId,
     runtime_lowerable: bool,
 }
@@ -51,16 +52,17 @@ pub fn typecheck_elaborated_module(
     elaborated: &ElaboratedModule,
     module_registry: &ModuleRegistry,
 ) -> TypedModule {
-    let heads = elaborated_head_refs(elaborated);
-    let mut diagnostics = validate_struct_layouts_from_heads(heads.iter().copied());
-    let struct_table = collect_struct_table_from_heads(heads.iter().copied());
-    let decl_table = collect_decl_table(heads.iter().copied());
+    let heads = elaborated_heads(elaborated);
+    let head_refs = heads.iter().collect::<Vec<_>>();
+    let mut diagnostics = validate_struct_layouts_from_heads(head_refs.iter().copied());
+    let struct_table = collect_struct_table_from_heads(head_refs.iter().copied());
+    let decl_table = collect_decl_table(head_refs.iter().copied());
     let proc_syntaxes = collect_proc_syntaxes(syntax_module);
     let mut decls = Vec::with_capacity(heads.len());
     let mut proc_index = 0usize;
 
     for head in &heads {
-        match *head {
+        match head {
             DeclHead::Struct(item) => decls.push(Decl::Struct(item.clone())),
             DeclHead::Proc(head) => {
                 let Some(proc_syntax) = proc_syntaxes.get(proc_index) else {
@@ -87,10 +89,10 @@ pub fn typecheck_elaborated_module(
                     ..
                 } = analyze_proc_body(
                     proc_syntax,
-                    head,
+                    &head,
                     &struct_table,
                     &decl_table,
-                    &heads,
+                    &head_refs,
                     module_registry,
                 );
                 diagnostics.extend(body_diagnostics);
@@ -144,6 +146,7 @@ pub fn analyze_proc_body(
             heads,
             module_registry,
             return_type: &head.return_type,
+            give_type: None,
             current_container_id: head.container_id,
             runtime_lowerable: proc_is_runtime_lowerable(head),
         },
@@ -171,65 +174,188 @@ pub fn collect_type_references(
     module: &syntax::ModuleSyntax,
     struct_table: &StructTable,
 ) -> Vec<TypeReference> {
+    let heads = collect_decl_heads(module, &ModuleKey::SourcePath("<memory>".to_string()));
+    let decl_table = collect_decl_table(&heads);
     let mut refs = Vec::new();
+    collect_type_references_from_items(
+        &module.items,
+        struct_table,
+        &decl_table,
+        ContainerId(0),
+        &mut refs,
+    );
+    refs
+}
 
-    for item in &module.items {
+fn collect_type_references_from_items(
+    items: &[syntax::ItemSyntax],
+    struct_table: &StructTable,
+    decl_table: &DeclTable,
+    current_container_id: ContainerId,
+    refs: &mut Vec<TypeReference>,
+) {
+    for item in items {
         match item {
             syntax::ItemSyntax::Struct(item) => {
-                collect_type_references_from_struct_members(&item.members, struct_table, &mut refs);
+                let nested_container_id = decl_table
+                    .resolve_member(current_container_id, &item.name)
+                    .map(|decl| decl.container_id)
+                    .unwrap_or(current_container_id);
+                collect_type_references_from_struct_members(
+                    &item.members,
+                    struct_table,
+                    decl_table,
+                    nested_container_id,
+                    refs,
+                );
             }
+            syntax::ItemSyntax::Tag(item) => {
+                for variant in &item.variants {
+                    if let Some(reference) = resolve_type_reference(
+                        &variant.ty,
+                        struct_table,
+                        decl_table,
+                        current_container_id,
+                    ) {
+                        refs.push(reference);
+                    }
+                }
+            }
+            syntax::ItemSyntax::Error(_) => {}
             syntax::ItemSyntax::Proc(item) => {
                 for param in &item.params {
-                    if let Some(reference) = resolve_type_reference(&param.ty, struct_table) {
+                    if let Some(reference) = resolve_type_reference(
+                        &param.ty,
+                        struct_table,
+                        decl_table,
+                        current_container_id,
+                    ) {
                         refs.push(reference);
                     }
                 }
                 if let Some(return_type) = &item.return_type
-                    && let Some(reference) = resolve_type_reference(return_type, struct_table)
+                    && let Some(reference) = resolve_type_reference(
+                        return_type,
+                        struct_table,
+                        decl_table,
+                        current_container_id,
+                    )
                 {
                     refs.push(reference);
                 }
-                collect_block_type_references(&item.body, struct_table, &mut refs);
+                collect_block_type_references(
+                    &item.body,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                    refs,
+                );
             }
         }
     }
-
-    refs
 }
 
 fn collect_type_references_from_struct_members(
     members: &[syntax::StructMemberSyntax],
     struct_table: &StructTable,
+    decl_table: &DeclTable,
+    current_container_id: ContainerId,
     refs: &mut Vec<TypeReference>,
 ) {
     for member in members {
         match member {
             syntax::StructMemberSyntax::Field(field) => {
-                if let Some(reference) = resolve_type_reference(&field.ty, struct_table) {
+                if let Some(reference) = resolve_type_reference(
+                    &field.ty,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                ) {
                     refs.push(reference);
                 }
             }
             syntax::StructMemberSyntax::Item(syntax::ItemSyntax::Struct(item)) => {
-                collect_type_references_from_struct_members(&item.members, struct_table, refs);
+                let nested_container_id = decl_table
+                    .resolve_member(current_container_id, &item.name)
+                    .map(|decl| decl.container_id)
+                    .unwrap_or(current_container_id);
+                collect_type_references_from_struct_members(
+                    &item.members,
+                    struct_table,
+                    decl_table,
+                    nested_container_id,
+                    refs,
+                );
             }
+            syntax::StructMemberSyntax::Item(syntax::ItemSyntax::Tag(_))
+            | syntax::StructMemberSyntax::Item(syntax::ItemSyntax::Error(_)) => {}
             syntax::StructMemberSyntax::Item(syntax::ItemSyntax::Proc(item)) => {
                 for param in &item.params {
-                    if let Some(reference) = resolve_type_reference(&param.ty, struct_table) {
+                    if let Some(reference) = resolve_type_reference(
+                        &param.ty,
+                        struct_table,
+                        decl_table,
+                        current_container_id,
+                    ) {
                         refs.push(reference);
                     }
                 }
                 if let Some(return_type) = &item.return_type
-                    && let Some(reference) = resolve_type_reference(return_type, struct_table)
+                    && let Some(reference) = resolve_type_reference(
+                        return_type,
+                        struct_table,
+                        decl_table,
+                        current_container_id,
+                    )
                 {
                     refs.push(reference);
                 }
-                collect_block_type_references(&item.body, struct_table, refs);
+                collect_block_type_references(
+                    &item.body,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                    refs,
+                );
             }
         }
     }
 }
 
 impl Analyzer {
+    fn contextualize_expr_type(&mut self, mut expr: Expr, expected: &Type) -> Expr {
+        if expr.ty != Type::Unknown
+            && expr.ty != *expected
+            && let Some(wrapped) = wrap_expr_for_expected_type(&expr, expected)
+        {
+            expr = wrapped;
+            if let Some(fact) = self
+                .expr_facts
+                .iter_mut()
+                .rev()
+                .find(|fact| fact.expr_id == expr.expr_id)
+            {
+                fact.ty = expr.ty.clone();
+            }
+            return expr;
+        }
+        if expr.ty != Type::Unknown
+            && expr.ty != *expected
+            && types_compatible_with_value(expected, &expr.ty, expr.const_value.as_ref())
+        {
+            expr.ty = expected.clone();
+            if let Some(fact) = self
+                .expr_facts
+                .iter_mut()
+                .rev()
+                .find(|fact| fact.expr_id == expr.expr_id)
+            {
+                fact.ty = expr.ty.clone();
+            }
+        }
+        expr
+    }
+
     fn analyze_block(
         &mut self,
         block: &syntax::BlockSyntax,
@@ -253,13 +379,18 @@ impl Analyzer {
                     let explicit_type = statement
                         .ty
                         .as_ref()
-                        .map(lower_type)
+                        .map(|ty| {
+                            let mut ty = lower_type(ty);
+                            resolve_type_in_heads(&mut ty, ctx.current_container_id, ctx.heads);
+                            ty
+                        })
                         .unwrap_or(Type::Unknown);
                     let binding_type = if explicit_type == Type::Unknown {
                         value.ty.clone()
                     } else {
                         explicit_type
                     };
+                    let value = self.contextualize_expr_type(value, &binding_type);
                     if value.ty != Type::Unknown
                         && !types_compatible_with_value(
                             &binding_type,
@@ -267,15 +398,22 @@ impl Analyzer {
                             value.const_value.as_ref(),
                         )
                     {
-                        self.diagnostics.push(Diagnostic::error(
-                            format!(
-                                "binding `{}` expects `{}` but got `{}`",
-                                statement.name,
-                                binding_type.display(),
-                                value.ty.display()
+                        let message = error_union_message(
+                            &binding_type,
+                            &value.ty,
+                            nullable_to_nonnullable_message(
+                                &binding_type,
+                                &value.ty,
+                                format!(
+                                    "Binding `{}` expects `{}`. Found `{}` instead.",
+                                    statement.name,
+                                    binding_type.display(),
+                                    value.ty.display()
+                                ),
                             ),
-                            None,
-                        ));
+                        );
+                        self.diagnostics
+                            .push(Diagnostic::error(message, Some(value.span)));
                     }
                     let binding = Binding {
                         name: statement.name.clone(),
@@ -310,6 +448,7 @@ impl Analyzer {
                         ctx.current_container_id,
                         env,
                     );
+                    let value = self.contextualize_expr_type(value, &target.ty);
                     if target.ty != Type::Unknown
                         && value.ty != Type::Unknown
                         && !types_compatible_with_value(
@@ -318,14 +457,21 @@ impl Analyzer {
                             value.const_value.as_ref(),
                         )
                     {
-                        self.diagnostics.push(Diagnostic::error(
-                            format!(
-                                "cannot assign `{}` to `{}`",
-                                value.ty.display(),
-                                target.ty.display()
+                        let message = error_union_message(
+                            &target.ty,
+                            &value.ty,
+                            nullable_to_nonnullable_message(
+                                &target.ty,
+                                &value.ty,
+                                format!(
+                                    "Cannot assign `{}` to `{}`.",
+                                    value.ty.display(),
+                                    target.ty.display()
+                                ),
                             ),
-                            None,
-                        ));
+                        );
+                        self.diagnostics
+                            .push(Diagnostic::error(message, Some(value.span)));
                     }
                     self.diagnose_runtime_only_value_use(
                         &target.ty,
@@ -365,9 +511,16 @@ impl Analyzer {
                     let mut saw_wildcard = false;
                     let mut saw_true = false;
                     let mut saw_false = false;
+                    let mut saw_option_none = false;
+                    let mut saw_option_some = false;
+                    let mut seen_tag_variants = HashSet::new();
                     for arm in &statement.arms {
-                        let pattern =
-                            analyze_match_pattern(&arm.pattern, &value.ty, &mut self.diagnostics);
+                        let pattern = analyze_match_pattern(
+                            &arm.pattern,
+                            &value.ty,
+                            ctx.struct_table,
+                            &mut self.diagnostics,
+                        );
                         match &pattern {
                             MatchPattern::Wildcard(span) => {
                                 if saw_wildcard {
@@ -396,16 +549,103 @@ impl Analyzer {
                                 }
                                 saw_false = true;
                             }
+                            MatchPattern::OptionNone(span) => {
+                                if saw_option_none {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        "duplicate `None` match arm",
+                                        Some(*span),
+                                    ));
+                                }
+                                saw_option_none = true;
+                            }
+                            MatchPattern::OptionSome { span, .. } => {
+                                if saw_option_some {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        "duplicate `Some(...)` match arm",
+                                        Some(*span),
+                                    ));
+                                }
+                                saw_option_some = true;
+                            }
+                            MatchPattern::TagVariant { name, span, .. } => {
+                                if !seen_tag_variants.insert(name.clone()) {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        format!("duplicate `.{name}` match arm"),
+                                        Some(*span),
+                                    ));
+                                }
+                            }
                             MatchPattern::Int(_, _) | MatchPattern::String(_, _) => {}
                         }
                         env.push_scope();
+                        if let MatchPattern::OptionSome {
+                            binding: Some(binding),
+                            ..
+                        } = &pattern
+                        {
+                            env.insert(
+                                binding.name.clone(),
+                                BindingInfo {
+                                    ty: binding.ty.clone(),
+                                    mutable: false,
+                                    const_value: None,
+                                    definition_span: binding.definition_span,
+                                },
+                            );
+                        }
+                        if let MatchPattern::TagVariant {
+                            binding: Some(binding),
+                            ..
+                        } = &pattern
+                        {
+                            env.insert(
+                                binding.name.clone(),
+                                BindingInfo {
+                                    ty: binding.ty.clone(),
+                                    mutable: false,
+                                    const_value: None,
+                                    definition_span: binding.definition_span,
+                                },
+                            );
+                        }
                         let block = self.analyze_block(&arm.block, ctx, env);
                         env.pop_scope();
                         arms.push(MatchArm { pattern, block });
                     }
-                    if !(saw_wildcard || matches!(value.ty, Type::Bool) && saw_true && saw_false) {
+                    let bool_exhaustive = matches!(value.ty, Type::Bool) && saw_true && saw_false;
+                    let option_exhaustive =
+                        matches!(value.ty, Type::Option(_)) && saw_option_none && saw_option_some;
+                    let error_union_exhaustive = matches!(value.ty, Type::ErrorUnion { .. })
+                        && seen_tag_variants.contains("err")
+                        && seen_tag_variants.contains("ok");
+                    let tag_exhaustive = match &value.ty {
+                        Type::Aggregate(aggregate) => ctx
+                            .struct_table
+                            .get_aggregate(aggregate)
+                            .filter(|info| matches!(info.kind, AggregateKind::Tag))
+                            .map(|info| {
+                                arms.iter()
+                                    .filter_map(|arm| match &arm.pattern {
+                                        MatchPattern::TagVariant { name, .. } => {
+                                            Some(name.as_str())
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect::<HashSet<_>>()
+                                    .len()
+                                    == info.fields.len()
+                            })
+                            .unwrap_or(false),
+                        _ => false,
+                    };
+                    if !(saw_wildcard
+                        || bool_exhaustive
+                        || option_exhaustive
+                        || error_union_exhaustive
+                        || tag_exhaustive)
+                    {
                         self.diagnostics.push(Diagnostic::error(
-                            "match must include `_` or be exhaustive for `bool`",
+                            "match must include `_` or be exhaustive for `bool`, `?T`, `Error!T`, or `tag`",
                             Some(syntax_expr_span(&statement.value)),
                         ));
                     }
@@ -624,9 +864,53 @@ impl Analyzer {
                         body,
                     }));
                 }
+                syntax::StmtSyntax::Give(expr) => {
+                    let expr = self.analyze_expr(
+                        expr,
+                        ctx.struct_table,
+                        ctx.decl_table,
+                        ctx.heads,
+                        ctx.module_registry,
+                        ctx.current_container_id,
+                        env,
+                    );
+                    let Some(give_type) = ctx.give_type else {
+                        self.diagnostics.push(Diagnostic::error(
+                            "`give` is only valid inside `catch` blocks",
+                            Some(expr.span),
+                        ));
+                        statements.push(Stmt::Expr(expr));
+                        continue;
+                    };
+                    let expr = self.contextualize_expr_type(expr, give_type);
+                    if expr.ty != Type::Unknown
+                        && !types_compatible_with_value(
+                            give_type,
+                            &expr.ty,
+                            expr.const_value.as_ref(),
+                        )
+                    {
+                        self.diagnostics.push(Diagnostic::error(
+                            error_union_message(
+                                give_type,
+                                &expr.ty,
+                                format!(
+                                    "`give` expects `{}`. Found `{}` instead.",
+                                    give_type.display(),
+                                    expr.ty.display()
+                                ),
+                            ),
+                            Some(expr.span),
+                        ));
+                    }
+                    statements.push(Stmt::Give {
+                        span: expr.span,
+                        value: expr,
+                    });
+                }
                 syntax::StmtSyntax::Return(expr) => {
                     let expr = expr.as_ref().map(|expr| {
-                        self.analyze_expr(
+                        let expr = self.analyze_expr(
                             expr,
                             ctx.struct_table,
                             ctx.decl_table,
@@ -634,7 +918,8 @@ impl Analyzer {
                             ctx.module_registry,
                             ctx.current_container_id,
                             env,
-                        )
+                        );
+                        self.contextualize_expr_type(expr, ctx.return_type)
                     });
                     let actual = expr
                         .as_ref()
@@ -647,13 +932,22 @@ impl Analyzer {
                             expr.as_ref().and_then(|expr| expr.const_value.as_ref()),
                         )
                     {
-                        self.diagnostics.push(Diagnostic::error(
-                            format!(
-                                "return type mismatch: expected `{}`, got `{}`",
-                                ctx.return_type.display(),
-                                actual.display()
+                        let message = error_union_message(
+                            ctx.return_type,
+                            &actual,
+                            nullable_to_nonnullable_message(
+                                ctx.return_type,
+                                &actual,
+                                format!(
+                                    "Return type mismatch. Expected `{}`. Found `{}` instead.",
+                                    ctx.return_type.display(),
+                                    actual.display()
+                                ),
                             ),
-                            None,
+                        );
+                        self.diagnostics.push(Diagnostic::error(
+                            message,
+                            expr.as_ref().map(|expr| expr.span),
                         ));
                     }
                     if let Some(expr) = expr.as_ref() {
@@ -679,6 +973,15 @@ impl Analyzer {
                         ctx.current_container_id,
                         env,
                     );
+                    if matches!(expr.ty, Type::ErrorUnion { .. }) {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!(
+                                "unhandled `{}`; use `try`, `catch`, or `match`",
+                                expr.ty.display()
+                            ),
+                            Some(expr.span),
+                        ));
+                    }
                     self.diagnose_runtime_only_value_use(
                         &expr.ty,
                         expr.span,
@@ -728,6 +1031,15 @@ impl Analyzer {
                     Type::Pointer { pointee, mutable } => {
                         current = pointee.as_ref().clone();
                         can_assign = mutable;
+                    }
+                    Type::Option(inner) => {
+                        let message = if matches!(inner.as_ref(), Type::Pointer { .. }) {
+                            "cannot dereference nullable pointer; handle `?T` with `match` first"
+                        } else {
+                            "cannot dereference nullable value; handle `?T` with `match` first"
+                        };
+                        self.diagnostics.push(Diagnostic::error(message, None));
+                        current = Type::Unknown;
                     }
                     Type::Unknown => current = Type::Unknown,
                     other => {
@@ -783,17 +1095,17 @@ impl Analyzer {
     ) -> Expr {
         let expr_id = self.alloc_expr_id();
         let expr = match expr {
-            syntax::ExprSyntax::Int(value) => Expr {
+            syntax::ExprSyntax::Int(value, span) => Expr {
                 expr_id,
-                span: syntax_expr_span(expr),
+                span: *span,
                 kind: ExprKind::Int(*value),
                 ty: Type::ConstInt,
                 const_value: Some(Value::Int(*value)),
                 resolved_to: None,
             },
-            syntax::ExprSyntax::Bool(value) => Expr {
+            syntax::ExprSyntax::Bool(value, span) => Expr {
                 expr_id,
-                span: syntax_expr_span(expr),
+                span: *span,
                 kind: ExprKind::Bool(*value),
                 ty: Type::Bool,
                 const_value: Some(Value::Bool(*value)),
@@ -813,10 +1125,14 @@ impl Analyzer {
                 kind: ExprKind::StructTypeLiteral(
                     fields
                         .iter()
-                        .map(|field| FieldDecl {
-                            name: field.name.clone(),
-                            definition_span: field.name_span,
-                            ty: lower_type(&field.ty),
+                        .map(|field| {
+                            let mut ty = lower_type(&field.ty);
+                            resolve_type_in_heads(&mut ty, current_container_id, heads);
+                            FieldDecl {
+                                name: field.name.clone(),
+                                definition_span: field.name_span,
+                                ty,
+                            }
                         })
                         .collect(),
                 ),
@@ -825,9 +1141,11 @@ impl Analyzer {
                 resolved_to: None,
             },
             syntax::ExprSyntax::StructValue(ty, fields, span) => {
-                let struct_ty = lower_type(ty);
-                let struct_name = match &struct_ty {
-                    Type::Struct(name) => Some(name.clone()),
+                let mut struct_ty = lower_type(ty);
+                resolve_type_in_heads(&mut struct_ty, current_container_id, heads);
+                let struct_display = struct_ty.display();
+                let struct_info = match &struct_ty {
+                    Type::Aggregate(aggregate) => struct_table.get_aggregate(aggregate).cloned(),
                     Type::Unknown => None,
                     other => {
                         self.diagnostics.push(Diagnostic::error(
@@ -840,14 +1158,20 @@ impl Analyzer {
                         None
                     }
                 };
-                let struct_info = struct_name
-                    .as_ref()
-                    .and_then(|name| struct_table.get(name).cloned());
-                if let Some(name) = &struct_name
+                if let Type::Aggregate(aggregate) = &struct_ty
                     && struct_info.is_none()
                 {
                     self.diagnostics.push(Diagnostic::error(
-                        format!("unknown struct type `{name}`"),
+                        format!("unknown struct type `{}`", aggregate.name),
+                        Some(*span),
+                    ));
+                }
+                if matches!(
+                    struct_info.as_ref().map(|info| info.kind),
+                    Some(AggregateKind::Tag)
+                ) {
+                    self.diagnostics.push(Diagnostic::error(
+                        "tag value construction requires `Type.variant{value}`, not a struct literal",
                         Some(*span),
                     ));
                 }
@@ -864,6 +1188,13 @@ impl Analyzer {
                         current_container_id,
                         env,
                     );
+                    let value = match struct_info
+                        .as_ref()
+                        .and_then(|info| info.fields.get(&field.name))
+                    {
+                        Some(expected_ty) => self.contextualize_expr_type(value, expected_ty),
+                        None => value,
+                    };
                     if !seen_fields.insert(field.name.clone()) {
                         self.diagnostics.push(Diagnostic::error(
                             format!("duplicate field `{}` in struct value literal", field.name),
@@ -893,8 +1224,7 @@ impl Analyzer {
                             None => self.diagnostics.push(Diagnostic::error(
                                 format!(
                                     "struct `{}` has no field `{}`",
-                                    struct_name.as_deref().unwrap_or("_"),
-                                    field.name
+                                    struct_display, field.name
                                 ),
                                 Some(field.name_span),
                             )),
@@ -913,8 +1243,7 @@ impl Analyzer {
                             self.diagnostics.push(Diagnostic::error(
                                 format!(
                                     "struct value literal for `{}` is missing field `{}`",
-                                    struct_name.as_deref().unwrap_or("_"),
-                                    field_name
+                                    struct_display, field_name
                                 ),
                                 Some(*span),
                             ));
@@ -963,6 +1292,21 @@ impl Analyzer {
                 }
             }
             syntax::ExprSyntax::Name(name) => {
+                if name.name == "None"
+                    && env.get("None").is_none()
+                    && decl_table
+                        .resolve_in_scope(current_container_id, "None")
+                        .is_none()
+                {
+                    return self.finish_expr(Expr {
+                        expr_id,
+                        span: name.span,
+                        kind: ExprKind::OptionNone,
+                        ty: Type::Option(Arc::new(Type::Unknown)),
+                        const_value: Some(Value::OptionNone),
+                        resolved_to: None,
+                    });
+                }
                 let (ty, const_value, resolved_to) = env
                     .get(&name.name)
                     .map(|binding| {
@@ -983,7 +1327,7 @@ impl Analyzer {
                     })
                     .unwrap_or_else(|| {
                         decl_table
-                            .get(&name.name)
+                            .resolve_in_scope(current_container_id, &name.name)
                             .map(|decl| {
                                 (
                                     decl.ty.clone(),
@@ -1018,7 +1362,10 @@ impl Analyzer {
                 "Self" => {
                     let self_ty = heads.iter().find_map(|head| match head {
                         DeclHead::Struct(item) if item.container_id == current_container_id => {
-                            Some(Type::Struct(item.name.clone()))
+                            Some(Type::Aggregate(AggregateType {
+                                decl_id: item.decl_id,
+                                name: item.name.clone(),
+                            }))
                         }
                         _ => None,
                     });
@@ -1099,6 +1446,16 @@ impl Analyzer {
                 );
                 let ty = match &inner.ty {
                     Type::Pointer { pointee, .. } => pointee.as_ref().clone(),
+                    Type::Option(option_inner) => {
+                        let message = if matches!(option_inner.as_ref(), Type::Pointer { .. }) {
+                            "cannot dereference nullable pointer; handle `?T` with `match` first"
+                        } else {
+                            "cannot dereference nullable value; handle `?T` with `match` first"
+                        };
+                        self.diagnostics
+                            .push(Diagnostic::error(message, Some(*span)));
+                        Type::Unknown
+                    }
                     Type::Unknown => Type::Unknown,
                     other => {
                         self.diagnostics.push(Diagnostic::error(
@@ -1127,6 +1484,25 @@ impl Analyzer {
                     current_container_id,
                     env,
                 );
+                if let Type::Aggregate(tag) = &base.ty
+                    && let Some(tag_info) = struct_table.get_aggregate(tag)
+                    && matches!(tag_info.kind, AggregateKind::Tag)
+                    && let Some(variant_ty) = tag_info.fields.get(&field.name)
+                    && matches!(variant_ty, Type::Unit)
+                {
+                    return self.finish_expr(Expr {
+                        expr_id,
+                        span: field.span,
+                        kind: ExprKind::TagValueLiteral {
+                            tag_name: tag.name.clone(),
+                            variant_name: field.name.clone(),
+                            value: None,
+                        },
+                        ty: Type::Aggregate(tag.clone()),
+                        const_value: None,
+                        resolved_to: None,
+                    });
+                }
                 let (ty, resolved_to) = if matches!(base.ty, Type::Module(_)) {
                     resolve_container_member(
                         &base,
@@ -1175,7 +1551,179 @@ impl Analyzer {
                     resolved_to,
                 }
             }
+            syntax::ExprSyntax::TagValue(callee, value, span) => {
+                let syntax::ExprSyntax::Field(base_syntax, field_name) = callee.as_ref() else {
+                    self.diagnostics.push(Diagnostic::error(
+                        "tag construction requires `Type.variant{value}`",
+                        Some(*span),
+                    ));
+                    return self.finish_expr(Expr {
+                        expr_id,
+                        span: *span,
+                        kind: ExprKind::OptionNone,
+                        ty: Type::Unknown,
+                        const_value: None,
+                        resolved_to: None,
+                    });
+                };
+                let base = self.analyze_expr(
+                    base_syntax,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    env,
+                );
+                if let Type::Aggregate(tag) = &base.ty
+                    && let Some(tag_info) = struct_table.get_aggregate(tag)
+                    && matches!(tag_info.kind, AggregateKind::Tag)
+                {
+                    let Some(variant_ty) = tag_info.fields.get(&field_name.name) else {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!("tag `{}` has no variant `{}`", tag.name, field_name.name),
+                            Some(*span),
+                        ));
+                        return self.finish_expr(Expr {
+                            expr_id,
+                            span: *span,
+                            kind: ExprKind::OptionNone,
+                            ty: Type::Unknown,
+                            const_value: None,
+                            resolved_to: None,
+                        });
+                    };
+                    let value = match value {
+                        Some(value) => {
+                            let value = self.analyze_expr(
+                                value,
+                                struct_table,
+                                decl_table,
+                                heads,
+                                module_registry,
+                                current_container_id,
+                                env,
+                            );
+                            let value = self.contextualize_expr_type(value, variant_ty);
+                            if matches!(variant_ty, Type::Unit) {
+                                self.diagnostics.push(Diagnostic::error(
+                                    format!(
+                                        "tag variant `{}.{}` has no payload; use `{}.{}`{{}}",
+                                        tag.name, field_name.name, tag.name, field_name.name
+                                    ),
+                                    Some(*span),
+                                ));
+                            } else if value.ty != Type::Unknown
+                                && !types_compatible_with_value(
+                                    variant_ty,
+                                    &value.ty,
+                                    value.const_value.as_ref(),
+                                )
+                            {
+                                self.diagnostics.push(Diagnostic::error(
+                                    format!(
+                                        "tag variant `{}.{}` expects `{}` but got `{}`",
+                                        tag.name,
+                                        field_name.name,
+                                        variant_ty.display(),
+                                        value.ty.display()
+                                    ),
+                                    Some(*span),
+                                ));
+                            }
+                            Some(Box::new(value))
+                        }
+                        None => {
+                            if !matches!(variant_ty, Type::Unit) {
+                                self.diagnostics.push(Diagnostic::error(
+                                    format!(
+                                        "tag variant `{}.{}` expects `{}`; provide a payload",
+                                        tag.name,
+                                        field_name.name,
+                                        variant_ty.display()
+                                    ),
+                                    Some(*span),
+                                ));
+                            }
+                            None
+                        }
+                    };
+                    return self.finish_expr(Expr {
+                        expr_id,
+                        span: *span,
+                        kind: ExprKind::TagValueLiteral {
+                            tag_name: tag.name.clone(),
+                            variant_name: field_name.name.clone(),
+                            value,
+                        },
+                        ty: Type::Aggregate(tag.clone()),
+                        const_value: None,
+                        resolved_to: None,
+                    });
+                }
+                self.diagnostics.push(Diagnostic::error(
+                    "tag construction requires `Type.variant{value}`",
+                    Some(*span),
+                ));
+                Expr {
+                    expr_id,
+                    span: *span,
+                    kind: ExprKind::OptionNone,
+                    ty: Type::Unknown,
+                    const_value: None,
+                    resolved_to: None,
+                }
+            }
             syntax::ExprSyntax::Call(callee, args) => {
+                if let syntax::ExprSyntax::Name(name) = callee.as_ref()
+                    && name.name == "Some"
+                    && env.get("Some").is_none()
+                    && decl_table
+                        .resolve_in_scope(current_container_id, "Some")
+                        .is_none()
+                {
+                    let args = args
+                        .iter()
+                        .map(|arg| {
+                            self.analyze_expr(
+                                arg,
+                                struct_table,
+                                decl_table,
+                                heads,
+                                module_registry,
+                                current_container_id,
+                                env,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    if args.len() != 1 {
+                        self.diagnostics.push(Diagnostic::error(
+                            "`Some(...)` expects exactly one argument",
+                            Some(name.span),
+                        ));
+                        return self.finish_expr(Expr {
+                            expr_id,
+                            span: name.span,
+                            kind: ExprKind::OptionNone,
+                            ty: Type::Unknown,
+                            const_value: None,
+                            resolved_to: None,
+                        });
+                    }
+                    let value = args.into_iter().next().expect("checked arg length");
+                    let const_value = value
+                        .const_value
+                        .as_ref()
+                        .map(|value| Value::OptionSome(Box::new(value.clone())));
+                    return self.finish_expr(Expr {
+                        expr_id,
+                        span: name.span,
+                        kind: ExprKind::OptionSome(Box::new(value.clone())),
+                        ty: Type::Option(Arc::new(value.ty.clone())),
+                        const_value,
+                        resolved_to: None,
+                    });
+                }
                 let callee = self.analyze_expr(
                     callee,
                     struct_table,
@@ -1199,6 +1747,23 @@ impl Analyzer {
                         )
                     })
                     .collect::<Vec<_>>();
+                let mut args = args;
+                if let Some(proc) = find_called_proc_head(&callee, heads) {
+                    for (arg, param) in args.iter_mut().zip(&proc.params) {
+                        let expr = std::mem::replace(
+                            arg,
+                            Expr {
+                                expr_id,
+                                span: arg.span,
+                                kind: ExprKind::OptionNone,
+                                ty: Type::Unknown,
+                                const_value: None,
+                                resolved_to: None,
+                            },
+                        );
+                        *arg = self.contextualize_expr_type(expr, &param.binding.ty);
+                    }
+                }
                 let current_module = heads
                     .first()
                     .map(|head| head.canonical_module_key())
@@ -1223,6 +1788,215 @@ impl Analyzer {
                     ty,
                     const_value,
                     resolved_to,
+                }
+            }
+            syntax::ExprSyntax::Try(inner, span) => {
+                let inner = self.analyze_expr(
+                    inner,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    env,
+                );
+                let ty = match &inner.ty {
+                    Type::ErrorUnion { error, payload } => {
+                        match current_proc_error_type(current_container_id, heads) {
+                            Some(return_error)
+                                if types_compatible_with_value(return_error, error, None) =>
+                            {
+                                payload.as_ref().clone()
+                            }
+                            Some(return_error) => {
+                                self.diagnostics.push(Diagnostic::error(
+                                    format!(
+                                        "`try` cannot return `{}` from a proc returning `{}`",
+                                        error.display(),
+                                        return_error.display()
+                                    ),
+                                    Some(*span),
+                                ));
+                                Type::Unknown
+                            }
+                            None => {
+                                self.diagnostics.push(Diagnostic::error(
+                                    "`try` requires the current proc to return `Error!T`"
+                                        .to_string(),
+                                    Some(*span),
+                                ));
+                                Type::Unknown
+                            }
+                        }
+                    }
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!("`try` requires `Error!T`, got `{}`", other.display()),
+                            Some(*span),
+                        ));
+                        Type::Unknown
+                    }
+                };
+                Expr {
+                    expr_id,
+                    span: *span,
+                    kind: ExprKind::Try(Box::new(inner)),
+                    ty,
+                    const_value: None,
+                    resolved_to: None,
+                }
+            }
+            syntax::ExprSyntax::OrElse(inner, fallback, span) => {
+                let inner = self.analyze_expr(
+                    inner,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    env,
+                );
+                let option_inner_ty = match &inner.ty {
+                    Type::Option(option_inner) => option_inner.as_ref().clone(),
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!("`orelse` requires `?T`, got `{}`", other.display()),
+                            Some(*span),
+                        ));
+                        Type::Unknown
+                    }
+                };
+                let fallback = self.analyze_expr(
+                    fallback,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    env,
+                );
+                let fallback = self.contextualize_expr_type(fallback, &option_inner_ty);
+                if option_inner_ty != Type::Unknown
+                    && fallback.ty != Type::Unknown
+                    && !types_compatible_with_value(
+                        &option_inner_ty,
+                        &fallback.ty,
+                        fallback.const_value.as_ref(),
+                    )
+                {
+                    self.diagnostics.push(Diagnostic::error(
+                        nullable_to_nonnullable_message(
+                            &option_inner_ty,
+                            &fallback.ty,
+                            format!(
+                                "`orelse` fallback expects `{}`. Found `{}` instead.",
+                                option_inner_ty.display(),
+                                fallback.ty.display()
+                            ),
+                        ),
+                        Some(fallback.span),
+                    ));
+                }
+                Expr {
+                    expr_id,
+                    span: *span,
+                    kind: ExprKind::OrElse(Box::new(inner), Box::new(fallback)),
+                    ty: option_inner_ty,
+                    const_value: None,
+                    resolved_to: None,
+                }
+            }
+            syntax::ExprSyntax::Catch {
+                expr,
+                binding,
+                block,
+                span,
+            } => {
+                let expr = self.analyze_expr(
+                    expr,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    env,
+                );
+                let (error_ty, payload_ty) = match &expr.ty {
+                    Type::ErrorUnion { error, payload } => {
+                        (error.as_ref().clone(), payload.as_ref().clone())
+                    }
+                    Type::Unknown => (Type::Unknown, Type::Unknown),
+                    other => {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!("`catch` requires `Error!T`, got `{}`", other.display()),
+                            Some(*span),
+                        ));
+                        (Type::Unknown, Type::Unknown)
+                    }
+                };
+                let mut catch_env = ScopeStack {
+                    scopes: env.scopes.clone(),
+                };
+                catch_env.push_scope();
+                let binding = match binding {
+                    Some(syntax::OptionPatternBindingSyntax::Wildcard(_)) => None,
+                    Some(syntax::OptionPatternBindingSyntax::Name(name, binding_span)) => {
+                        let binding = Binding {
+                            name: name.clone(),
+                            definition_span: *binding_span,
+                            note: None,
+                            ty: error_ty.clone(),
+                            mutable: false,
+                        };
+                        catch_env.insert(
+                            binding.name.clone(),
+                            BindingInfo {
+                                ty: binding.ty.clone(),
+                                mutable: false,
+                                const_value: None,
+                                definition_span: binding.definition_span,
+                            },
+                        );
+                        Some(binding)
+                    }
+                    None => None,
+                };
+                let block = self.analyze_block(
+                    block,
+                    &BodyAnalysisCtx {
+                        struct_table,
+                        decl_table,
+                        heads,
+                        module_registry,
+                        return_type: current_proc_return_type(current_container_id, heads),
+                        give_type: Some(&payload_ty),
+                        current_container_id,
+                        runtime_lowerable: current_proc_is_runtime_lowerable(
+                            current_container_id,
+                            heads,
+                        ),
+                    },
+                    &mut catch_env,
+                );
+                if !block_guarantees_give_or_return(&block, struct_table) {
+                    self.diagnostics.push(Diagnostic::error(
+                        "`catch` block must end every path with `give` or `return`",
+                        Some(*span),
+                    ));
+                }
+                Expr {
+                    expr_id,
+                    span: *span,
+                    kind: ExprKind::Catch {
+                        expr: Box::new(expr),
+                        binding,
+                        block,
+                    },
+                    ty: payload_ty,
+                    const_value: None,
+                    resolved_to: None,
                 }
             }
             syntax::ExprSyntax::Binary(lhs, op, rhs, span) => {
@@ -1296,7 +2070,14 @@ impl Analyzer {
 }
 
 fn is_compile_time_only_type(ty: &Type) -> bool {
-    matches!(ty, Type::Type | Type::Module(_))
+    match ty {
+        Type::Type | Type::Module(_) => true,
+        Type::Option(inner) => is_compile_time_only_type(inner),
+        Type::ErrorUnion { error, payload } => {
+            is_compile_time_only_type(error) || is_compile_time_only_type(payload)
+        }
+        _ => false,
+    }
 }
 
 fn proc_is_runtime_lowerable(head: &ProcHead) -> bool {
@@ -1308,6 +2089,46 @@ fn proc_is_runtime_lowerable(head: &ProcHead) -> bool {
         && !is_compile_time_only_type(&head.return_type)
 }
 
+fn current_proc_return_type<'a>(
+    current_container_id: ContainerId,
+    heads: &'a [&'a DeclHead],
+) -> &'a Type {
+    heads
+        .iter()
+        .find_map(|head| match head {
+            DeclHead::Proc(proc) if proc.container_id == current_container_id => {
+                Some(&proc.return_type)
+            }
+            _ => None,
+        })
+        .unwrap_or(&Type::Unknown)
+}
+
+fn current_proc_error_type<'a>(
+    current_container_id: ContainerId,
+    heads: &'a [&'a DeclHead],
+) -> Option<&'a Type> {
+    match current_proc_return_type(current_container_id, heads) {
+        Type::ErrorUnion { error, .. } => Some(error.as_ref()),
+        _ => None,
+    }
+}
+
+fn current_proc_is_runtime_lowerable(
+    current_container_id: ContainerId,
+    heads: &[&DeclHead],
+) -> bool {
+    heads
+        .iter()
+        .find_map(|head| match head {
+            DeclHead::Proc(proc) if proc.container_id == current_container_id => {
+                Some(proc_is_runtime_lowerable(proc))
+            }
+            _ => None,
+        })
+        .unwrap_or(true)
+}
+
 fn lookup_field_type(
     ty: &Type,
     field: &str,
@@ -1315,17 +2136,19 @@ fn lookup_field_type(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Type {
     match ty {
-        Type::Struct(name) => struct_table
-            .get(name)
-            .and_then(|info| info.fields.get(field))
-            .cloned()
-            .unwrap_or_else(|| {
-                diagnostics.push(Diagnostic::error(
-                    format!("struct `{name}` has no field `{field}`"),
-                    None,
-                ));
-                Type::Unknown
-            }),
+        Type::Aggregate(aggregate) => struct_table
+            .get_aggregate(aggregate)
+            .and_then(|info| match info.kind {
+                AggregateKind::Struct => info.fields.get(field).cloned(),
+                AggregateKind::Tag => {
+                    diagnostics.push(Diagnostic::error(
+                        format!("tag `{}` has no value field `{field}`", aggregate.name),
+                        None,
+                    ));
+                    None
+                }
+            })
+            .unwrap_or(Type::Unknown),
         Type::Slice(element) => match field {
             "len" => Type::U64,
             "ptr" => Type::Pointer {
@@ -1355,6 +2178,17 @@ fn lookup_field_type(
             }
         },
         Type::Unknown => Type::Unknown,
+        Type::Option(inner) => {
+            diagnostics.push(Diagnostic::error(
+                format!(
+                    "nullable `{}` has no field `{field}`; handle it with `match` first",
+                    ty.display()
+                ),
+                None,
+            ));
+            let _ = inner;
+            Type::Unknown
+        }
         Type::Module(_) => {
             diagnostics.push(Diagnostic::error(
                 format!("module containers have no value field `{field}`"),
@@ -1375,10 +2209,141 @@ fn lookup_field_type(
 fn analyze_match_pattern(
     pattern: &syntax::MatchPatternSyntax,
     value_ty: &Type,
+    struct_table: &StructTable,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> MatchPattern {
     match pattern {
         syntax::MatchPatternSyntax::Wildcard(span) => MatchPattern::Wildcard(*span),
+        syntax::MatchPatternSyntax::TagVariant {
+            name,
+            binding,
+            span,
+        } => {
+            let (variant_ty, tag_name) = match value_ty {
+                Type::ErrorUnion { error, payload } => match name.as_str() {
+                    "err" => (error.as_ref().clone(), Some("error union")),
+                    "ok" => (payload.as_ref().clone(), Some("error union")),
+                    _ => {
+                        diagnostics.push(Diagnostic::error(
+                            format!("error union has no variant `{name}`"),
+                            Some(*span),
+                        ));
+                        (Type::Unknown, Some("error union"))
+                    }
+                },
+                Type::Aggregate(tag) => match struct_table.get_aggregate(tag) {
+                    Some(info) if matches!(info.kind, AggregateKind::Tag) => {
+                        match info.fields.get(name) {
+                            Some(ty) => (ty.clone(), Some(tag.name.as_str())),
+                            None => {
+                                diagnostics.push(Diagnostic::error(
+                                    format!("tag `{}` has no variant `{name}`", tag.name),
+                                    Some(*span),
+                                ));
+                                (Type::Unknown, Some(tag.name.as_str()))
+                            }
+                        }
+                    }
+                    _ => {
+                        diagnostics.push(Diagnostic::error(
+                            format!(
+                                "variant pattern `.{name}` is not compatible with `{}`",
+                                value_ty.display()
+                            ),
+                            Some(*span),
+                        ));
+                        (Type::Unknown, None)
+                    }
+                },
+                Type::Unknown => (Type::Unknown, None),
+                _ => {
+                    diagnostics.push(Diagnostic::error(
+                        format!(
+                            "variant pattern `.{name}` is not compatible with `{}`",
+                            value_ty.display()
+                        ),
+                        Some(*span),
+                    ));
+                    (Type::Unknown, None)
+                }
+            };
+            if matches!(variant_ty, Type::Unit) && binding.is_some() {
+                let tag_prefix = tag_name.unwrap_or("tag");
+                diagnostics.push(Diagnostic::error(
+                    format!("tag variant `{tag_prefix}.{name}` has no payload; use `.{name}`"),
+                    Some(*span),
+                ));
+            }
+            if !matches!(variant_ty, Type::Unit | Type::Unknown) && binding.is_none() {
+                let tag_prefix = tag_name.unwrap_or("tag");
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "tag variant `{tag_prefix}.{name}` requires a capture like `.{name} |value|`"
+                    ),
+                    Some(*span),
+                ));
+            }
+            let binding = match binding {
+                Some(syntax::OptionPatternBindingSyntax::Wildcard(_)) => None,
+                Some(syntax::OptionPatternBindingSyntax::Name(binding_name, binding_span)) => {
+                    Some(Binding {
+                        name: binding_name.clone(),
+                        definition_span: *binding_span,
+                        note: None,
+                        ty: variant_ty,
+                        mutable: false,
+                    })
+                }
+                None => None,
+            };
+            MatchPattern::TagVariant {
+                name: name.clone(),
+                binding,
+                span: *span,
+            }
+        }
+        syntax::MatchPatternSyntax::OptionNone(span) => {
+            if !matches!(value_ty, Type::Option(_) | Type::Unknown) {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "`None` match pattern is not compatible with `{}`",
+                        value_ty.display()
+                    ),
+                    Some(*span),
+                ));
+            }
+            MatchPattern::OptionNone(*span)
+        }
+        syntax::MatchPatternSyntax::OptionSome { binding, span } => {
+            let inner_ty = match value_ty {
+                Type::Option(inner) => inner.as_ref().clone(),
+                Type::Unknown => Type::Unknown,
+                other => {
+                    diagnostics.push(Diagnostic::error(
+                        format!(
+                            "`Some(...)` match pattern is not compatible with `{}`",
+                            other.display()
+                        ),
+                        Some(*span),
+                    ));
+                    Type::Unknown
+                }
+            };
+            let binding = match binding {
+                syntax::OptionPatternBindingSyntax::Wildcard(_) => None,
+                syntax::OptionPatternBindingSyntax::Name(name, binding_span) => Some(Binding {
+                    name: name.clone(),
+                    definition_span: *binding_span,
+                    note: None,
+                    ty: inner_ty,
+                    mutable: false,
+                }),
+            };
+            MatchPattern::OptionSome {
+                binding,
+                span: *span,
+            }
+        }
         syntax::MatchPatternSyntax::Int(value, span) => {
             if !types_compatible_with_value(value_ty, &Type::ConstInt, Some(&Value::Int(*value))) {
                 diagnostics.push(Diagnostic::error(
@@ -1611,9 +2576,166 @@ fn types_compatible_with_value(
     }
 
     match (expected, actual, const_value) {
+        (Type::Option(expected_inner), Type::Option(actual_inner), const_value) => {
+            match const_value {
+                Some(Value::OptionNone) => true,
+                Some(Value::OptionSome(inner_value)) => {
+                    types_compatible_with_value(expected_inner, actual_inner, Some(inner_value))
+                }
+                _ => {
+                    matches!(actual_inner.as_ref(), Type::Unknown)
+                        || types_compatible_with_value(expected_inner, actual_inner, None)
+                }
+            }
+        }
+        (
+            Type::Pointer {
+                pointee: expected_pointee,
+                mutable: expected_mutable,
+            },
+            Type::Pointer {
+                pointee: actual_pointee,
+                mutable: actual_mutable,
+            },
+            _,
+        ) => {
+            (!*expected_mutable || *actual_mutable)
+                && types_compatible_with_value(expected_pointee, actual_pointee, None)
+        }
+        (
+            Type::ErrorUnion {
+                error: expected_error,
+                payload: expected_payload,
+            },
+            Type::ErrorUnion {
+                error: actual_error,
+                payload: actual_payload,
+            },
+            _,
+        ) => {
+            types_compatible_with_value(expected_error, actual_error, None)
+                && types_compatible_with_value(expected_payload, actual_payload, None)
+        }
+        (Type::ErrorUnion { error, payload }, actual, _) => {
+            types_compatible_with_value(payload, actual, const_value)
+                || types_compatible_with_value(error, actual, const_value)
+        }
         (target, Type::ConstInt, Some(Value::Int(value))) => can_coerce_const_int(*value, target),
         _ => false,
     }
+}
+
+fn nullable_to_nonnullable_message(expected: &Type, actual: &Type, fallback: String) -> String {
+    match actual {
+        Type::Option(inner)
+            if !matches!(expected, Type::Option(_) | Type::Unknown)
+                && (types_compatible_with_value(expected, inner, None)
+                    || matches!(inner.as_ref(), Type::Unknown)) =>
+        {
+            format!(
+                "Expected `{}`. Found nullable `{}` instead. Handle `?T` with `match` first.",
+                expected.display(),
+                actual.display()
+            )
+        }
+        _ => fallback,
+    }
+}
+
+fn error_union_message(expected: &Type, actual: &Type, fallback: String) -> String {
+    match actual {
+        Type::ErrorUnion { payload, .. }
+            if !matches!(expected, Type::ErrorUnion { .. } | Type::Unknown)
+                && (types_compatible_with_value(expected, payload, None)
+                    || matches!(payload.as_ref(), Type::Unknown)) =>
+        {
+            format!(
+                "Expected `{}`. Found `{}` instead. Handle the error union with `try`, `catch`, or `match`.",
+                expected.display(),
+                actual.display()
+            )
+        }
+        _ => fallback,
+    }
+}
+
+fn block_guarantees_give_or_return(block: &Block, struct_table: &StructTable) -> bool {
+    let Some(last) = block.statements.last() else {
+        return false;
+    };
+    statement_guarantees_give_or_return(last, struct_table)
+}
+
+fn statement_guarantees_give_or_return(statement: &Stmt, struct_table: &StructTable) -> bool {
+    match statement {
+        Stmt::Give { .. } | Stmt::Return { .. } => true,
+        Stmt::Match { value, arms, .. } => {
+            match_is_exhaustive(&value.ty, arms, struct_table)
+                && arms
+                    .iter()
+                    .all(|arm| block_guarantees_give_or_return(&arm.block, struct_table))
+        }
+        _ => false,
+    }
+}
+
+fn match_is_exhaustive(value_ty: &Type, arms: &[MatchArm], struct_table: &StructTable) -> bool {
+    let mut saw_wildcard = false;
+    let mut saw_true = false;
+    let mut saw_false = false;
+    let mut saw_option_none = false;
+    let mut saw_option_some = false;
+    let mut seen_tag_variants = HashSet::new();
+
+    for arm in arms {
+        match &arm.pattern {
+            MatchPattern::Wildcard(_) => saw_wildcard = true,
+            MatchPattern::Bool(true, _) => saw_true = true,
+            MatchPattern::Bool(false, _) => saw_false = true,
+            MatchPattern::OptionNone(_) => saw_option_none = true,
+            MatchPattern::OptionSome { .. } => saw_option_some = true,
+            MatchPattern::TagVariant { name, .. } => {
+                seen_tag_variants.insert(name.as_str());
+            }
+            MatchPattern::Int(_, _) | MatchPattern::String(_, _) => {}
+        }
+    }
+
+    saw_wildcard
+        || (matches!(value_ty, Type::Bool) && saw_true && saw_false)
+        || (matches!(value_ty, Type::Option(_)) && saw_option_none && saw_option_some)
+        || (matches!(value_ty, Type::ErrorUnion { .. })
+            && seen_tag_variants.contains("err")
+            && seen_tag_variants.contains("ok"))
+        || match value_ty {
+            Type::Aggregate(aggregate) => struct_table
+                .get_aggregate(aggregate)
+                .filter(|info| matches!(info.kind, AggregateKind::Tag))
+                .map(|info| seen_tag_variants.len() == info.fields.len())
+                .unwrap_or(false),
+            _ => false,
+        }
+}
+
+fn wrap_expr_for_expected_type(expr: &Expr, expected: &Type) -> Option<Expr> {
+    let Type::ErrorUnion { error, payload } = expected else {
+        return None;
+    };
+    let kind = if types_compatible_with_value(payload, &expr.ty, expr.const_value.as_ref()) {
+        ExprKind::ErrorUnionOk(Box::new(expr.clone()))
+    } else if types_compatible_with_value(error, &expr.ty, expr.const_value.as_ref()) {
+        ExprKind::ErrorUnionErr(Box::new(expr.clone()))
+    } else {
+        return None;
+    };
+    Some(Expr {
+        expr_id: expr.expr_id,
+        span: expr.span,
+        kind,
+        ty: expected.clone(),
+        const_value: None,
+        resolved_to: None,
+    })
 }
 
 fn can_coerce_const_int(value: i64, target: &Type) -> bool {
@@ -1688,12 +2810,17 @@ fn resolve_for_range_type(
 
 pub(crate) fn syntax_expr_span(expr: &syntax::ExprSyntax) -> Span {
     match expr {
-        syntax::ExprSyntax::Int(_) | syntax::ExprSyntax::Bool(_) => Span::new(0, 0),
-        syntax::ExprSyntax::String(_, span)
+        syntax::ExprSyntax::Int(_, span)
+        | syntax::ExprSyntax::Bool(_, span)
+        | syntax::ExprSyntax::String(_, span)
         | syntax::ExprSyntax::StructType(_, span)
         | syntax::ExprSyntax::StructValue(_, _, span)
         | syntax::ExprSyntax::AddressOf(_, span)
         | syntax::ExprSyntax::Deref(_, span)
+        | syntax::ExprSyntax::TagValue(_, _, span)
+        | syntax::ExprSyntax::Try(_, span)
+        | syntax::ExprSyntax::OrElse(_, _, span)
+        | syntax::ExprSyntax::Catch { span, .. }
         | syntax::ExprSyntax::Neg(_, span)
         | syntax::ExprSyntax::Binary(_, _, _, span) => *span,
         syntax::ExprSyntax::Name(name) => name.span,
@@ -1775,9 +2902,19 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
         syntax::TypeSyntax::Named { name, .. } if name == "f32" => Type::F32,
         syntax::TypeSyntax::Named { name, .. } if name == "f64" => Type::F64,
         syntax::TypeSyntax::Named { name, .. } if name == "string" => Type::String,
-        syntax::TypeSyntax::Named { name, .. } => Type::Struct(name.clone()),
-        syntax::TypeSyntax::Call { .. } => Type::Struct(format_type_syntax(ty)),
+        syntax::TypeSyntax::Named { name, .. } if name == "void" => Type::Unit,
+        syntax::TypeSyntax::Named { name, .. } => {
+            Type::Aggregate(AggregateType::unresolved(name.clone()))
+        }
+        syntax::TypeSyntax::Call { .. } => {
+            Type::Aggregate(AggregateType::unresolved(format_type_syntax(ty)))
+        }
         syntax::TypeSyntax::Slice { element, .. } => Type::Slice(Arc::new(lower_type(element))),
+        syntax::TypeSyntax::Option { inner, .. } => Type::Option(Arc::new(lower_type(inner))),
+        syntax::TypeSyntax::ErrorUnion { error, payload, .. } => Type::ErrorUnion {
+            error: Arc::new(lower_type(error)),
+            payload: Arc::new(lower_type(payload)),
+        },
         syntax::TypeSyntax::Pointer {
             pointee, mutable, ..
         } => Type::Pointer {
@@ -1799,6 +2936,14 @@ pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
                 .join(", ")
         ),
         syntax::TypeSyntax::Slice { element, .. } => format!("[]{}", format_type_syntax(element)),
+        syntax::TypeSyntax::Option { inner, .. } => format!("?{}", format_type_syntax(inner)),
+        syntax::TypeSyntax::ErrorUnion { error, payload, .. } => {
+            format!(
+                "{}!{}",
+                format_type_syntax(error),
+                format_type_syntax(payload)
+            )
+        }
         syntax::TypeSyntax::Pointer {
             pointee, mutable, ..
         } => {
@@ -1814,11 +2959,18 @@ pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
 fn resolve_type_reference(
     ty: &syntax::TypeSyntax,
     struct_table: &StructTable,
+    decl_table: &DeclTable,
+    current_container_id: ContainerId,
 ) -> Option<TypeReference> {
     match ty {
         syntax::TypeSyntax::Call { args, .. } => {
             for arg in args {
-                if let Some(reference) = resolve_type_reference_in_expr(arg, struct_table) {
+                if let Some(reference) = resolve_type_reference_in_expr(
+                    arg,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                ) {
                     return Some(reference);
                 }
             }
@@ -1844,16 +2996,30 @@ fn resolve_type_reference(
                     | "string"
             ) =>
         {
-            struct_table.get(name).map(|info| TypeReference {
-                span: *span,
-                name: name.clone(),
-                definition_span: info.definition_span,
-            })
+            decl_table
+                .resolve_in_scope(current_container_id, name)
+                .and_then(|decl| {
+                    struct_table.get_aggregate(match &decl.ty {
+                        Type::Aggregate(aggregate) => aggregate,
+                        _ => return None,
+                    })
+                })
+                .map(|info| TypeReference {
+                    span: *span,
+                    name: name.clone(),
+                    definition_span: info.definition_span,
+                })
         }
         syntax::TypeSyntax::Slice { element, .. }
+        | syntax::TypeSyntax::Option { inner: element, .. }
         | syntax::TypeSyntax::Pointer {
             pointee: element, ..
-        } => resolve_type_reference(element, struct_table),
+        } => resolve_type_reference(element, struct_table, decl_table, current_container_id),
+        syntax::TypeSyntax::ErrorUnion { error, payload, .. } => {
+            resolve_type_reference(error, struct_table, decl_table, current_container_id).or_else(
+                || resolve_type_reference(payload, struct_table, decl_table, current_container_id),
+            )
+        }
         _ => None,
     }
 }
@@ -1861,48 +3027,121 @@ fn resolve_type_reference(
 fn resolve_type_reference_in_expr(
     expr: &syntax::ExprSyntax,
     struct_table: &StructTable,
+    decl_table: &DeclTable,
+    current_container_id: ContainerId,
 ) -> Option<TypeReference> {
     match expr {
         syntax::ExprSyntax::StructType(fields, _) => {
             for field in fields {
-                if let Some(reference) = resolve_type_reference(&field.ty, struct_table) {
+                if let Some(reference) = resolve_type_reference(
+                    &field.ty,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                ) {
                     return Some(reference);
                 }
             }
             None
         }
         syntax::ExprSyntax::StructValue(ty, fields, _) => {
-            if let Some(reference) = resolve_type_reference(ty, struct_table) {
+            if let Some(reference) =
+                resolve_type_reference(ty, struct_table, decl_table, current_container_id)
+            {
                 return Some(reference);
             }
             for field in fields {
-                if let Some(reference) = resolve_type_reference_in_expr(&field.value, struct_table)
-                {
+                if let Some(reference) = resolve_type_reference_in_expr(
+                    &field.value,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                ) {
                     return Some(reference);
                 }
             }
             None
         }
         syntax::ExprSyntax::Call(callee, args) => {
-            if let Some(reference) = resolve_type_reference_in_expr(callee, struct_table) {
+            if let Some(reference) = resolve_type_reference_in_expr(
+                callee,
+                struct_table,
+                decl_table,
+                current_container_id,
+            ) {
                 return Some(reference);
             }
             for arg in args {
-                if let Some(reference) = resolve_type_reference_in_expr(arg, struct_table) {
+                if let Some(reference) = resolve_type_reference_in_expr(
+                    arg,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                ) {
                     return Some(reference);
                 }
             }
             None
         }
+        syntax::ExprSyntax::TagValue(callee, value, _) => {
+            resolve_type_reference_in_expr(callee, struct_table, decl_table, current_container_id)
+                .or_else(|| {
+                    value.as_ref().and_then(|value| {
+                        resolve_type_reference_in_expr(
+                            value,
+                            struct_table,
+                            decl_table,
+                            current_container_id,
+                        )
+                    })
+                })
+        }
+        syntax::ExprSyntax::Try(inner, _) => {
+            resolve_type_reference_in_expr(inner, struct_table, decl_table, current_container_id)
+        }
+        syntax::ExprSyntax::OrElse(inner, fallback, _) => {
+            resolve_type_reference_in_expr(inner, struct_table, decl_table, current_container_id)
+                .or_else(|| {
+                    resolve_type_reference_in_expr(
+                        fallback,
+                        struct_table,
+                        decl_table,
+                        current_container_id,
+                    )
+                })
+        }
+        syntax::ExprSyntax::Catch { expr, block, .. } => {
+            resolve_type_reference_in_expr(expr, struct_table, decl_table, current_container_id)
+                .or_else(|| {
+                    let mut refs = Vec::new();
+                    collect_block_type_references(
+                        block,
+                        struct_table,
+                        decl_table,
+                        current_container_id,
+                        &mut refs,
+                    );
+                    refs.into_iter().next()
+                })
+        }
         syntax::ExprSyntax::AddressOf(inner, _)
         | syntax::ExprSyntax::Deref(inner, _)
         | syntax::ExprSyntax::Field(inner, _) => {
-            resolve_type_reference_in_expr(inner, struct_table)
+            resolve_type_reference_in_expr(inner, struct_table, decl_table, current_container_id)
         }
-        syntax::ExprSyntax::Neg(inner, _) => resolve_type_reference_in_expr(inner, struct_table),
+        syntax::ExprSyntax::Neg(inner, _) => {
+            resolve_type_reference_in_expr(inner, struct_table, decl_table, current_container_id)
+        }
         syntax::ExprSyntax::Binary(lhs, _, rhs, _) => {
-            resolve_type_reference_in_expr(lhs, struct_table)
-                .or_else(|| resolve_type_reference_in_expr(rhs, struct_table))
+            resolve_type_reference_in_expr(lhs, struct_table, decl_table, current_container_id)
+                .or_else(|| {
+                    resolve_type_reference_in_expr(
+                        rhs,
+                        struct_table,
+                        decl_table,
+                        current_container_id,
+                    )
+                })
         }
         syntax::ExprSyntax::Name(name)
             if !matches!(
@@ -1924,14 +3163,22 @@ fn resolve_type_reference_in_expr(
                     | "string"
             ) =>
         {
-            struct_table.get(&name.name).map(|info| TypeReference {
-                span: name.span,
-                name: name.name.clone(),
-                definition_span: info.definition_span,
-            })
+            decl_table
+                .resolve_in_scope(current_container_id, &name.name)
+                .and_then(|decl| {
+                    struct_table.get_aggregate(match &decl.ty {
+                        Type::Aggregate(aggregate) => aggregate,
+                        _ => return None,
+                    })
+                })
+                .map(|info| TypeReference {
+                    span: name.span,
+                    name: name.name.clone(),
+                    definition_span: info.definition_span,
+                })
         }
-        syntax::ExprSyntax::Int(_)
-        | syntax::ExprSyntax::Bool(_)
+        syntax::ExprSyntax::Int(_, _)
+        | syntax::ExprSyntax::Bool(_, _)
         | syntax::ExprSyntax::String(_, _)
         | syntax::ExprSyntax::Name(_)
         | syntax::ExprSyntax::Builtin(_) => None,
@@ -1941,46 +3188,87 @@ fn resolve_type_reference_in_expr(
 fn collect_block_type_references(
     block: &syntax::BlockSyntax,
     struct_table: &StructTable,
+    decl_table: &DeclTable,
+    current_container_id: ContainerId,
     refs: &mut Vec<TypeReference>,
 ) {
     for statement in &block.statements {
         match statement {
             syntax::StmtSyntax::Binding(binding) => {
                 if let Some(ty) = &binding.ty
-                    && let Some(reference) = resolve_type_reference(ty, struct_table)
+                    && let Some(reference) =
+                        resolve_type_reference(ty, struct_table, decl_table, current_container_id)
                 {
                     refs.push(reference);
                 }
             }
             syntax::StmtSyntax::Match(match_stmt) => {
-                if let Some(reference) =
-                    resolve_type_reference_in_expr(&match_stmt.value, struct_table)
-                {
+                if let Some(reference) = resolve_type_reference_in_expr(
+                    &match_stmt.value,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                ) {
                     refs.push(reference);
                 }
                 for arm in &match_stmt.arms {
-                    collect_block_type_references(&arm.block, struct_table, refs);
+                    collect_block_type_references(
+                        &arm.block,
+                        struct_table,
+                        decl_table,
+                        current_container_id,
+                        refs,
+                    );
+                }
+            }
+            syntax::StmtSyntax::Give(expr) => {
+                if let Some(reference) = resolve_type_reference_in_expr(
+                    expr,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                ) {
+                    refs.push(reference);
                 }
             }
             syntax::StmtSyntax::For(for_stmt) => {
                 match &for_stmt.source {
                     syntax::ForSourceSyntax::Expr(expr) => {
-                        if let Some(reference) = resolve_type_reference_in_expr(expr, struct_table)
-                        {
+                        if let Some(reference) = resolve_type_reference_in_expr(
+                            expr,
+                            struct_table,
+                            decl_table,
+                            current_container_id,
+                        ) {
                             refs.push(reference);
                         }
                     }
                     syntax::ForSourceSyntax::Range { start, end, .. } => {
-                        if let Some(reference) = resolve_type_reference_in_expr(start, struct_table)
-                        {
+                        if let Some(reference) = resolve_type_reference_in_expr(
+                            start,
+                            struct_table,
+                            decl_table,
+                            current_container_id,
+                        ) {
                             refs.push(reference);
                         }
-                        if let Some(reference) = resolve_type_reference_in_expr(end, struct_table) {
+                        if let Some(reference) = resolve_type_reference_in_expr(
+                            end,
+                            struct_table,
+                            decl_table,
+                            current_container_id,
+                        ) {
                             refs.push(reference);
                         }
                     }
                 }
-                collect_block_type_references(&for_stmt.body, struct_table, refs);
+                collect_block_type_references(
+                    &for_stmt.body,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                    refs,
+                );
             }
             _ => {}
         }
@@ -1992,7 +3280,7 @@ fn resolve_container_member(
     member_name: &str,
     member_span: Span,
     decl_table: &DeclTable,
-    heads: &[&DeclHead],
+    _heads: &[&DeclHead],
     module_registry: &ModuleRegistry,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Type, Option<Arc<ResolvedName>>) {
@@ -2003,58 +3291,41 @@ fn resolve_container_member(
     let Some(base_resolved) = &base.resolved_to else {
         return (Type::Unknown, None);
     };
-    let Some(base_decl) = decl_table.get(&base_resolved.name) else {
+    let Type::Aggregate(aggregate) = &base.ty else {
         diagnostics.push(Diagnostic::error(
             format!("`{}` is not a container", base_resolved.name),
             Some(member_span),
         ));
         return (Type::Unknown, None);
     };
-    let parent_container_id = base_decl.container_id;
-    let resolved = heads.iter().find_map(|head| match *head {
-        DeclHead::Struct(item)
-            if item.parent_container_id == parent_container_id && item.name == member_name =>
-        {
-            Some((Type::Struct(item.name.clone()), item.definition_span))
-        }
-        DeclHead::Proc(item)
-            if item.container_id == parent_container_id && item.name == member_name =>
-        {
-            Some((Type::Unknown, item.definition_span))
-        }
-        _ => None,
-    });
+    let Some(base_decl) = decl_table.get_by_id(aggregate.decl_id) else {
+        diagnostics.push(Diagnostic::error(
+            format!("`{}` is not a known container", base_resolved.name),
+            Some(member_span),
+        ));
+        return (Type::Unknown, None);
+    };
+    let Some(member_decl) = decl_table.resolve_member(base_decl.container_id, member_name) else {
+        diagnostics.push(Diagnostic::error(
+            format!(
+                "container `{}` has no member `{member_name}`",
+                base_resolved.name
+            ),
+            Some(member_span),
+        ));
+        return (Type::Unknown, None);
+    };
 
-    resolved
-        .map(|(ty, definition_span)| {
-            (
-                ty,
-                Some(Arc::new(ResolvedName {
-                    name: member_name.to_string(),
-                    definition_module: base_resolved
-                        .canonical_path
-                        .as_ref()
-                        .map(|path| path.module.clone())
-                        .unwrap_or_else(|| base_resolved.definition_module.clone()),
-                    definition_span,
-                    kind: ResolvedKind::ContainerMember,
-                    canonical_path: base_resolved
-                        .canonical_path
-                        .as_ref()
-                        .map(|path| path.child(member_name)),
-                })),
-            )
-        })
-        .unwrap_or_else(|| {
-            diagnostics.push(Diagnostic::error(
-                format!(
-                    "container `{}` has no member `{member_name}`",
-                    base_resolved.name
-                ),
-                Some(member_span),
-            ));
-            (Type::Unknown, None)
-        })
+    (
+        member_decl.ty.clone(),
+        Some(Arc::new(ResolvedName {
+            name: member_name.to_string(),
+            definition_module: member_decl.canonical_path.module.clone(),
+            definition_span: member_decl.definition_span,
+            kind: ResolvedKind::ContainerMember,
+            canonical_path: Some(member_decl.canonical_path.clone()),
+        })),
+    )
 }
 
 fn resolve_module_member(
@@ -2065,7 +3336,7 @@ fn resolve_module_member(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Type, Option<Arc<ResolvedName>>) {
     if let Some(module) = module_registry.get(path)
-        && let Some(member) = module.members.get(member_name)
+        && let Some(member) = module.resolve_member(ContainerId(0), member_name)
     {
         return (
             member.ty.clone(),
@@ -2155,15 +3426,17 @@ fn resolve_direct_call(
         if arg.ty != Type::Unknown
             && !types_compatible_with_value(&param.binding.ty, &arg.ty, arg.const_value.as_ref())
         {
-            diagnostics.push(Diagnostic::error(
+            let message = nullable_to_nonnullable_message(
+                &param.binding.ty,
+                &arg.ty,
                 format!(
                     "argument for `{}` expects `{}` but got `{}`",
                     param.binding.name,
                     param.binding.ty.display(),
                     arg.ty.display()
                 ),
-                Some(arg.span),
-            ));
+            );
+            diagnostics.push(Diagnostic::error(message, Some(arg.span)));
         }
     }
 

@@ -590,6 +590,7 @@ name = "ysa-backend-llvm"
 version = "0.1.0"
 dependencies = [
  "inkwell",
+ "llvm-sys",
  "ysa-diagnostics",
  "ysa-mir",
  "ysa-sema",

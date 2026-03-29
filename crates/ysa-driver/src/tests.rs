@@ -1,11 +1,12 @@
 use std::{fs, path::PathBuf, process::Command};
 
-use ysa_backend_llvm::{LlvmCodeModel, LlvmRelocationModel, Target};
+use ysa_backend_llvm::{BackendError, BackendFailure, LlvmCodeModel, LlvmRelocationModel, Target};
 
 use crate::{
     build::{
         build_defaults_for_input, build_native_executable, host_target, host_target_for,
-        parse_profile_name, parse_target_name, resolve_toolchain, unique_temp_dir,
+        parse_profile_name, parse_target_name, persist_backend_failure, resolve_toolchain,
+        unique_temp_dir,
     },
     config::{load_project_config_for_input, merge_llvm_options, merge_toolchain_options},
     types::{
@@ -299,6 +300,36 @@ fn rejects_unknown_llvm_target_config_values() {
 }
 
 #[test]
+fn persists_llvm_ir_when_backend_failure_contains_it() {
+    let temp_dir = unique_temp_dir("ysa-driver-llvm-ir-failure-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let executable_path = temp_dir.join("demo");
+
+    let error = persist_backend_failure(
+        BackendFailure {
+            error: BackendError::Llvm("verify failed".to_string()),
+            llvm_ir: Some("define i32 @main() { ret i32 0 }\n".to_string()),
+        },
+        &executable_path,
+    );
+
+    match error {
+        NativeBuildError::Backend {
+            error: BackendError::Llvm(message),
+            llvm_ir_path: Some(path),
+        } => {
+            assert_eq!(message, "verify failed");
+            assert_eq!(path, executable_path.with_extension("ll"));
+            assert_eq!(
+                fs::read_to_string(path).unwrap(),
+                "define i32 @main() { ret i32 0 }\n"
+            );
+        }
+        other => panic!("expected backend failure with llvm ir path, got {other:?}"),
+    }
+}
+
+#[test]
 fn builds_and_runs_a_native_host_executable() {
     let temp_dir = unique_temp_dir("ysa-driver-test");
     fs::create_dir_all(&temp_dir).unwrap();
@@ -542,6 +573,305 @@ fn builds_and_runs_a_native_host_executable_with_inclusive_max_bound_range() {
     assert!(output.stdout.is_empty());
 }
 
+#[test]
+fn builds_and_runs_a_native_host_executable_with_nested_pointer_field_write() {
+    let temp_dir = unique_temp_dir("ysa-driver-nested-pointer-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                Pair :: struct {
+                    left : i32,
+                    right : i32,
+                }
+
+                main :: proc() i32 {
+                    pair : Pair = Pair.{
+                        left: 10,
+                        right: 32,
+                    }
+                    ptr :: ^pair
+                    ptr_ptr :: ^ptr
+                    ptr_ptr^^.left = 77
+                    return pair.left
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(77));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_nested_struct_pointer_chain() {
+    let temp_dir = unique_temp_dir("ysa-driver-nested-struct-chain-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                Tail :: struct {
+                    value : i32,
+                }
+
+                Node :: struct {
+                    value : i32,
+                    next : ^Tail,
+                }
+
+                List :: struct {
+                    head : ^Node,
+                }
+
+                main :: proc() i32 {
+                    tail : Tail = Tail.{
+                        value: 32,
+                    }
+                    head : Node = Node.{
+                        value: 10,
+                        next: ^tail,
+                    }
+                    list : List = List.{
+                        head: ^head,
+                    }
+                    return list.head^.value + list.head^.next^.value
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(42));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_option_pointer_match_chain() {
+    let temp_dir = unique_temp_dir("ysa-driver-option-pointer-chain-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                Node :: struct {
+                    value : i32,
+                    next : ?^Node,
+                }
+
+                main :: proc() i32 {
+                    tail : Node = Node.{
+                        value: 32,
+                        next: None,
+                    }
+                    head : Node = Node.{
+                        value: 10,
+                        next: Some(^tail),
+                    }
+                    match head.next {
+                        Some(node) => {
+                            return head.value + node^.value
+                        }
+                        None => {
+                            return 0
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(42));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_tag_match() {
+    let temp_dir = unique_temp_dir("ysa-driver-tag-match-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                MyTag :: tag {
+                    num : i32,
+                    flag : bool,
+                }
+
+                main :: proc() i32 {
+                    value : MyTag = MyTag.num{7}
+                    match value {
+                        .num |item| => {
+                            return item
+                        }
+                        .flag |_| => {
+                            return 0
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_tag_struct_payload() {
+    let temp_dir = unique_temp_dir("ysa-driver-tag-struct-payload-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                Pair :: struct {
+                    left : i32,
+                    right : i32,
+                }
+
+                MyTag :: tag {
+                    pair : Pair,
+                    flag : bool,
+                }
+
+                main :: proc() i32 {
+                    value : MyTag = MyTag.pair{Pair.{
+                        left: 10,
+                        right: 32,
+                    }}
+                    match value {
+                        .pair |item| => {
+                            return item.right
+                        }
+                        .flag |_| => {
+                            return 0
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(32));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_empty_tag_variant() {
+    let temp_dir = unique_temp_dir("ysa-driver-tag-empty-variant-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                MyTag :: tag {
+                    empty : void,
+                    int : i32,
+                }
+
+                main :: proc() i32 {
+                    value : MyTag = MyTag.empty{}
+                    match value {
+                        .empty => {
+                            return 0
+                        }
+                        .int |item| => {
+                            return item
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+}
 
 #[test]
 fn rejects_top_level_non_proc_main_during_native_build() {

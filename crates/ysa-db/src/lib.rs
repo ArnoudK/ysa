@@ -5,13 +5,13 @@ use ysa_diagnostics::{Diagnostic, SourceFile, Span};
 use ysa_midend::optimize;
 use ysa_mir::{MirModule, lower_to_mir};
 use ysa_sema::{
-    Decl, DeclHead, DeclaredModule, ElaborationResult, ExprFact, ModuleKey, ModuleMemberInfo,
-    ModuleMembers, ModuleRegistry, ProcBodyResult, RequestCollectionResult, SemanticModule,
-    StructTable, Type, TypeReference, TypedModule, Value, analyze_proc_body, build_declared_module,
-    builtin_module_registry, collect_decl_table, collect_registration_requests,
-    collect_struct_table, collect_struct_table_from_heads, collect_type_references,
-    elaborate_declared_module_with_requests, elaborated_heads, typecheck_elaborated_module,
-    validate_semantic_module,
+    Decl, DeclHead, DeclaredModule, ElaborationResult, ExprFact, ModuleKey, ModuleRegistry,
+    ProcBodyResult, RequestCollectionResult, SemanticModule, StructTable, Type, TypeReference,
+    TypedModule, Value, analyze_proc_body, build_declared_module, builtin_module_registry,
+    collect_decl_table, collect_registration_requests, collect_struct_table,
+    collect_struct_table_from_heads, collect_type_references,
+    elaborate_declared_module_with_requests, elaborated_heads, source_module_members_from_heads,
+    typecheck_elaborated_module, validate_semantic_module,
 };
 use ysa_syntax::{ModuleSyntax, ParseResult, parse};
 
@@ -171,33 +171,11 @@ fn module_registry_query(db: &dyn Db) -> Arc<ModuleRegistry> {
     for source in db.all_sources() {
         let elaborated = elaborated_module_query(db, source);
         let module_path = elaborated.module.canonical_path.clone();
-        let mut members = HashMap::new();
-        for head in elaborated_heads(&elaborated.module) {
-            match head {
-                DeclHead::Struct(item) if item.parent_container_id == ysa_sema::ContainerId(0) => {
-                    members.insert(
-                        item.name.clone(),
-                        ModuleMemberInfo {
-                            canonical_path: item.canonical_path.clone(),
-                            definition_span: item.definition_span,
-                            ty: Type::Struct(item.name.clone()),
-                        },
-                    );
-                }
-                DeclHead::Proc(item) if item.container_id == ysa_sema::ContainerId(0) => {
-                    members.insert(
-                        item.name.clone(),
-                        ModuleMemberInfo {
-                            canonical_path: item.canonical_path.clone(),
-                            definition_span: item.definition_span,
-                            ty: Type::Unknown,
-                        },
-                    );
-                }
-                _ => {}
-            }
-        }
-        registry.insert(module_path, ModuleMembers { members });
+        let heads = elaborated_heads(&elaborated.module);
+        registry.insert(
+            module_path,
+            source_module_members_from_heads(elaborated.module.root_container, &heads),
+        );
     }
     Arc::new(registry)
 }
@@ -212,7 +190,9 @@ fn type_references_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<TypeRefe
 #[salsa::tracked]
 fn mir_query(db: &dyn Db, source: SourceProgram) -> Arc<MirModule> {
     let typed = typed_module_query(db, source);
-    Arc::new(optimize(lower_to_mir(&typed.module)))
+    let mut mir = lower_to_mir(&typed.module);
+    mir.line_starts = compute_line_starts(&source.text(db));
+    Arc::new(optimize(mir))
 }
 
 #[salsa::tracked]
@@ -244,8 +224,19 @@ fn collect_proc_syntaxes_from_items<'a>(
                     }
                 }
             }
+            ysa_syntax::ItemSyntax::Tag(_) | ysa_syntax::ItemSyntax::Error(_) => {}
         }
     }
+}
+
+fn compute_line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    for (index, ch) in text.char_indices() {
+        if ch == '\n' {
+            starts.push(index + 1);
+        }
+    }
+    starts
 }
 
 #[salsa::db]
@@ -631,6 +622,10 @@ fn display_type(ty: &Type) -> String {
         Type::F64 => "f64".to_string(),
         Type::String => "string".to_string(),
         Type::Slice(element) => format!("[]{}", display_type(element)),
+        Type::Option(inner) => format!("?{}", display_type(inner)),
+        Type::ErrorUnion { error, payload } => {
+            format!("{}!{}", display_type(error), display_type(payload))
+        }
         Type::Pointer { pointee, mutable } => {
             if *mutable {
                 format!("^mut {}", display_type(pointee))
@@ -638,7 +633,7 @@ fn display_type(ty: &Type) -> String {
                 format!("^{}", display_type(pointee))
             }
         }
-        Type::Struct(name) => name.clone(),
+        Type::Aggregate(aggregate) => aggregate.name.clone(),
         Type::Module(_) => "module".to_string(),
         Type::ConstInt => "untyped int".to_string(),
         Type::Unit => "unit".to_string(),
@@ -721,7 +716,7 @@ mod tests {
         assert!(
             diagnostics
                 .iter()
-                .any(|diag| diag.message.contains("return type mismatch")),
+                .any(|diag| diag.message.contains("Return type mismatch.")),
             "{diagnostics:?}"
         );
     }
@@ -742,9 +737,62 @@ mod tests {
         let (db, source_id) = Database::from_source("<test>", source);
         let diagnostics = db.diagnostics(source_id);
         assert!(
+            diagnostics.iter().any(|diag| diag
+                .message
+                .contains("cannot take the address of a non-place expression")),
+            "{diagnostics:?}"
+        );
+        let _ = db.mir(source_id);
+    }
+
+    #[test]
+    fn invalid_nullable_dereference_reports_a_diagnostic_without_crashing_mir_queries() {
+        let source = r#"
+            Node :: struct {
+                value : i32,
+                next : ?^Node,
+            }
+
+            main :: proc() i32 {
+                node : Node = Node.{
+                    value: 10,
+                    next: None,
+                }
+                return node.next^.value
+            }
+        "#;
+
+        let (db, source_id) = Database::from_source("<test>", source);
+        let diagnostics = db.diagnostics(source_id);
+        assert!(
+            diagnostics.iter().any(|diag| diag
+                .message
+                .contains("cannot dereference nullable pointer; handle `?T` with `match` first")),
+            "{diagnostics:?}"
+        );
+        let _ = db.mir(source_id);
+    }
+
+    #[test]
+    fn invalid_nullable_field_access_reports_a_diagnostic_without_crashing_mir_queries() {
+        let source = r#"
+            Pair :: struct {
+                left : i32,
+                right : i32,
+            }
+
+            main :: proc() i32 {
+                maybe : ?Pair = None
+                return maybe.left
+            }
+        "#;
+
+        let (db, source_id) = Database::from_source("<test>", source);
+        let diagnostics = db.diagnostics(source_id);
+        assert!(
             diagnostics
                 .iter()
-                .any(|diag| diag.message.contains("cannot take the address of a non-place expression")),
+                .any(|diag| diag.message.contains("handle it with `match` first")),
             "{diagnostics:?}"
         );
         let _ = db.mir(source_id);

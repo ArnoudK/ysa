@@ -1,4 +1,7 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use inkwell::{
@@ -6,24 +9,56 @@ use inkwell::{
     basic_block::BasicBlock,
     builder::Builder,
     context::Context,
+    debug_info::{
+        AsDIScope, DICompileUnit, DIDerivedType, DIFile, DIFlags, DIFlagsConstants,
+        DILexicalBlock, DISubprogram, DIType, DWARFEmissionKind, DWARFSourceLanguage,
+        DebugInfoBuilder,
+    },
+    module::FlagBehavior,
     module::Module,
     targets::{
-        CodeModel, FileType, InitializationConfig, RelocMode, Target as LlvmTarget, TargetMachine,
+        CodeModel, FileType, InitializationConfig, RelocMode, Target as LlvmTarget, TargetData,
+        TargetMachine,
     },
     types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, StructType},
-    values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue, IntValue, PointerValue},
+    values::{
+        AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue,
+        InstructionValue, IntValue, PointerValue,
+    },
 };
+use llvm_sys::debuginfo::LLVMDIBuilderInsertDeclareRecordBefore;
 use ysa_mir::{
     BasicBlockId, CompareOp, Constant, MirFunction, MirModule, Operand, Place, Projection, Rvalue,
     Statement, Terminator,
 };
-use ysa_sema::{BinaryOp, Type};
+use ysa_sema::{BinaryOp, DeclId, Type};
+
+const DW_ATE_ADDRESS: u32 = 1;
+const DW_ATE_BOOLEAN: u32 = 2;
+const DW_ATE_FLOAT: u32 = 4;
+const DW_ATE_SIGNED: u32 = 5;
+const DW_ATE_UNSIGNED: u32 = 7;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BackendError {
     Unsupported(String),
     InvalidMir(String),
     Llvm(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackendFailure {
+    pub error: BackendError,
+    pub llvm_ir: Option<String>,
+}
+
+impl From<BackendError> for BackendFailure {
+    fn from(error: BackendError) -> Self {
+        Self {
+            error,
+            llvm_ir: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -189,22 +224,32 @@ impl ExecutionPlan {
     }
 }
 
-pub fn emit_llvm_ir(module: &MirModule, options: &CodegenOptions) -> Result<String, BackendError> {
+pub fn emit_llvm_ir(
+    module: &MirModule,
+    options: &CodegenOptions,
+) -> Result<String, BackendFailure> {
     initialize_llvm();
     let context = Context::create();
-    let target_machine = create_target_machine(options.target, options.optimize, &options.llvm)?;
+    let target_machine = create_target_machine(options.target, options.optimize, &options.llvm)
+        .map_err(BackendFailure::from)?;
     let llvm_module = lower_module(&context, module, &target_machine, options.target)?;
+    verify_module(&llvm_module)?;
     Ok(llvm_module.print_to_string().to_string())
 }
 
-pub fn emit_object(module: &MirModule, options: &CodegenOptions) -> Result<Vec<u8>, BackendError> {
+pub fn emit_object(
+    module: &MirModule,
+    options: &CodegenOptions,
+) -> Result<Vec<u8>, BackendFailure> {
     initialize_llvm();
     let context = Context::create();
-    let target_machine = create_target_machine(options.target, options.optimize, &options.llvm)?;
+    let target_machine = create_target_machine(options.target, options.optimize, &options.llvm)
+        .map_err(BackendFailure::from)?;
     let llvm_module = lower_module(&context, module, &target_machine, options.target)?;
+    verify_module(&llvm_module)?;
     let buffer = target_machine
         .write_to_memory_buffer(&llvm_module, FileType::Object)
-        .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        .map_err(|error| capture_failure(BackendError::Llvm(error.to_string()), &llvm_module))?;
     Ok(buffer.as_slice().to_vec())
 }
 
@@ -248,7 +293,7 @@ fn lower_module<'ctx>(
     mir: &MirModule,
     target_machine: &TargetMachine,
     target: Target,
-) -> Result<Module<'ctx>, BackendError> {
+) -> Result<Module<'ctx>, BackendFailure> {
     let module_name = mir.source_path.as_deref().unwrap_or("ysa");
     let llvm_module = context.create_module(module_name);
     llvm_module.set_triple(&inkwell::targets::TargetTriple::create(
@@ -258,16 +303,38 @@ fn lower_module<'ctx>(
 
     let builder = context.create_builder();
     {
-        let mut lowerer = ModuleLowerer::new(context, builder, &llvm_module, mir)?;
-        lowerer.declare_functions()?;
-        lowerer.define_structs()?;
-        lowerer.lower_functions()?;
-        lowerer.define_entry_wrapper()?;
+        let mut lowerer = ModuleLowerer::new(context, builder, &llvm_module, mir, target)
+            .map_err(BackendFailure::from)?;
+        lowerer
+            .declare_functions()
+            .map_err(|error| capture_failure(error, &llvm_module))?;
+        lowerer
+            .define_structs()
+            .map_err(|error| capture_failure(error, &llvm_module))?;
+        lowerer
+            .lower_functions()
+            .map_err(|error| capture_failure(error, &llvm_module))?;
+        lowerer
+            .define_entry_wrapper()
+            .map_err(|error| capture_failure(error, &llvm_module))?;
+        if let Some(debug) = lowerer.debug.as_ref() {
+            debug.builder.finalize();
+        }
     }
-    llvm_module
-        .verify()
-        .map_err(|error| BackendError::Llvm(error.to_string()))?;
     Ok(llvm_module)
+}
+
+fn verify_module(module: &Module<'_>) -> Result<(), BackendFailure> {
+    module
+        .verify()
+        .map_err(|error| capture_failure(BackendError::Llvm(error.to_string()), module))
+}
+
+fn capture_failure(error: BackendError, module: &Module<'_>) -> BackendFailure {
+    BackendFailure {
+        error,
+        llvm_ir: Some(module.print_to_string().to_string()),
+    }
 }
 
 struct ModuleLowerer<'ctx, 'mir, 'm> {
@@ -275,8 +342,18 @@ struct ModuleLowerer<'ctx, 'mir, 'm> {
     builder: Builder<'ctx>,
     module: &'m Module<'ctx>,
     mir: &'mir MirModule,
-    struct_types: HashMap<String, StructType<'ctx>>,
+    target: Target,
+    target_data: TargetData,
+    debug: Option<ModuleDebugInfo<'ctx>>,
+    debug_aggregate_types: RefCell<HashMap<DeclId, DIDerivedType<'ctx>>>,
+    struct_types: HashMap<DeclId, StructType<'ctx>>,
     function_values: HashMap<String, FunctionValue<'ctx>>,
+}
+
+struct ModuleDebugInfo<'ctx> {
+    builder: DebugInfoBuilder<'ctx>,
+    compile_unit: DICompileUnit<'ctx>,
+    file: DIFile<'ctx>,
 }
 
 struct FunctionLowerer<'ctx, 'a, 'mir, 'm> {
@@ -284,8 +361,24 @@ struct FunctionLowerer<'ctx, 'a, 'mir, 'm> {
     builder: &'a Builder<'ctx>,
     function: &'mir MirFunction,
     llvm_function: FunctionValue<'ctx>,
+    debug_scope: Option<DISubprogram<'ctx>>,
+    lexical_blocks: RefCell<HashMap<(u32, u32), DILexicalBlock<'ctx>>>,
     blocks: Vec<BasicBlock<'ctx>>,
     locals: Vec<PointerValue<'ctx>>,
+}
+
+fn mir_struct_shape<'a>(
+    mir: &'a MirModule,
+    aggregate: &ysa_sema::AggregateType,
+) -> Option<&'a ysa_mir::MirStruct> {
+    mir.structs.get(&aggregate.decl_id)
+}
+
+fn llvm_struct_type<'ctx>(
+    struct_types: &HashMap<DeclId, StructType<'ctx>>,
+    aggregate: &ysa_sema::AggregateType,
+) -> Option<StructType<'ctx>> {
+    struct_types.get(&aggregate.decl_id).copied()
 }
 
 impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
@@ -294,16 +387,22 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         builder: Builder<'ctx>,
         module: &'m Module<'ctx>,
         mir: &'mir MirModule,
+        target: Target,
     ) -> Result<Self, BackendError> {
         let mut struct_types = HashMap::new();
-        for name in mir.structs.keys() {
-            struct_types.insert(name.clone(), context.opaque_struct_type(name));
+        for (decl_id, shape) in &mir.structs {
+            struct_types.insert(*decl_id, context.opaque_struct_type(&shape.name));
         }
+        let debug = create_debug_info(context, module, mir);
         Ok(Self {
             context,
             builder,
             module,
             mir,
+            target,
+            target_data: TargetData::create(&module.get_data_layout().as_str().to_string_lossy()),
+            debug,
+            debug_aggregate_types: RefCell::new(HashMap::new()),
             struct_types,
             function_values: HashMap::new(),
         })
@@ -336,14 +435,17 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
     }
 
     fn define_structs(&mut self) -> Result<(), BackendError> {
-        for (name, shape) in &self.mir.structs {
+        for (decl_id, shape) in &self.mir.structs {
             let field_types = shape
                 .field_types
                 .iter()
                 .map(|ty| self.lower_basic_type(ty))
                 .collect::<Result<Vec<_>, _>>()?;
-            let struct_type = self.struct_types.get(name).copied().ok_or_else(|| {
-                BackendError::InvalidMir(format!("missing LLVM struct placeholder for `{name}`"))
+            let struct_type = self.struct_types.get(decl_id).copied().ok_or_else(|| {
+                BackendError::InvalidMir(format!(
+                    "missing LLVM struct placeholder for `{}`",
+                    shape.name
+                ))
             })?;
             struct_type.set_body(&field_types, false);
         }
@@ -469,22 +571,38 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                 let ptr = self.context.ptr_type(AddressSpace::default()).into();
                 Ok(self.context.struct_type(&[len, ptr], false).into())
             }
+            Type::Option(inner) => {
+                let tag = self.context.bool_type().into();
+                let payload = self.lower_basic_type(inner)?;
+                Ok(self.context.struct_type(&[tag, payload], false).into())
+            }
+            Type::ErrorUnion { error, payload } => {
+                let tag = self.context.bool_type().into();
+                let error = self.lower_basic_type(error)?;
+                let payload = self.lower_basic_type(payload)?;
+                Ok(self
+                    .context
+                    .struct_type(&[tag, error, payload], false)
+                    .into())
+            }
             Type::String => {
                 let len = self.context.i64_type().into();
                 let ptr = self.context.ptr_type(AddressSpace::default()).into();
                 Ok(self.context.struct_type(&[len, ptr], false).into())
             }
-            Type::Struct(name) => self
+            Type::Aggregate(aggregate) => self
                 .struct_types
-                .get(name)
+                .get(&aggregate.decl_id)
                 .copied()
+                .or_else(|| llvm_struct_type(&self.struct_types, aggregate))
                 .map(Into::into)
                 .ok_or_else(|| {
-                    BackendError::InvalidMir(format!("missing struct shape for `{name}`"))
+                    BackendError::InvalidMir(format!(
+                        "missing struct shape for `{}`",
+                        aggregate.name
+                    ))
                 }),
-            Type::Unit => Err(BackendError::Unsupported(
-                "unit is not a first-class basic type".to_string(),
-            )),
+            Type::Unit => Ok(self.context.struct_type(&[], false).into()),
             Type::Type => Err(BackendError::Unsupported(
                 "cannot lower builtin `type` to LLVM".to_string(),
             )),
@@ -610,12 +728,520 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
     }
 }
 
+fn create_debug_info<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    mir: &MirModule,
+) -> Option<ModuleDebugInfo<'ctx>> {
+    let source_path = mir.source_path.as_deref()?;
+    let source_path = Path::new(source_path);
+    let filename = source_path.file_name()?.to_str()?;
+    let directory = source_path
+        .parent()
+        .and_then(|path| path.to_str())
+        .unwrap_or(".");
+    module.add_basic_value_flag(
+        "Debug Info Version",
+        FlagBehavior::Warning,
+        context.i32_type().const_int(3, false),
+    );
+    let (builder, compile_unit) = module.create_debug_info_builder(
+        true,
+        DWARFSourceLanguage::C,
+        filename,
+        directory,
+        "ysa",
+        false,
+        "",
+        0,
+        "",
+        DWARFEmissionKind::Full,
+        0,
+        false,
+        false,
+        "",
+        "",
+    );
+    let file = builder.create_file(filename, directory);
+    Some(ModuleDebugInfo {
+        builder,
+        compile_unit,
+        file,
+    })
+}
+
+fn function_debug_line(function: &MirFunction, mir: &MirModule) -> u32 {
+    for block in &function.blocks {
+        for statement in &block.statements {
+            let span = match statement {
+                Statement::Assign { source, .. } | Statement::Eval { source, .. } => source.span,
+            };
+            return mir.line_col(span.start).0.max(1);
+        }
+        if let Terminator::Return {
+            source: Some(source),
+            ..
+        }
+        | Terminator::Switch { source, .. } = &block.terminator
+        {
+            return mir.line_col(source.span.start).0.max(1);
+        }
+    }
+    1
+}
+
+fn insert_debug_declare<'ctx>(
+    debug: &ModuleDebugInfo<'ctx>,
+    storage: PointerValue<'ctx>,
+    variable: inkwell::debug_info::DILocalVariable<'ctx>,
+    location: inkwell::debug_info::DILocation<'ctx>,
+    instruction: InstructionValue<'ctx>,
+) {
+    let expression = debug.builder.create_expression(vec![]);
+    // SAFETY: LLVM 21 returns debug records from declare insertion, but Inkwell's wrapper
+    // still tries to reinterpret that result as an InstructionValue and panics. We call the
+    // raw LLVM C API directly and intentionally ignore the returned debug record because we
+    // only need the side effect of attaching the declaration to the instruction stream.
+    unsafe {
+        LLVMDIBuilderInsertDeclareRecordBefore(
+            debug.builder.as_mut_ptr(),
+            storage.as_value_ref(),
+            variable.as_mut_ptr(),
+            expression.as_mut_ptr(),
+            location.as_mut_ptr(),
+            instruction.as_value_ref(),
+        );
+    }
+}
+
+fn debug_type_for<'ctx>(
+    module: &ModuleLowerer<'ctx, '_, '_>,
+    ty: &Type,
+) -> Result<DIType<'ctx>, BackendError> {
+    let debug = module.debug.as_ref().ok_or_else(|| {
+        BackendError::Unsupported("debug type requested without debug info enabled".to_string())
+    })?;
+    match ty {
+        Type::Bool => Ok(debug
+            .builder
+            .create_basic_type("bool", 8, DW_ATE_BOOLEAN, DIFlags::PUBLIC)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::I8 => Ok(debug
+            .builder
+            .create_basic_type("i8", 8, DW_ATE_SIGNED, DIFlags::PUBLIC)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::U8 => Ok(debug
+            .builder
+            .create_basic_type("u8", 8, DW_ATE_UNSIGNED, DIFlags::PUBLIC)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::I16 => Ok(debug
+            .builder
+            .create_basic_type("i16", 16, DW_ATE_SIGNED, DIFlags::PUBLIC)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::U16 => Ok(debug
+            .builder
+            .create_basic_type("u16", 16, DW_ATE_UNSIGNED, DIFlags::PUBLIC)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::I32 => Ok(debug
+            .builder
+            .create_basic_type("i32", 32, DW_ATE_SIGNED, DIFlags::PUBLIC)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::U32 => Ok(debug
+            .builder
+            .create_basic_type("u32", 32, DW_ATE_UNSIGNED, DIFlags::PUBLIC)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::I64 => Ok(debug
+            .builder
+            .create_basic_type("i64", 64, DW_ATE_SIGNED, DIFlags::PUBLIC)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::Isize => Ok(debug
+            .builder
+            .create_basic_type(
+                "isize",
+                module.target.pointer_size() * 8,
+                DW_ATE_SIGNED,
+                DIFlags::PUBLIC,
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::U64 | Type::ConstInt => Ok(debug
+            .builder
+            .create_basic_type("u64", 64, DW_ATE_UNSIGNED, DIFlags::PUBLIC)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::Usize => Ok(debug
+            .builder
+            .create_basic_type(
+                "usize",
+                module.target.pointer_size() * 8,
+                DW_ATE_UNSIGNED,
+                DIFlags::PUBLIC,
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::F32 => Ok(debug
+            .builder
+            .create_basic_type("f32", 32, DW_ATE_FLOAT, DIFlags::PUBLIC)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::F64 => Ok(debug
+            .builder
+            .create_basic_type("f64", 64, DW_ATE_FLOAT, DIFlags::PUBLIC)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::Pointer { pointee, .. } => {
+            let pointee_ty = debug_type_for(module, pointee)?;
+            let type_name = debug_type_name(ty);
+            Ok(debug
+                .builder
+                .create_pointer_type(
+                    &type_name,
+                    pointee_ty,
+                    module.target.pointer_size() * 8,
+                    0,
+                    AddressSpace::default(),
+                )
+                .as_type())
+        }
+        Type::Aggregate(aggregate) => debug_aggregate_type(module, aggregate),
+        Type::Option(inner) => {
+            let field_names = [String::from("$tag"), String::from("$some")];
+            let field_types = [Type::Bool, inner.as_ref().clone()];
+            debug_lowered_composite_type(
+                module,
+                &debug_type_name(ty),
+                ty,
+                &field_names,
+                &field_types,
+            )
+        }
+        Type::ErrorUnion { error, payload } => {
+            let field_names = [
+                String::from("$tag"),
+                String::from("$err"),
+                String::from("$ok"),
+            ];
+            let field_types = [Type::Bool, error.as_ref().clone(), payload.as_ref().clone()];
+            debug_lowered_composite_type(
+                module,
+                &debug_type_name(ty),
+                ty,
+                &field_names,
+                &field_types,
+            )
+        }
+        Type::String => {
+            let field_names = [String::from("len"), String::from("bytes")];
+            let field_types = [
+                Type::Usize,
+                Type::Pointer {
+                    pointee: Arc::new(Type::U8),
+                    mutable: false,
+                },
+            ];
+            debug_lowered_composite_type(
+                module,
+                &debug_type_name(ty),
+                ty,
+                &field_names,
+                &field_types,
+            )
+        }
+        Type::Slice(element) => {
+            let field_names = [String::from("len"), String::from("ptr")];
+            let field_types = [
+                Type::Usize,
+                Type::Pointer {
+                    pointee: element.clone(),
+                    mutable: false,
+                },
+            ];
+            debug_lowered_composite_type(
+                module,
+                &debug_type_name(ty),
+                ty,
+                &field_names,
+                &field_types,
+            )
+        }
+        Type::Unit => Ok(debug
+            .builder
+            .create_basic_type("void", 0, DW_ATE_ADDRESS, DIFlags::PUBLIC)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .as_type()),
+        Type::Type | Type::Module(_) | Type::Unknown => Err(BackendError::Unsupported(format!(
+            "debug info for type `{:?}` is not supported",
+            ty
+        ))),
+    }
+}
+
+fn debug_lowered_composite_type<'ctx>(
+    module: &ModuleLowerer<'ctx, '_, '_>,
+    type_name: &str,
+    lowered_ty: &Type,
+    field_names: &[String],
+    field_types: &[Type],
+) -> Result<DIType<'ctx>, BackendError> {
+    module.debug.as_ref().ok_or_else(|| {
+        BackendError::Unsupported("composite debug type requested without debug info".to_string())
+    })?;
+    let llvm_struct = module.lower_basic_type(lowered_ty)?.into_struct_type();
+    build_debug_composite_type(module, type_name, field_names, field_types, llvm_struct)
+}
+
+fn build_debug_composite_type<'ctx>(
+    module: &ModuleLowerer<'ctx, '_, '_>,
+    name: &str,
+    field_names: &[String],
+    field_types: &[Type],
+    llvm_struct: StructType<'ctx>,
+) -> Result<DIType<'ctx>, BackendError> {
+    let debug = module.debug.as_ref().ok_or_else(|| {
+        BackendError::Unsupported("composite debug type requested without debug info".to_string())
+    })?;
+    let mut members = Vec::with_capacity(field_names.len());
+    for (index, (field_name, field_ty)) in field_names.iter().zip(field_types.iter()).enumerate() {
+        let member_name = debug_member_name(field_name);
+        let member_ty = debug_type_for(module, field_ty)?;
+        let llvm_field_ty = llvm_struct
+            .get_field_type_at_index(index as u32)
+            .ok_or_else(|| {
+                BackendError::InvalidMir(format!("missing LLVM field {index} for `{name}`"))
+            })?;
+        let size_bits = module.target_data.get_bit_size(&llvm_field_ty);
+        let align_bits = module.target_data.get_abi_alignment(&llvm_field_ty) * 8;
+        let offset_bits = module
+            .target_data
+            .offset_of_element(&llvm_struct, index as u32)
+            .unwrap_or(0)
+            * 8;
+        members.push(
+            debug
+                .builder
+                .create_member_type(
+                    debug.compile_unit.as_debug_info_scope(),
+                    member_name.as_ref(),
+                    debug.file,
+                    1,
+                    size_bits,
+                    align_bits,
+                    offset_bits,
+                    DIFlags::PUBLIC,
+                    member_ty,
+                )
+                .as_type(),
+        );
+    }
+    Ok(debug
+        .builder
+        .create_struct_type(
+            debug.compile_unit.as_debug_info_scope(),
+            name,
+            debug.file,
+            1,
+            module.target_data.get_bit_size(&llvm_struct),
+            module.target_data.get_abi_alignment(&llvm_struct) * 8,
+            DIFlags::PUBLIC,
+            None,
+            &members,
+            0,
+            None,
+            name,
+        )
+        .as_type())
+}
+
+fn debug_member_name(field_name: &str) -> Cow<'_, str> {
+    match field_name {
+        "$tag" => Cow::Borrowed("tag"),
+        "$some" => Cow::Borrowed("some"),
+        "$err" => Cow::Borrowed("err"),
+        "$ok" => Cow::Borrowed("ok"),
+        other => Cow::Borrowed(other),
+    }
+}
+
+fn debug_aggregate_type<'ctx>(
+    module: &ModuleLowerer<'ctx, '_, '_>,
+    aggregate: &ysa_sema::AggregateType,
+) -> Result<DIType<'ctx>, BackendError> {
+    if let Some(cached) = module
+        .debug_aggregate_types
+        .borrow()
+        .get(&aggregate.decl_id)
+        .copied()
+    {
+        return Ok(cached.as_type());
+    }
+    let debug = module.debug.as_ref().ok_or_else(|| {
+        BackendError::Unsupported("aggregate debug type requested without debug info".to_string())
+    })?;
+    let placeholder = unsafe {
+        debug
+            .builder
+            .create_placeholder_derived_type(module.context)
+    };
+    module
+        .debug_aggregate_types
+        .borrow_mut()
+        .insert(aggregate.decl_id, placeholder);
+
+    let shape = module.mir.structs.get(&aggregate.decl_id).ok_or_else(|| {
+        BackendError::InvalidMir(format!("missing MIR shape for `{}`", aggregate.name))
+    })?;
+    let llvm_struct = module
+        .struct_types
+        .get(&aggregate.decl_id)
+        .copied()
+        .ok_or_else(|| {
+            BackendError::InvalidMir(format!("missing LLVM struct type for `{}`", aggregate.name))
+        })?;
+
+    let composite = build_debug_composite_type(
+        module,
+        &aggregate.name,
+        &shape.field_names,
+        &shape.field_types,
+        llvm_struct,
+    )?;
+    let typedef = debug.builder.create_typedef(
+        composite,
+        &aggregate.name,
+        debug.file,
+        1,
+        debug.compile_unit.as_debug_info_scope(),
+        0,
+    );
+    unsafe {
+        debug
+            .builder
+            .replace_placeholder_derived_type(placeholder, typedef);
+    }
+    module
+        .debug_aggregate_types
+        .borrow_mut()
+        .insert(aggregate.decl_id, typedef);
+    Ok(typedef.as_type())
+}
+
+fn debug_type_name(ty: &Type) -> String {
+    match ty {
+        Type::Bool => "bool".to_string(),
+        Type::I8 => "i8".to_string(),
+        Type::U8 => "u8".to_string(),
+        Type::I16 => "i16".to_string(),
+        Type::U16 => "u16".to_string(),
+        Type::I32 => "i32".to_string(),
+        Type::U32 => "u32".to_string(),
+        Type::I64 => "i64".to_string(),
+        Type::Isize => "isize".to_string(),
+        Type::U64 => "u64".to_string(),
+        Type::Usize => "usize".to_string(),
+        Type::F32 => "f32".to_string(),
+        Type::F64 => "f64".to_string(),
+        Type::ConstInt => "const_int".to_string(),
+        Type::Unit => "void".to_string(),
+        Type::String => "string".to_string(),
+        Type::Slice(element) => format!("[]{}", debug_type_name(element)),
+        Type::Option(inner) => format!("?{}", debug_type_name(inner)),
+        Type::Pointer { pointee, mutable } => {
+            if *mutable {
+                format!("^mut {}", debug_type_name(pointee))
+            } else {
+                format!("^{}", debug_type_name(pointee))
+            }
+        }
+        Type::Aggregate(aggregate) => aggregate.name.clone(),
+        Type::ErrorUnion { error, payload } => {
+            format!("{}!{}", debug_type_name(error), debug_type_name(payload))
+        }
+        Type::Type => "type".to_string(),
+        Type::Module(name) => format!("module({name:?})"),
+        Type::Unknown => "unknown".to_string(),
+    }
+}
+
+fn debug_subroutine_type<'ctx>(
+    module: &ModuleLowerer<'ctx, '_, '_>,
+    function: &MirFunction,
+) -> Result<inkwell::debug_info::DISubroutineType<'ctx>, BackendError> {
+    let debug = module.debug.as_ref().ok_or_else(|| {
+        BackendError::Unsupported("subroutine debug type requested without debug info".to_string())
+    })?;
+    let return_type = match function.return_type {
+        Type::Unit => None,
+        _ => Some(debug_type_for(module, &function.return_type)?),
+    };
+    let mut parameter_types = Vec::with_capacity(function.param_count);
+    for local in function.locals.iter().take(function.param_count) {
+        parameter_types.push(debug_type_for(module, &local.ty)?);
+    }
+    Ok(debug.builder.create_subroutine_type(
+        debug.file,
+        return_type,
+        &parameter_types,
+        DIFlags::PUBLIC,
+    ))
+}
+
+fn lexical_scope_for_span<'ctx>(
+    module: &ModuleLowerer<'ctx, '_, '_>,
+    debug_scope: DISubprogram<'ctx>,
+    lexical_blocks: &RefCell<HashMap<(u32, u32), DILexicalBlock<'ctx>>>,
+    span: ysa_diagnostics::Span,
+) -> Option<inkwell::debug_info::DIScope<'ctx>> {
+    let debug = module.debug.as_ref()?;
+    let (line, column) = module.mir.line_col(span.start);
+    let key = (line.max(1), column.max(1));
+    if let Some(scope) = lexical_blocks.borrow().get(&key).copied() {
+        return Some(scope.as_debug_info_scope());
+    }
+    let scope = debug.builder.create_lexical_block(
+        debug_scope.as_debug_info_scope(),
+        debug.file,
+        key.0,
+        key.1,
+    );
+    lexical_blocks.borrow_mut().insert(key, scope);
+    Some(scope.as_debug_info_scope())
+}
+
 impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
     fn new(
         module: &'a ModuleLowerer<'ctx, 'mir, 'm>,
         function: &'mir MirFunction,
         llvm_function: FunctionValue<'ctx>,
     ) -> Result<Self, BackendError> {
+        let debug_scope = if let Some(debug) = module.debug.as_ref() {
+            let line = function_debug_line(function, module.mir);
+            let subroutine_type = debug_subroutine_type(module, function)?;
+            let subprogram = debug.builder.create_function(
+                debug.compile_unit.as_debug_info_scope(),
+                &function.name,
+                Some(&function.canonical_name),
+                debug.file,
+                line,
+                subroutine_type,
+                true,
+                true,
+                line,
+                DIFlags::PUBLIC,
+                false,
+            );
+            llvm_function.set_subprogram(subprogram);
+            Some(subprogram)
+        } else {
+            None
+        };
         let blocks = function
             .blocks
             .iter()
@@ -627,11 +1253,27 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             .collect::<Vec<_>>();
         let entry_builder = module.context.create_builder();
         entry_builder.position_at_end(blocks[0]);
+        let lexical_blocks = RefCell::new(HashMap::new());
+        let mut declare_anchor = None;
+        if let (Some(debug), Some(debug_scope)) = (module.debug.as_ref(), debug_scope) {
+            let line = function_debug_line(function, module.mir);
+            let location = debug.builder.create_debug_location(
+                module.context,
+                line,
+                1,
+                debug_scope.as_debug_info_scope(),
+                None,
+            );
+            entry_builder.set_current_debug_location(location);
+        }
         let mut locals = Vec::with_capacity(function.locals.len());
         for local in &function.locals {
             let alloca = entry_builder
                 .build_alloca(module.lower_basic_type(&local.ty)?, &local.name)
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            if declare_anchor.is_none() {
+                declare_anchor = alloca.as_instruction_value();
+            }
             locals.push(alloca);
         }
         for (index, param) in llvm_function.get_param_iter().enumerate() {
@@ -641,15 +1283,71 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                     index, function.canonical_name
                 ))
             })?;
-            entry_builder
+            let store = entry_builder
                 .build_store(ptr, param)
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            if declare_anchor.is_none() {
+                declare_anchor = Some(store);
+            }
+        }
+        if let (Some(debug), Some(debug_scope)) = (module.debug.as_ref(), debug_scope) {
+            let line = function_debug_line(function, module.mir);
+            let location = debug.builder.create_debug_location(
+                module.context,
+                line,
+                1,
+                debug_scope.as_debug_info_scope(),
+                None,
+            );
+            for (index, local) in function.locals.iter().enumerate() {
+                let storage = locals.get(index).copied().ok_or_else(|| {
+                    BackendError::InvalidMir(format!(
+                        "local {} missing stack storage in `{}`",
+                        index, function.canonical_name
+                    ))
+                })?;
+                let ty = debug_type_for(module, &local.ty)?;
+                let variable = if index < function.param_count {
+                    debug.builder.create_parameter_variable(
+                        debug_scope.as_debug_info_scope(),
+                        &local.name,
+                        (index + 1) as u32,
+                        debug.file,
+                        line,
+                        ty,
+                        true,
+                        DIFlags::PUBLIC,
+                    )
+                } else {
+                    let scope = local
+                        .definition_span
+                        .and_then(|span| {
+                            lexical_scope_for_span(module, debug_scope, &lexical_blocks, span)
+                        })
+                        .unwrap_or_else(|| debug_scope.as_debug_info_scope());
+                    debug.builder.create_auto_variable(
+                        scope,
+                        &local.name,
+                        debug.file,
+                        line,
+                        ty,
+                        true,
+                        DIFlags::PUBLIC,
+                        0,
+                    )
+                };
+                if let Some(anchor) = declare_anchor {
+                    insert_debug_declare(debug, storage, variable, location, anchor);
+                }
+            }
         }
         Ok(Self {
             module,
             builder: &module.builder,
             function,
             llvm_function,
+            debug_scope,
+            lexical_blocks,
             blocks,
             locals,
         })
@@ -675,6 +1373,11 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
     }
 
     fn lower_statement(&mut self, statement: &Statement) -> Result<(), BackendError> {
+        match statement {
+            Statement::Assign { source, .. } | Statement::Eval { source, .. } => {
+                self.set_debug_location(source.span);
+            }
+        }
         match statement {
             Statement::Assign { target, value, .. } => {
                 let ptr = self.lower_place_ptr(target)?;
@@ -734,6 +1437,14 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
     fn lower_terminator(&mut self, terminator: &Terminator) -> Result<(), BackendError> {
         match terminator {
             Terminator::Return {
+                source: Some(source),
+                ..
+            }
+            | Terminator::Switch { source, .. } => self.set_debug_location(source.span),
+            Terminator::Return { source: None, .. } | Terminator::Goto { .. } => {}
+        }
+        match terminator {
+            Terminator::Return {
                 value: Some(value), ..
             } => {
                 let value =
@@ -790,6 +1501,28 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 }
             }
         }
+    }
+
+    fn set_debug_location(&self, span: ysa_diagnostics::Span) {
+        let Some(debug_scope) = self
+            .debug_scope
+            .and_then(|scope| lexical_scope_for_span(self.module, scope, &self.lexical_blocks, span))
+            .or_else(|| self.debug_scope.map(|scope| scope.as_debug_info_scope()))
+        else {
+            return;
+        };
+        let Some(debug) = self.module.debug.as_ref() else {
+            return;
+        };
+        let (line, column) = self.module.mir.line_col(span.start);
+        let location = debug.builder.create_debug_location(
+            self.module.context,
+            line.max(1),
+            column.max(1),
+            debug_scope,
+            None,
+        );
+        self.builder.set_current_debug_location(location);
     }
 
     fn lower_switch_constant(
@@ -932,33 +1665,59 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 ty, lhs, op, rhs, ..
             } => self.lower_compare(ty, *op, lhs, rhs),
             Rvalue::AggregateStruct { ty, fields, .. } => {
-                let Type::Struct(name) = ty else {
+                let Type::Aggregate(aggregate) = ty else {
                     return Err(BackendError::InvalidMir(
                         "aggregate struct rvalue must carry a struct type".to_string(),
                     ));
                 };
-                let struct_ty = self.module.struct_types.get(name).copied().ok_or_else(|| {
-                    BackendError::InvalidMir(format!("missing LLVM struct type for `{name}`"))
+                let struct_ty = self
+                    .module
+                    .struct_types
+                    .get(&aggregate.decl_id)
+                    .copied()
+                    .or_else(|| llvm_struct_type(&self.module.struct_types, aggregate))
+                    .ok_or_else(|| {
+                        BackendError::InvalidMir(format!(
+                            "missing LLVM struct type for `{}`",
+                            aggregate.name
+                        ))
+                    })?;
+                let shape = mir_struct_shape(self.module.mir, aggregate).ok_or_else(|| {
+                    BackendError::InvalidMir(format!(
+                        "missing MIR struct shape for `{}`",
+                        aggregate.name
+                    ))
                 })?;
-                let shape = self.module.mir.structs.get(name).ok_or_else(|| {
-                    BackendError::InvalidMir(format!("missing MIR struct shape for `{name}`"))
-                })?;
-                let mut aggregate = struct_ty.get_undef();
+                let mut aggregate_value = struct_ty.get_undef();
                 for (index, operand) in fields.iter().enumerate() {
                     let field_ty = shape.field_types.get(index).ok_or_else(|| {
                         BackendError::InvalidMir(format!(
-                            "field index {} out of bounds for `{name}`",
-                            index
+                            "field index {} out of bounds for `{}`",
+                            index, aggregate.name
                         ))
                     })?;
                     let field = self.lower_operand_with_type(operand, Some(field_ty))?;
-                    aggregate = self
+                    aggregate_value = self
                         .builder
-                        .build_insert_value(aggregate, field, index as u32, "insert_field")
+                        .build_insert_value(aggregate_value, field, index as u32, "insert_field")
                         .map_err(|error| BackendError::Llvm(error.to_string()))?
                         .into_struct_value();
                 }
-                Ok(aggregate.into())
+                Ok(aggregate_value.into())
+            }
+            Rvalue::Variant {
+                ty,
+                variant_index,
+                payload,
+                ..
+            } => {
+                let variant_ty = match expected_ty {
+                    Some(Type::Option(inner)) if matches!(ty, Type::Option(_)) => {
+                        Type::Option(inner.clone())
+                    }
+                    _ => ty.clone(),
+                };
+                lower_variant_value(self, &variant_ty, *variant_index, payload.as_ref())
             }
             Rvalue::AddressOf { place, .. } => Ok(self.lower_place_ptr(place)?.into()),
             Rvalue::Call {
@@ -1425,6 +2184,21 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
         if actual_ty == expected_ty {
             return Ok(value);
         }
+        if matches!(
+            (actual_ty, expected_ty),
+            (
+                Type::Pointer {
+                    pointee: actual_pointee,
+                    mutable: true,
+                },
+                Type::Pointer {
+                    pointee: expected_pointee,
+                    mutable: false,
+                },
+            ) if actual_pointee == expected_pointee
+        ) {
+            return Ok(value);
+        }
         if matches!(actual_ty, Type::ConstInt)
             && matches!(
                 expected_ty,
@@ -1576,8 +2350,10 @@ fn display_type(ty: &Type) -> &'static str {
         Type::F64 => "f64",
         Type::String => "string",
         Type::Slice(_) => "slice",
+        Type::Option(_) => "option",
+        Type::ErrorUnion { .. } => "error union",
         Type::Pointer { .. } => "pointer",
-        Type::Struct(_) => "struct",
+        Type::Aggregate(_) => "struct",
         Type::Module(_) => "module",
         Type::ConstInt => "untyped int",
         Type::Unit => "unit",
@@ -1587,9 +2363,12 @@ fn display_type(ty: &Type) -> &'static str {
 
 fn projected_field_type(ty: &Type, index: u32, mir: &MirModule) -> Result<Type, BackendError> {
     match ty {
-        Type::Struct(name) => {
-            let shape = mir.structs.get(name).ok_or_else(|| {
-                BackendError::InvalidMir(format!("missing MIR struct shape for `{name}`"))
+        Type::Aggregate(aggregate) => {
+            let shape = mir_struct_shape(mir, aggregate).ok_or_else(|| {
+                BackendError::InvalidMir(format!(
+                    "missing MIR struct shape for `{}`",
+                    aggregate.name
+                ))
             })?;
             shape
                 .field_types
@@ -1597,8 +2376,8 @@ fn projected_field_type(ty: &Type, index: u32, mir: &MirModule) -> Result<Type, 
                 .cloned()
                 .ok_or_else(|| {
                     BackendError::InvalidMir(format!(
-                        "field index {} out of bounds for `{name}`",
-                        index
+                        "field index {} out of bounds for `{}`",
+                        index, aggregate.name
                     ))
                 })
         }
@@ -1610,6 +2389,21 @@ fn projected_field_type(ty: &Type, index: u32, mir: &MirModule) -> Result<Type, 
             }),
             other => Err(BackendError::InvalidMir(format!(
                 "slice field index {other} out of bounds"
+            ))),
+        },
+        Type::Option(inner) => match index {
+            0 => Ok(Type::Bool),
+            1 => Ok(inner.as_ref().clone()),
+            other => Err(BackendError::InvalidMir(format!(
+                "option field index {other} out of bounds"
+            ))),
+        },
+        Type::ErrorUnion { error, payload } => match index {
+            0 => Ok(Type::Bool),
+            1 => Ok(error.as_ref().clone()),
+            2 => Ok(payload.as_ref().clone()),
+            other => Err(BackendError::InvalidMir(format!(
+                "error union field index {other} out of bounds"
             ))),
         },
         Type::String => match index {
@@ -1629,20 +2423,180 @@ fn projected_field_type(ty: &Type, index: u32, mir: &MirModule) -> Result<Type, 
     }
 }
 
+fn lower_variant_value<'ctx, 'mir, 'm>(
+    lowerer: &mut FunctionLowerer<'ctx, '_, 'mir, 'm>,
+    ty: &Type,
+    variant_index: u32,
+    payload: Option<&Operand>,
+) -> Result<BasicValueEnum<'ctx>, BackendError> {
+    match ty {
+        Type::Aggregate(aggregate) => {
+            let struct_ty = lowerer
+                .module
+                .struct_types
+                .get(&aggregate.decl_id)
+                .copied()
+                .or_else(|| llvm_struct_type(&lowerer.module.struct_types, aggregate))
+                .ok_or_else(|| {
+                    BackendError::InvalidMir(format!(
+                        "missing LLVM tag type for `{}`",
+                        aggregate.name
+                    ))
+                })?;
+            let shape = mir_struct_shape(lowerer.module.mir, aggregate).ok_or_else(|| {
+                BackendError::InvalidMir(format!("missing MIR tag shape for `{}`", aggregate.name))
+            })?;
+            let payload_slot = 1 + (variant_index as usize);
+            let payload_ty = shape.field_types.get(payload_slot).ok_or_else(|| {
+                BackendError::InvalidMir(format!(
+                    "tag payload slot {} out of bounds for `{}`",
+                    payload_slot, aggregate.name
+                ))
+            })?;
+            let discr_ty = shape.field_types.first().ok_or_else(|| {
+                BackendError::InvalidMir(format!(
+                    "tag discriminant missing for `{}`",
+                    aggregate.name
+                ))
+            })?;
+            let discr_int_ty = lowerer.module.lower_basic_type(discr_ty)?.into_int_type();
+            let mut aggregate_value = struct_ty.const_zero();
+            aggregate_value = lowerer
+                .builder
+                .build_insert_value(
+                    aggregate_value,
+                    discr_int_ty.const_int(u64::from(variant_index), false),
+                    0,
+                    "tag_index",
+                )
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+                .into_struct_value();
+            if let Some(payload) = payload {
+                let payload = lowerer.lower_operand_with_type(payload, Some(payload_ty))?;
+                aggregate_value = lowerer
+                    .builder
+                    .build_insert_value(
+                        aggregate_value,
+                        payload,
+                        payload_slot as u32,
+                        "tag_payload",
+                    )
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_struct_value();
+            }
+            Ok(aggregate_value.into())
+        }
+        Type::Option(inner) => {
+            let option_ty = lowerer.module.lower_basic_type(ty)?.into_struct_type();
+            let mut aggregate = option_ty.get_undef();
+            aggregate = lowerer
+                .builder
+                .build_insert_value(
+                    aggregate,
+                    lowerer
+                        .context()
+                        .bool_type()
+                        .const_int(u64::from(variant_index), false),
+                    0,
+                    "option_tag",
+                )
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+                .into_struct_value();
+            match (variant_index, payload) {
+                (0, None) => Ok(aggregate.into()),
+                (1, Some(payload)) => {
+                    let payload = lowerer.lower_operand_with_type(payload, Some(inner))?;
+                    aggregate = lowerer
+                        .builder
+                        .build_insert_value(aggregate, payload, 1, "option_payload")
+                        .map_err(|error| BackendError::Llvm(error.to_string()))?
+                        .into_struct_value();
+                    Ok(aggregate.into())
+                }
+                (0, Some(_)) => Err(BackendError::InvalidMir(
+                    "none variant cannot carry a payload".to_string(),
+                )),
+                (1, None) => Err(BackendError::InvalidMir(
+                    "some variant requires a payload".to_string(),
+                )),
+                _ => Err(BackendError::InvalidMir(
+                    "option variant index out of bounds".to_string(),
+                )),
+            }
+        }
+        Type::ErrorUnion { error, payload: ok } => {
+            let union_ty = lowerer.module.lower_basic_type(ty)?.into_struct_type();
+            let mut aggregate = union_ty.get_undef();
+            aggregate = lowerer
+                .builder
+                .build_insert_value(
+                    aggregate,
+                    lowerer
+                        .context()
+                        .bool_type()
+                        .const_int(u64::from(variant_index), false),
+                    0,
+                    "error_union_tag",
+                )
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+                .into_struct_value();
+            match (variant_index, payload) {
+                (0, Some(payload)) => {
+                    let payload = lowerer.lower_operand_with_type(payload, Some(error))?;
+                    aggregate = lowerer
+                        .builder
+                        .build_insert_value(aggregate, payload, 1, "error_union_err")
+                        .map_err(|error| BackendError::Llvm(error.to_string()))?
+                        .into_struct_value();
+                    Ok(aggregate.into())
+                }
+                (1, Some(payload)) => {
+                    let payload = lowerer.lower_operand_with_type(payload, Some(ok))?;
+                    aggregate = lowerer
+                        .builder
+                        .build_insert_value(aggregate, payload, 2, "error_union_ok")
+                        .map_err(|error| BackendError::Llvm(error.to_string()))?
+                        .into_struct_value();
+                    Ok(aggregate.into())
+                }
+                (0 | 1, None) => Err(BackendError::InvalidMir(
+                    "error union variant requires a payload".to_string(),
+                )),
+                _ => Err(BackendError::InvalidMir(
+                    "error union variant index out of bounds".to_string(),
+                )),
+            }
+        }
+        _ => Err(BackendError::InvalidMir(format!(
+            "variant rvalue requires a variant type, got `{}`",
+            display_type(ty)
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     use ysa_mir::{
-        BasicBlock, BasicBlockId, Constant, Local, LocalId, MirFunction, MirModule, MirStruct,
-        Operand, Place, Projection, Rvalue, SourceInfo, Statement, Terminator,
+        BasicBlock, BasicBlockId, Constant, Local, LocalId, MirAggregateKind, MirFunction,
+        MirModule, MirStruct, Operand, Place, Projection, Rvalue, SourceInfo, Statement,
+        Terminator,
     };
-    use ysa_sema::{BinaryOp, Type};
+    use ysa_sema::{AggregateType, BinaryOp, DeclId, Type};
 
     use super::{
         CodegenOptions, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel, Target, emit_llvm_ir,
         emit_object,
     };
+
+    fn aggregate(name: &str) -> Type {
+        Type::Aggregate(AggregateType {
+            decl_id: DeclId(1),
+            name: name.to_string(),
+        })
+    }
 
     #[test]
     fn linux_targets_map_to_expected_llvm_triples() {
@@ -1700,6 +2654,79 @@ mod tests {
     }
 
     #[test]
+    fn emits_llvm_ir_with_debug_metadata() {
+        let module = demo_module();
+        let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+        assert!(ir.contains("!DICompileUnit"));
+        assert!(ir.contains("distinct !DISubprogram"));
+        assert!(ir.contains("!dbg !"));
+        assert!(ir.contains("!DILocation("));
+        assert!(ir.contains("!DILocalVariable(name: \"value\""));
+        assert!(ir.contains("!DILocalVariable(name: \"result\""));
+    }
+
+    #[test]
+    fn emits_llvm_ir_with_function_signature_debug_types() {
+        let module = MirModule {
+            source_path: Some("sig.ysa".to_string()),
+            line_starts: vec![0],
+            structs: HashMap::new(),
+            functions: vec![MirFunction {
+                name: "flag".to_string(),
+                canonical_name: "sig.ysa::flag".to_string(),
+                param_count: 0,
+                locals: vec![],
+                blocks: vec![BasicBlock {
+                    id: BasicBlockId(0),
+                    statements: vec![],
+                    terminator: Terminator::Return {
+                        source: None,
+                        value: Some(Operand::Const(Constant::Bool(true))),
+                    },
+                }],
+                return_type: Type::Bool,
+            }],
+        };
+        let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+        assert!(ir.contains("!DISubprogram(name: \"flag\""));
+        assert!(ir.contains("!DISubroutineType(flags: DIFlagPublic, types: !"));
+        assert!(ir.contains("!DIBasicType(name: \"bool\""));
+    }
+
+    #[test]
+    fn emits_llvm_ir_with_lexical_block_for_local_scope() {
+        let module = MirModule {
+            source_path: Some("scope.ysa".to_string()),
+            line_starts: vec![0, 8],
+            structs: HashMap::new(),
+            functions: vec![MirFunction {
+                name: "main".to_string(),
+                canonical_name: "scope.ysa::main".to_string(),
+                param_count: 0,
+                locals: vec![Local {
+                    name: "inner".to_string(),
+                    definition_span: Some(ysa_diagnostics::Span::new(8, 13)),
+                    ty: Type::I32,
+                    mutable: false,
+                }],
+                blocks: vec![BasicBlock {
+                    id: BasicBlockId(0),
+                    statements: vec![],
+                    terminator: Terminator::Return {
+                        source: None,
+                        value: Some(Operand::Const(Constant::Int(0))),
+                    },
+                }],
+                return_type: Type::I32,
+            }],
+        };
+        let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+        assert!(ir.contains("distinct !DILexicalBlock(scope: !"));
+        assert!(ir.contains("line: 2, column: 1"));
+        assert!(ir.contains("!DILocalVariable(name: \"inner\", scope: !"));
+    }
+
+    #[test]
     fn emits_llvm_ir_for_switch_control_flow() {
         let module = switch_module();
         let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
@@ -1713,7 +2740,6 @@ mod tests {
         assert!(ir.contains("call i32 @memcmp"));
         assert!(ir.contains("str_match_check_0"));
     }
-
 
     #[test]
     fn emits_object_for_x86_64() {
@@ -1736,6 +2762,7 @@ mod tests {
     fn demo_module() -> MirModule {
         MirModule {
             source_path: Some("demo.ysa".to_string()),
+            line_starts: vec![0],
             structs: HashMap::new(),
             functions: vec![
                 MirFunction {
@@ -1745,11 +2772,13 @@ mod tests {
                     locals: vec![
                         Local {
                             name: "value".to_string(),
+                            definition_span: None,
                             ty: Type::I32,
                             mutable: false,
                         },
                         Local {
                             name: "result".to_string(),
+                            definition_span: None,
                             ty: Type::I32,
                             mutable: false,
                         },
@@ -1793,6 +2822,7 @@ mod tests {
                     param_count: 0,
                     locals: vec![Local {
                         name: "result".to_string(),
+                        definition_span: None,
                         ty: Type::I32,
                         mutable: false,
                     }],
@@ -1832,6 +2862,7 @@ mod tests {
     fn string_match_module() -> MirModule {
         MirModule {
             source_path: Some("demo.ysa".to_string()),
+            line_starts: vec![0],
             structs: HashMap::new(),
             functions: vec![MirFunction {
                 name: "main".to_string(),
@@ -1839,6 +2870,7 @@ mod tests {
                 param_count: 0,
                 locals: vec![Local {
                     name: "value".to_string(),
+                    definition_span: None,
                     ty: Type::String,
                     mutable: false,
                 }],
@@ -1898,6 +2930,7 @@ mod tests {
     fn switch_module() -> MirModule {
         MirModule {
             source_path: Some("switch.ysa".to_string()),
+            line_starts: vec![0],
             structs: HashMap::new(),
             functions: vec![MirFunction {
                 name: "main".to_string(),
@@ -1905,6 +2938,7 @@ mod tests {
                 param_count: 0,
                 locals: vec![Local {
                     name: "flag".to_string(),
+                    definition_span: None,
                     ty: Type::Bool,
                     mutable: false,
                 }],
@@ -1965,14 +2999,17 @@ mod tests {
     fn emits_llvm_ir_for_structs() {
         let mut structs = HashMap::new();
         structs.insert(
-            "Vec2".to_string(),
+            DeclId(1),
             MirStruct {
+                name: "Vec2".to_string(),
+                kind: MirAggregateKind::Struct,
                 field_names: vec!["x".to_string(), "y".to_string()],
                 field_types: vec![Type::I32, Type::I32],
             },
         );
         let module = MirModule {
             source_path: Some("vec2.ysa".to_string()),
+            line_starts: vec![0],
             structs,
             functions: vec![MirFunction {
                 name: "main".to_string(),
@@ -1981,11 +3018,13 @@ mod tests {
                 locals: vec![
                     Local {
                         name: "point".to_string(),
-                        ty: Type::Struct("Vec2".to_string()),
+                        definition_span: None,
+                        ty: aggregate("Vec2"),
                         mutable: true,
                     },
                     Local {
                         name: "value".to_string(),
+                        definition_span: None,
                         ty: Type::I32,
                         mutable: false,
                     },
@@ -2005,7 +3044,7 @@ mod tests {
                                 source: SourceInfo {
                                     span: ysa_diagnostics::Span::new(0, 0),
                                 },
-                                ty: Type::Struct("Vec2".to_string()),
+                                ty: aggregate("Vec2"),
                                 fields: vec![
                                     Operand::Const(Constant::Int(1)),
                                     Operand::Const(Constant::Int(2)),
@@ -2048,5 +3087,203 @@ mod tests {
         let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
         assert!(ir.contains("%Vec2 = type { i32, i32 }"));
         assert!(ir.contains("getelementptr inbounds"));
+        assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"Vec2\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"x\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"y\""));
+    }
+
+    #[test]
+    fn emits_llvm_ir_with_tag_debug_field_metadata() {
+        let mut structs = HashMap::new();
+        structs.insert(
+            DeclId(1),
+            MirStruct {
+                name: "MyTag".to_string(),
+                kind: MirAggregateKind::Tag,
+                field_names: vec!["$tag".to_string(), "num".to_string()],
+                field_types: vec![Type::U8, Type::I32],
+            },
+        );
+        let module = MirModule {
+            source_path: Some("tag.ysa".to_string()),
+            line_starts: vec![0],
+            structs,
+            functions: vec![MirFunction {
+                name: "main".to_string(),
+                canonical_name: "tag.ysa::main".to_string(),
+                param_count: 0,
+                locals: vec![Local {
+                    name: "value".to_string(),
+                    definition_span: None,
+                    ty: Type::Aggregate(AggregateType {
+                        decl_id: DeclId(1),
+                        name: "MyTag".to_string(),
+                    }),
+                    mutable: false,
+                }],
+                blocks: vec![BasicBlock {
+                    id: BasicBlockId(0),
+                    statements: vec![],
+                    terminator: Terminator::Return {
+                        source: None,
+                        value: Some(Operand::Const(Constant::Int(0))),
+                    },
+                }],
+                return_type: Type::I32,
+            }],
+        };
+        let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+        assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"MyTag\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"tag\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"num\""));
+    }
+
+    #[test]
+    fn emits_llvm_ir_with_option_debug_field_metadata() {
+        let module = MirModule {
+            source_path: Some("option.ysa".to_string()),
+            line_starts: vec![0],
+            structs: HashMap::new(),
+            functions: vec![MirFunction {
+                name: "main".to_string(),
+                canonical_name: "option.ysa::main".to_string(),
+                param_count: 0,
+                locals: vec![Local {
+                    name: "value".to_string(),
+                    definition_span: None,
+                    ty: Type::Option(Arc::new(Type::I32)),
+                    mutable: false,
+                }],
+                blocks: vec![BasicBlock {
+                    id: BasicBlockId(0),
+                    statements: vec![],
+                    terminator: Terminator::Return {
+                        source: None,
+                        value: Some(Operand::Const(Constant::Int(0))),
+                    },
+                }],
+                return_type: Type::I32,
+            }],
+        };
+        let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+        assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"?i32\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"tag\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"some\""));
+    }
+
+    #[test]
+    fn emits_llvm_ir_with_error_union_debug_field_metadata() {
+        let mut structs = HashMap::new();
+        structs.insert(
+            DeclId(1),
+            MirStruct {
+                name: "MyError".to_string(),
+                kind: MirAggregateKind::Tag,
+                field_names: vec!["$tag".to_string(), "not_found".to_string()],
+                field_types: vec![Type::U8, Type::Unit],
+            },
+        );
+        let module = MirModule {
+            source_path: Some("result.ysa".to_string()),
+            line_starts: vec![0],
+            structs,
+            functions: vec![MirFunction {
+                name: "main".to_string(),
+                canonical_name: "result.ysa::main".to_string(),
+                param_count: 0,
+                locals: vec![Local {
+                    name: "value".to_string(),
+                    definition_span: None,
+                    ty: Type::ErrorUnion {
+                        error: Arc::new(Type::Aggregate(AggregateType {
+                            decl_id: DeclId(1),
+                            name: "MyError".to_string(),
+                        })),
+                        payload: Arc::new(Type::I32),
+                    },
+                    mutable: false,
+                }],
+                blocks: vec![BasicBlock {
+                    id: BasicBlockId(0),
+                    statements: vec![],
+                    terminator: Terminator::Return {
+                        source: None,
+                        value: Some(Operand::Const(Constant::Int(0))),
+                    },
+                }],
+                return_type: Type::I32,
+            }],
+        };
+        let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+        assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"MyError!i32\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"tag\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"err\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"ok\""));
+    }
+
+    #[test]
+    fn emits_llvm_ir_with_string_debug_field_metadata() {
+        let module = MirModule {
+            source_path: Some("string.ysa".to_string()),
+            line_starts: vec![0],
+            structs: HashMap::new(),
+            functions: vec![MirFunction {
+                name: "main".to_string(),
+                canonical_name: "string.ysa::main".to_string(),
+                param_count: 0,
+                locals: vec![Local {
+                    name: "value".to_string(),
+                    definition_span: None,
+                    ty: Type::String,
+                    mutable: false,
+                }],
+                blocks: vec![BasicBlock {
+                    id: BasicBlockId(0),
+                    statements: vec![],
+                    terminator: Terminator::Return {
+                        source: None,
+                        value: Some(Operand::Const(Constant::Int(0))),
+                    },
+                }],
+                return_type: Type::I32,
+            }],
+        };
+        let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+        assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"string\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"len\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"bytes\""));
+    }
+
+    #[test]
+    fn emits_llvm_ir_with_slice_debug_field_metadata() {
+        let module = MirModule {
+            source_path: Some("slice.ysa".to_string()),
+            line_starts: vec![0],
+            structs: HashMap::new(),
+            functions: vec![MirFunction {
+                name: "main".to_string(),
+                canonical_name: "slice.ysa::main".to_string(),
+                param_count: 0,
+                locals: vec![Local {
+                    name: "value".to_string(),
+                    definition_span: None,
+                    ty: Type::Slice(Arc::new(Type::I32)),
+                    mutable: false,
+                }],
+                blocks: vec![BasicBlock {
+                    id: BasicBlockId(0),
+                    statements: vec![],
+                    terminator: Terminator::Return {
+                        source: None,
+                        value: Some(Operand::Const(Constant::Int(0))),
+                    },
+                }],
+                return_type: Type::I32,
+            }],
+        };
+        let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+        assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"[]i32\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"len\""));
+        assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"ptr\""));
     }
 }
