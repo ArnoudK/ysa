@@ -1,0 +1,11 @@
+math :: @import("./math_type_alias.ysa")
+Pair :: math.Pair
+
+sum_pair :: proc(pair: Pair) i32 {
+    return pair.left + pair.right
+}
+
+main :: proc() i32 {
+    pair : Pair = math.make_pair()
+    return sum_pair(pair)
+}

@@ -3,15 +3,15 @@ use std::sync::Arc;
 
 use ysa_diagnostics::Span;
 use ysa_sema::{
-    AggregateKind, BinaryOp, Block, Decl, DeclId, Expr, ExprKind, ForSource, MatchPattern,
-    ParamMode, SemanticModule, Stmt, Type,
+    AggregateKind, AggregateType, BinaryOp, Block, Decl, DeclId, Expr, ExprKind, ForSource,
+    MatchPattern, ModuleKey, ParamMode, SemanticModule, Stmt, Type,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MirModule {
     pub source_path: Option<String>,
     pub line_starts: Vec<usize>,
-    pub structs: HashMap<DeclId, MirStruct>,
+    pub structs: HashMap<(ModuleKey, DeclId), MirStruct>,
     pub functions: Vec<MirFunction>,
 }
 
@@ -193,7 +193,14 @@ pub enum CompareOp {
 }
 
 pub fn lower_to_mir(module: &SemanticModule) -> MirModule {
-    let struct_info = build_struct_lowering_info(module);
+    lower_to_mir_with_imports(module, std::iter::empty())
+}
+
+pub fn lower_to_mir_with_imports<'a>(
+    module: &'a SemanticModule,
+    imported_modules: impl IntoIterator<Item = &'a SemanticModule>,
+) -> MirModule {
+    let struct_info = build_struct_lowering_info(std::iter::once(module).chain(imported_modules));
     MirModule {
         source_path: match &module.module_key {
             ysa_sema::ModuleKey::SourcePath(path) => Some(path.clone()),
@@ -207,6 +214,7 @@ pub fn lower_to_mir(module: &SemanticModule) -> MirModule {
             .filter_map(|decl| match decl {
                 Decl::Proc(proc) if proc_is_runtime_lowerable(proc) => Some(proc),
                 Decl::Proc(_) => None,
+                Decl::Const(_) => None,
                 Decl::Struct(_) => None,
             })
             .map(|proc| lower_function_to_mir(proc, &struct_info))
@@ -230,7 +238,7 @@ struct StructLoweringInfo {
 }
 
 struct FunctionLowerer<'a> {
-    struct_info: &'a HashMap<DeclId, StructLoweringInfo>,
+    struct_info: &'a HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
     return_type: Type,
     locals: Vec<Local>,
     blocks: Vec<BasicBlockDraft>,
@@ -238,7 +246,7 @@ struct FunctionLowerer<'a> {
 
 fn lower_function_to_mir(
     proc: &ysa_sema::ProcDecl,
-    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
 ) -> MirFunction {
     let mut local_ids = HashMap::new();
     let mut lowerer = FunctionLowerer {
@@ -1033,7 +1041,10 @@ impl FunctionLowerer<'_> {
             } else {
                 format!("tmp{}", index_local.0)
             },
-            definition_span: statement.bindings.first().map(|binding| binding.definition_span),
+            definition_span: statement
+                .bindings
+                .first()
+                .map(|binding| binding.definition_span),
             ty: Type::U64,
             mutable: false,
         });
@@ -1694,7 +1705,7 @@ impl FunctionLowerer<'_> {
 fn lower_match_pattern(
     pattern: &MatchPattern,
     value_ty: &Type,
-    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
 ) -> Option<Constant> {
     match pattern {
         MatchPattern::Wildcard(_) => None,
@@ -2384,10 +2395,14 @@ mod tests {
 
 fn lower_simple_operand(
     expr: &Expr,
-    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
     local_ids: &HashMap<String, LocalId>,
     locals: &[Local],
 ) -> Operand {
+    if let Some(constant) = constant_from_expr(expr) {
+        return Operand::Const(constant);
+    }
+
     match &expr.kind {
         ExprKind::Int(value) => Operand::Const(Constant::Int(*value)),
         ExprKind::Bool(value) => Operand::Const(Constant::Bool(*value)),
@@ -2445,10 +2460,33 @@ fn lower_simple_operand(
     }
 }
 
+fn constant_from_expr(expr: &Expr) -> Option<Constant> {
+    if matches!(
+        expr.resolved_to.as_ref().map(|resolved| &resolved.kind),
+        Some(ysa_sema::ResolvedKind::Local)
+    ) {
+        return None;
+    }
+
+    expr.const_value.as_ref().and_then(constant_from_sema_value)
+}
+
+fn constant_from_sema_value(value: &ysa_sema::Value) -> Option<Constant> {
+    match value {
+        ysa_sema::Value::Int(value) => Some(Constant::Int(*value)),
+        ysa_sema::Value::Bool(value) => Some(Constant::Bool(*value)),
+        ysa_sema::Value::String(value) => Some(Constant::String(value.clone())),
+        ysa_sema::Value::OptionNone
+        | ysa_sema::Value::OptionSome(_)
+        | ysa_sema::Value::Builtin(_)
+        | ysa_sema::Value::Type(_) => None,
+    }
+}
+
 fn lower_place(
     root: &str,
     sema_projections: &[ysa_sema::PlaceProjection],
-    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
     local_ids: &HashMap<String, LocalId>,
     locals: &[Local],
 ) -> Place {
@@ -2480,7 +2518,7 @@ fn lower_place(
 
 fn lower_expr_place(
     expr: &Expr,
-    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
     local_ids: &HashMap<String, LocalId>,
     locals: &[Local],
 ) -> Place {
@@ -2509,11 +2547,11 @@ fn lower_expr_place(
 fn current_field_type(
     ty: &Type,
     field: &str,
-    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
 ) -> Type {
     match ty {
         Type::Aggregate(aggregate) => struct_info
-            .get(&aggregate.decl_id)
+            .get(&aggregate_key(aggregate))
             .and_then(|info| info.field_types.get(field))
             .cloned()
             .unwrap_or_else(|| {
@@ -2542,14 +2580,26 @@ fn current_field_type(
     }
 }
 
+fn aggregate_key(aggregate: &AggregateType) -> (ModuleKey, DeclId) {
+    (
+        aggregate.module_key.clone().unwrap_or_else(|| {
+            panic!(
+                "TODO: MIR aggregate `{}` missing module identity",
+                aggregate.name
+            )
+        }),
+        aggregate.decl_id,
+    )
+}
+
 fn field_projection_index(
     ty: &Type,
     field: &str,
-    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
 ) -> u32 {
     match ty {
         Type::Aggregate(aggregate) => struct_info
-            .get(&aggregate.decl_id)
+            .get(&aggregate_key(aggregate))
             .and_then(|info| info.field_indices.get(field))
             .copied()
             .unwrap_or_else(|| {
@@ -2567,13 +2617,15 @@ fn field_projection_index(
     }
 }
 
-fn build_struct_lowering_info(module: &SemanticModule) -> HashMap<DeclId, StructLoweringInfo> {
-    module
-        .decls
-        .iter()
+fn build_struct_lowering_info<'a>(
+    modules: impl IntoIterator<Item = &'a SemanticModule>,
+) -> HashMap<(ModuleKey, DeclId), StructLoweringInfo> {
+    modules
+        .into_iter()
+        .flat_map(|module| module.decls.iter())
         .filter_map(|decl| match decl {
             Decl::Struct(item) => Some((
-                item.decl_id,
+                (item.canonical_path.module.clone(), item.decl_id),
                 StructLoweringInfo {
                     name: item.name.clone(),
                     kind: item.kind,
@@ -2591,6 +2643,7 @@ fn build_struct_lowering_info(module: &SemanticModule) -> HashMap<DeclId, Struct
                         .collect(),
                 },
             )),
+            Decl::Const(_) => None,
             Decl::Proc(_) => None,
         })
         .collect()
@@ -2644,8 +2697,8 @@ fn for_stmt_is_mir_lowerable(statement: &ysa_sema::ForStmt) -> bool {
 }
 
 fn build_struct_shapes(
-    struct_info: &HashMap<DeclId, StructLoweringInfo>,
-) -> HashMap<DeclId, MirStruct> {
+    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
+) -> HashMap<(ModuleKey, DeclId), MirStruct> {
     struct_info
         .iter()
         .map(|(decl_id, info)| {
@@ -2683,7 +2736,7 @@ fn build_struct_shapes(
                 }
             };
             (
-                *decl_id,
+                decl_id.clone(),
                 MirStruct {
                     name: info.name.clone(),
                     kind,
@@ -2708,33 +2761,36 @@ fn tag_discriminant_type(variant_count: usize) -> Type {
 }
 
 fn struct_field_order<'a>(
-    struct_info: &'a HashMap<DeclId, StructLoweringInfo>,
-    aggregate: &ysa_sema::AggregateType,
+    struct_info: &'a HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
+    aggregate: &AggregateType,
 ) -> &'a [String] {
-    let Some(fields) = struct_info.get(&aggregate.decl_id) else {
+    let Some(fields) = struct_info.get(&aggregate_key(aggregate)) else {
         panic!("TODO: MIR struct shape missing for `{}`", aggregate.name);
     };
     &fields.field_order
 }
 
-fn type_is_tag(ty: &Type, struct_info: &HashMap<DeclId, StructLoweringInfo>) -> bool {
+fn type_is_tag(ty: &Type, struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>) -> bool {
     match ty {
         Type::Aggregate(aggregate) => struct_info
-            .get(&aggregate.decl_id)
+            .get(&aggregate_key(aggregate))
             .map(|info| matches!(info.kind, AggregateKind::Tag))
             .unwrap_or(false),
         _ => false,
     }
 }
 
-fn type_uses_variant_match(ty: &Type, struct_info: &HashMap<DeclId, StructLoweringInfo>) -> bool {
+fn type_uses_variant_match(
+    ty: &Type,
+    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
+) -> bool {
     matches!(ty, Type::ErrorUnion { .. }) || type_is_tag(ty, struct_info)
 }
 
 fn tag_variant_index_from_type(
     ty: &Type,
     variant_name: &str,
-    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
 ) -> u32 {
     if let Type::ErrorUnion { .. } = ty {
         return match variant_name {
@@ -2747,7 +2803,7 @@ fn tag_variant_index_from_type(
         panic!("TODO: MIR tag variant index requires tag type");
     };
     struct_info
-        .get(&aggregate.decl_id)
+        .get(&aggregate_key(aggregate))
         .and_then(|info| info.field_indices.get(variant_name))
         .copied()
         .unwrap_or_else(|| {
@@ -2761,7 +2817,7 @@ fn tag_variant_index_from_type(
 fn tag_variant_payload_index(
     ty: &Type,
     variant_name: &str,
-    struct_info: &HashMap<DeclId, StructLoweringInfo>,
+    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
 ) -> u32 {
     if let Type::ErrorUnion { .. } = ty {
         return match variant_name {

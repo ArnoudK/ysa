@@ -69,11 +69,11 @@ fn marks_mutable_parameters_and_const_values() {
 }
 
 #[test]
-fn resolves_self_inside_struct_containers_only() {
+fn resolves_this_inside_struct_containers_only() {
     let source = r#"
             Vec2 :: struct {
                 size_of_self :: proc() type {
-                    return @Self
+                    return @This()
                 }
             }
         "#;
@@ -103,10 +103,10 @@ fn resolves_self_inside_struct_containers_only() {
 }
 
 #[test]
-fn rejects_self_outside_type_containers() {
+fn resolves_this_inside_module_containers() {
     let source = r#"
             main :: proc() {
-                self_ty :: @Self
+                self_ty :: @This()
             }
         "#;
 
@@ -116,11 +116,82 @@ fn rejects_self_outside_type_containers() {
         ModuleKey::SourcePath("src/main.ysa".to_string()),
     );
     assert!(
-        analyzed.diagnostics.iter().any(|diag| diag
-            .message
-            .contains("`@Self` is only valid inside a type container")),
+        analyzed.diagnostics.is_empty(),
         "{:?}",
         analyzed.diagnostics
+    );
+}
+
+#[test]
+fn resolves_container_const_values() {
+    let source = r#"
+            Bar :: struct {
+                Foo :: 42
+            }
+
+            main :: proc() i32 {
+                return Bar.Foo
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Const(item) = &analyzed.module.decls[1] else {
+        panic!("expected const decl");
+    };
+    assert_eq!(item.ty, Type::ConstInt);
+    assert_eq!(item.value.const_value, Some(Value::Int(42)));
+
+    let Decl::Proc(proc) = &analyzed.module.decls[2] else {
+        panic!("expected proc");
+    };
+    let Stmt::Return {
+        value: Some(expr), ..
+    } = &proc.body.statements[0]
+    else {
+        panic!("expected return");
+    };
+    assert_eq!(expr.const_value, Some(Value::Int(42)));
+}
+
+#[test]
+fn resolves_top_level_this_alias() {
+    let source = r#"
+            Name :: @This()
+
+            get_name :: proc() type {
+                return Name
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Const(item) = &analyzed.module.decls[0] else {
+        panic!("expected const decl");
+    };
+    assert_eq!(
+        item.value.const_value,
+        Some(Value::Type(Type::Module(CanonicalPath::new(
+            ModuleKey::SourcePath("src/main.ysa".to_string(),)
+        ))))
     );
 }
 
@@ -274,7 +345,155 @@ fn analyzes_proc_body_from_decl_head() {
         analyzed
             .diagnostics
             .iter()
-            .any(|diag| diag.message.contains("immutable by default")),
+            .any(|diag| diag.message.contains("place is not mutable")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn allows_field_assignment_through_mutable_struct_root() {
+    let source = r#"
+            Pair :: struct {
+                left : isize,
+                right : isize,
+            }
+
+            main :: proc () {
+                pair : Pair = Pair.{
+                    left: 1,
+                    right: 2,
+                }
+                pair.left = 3
+            }
+        "#;
+
+    let parsed = parse(source);
+    let struct_table = collect_struct_table(&parsed.module);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/test.ysa".to_string()),
+    );
+    let DeclHead::Proc(head) = &heads[1] else {
+        panic!("expected proc head");
+    };
+    let proc_syntax = match &parsed.module.items[1] {
+        ysa_syntax::ItemSyntax::Proc(proc) => proc,
+        _ => panic!("expected proc syntax"),
+    };
+    let decl_table = collect_decl_table(&heads);
+    let module_registry = builtin_module_registry();
+    let head_refs = heads.iter().collect::<Vec<_>>();
+    let analyzed = analyze_proc_body(
+        proc_syntax,
+        head,
+        &struct_table,
+        &decl_table,
+        &head_refs,
+        &module_registry,
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_field_assignment_through_immutable_pointer_to_struct() {
+    let source = r#"
+            Pair :: struct {
+                left : isize,
+                right : isize,
+            }
+
+            main :: proc () {
+                pair : Pair = Pair.{
+                    left: 1,
+                    right: 2,
+                }
+                ptr : ^Pair : ^pair
+                ptr^.left = 3
+            }
+        "#;
+
+    let parsed = parse(source);
+    let struct_table = collect_struct_table(&parsed.module);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/test.ysa".to_string()),
+    );
+    let DeclHead::Proc(head) = &heads[1] else {
+        panic!("expected proc head");
+    };
+    let proc_syntax = match &parsed.module.items[1] {
+        ysa_syntax::ItemSyntax::Proc(proc) => proc,
+        _ => panic!("expected proc syntax"),
+    };
+    let decl_table = collect_decl_table(&heads);
+    let module_registry = builtin_module_registry();
+    let head_refs = heads.iter().collect::<Vec<_>>();
+    let analyzed = analyze_proc_body(
+        proc_syntax,
+        head,
+        &struct_table,
+        &decl_table,
+        &head_refs,
+        &module_registry,
+    );
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diag| diag.message.contains("place is not mutable")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_assignment_to_tag_variant_field_projection() {
+    let source = r#"
+            Answer :: tag {
+                empty : void,
+                int : i32,
+            }
+
+            main :: proc () {
+                answer : Answer = Answer.int{1}
+                answer.int = 2
+            }
+        "#;
+
+    let parsed = parse(source);
+    let struct_table = collect_struct_table(&parsed.module);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/test.ysa".to_string()),
+    );
+    let DeclHead::Proc(head) = &heads[1] else {
+        panic!("expected proc head");
+    };
+    let proc_syntax = match &parsed.module.items[1] {
+        ysa_syntax::ItemSyntax::Proc(proc) => proc,
+        _ => panic!("expected proc syntax"),
+    };
+    let decl_table = collect_decl_table(&heads);
+    let module_registry = builtin_module_registry();
+    let head_refs = heads.iter().collect::<Vec<_>>();
+    let analyzed = analyze_proc_body(
+        proc_syntax,
+        head,
+        &struct_table,
+        &decl_table,
+        &head_refs,
+        &module_registry,
+    );
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diag| diag.message.contains("place is not mutable")),
         "{:?}",
         analyzed.diagnostics
     );
@@ -377,6 +596,86 @@ fn resolves_nested_container_members_lexically() {
     };
     assert_eq!(binding.ty.display(), "Inner");
     assert_eq!(value.ty.display(), "Inner");
+}
+
+#[test]
+fn resolves_value_receiver_methods_on_structs() {
+    let source = r#"
+            Pair :: struct {
+                left : i32,
+                right : i32,
+
+                sum :: proc(self: Pair) i32 {
+                    return self.left + self.right
+                }
+            }
+
+            main :: proc() i32 {
+                pair : Pair = Pair.{
+                    left: 10,
+                    right: 32,
+                }
+                return pair.sum()
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Proc(main) = &analyzed.module.decls[2] else {
+        panic!("expected main proc");
+    };
+    let Stmt::Return {
+        value: Some(expr), ..
+    } = &main.body.statements[1]
+    else {
+        panic!("expected return");
+    };
+    assert_eq!(expr.ty, Type::I32);
+}
+
+#[test]
+fn resolves_pointer_receiver_methods_on_structs() {
+    let source = r#"
+            Pair :: struct {
+                left : i32,
+                right : i32,
+
+                swap :: proc(self: ^mut Pair) void {
+                    temp :: self^.left
+                    self^.left = self^.right
+                    self^.right = temp
+                }
+            }
+
+            main :: proc() i32 {
+                pair : Pair = Pair.{
+                    left: 10,
+                    right: 32,
+                }
+                pair.swap()
+                return pair.left
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
 }
 
 #[test]
@@ -1783,6 +2082,43 @@ fn analyzes_try_and_catch_give() {
 }
 
 #[test]
+fn analyzes_try_against_current_proc_not_sibling_proc_in_same_container() {
+    let source = r#"
+            MyError :: error {
+                not_found,
+            }
+
+            helper :: proc() i32 {
+                return 0
+            }
+
+            parse :: proc(flag: bool) MyError!i32 {
+                match flag {
+                    true => {
+                        return 7
+                    }
+                    false => {
+                        return MyError.not_found
+                    }
+                }
+            }
+
+            wrap :: proc(flag: bool) MyError!i32 {
+                value := try parse(flag)
+                return value
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
 fn rejects_give_outside_catch() {
     let source = r#"
             main :: proc() i32 {
@@ -1816,4 +2152,75 @@ fn analyzes_orelse() {
         "{:?}",
         analyzed.diagnostics
     );
+}
+
+#[test]
+fn diagnoses_nullable_argument_use_with_match_guidance() {
+    let source = r#"
+            takes :: proc(value: i32) void {}
+
+            main :: proc() void {
+                maybe : ?i32 = None
+                takes(maybe)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diag| { diag.message.contains("Handle `?T` with `match` first") })
+    );
+}
+
+#[test]
+fn diagnoses_error_union_argument_use_with_try_catch_match_guidance() {
+    let source = r#"
+            MyError :: error {
+                bad,
+            }
+
+            parse :: proc() MyError!i32 {
+                return MyError.bad
+            }
+
+            takes :: proc(value: i32) void {}
+
+            main :: proc() void {
+                takes(parse())
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(analyzed.diagnostics.iter().any(|diag| {
+        diag.message
+            .contains("Handle the error union with `try`, `catch`, or `match`")
+    }));
+}
+
+#[test]
+fn diagnoses_unhandled_error_union_binding_with_guidance() {
+    let source = r#"
+            MyError :: error {
+                bad,
+            }
+
+            parse :: proc() MyError!i32 {
+                return MyError.bad
+            }
+
+            main :: proc() void {
+                value : i32 = parse()
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(analyzed.diagnostics.iter().any(|diag| {
+        diag.message
+            .contains("Handle the error union with `try`, `catch`, or `match`")
+    }));
 }

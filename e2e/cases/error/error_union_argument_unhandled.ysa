@@ -1,0 +1,13 @@
+MyError :: error {
+    bad,
+}
+
+parse :: proc() MyError!i32 {
+    return MyError.bad
+}
+
+takes :: proc(value: i32) void {}
+
+main :: proc() void {
+    takes(parse())
+}

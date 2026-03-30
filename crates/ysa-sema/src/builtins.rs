@@ -1,4 +1,7 @@
-use std::path::{Component, Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Component, Path, PathBuf},
+};
 
 use ysa_diagnostics::{Diagnostic, Span};
 
@@ -63,26 +66,150 @@ pub fn builtin_module_registry() -> ModuleRegistry {
 
     registry.insert(
         std_root.clone(),
-        builtin_module_members(&[
-            ("debug", Type::Module(std_debug.clone()), std_debug.clone()),
-            ("mem", Type::Module(std_mem.clone()), std_mem),
-            ("builtin", Type::Module(std_builtin.clone()), std_builtin),
-        ]),
+        ModuleInfo {
+            decls: builtin_module_members(&[
+                ("debug", Type::Module(std_debug.clone()), std_debug.clone()),
+                ("mem", Type::Module(std_mem.clone()), std_mem),
+                ("builtin", Type::Module(std_builtin.clone()), std_builtin),
+            ]),
+            structs: StructTable::default(),
+            proc_heads: HashMap::new(),
+        },
     );
 
     registry.insert(
         std_debug.clone(),
-        builtin_module_members(&[("print", Type::Unknown, std_debug.child("print"))]),
+        ModuleInfo {
+            decls: builtin_module_members(&[("print", Type::Unknown, std_debug.child("print"))]),
+            structs: StructTable::default(),
+            proc_heads: HashMap::new(),
+        },
     );
 
     registry
 }
 
 pub fn source_module_members(module: &SemanticModule) -> DeclTable {
-    source_module_members_from_decls(
-        module.root_container,
-        module.decls.iter().map(|decl| match decl {
+    let mut members = DeclTable::default();
+    members.register_container_parent(module.root_container, None);
+    for decl in &module.decls {
+        match decl {
+            Decl::Struct(item) if item.parent_container_id == module.root_container => {
+                let aggregate = Type::Aggregate(AggregateType {
+                    decl_id: item.decl_id,
+                    module_key: Some(item.canonical_path.module.clone()),
+                    name: item.name.clone(),
+                });
+                members.insert(DeclInfo {
+                    decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: module.root_container,
+                    container_id: item.container_id,
+                    definition_span: item.definition_span,
+                    canonical_path: item.canonical_path.clone(),
+                    ty: aggregate.clone(),
+                    const_value: Some(Value::Type(aggregate)),
+                });
+            }
+            Decl::Const(item) if item.container_id == module.root_container => {
+                members.insert(DeclInfo {
+                    decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: module.root_container,
+                    container_id: item.container_id,
+                    definition_span: item.definition_span,
+                    canonical_path: item.canonical_path.clone(),
+                    ty: item.ty.clone(),
+                    const_value: item.value.const_value.clone(),
+                });
+            }
+            Decl::Proc(item) if item.container_id == module.root_container => {
+                members.insert(DeclInfo {
+                    decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: module.root_container,
+                    container_id: item.container_id,
+                    definition_span: item.definition_span,
+                    canonical_path: item.canonical_path.clone(),
+                    ty: Type::Unknown,
+                    const_value: None,
+                });
+            }
+            _ => {}
+        }
+    }
+    members
+}
+
+pub fn source_module_decl_table(module: &SemanticModule) -> DeclTable {
+    let mut table = DeclTable::default();
+    for container in &module.containers {
+        table.register_container_parent(container.container_id, container.parent_container_id);
+    }
+
+    for decl in &module.decls {
+        match decl {
+            Decl::Struct(item) => {
+                let aggregate = Type::Aggregate(AggregateType {
+                    decl_id: item.decl_id,
+                    module_key: Some(item.canonical_path.module.clone()),
+                    name: item.name.clone(),
+                });
+                table.insert(DeclInfo {
+                    decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: item.parent_container_id,
+                    container_id: item.container_id,
+                    definition_span: item.definition_span,
+                    canonical_path: item.canonical_path.clone(),
+                    ty: aggregate.clone(),
+                    const_value: Some(Value::Type(aggregate)),
+                });
+            }
+            Decl::Const(item) => {
+                table.insert(DeclInfo {
+                    decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: item.container_id,
+                    container_id: item.container_id,
+                    definition_span: item.definition_span,
+                    canonical_path: item.canonical_path.clone(),
+                    ty: item.ty.clone(),
+                    const_value: item.value.const_value.clone(),
+                });
+            }
+            Decl::Proc(item) => {
+                table.insert(DeclInfo {
+                    decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: item.container_id,
+                    container_id: item.container_id,
+                    definition_span: item.definition_span,
+                    canonical_path: item.canonical_path.clone(),
+                    ty: Type::Unknown,
+                    const_value: None,
+                });
+            }
+        }
+    }
+
+    table
+}
+
+pub fn source_module_info(module: &SemanticModule) -> ModuleInfo {
+    let heads = module
+        .decls
+        .iter()
+        .map(|decl| match decl {
             Decl::Struct(item) => DeclHead::Struct(item.clone()),
+            Decl::Const(item) => DeclHead::Const(ConstHead {
+                decl_id: item.decl_id,
+                container_id: item.container_id,
+                canonical_path: item.canonical_path.clone(),
+                name: item.name.clone(),
+                definition_span: item.definition_span,
+                note: item.note.clone(),
+            }),
             Decl::Proc(item) => DeclHead::Proc(ProcHead {
                 decl_id: item.decl_id,
                 container_id: item.container_id,
@@ -94,8 +221,32 @@ pub fn source_module_members(module: &SemanticModule) -> DeclTable {
                 params: item.params.clone(),
                 return_type: item.return_type.clone(),
             }),
-        }),
-    )
+        })
+        .collect::<Vec<_>>();
+    let mut proc_heads = HashMap::new();
+    for decl in &module.decls {
+        if let Decl::Proc(item) = decl {
+            proc_heads.insert(
+                item.canonical_path.clone(),
+                ProcHead {
+                    decl_id: item.decl_id,
+                    container_id: item.container_id,
+                    canonical_path: item.canonical_path.clone(),
+                    name: item.name.clone(),
+                    definition_span: item.definition_span,
+                    note: item.note.clone(),
+                    comptime: item.comptime,
+                    params: item.params.clone(),
+                    return_type: item.return_type.clone(),
+                },
+            );
+        }
+    }
+    ModuleInfo {
+        decls: source_module_decl_table(module),
+        structs: collect_struct_table_from_heads(heads.iter()),
+        proc_heads,
+    }
 }
 
 pub fn source_module_members_from_heads<'a>(
@@ -114,6 +265,11 @@ fn source_module_members_from_decls(
     for decl in decls {
         match decl {
             DeclHead::Struct(item) if item.parent_container_id == root_container_id => {
+                let aggregate = Type::Aggregate(AggregateType {
+                    decl_id: item.decl_id,
+                    module_key: Some(item.canonical_path.module.clone()),
+                    name: item.name.clone(),
+                });
                 members.insert(DeclInfo {
                     decl_id: item.decl_id,
                     name: item.name.clone(),
@@ -121,10 +277,20 @@ fn source_module_members_from_decls(
                     container_id: item.container_id,
                     definition_span: item.definition_span,
                     canonical_path: item.canonical_path.clone(),
-                    ty: Type::Aggregate(AggregateType {
-                        decl_id: item.decl_id,
-                        name: item.name.clone(),
-                    }),
+                    ty: aggregate.clone(),
+                    const_value: Some(Value::Type(aggregate)),
+                });
+            }
+            DeclHead::Const(item) if item.container_id == root_container_id => {
+                members.insert(DeclInfo {
+                    decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: root_container_id,
+                    container_id: item.container_id,
+                    definition_span: item.definition_span,
+                    canonical_path: item.canonical_path.clone(),
+                    ty: Type::Unknown,
+                    const_value: None,
                 });
             }
             DeclHead::Proc(item) if item.container_id == root_container_id => {
@@ -136,6 +302,7 @@ fn source_module_members_from_decls(
                     definition_span: item.definition_span,
                     canonical_path: item.canonical_path.clone(),
                     ty: Type::Unknown,
+                    const_value: None,
                 });
             }
             _ => {}
@@ -156,6 +323,7 @@ fn builtin_module_members(entries: &[(&str, Type, CanonicalPath)]) -> DeclTable 
             definition_span: Span::new(0, 0),
             canonical_path: canonical_path.clone(),
             ty: ty.clone(),
+            const_value: None,
         });
     }
     table

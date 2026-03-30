@@ -17,7 +17,7 @@ pub fn collect_struct_table_from_heads<'a>(
         .into_iter()
         .filter_map(|head| match head {
             DeclHead::Struct(item) => Some((item.decl_id, item.clone())),
-            DeclHead::Proc(_) => None,
+            DeclHead::Const(_) | DeclHead::Proc(_) => None,
         })
         .collect::<HashMap<_, _>>();
     let mut layouts = HashMap::new();
@@ -41,12 +41,13 @@ pub fn collect_struct_table_from_heads<'a>(
             name: item.name.clone(),
             decl_id: item.decl_id,
             container_id: item.container_id,
+            canonical_path: item.canonical_path.clone(),
             definition_span: item.definition_span,
             kind: item.kind,
             fields: item
                 .fields
                 .iter()
-                .map(|field| (field.name.clone(), field.ty.clone()))
+                .map(|field| (field.name.clone(), field.clone()))
                 .collect(),
             layout,
         });
@@ -61,7 +62,7 @@ pub fn validate_struct_layouts_from_heads<'a>(
         .into_iter()
         .filter_map(|head| match head {
             DeclHead::Struct(item) => Some((item.decl_id, item.clone())),
-            DeclHead::Proc(_) => None,
+            DeclHead::Const(_) | DeclHead::Proc(_) => None,
         })
         .collect::<HashMap<_, _>>();
     let mut layouts = HashMap::new();

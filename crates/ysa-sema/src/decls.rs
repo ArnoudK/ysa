@@ -35,6 +35,11 @@ pub fn collect_decl_table<'a>(heads: impl IntoIterator<Item = &'a DeclHead>) -> 
     for head in heads {
         match head {
             DeclHead::Struct(item) => {
+                let aggregate = Type::Aggregate(AggregateType {
+                    decl_id: item.decl_id,
+                    module_key: Some(item.canonical_path.module.clone()),
+                    name: item.name.clone(),
+                });
                 table.register_container_parent(item.container_id, Some(item.parent_container_id));
                 table.insert(DeclInfo {
                     decl_id: item.decl_id,
@@ -43,10 +48,20 @@ pub fn collect_decl_table<'a>(heads: impl IntoIterator<Item = &'a DeclHead>) -> 
                     container_id: item.container_id,
                     definition_span: item.definition_span,
                     canonical_path: item.canonical_path.clone(),
-                    ty: Type::Aggregate(AggregateType {
-                        decl_id: item.decl_id,
-                        name: item.name.clone(),
-                    }),
+                    ty: aggregate.clone(),
+                    const_value: Some(Value::Type(aggregate)),
+                });
+            }
+            DeclHead::Const(item) => {
+                table.insert(DeclInfo {
+                    decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: item.container_id,
+                    container_id: item.container_id,
+                    definition_span: item.definition_span,
+                    canonical_path: item.canonical_path.clone(),
+                    ty: Type::Unknown,
+                    const_value: None,
                 });
             }
             DeclHead::Proc(item) => {
@@ -58,6 +73,7 @@ pub fn collect_decl_table<'a>(heads: impl IntoIterator<Item = &'a DeclHead>) -> 
                     definition_span: item.definition_span,
                     canonical_path: item.canonical_path.clone(),
                     ty: Type::Unknown,
+                    const_value: None,
                 });
             }
         }
@@ -93,6 +109,9 @@ pub fn collect_containers(heads: &[DeclHead], module_path: CanonicalPath) -> Vec
                     canonical_path: item.canonical_path.clone(),
                     members: Vec::new(),
                 });
+            }
+            DeclHead::Const(item) => {
+                push_container_member(&mut containers, item.container_id, item.decl_id);
             }
             DeclHead::Proc(item) => {
                 push_container_member(&mut containers, item.container_id, item.decl_id);
@@ -161,7 +180,36 @@ pub(crate) fn collect_proc_syntaxes_from_items<'a>(
                     }
                 }
             }
-            syntax::ItemSyntax::Tag(_) | syntax::ItemSyntax::Error(_) => {}
+            syntax::ItemSyntax::Tag(_)
+            | syntax::ItemSyntax::Error(_)
+            | syntax::ItemSyntax::Const(_) => {}
+        }
+    }
+}
+
+pub(crate) fn collect_const_syntaxes(module: &syntax::ModuleSyntax) -> Vec<&syntax::ConstSyntax> {
+    let mut consts = Vec::new();
+    collect_const_syntaxes_from_items(&module.items, &mut consts);
+    consts
+}
+
+pub(crate) fn collect_const_syntaxes_from_items<'a>(
+    items: &'a [syntax::ItemSyntax],
+    consts: &mut Vec<&'a syntax::ConstSyntax>,
+) {
+    for item in items {
+        match item {
+            syntax::ItemSyntax::Const(item) => consts.push(item),
+            syntax::ItemSyntax::Struct(item) => {
+                for member in &item.members {
+                    if let syntax::StructMemberSyntax::Item(item) = member {
+                        collect_const_syntaxes_from_items(std::slice::from_ref(item), consts);
+                    }
+                }
+            }
+            syntax::ItemSyntax::Proc(_)
+            | syntax::ItemSyntax::Tag(_)
+            | syntax::ItemSyntax::Error(_) => {}
         }
     }
 }
@@ -212,6 +260,9 @@ impl DeclCollector<'_> {
             syntax::ItemSyntax::Proc(item) => {
                 self.collect_proc(item, parent_container_id, parent_path)
             }
+            syntax::ItemSyntax::Const(item) => {
+                self.collect_const(item, parent_container_id, parent_path)
+            }
         }
     }
 
@@ -231,6 +282,7 @@ impl DeclCollector<'_> {
                 syntax::StructMemberSyntax::Field(field) => Some(FieldDecl {
                     name: field.name.clone(),
                     definition_span: field.name_span,
+                    mutable: field.mutable,
                     ty: lower_type(&field.ty),
                 }),
                 syntax::StructMemberSyntax::Item(_) => None,
@@ -270,6 +322,7 @@ impl DeclCollector<'_> {
             .map(|variant| FieldDecl {
                 name: variant.name.clone(),
                 definition_span: variant.name_span,
+                mutable: false,
                 ty: lower_type(&variant.ty),
             })
             .collect::<Vec<_>>();
@@ -301,6 +354,7 @@ impl DeclCollector<'_> {
             .map(|variant| FieldDecl {
                 name: variant.name.clone(),
                 definition_span: variant.span,
+                mutable: false,
                 ty: Type::Unit,
             })
             .collect::<Vec<_>>();
@@ -357,6 +411,23 @@ impl DeclCollector<'_> {
         }));
     }
 
+    fn collect_const(
+        &mut self,
+        item: &syntax::ConstSyntax,
+        parent_container_id: ContainerId,
+        parent_path: &CanonicalPath,
+    ) {
+        let decl_id = self.next_decl_id();
+        self.heads.push(DeclHead::Const(ConstHead {
+            decl_id,
+            container_id: parent_container_id,
+            canonical_path: parent_path.child(&item.name),
+            name: item.name.clone(),
+            definition_span: item.name_span,
+            note: item.note.clone(),
+        }));
+    }
+
     fn next_decl_id(&mut self) -> DeclId {
         let id = DeclId(self.next_decl_id);
         self.next_decl_id += 1;
@@ -391,6 +462,7 @@ impl AggregateResolver {
                         item.name.clone(),
                         AggregateType {
                             decl_id: item.decl_id,
+                            module_key: Some(item.canonical_path.module.clone()),
                             name: item.name.clone(),
                         },
                     );
@@ -426,6 +498,7 @@ fn normalize_decl_head(head: &mut DeclHead, resolver: &AggregateResolver) {
                 normalize_type(&mut field.ty, item.container_id, resolver);
             }
         }
+        DeclHead::Const(_) => {}
         DeclHead::Proc(item) => {
             for param in &mut item.params {
                 normalize_type(&mut param.binding.ty, item.container_id, resolver);

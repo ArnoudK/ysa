@@ -1,0 +1,15 @@
+Types :: struct {
+    Pair :: comptime proc(T: type) type {
+        return struct {
+            left : T,
+            right : T,
+        }
+    }
+}
+
+make_pair :: proc() Types.Pair(i32) {
+    return Types.Pair(i32).{
+        left: 20,
+        right: 22,
+    }
+}

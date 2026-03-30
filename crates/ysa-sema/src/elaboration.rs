@@ -47,6 +47,7 @@ pub fn register_generated_decl(
 ) {
     let (decl_id, canonical_path) = match &head {
         DeclHead::Struct(item) => (item.decl_id, item.canonical_path.clone()),
+        DeclHead::Const(item) => (item.decl_id, item.canonical_path.clone()),
         DeclHead::Proc(item) => (item.decl_id, item.canonical_path.clone()),
     };
 
@@ -64,6 +65,7 @@ pub fn register_generated_decl(
         .head
     {
         DeclHead::Struct(ref item) => item.parent_container_id,
+        DeclHead::Const(ref item) => item.container_id,
         DeclHead::Proc(ref item) => item.container_id,
     };
     push_elaborated_container_member(module, owner_container, decl_id);
@@ -88,6 +90,7 @@ pub(crate) fn next_generated_decl_id(module: &DeclaredModule) -> u32 {
         .iter()
         .map(|head| match head {
             DeclHead::Struct(item) => item.decl_id.0,
+            DeclHead::Const(item) => item.decl_id.0,
             DeclHead::Proc(item) => item.decl_id.0,
         })
         .max()
@@ -138,6 +141,26 @@ fn apply_registration_request(
             register_generated_container(module, container, provenance.clone());
             register_generated_decl(module, DeclHead::Struct(head), provenance);
         }
+        RegistrationRequest::Const { head, provenance } => {
+            if has_canonical_path_conflict(module, &head.canonical_path) {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "generated declaration `{}` conflicts with an existing canonical path",
+                        head.canonical_path.mangle()
+                    ),
+                    Some(provenance.origin_span),
+                ));
+                return;
+            }
+            if has_decl_id_conflict(module, head.decl_id) {
+                diagnostics.push(Diagnostic::error(
+                    "generated const conflicts with an existing declaration id",
+                    Some(provenance.origin_span),
+                ));
+                return;
+            }
+            register_generated_decl(module, DeclHead::Const(head), provenance);
+        }
         RegistrationRequest::Proc { head, provenance } => {
             if has_canonical_path_conflict(module, &head.canonical_path) {
                 diagnostics.push(Diagnostic::error(
@@ -183,6 +206,7 @@ fn has_canonical_path_conflict(module: &ElaboratedModule, path: &CanonicalPath) 
         .chain(module.generated_decls.iter().map(|decl| &decl.head))
         .any(|head| match head {
             DeclHead::Struct(item) => item.canonical_path == *path,
+            DeclHead::Const(item) => item.canonical_path == *path,
             DeclHead::Proc(item) => item.canonical_path == *path,
         })
 }
@@ -194,6 +218,7 @@ fn has_decl_id_conflict(module: &ElaboratedModule, decl_id: DeclId) -> bool {
         .chain(module.generated_decls.iter().map(|decl| &decl.head))
         .any(|head| match head {
             DeclHead::Struct(item) => item.decl_id == decl_id,
+            DeclHead::Const(item) => item.decl_id == decl_id,
             DeclHead::Proc(item) => item.decl_id == decl_id,
         })
 }

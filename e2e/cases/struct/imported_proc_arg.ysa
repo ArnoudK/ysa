@@ -1,0 +1,6 @@
+math :: @import("./math_proc_arg.ysa")
+
+main :: proc() i32 {
+    pair := math.make_pair()
+    return math.sum_pair(pair)
+}

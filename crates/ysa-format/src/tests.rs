@@ -58,6 +58,38 @@ return value
 }
 
 #[test]
+fn formats_nested_tag_members() {
+    let source = r#"
+Node::struct{
+Kind::tag{
+leaf:void,
+}
+}
+"#;
+    let formatted = format_source(source).unwrap();
+    assert_eq!(
+        formatted,
+        "Node :: struct {\n    Kind :: tag {\n        leaf : void,\n    }\n}\n"
+    );
+}
+
+#[test]
+fn formats_const_items_and_nested_const_members() {
+    let source = r#"
+Name::@This()
+
+Bar::struct{
+Foo::42
+}
+"#;
+    let formatted = format_source(source).unwrap();
+    assert_eq!(
+        formatted,
+        "Name :: @This()\n\nBar :: struct {\n    Foo :: 42\n}\n"
+    );
+}
+
+#[test]
 fn formats_import_calls() {
     let source = r#"
 main::proc(){

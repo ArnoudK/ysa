@@ -9,11 +9,23 @@ use crate::{
     types::{RuntimeError, RuntimePointer, RuntimeValue},
 };
 
+fn aggregate_key(aggregate: &ysa_sema::AggregateType) -> (ysa_sema::ModuleKey, ysa_sema::DeclId) {
+    (
+        aggregate.module_key.clone().unwrap_or_else(|| {
+            panic!(
+                "TODO: runtime aggregate `{}` missing module identity",
+                aggregate.name
+            )
+        }),
+        aggregate.decl_id,
+    )
+}
+
 fn aggregate_shape<'a>(
     module: &'a MirModule,
     aggregate: &ysa_sema::AggregateType,
 ) -> Option<&'a ysa_mir::MirStruct> {
-    module.structs.get(&aggregate.decl_id)
+    module.structs.get(&aggregate_key(aggregate))
 }
 
 pub(crate) fn eval_place(

@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "Expected `i32`. Found `ParseError!i32` instead. Handle the error union with `try`, `catch`, or `match`.",
+]

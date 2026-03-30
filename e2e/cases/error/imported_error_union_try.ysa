@@ -1,0 +1,12 @@
+math :: @import("./math_error_union.ysa")
+
+main :: proc() i32 {
+    value := math.parse() catch |err| {
+        match err {
+            .invalid => {
+                give 0
+            }
+        }
+    }
+    return value
+}

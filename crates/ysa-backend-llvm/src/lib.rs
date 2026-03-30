@@ -10,9 +10,8 @@ use inkwell::{
     builder::Builder,
     context::Context,
     debug_info::{
-        AsDIScope, DICompileUnit, DIDerivedType, DIFile, DIFlags, DIFlagsConstants,
-        DILexicalBlock, DISubprogram, DIType, DWARFEmissionKind, DWARFSourceLanguage,
-        DebugInfoBuilder,
+        AsDIScope, DICompileUnit, DIDerivedType, DIFile, DIFlags, DIFlagsConstants, DILexicalBlock,
+        DISubprogram, DIType, DWARFEmissionKind, DWARFSourceLanguage, DebugInfoBuilder,
     },
     module::FlagBehavior,
     module::Module,
@@ -31,7 +30,7 @@ use ysa_mir::{
     BasicBlockId, CompareOp, Constant, MirFunction, MirModule, Operand, Place, Projection, Rvalue,
     Statement, Terminator,
 };
-use ysa_sema::{BinaryOp, DeclId, Type};
+use ysa_sema::{AggregateType, BinaryOp, DeclId, ModuleKey, Type};
 
 const DW_ATE_ADDRESS: u32 = 1;
 const DW_ATE_BOOLEAN: u32 = 2;
@@ -345,8 +344,8 @@ struct ModuleLowerer<'ctx, 'mir, 'm> {
     target: Target,
     target_data: TargetData,
     debug: Option<ModuleDebugInfo<'ctx>>,
-    debug_aggregate_types: RefCell<HashMap<DeclId, DIDerivedType<'ctx>>>,
-    struct_types: HashMap<DeclId, StructType<'ctx>>,
+    debug_aggregate_types: RefCell<HashMap<(ModuleKey, DeclId), DIDerivedType<'ctx>>>,
+    struct_types: HashMap<(ModuleKey, DeclId), StructType<'ctx>>,
     function_values: HashMap<String, FunctionValue<'ctx>>,
 }
 
@@ -371,14 +370,26 @@ fn mir_struct_shape<'a>(
     mir: &'a MirModule,
     aggregate: &ysa_sema::AggregateType,
 ) -> Option<&'a ysa_mir::MirStruct> {
-    mir.structs.get(&aggregate.decl_id)
+    mir.structs.get(&aggregate_key(aggregate))
 }
 
 fn llvm_struct_type<'ctx>(
-    struct_types: &HashMap<DeclId, StructType<'ctx>>,
+    struct_types: &HashMap<(ModuleKey, DeclId), StructType<'ctx>>,
     aggregate: &ysa_sema::AggregateType,
 ) -> Option<StructType<'ctx>> {
-    struct_types.get(&aggregate.decl_id).copied()
+    struct_types.get(&aggregate_key(aggregate)).copied()
+}
+
+fn aggregate_key(aggregate: &AggregateType) -> (ModuleKey, DeclId) {
+    (
+        aggregate.module_key.clone().unwrap_or_else(|| {
+            panic!(
+                "TODO: LLVM aggregate `{}` missing module identity",
+                aggregate.name
+            )
+        }),
+        aggregate.decl_id,
+    )
 }
 
 impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
@@ -391,7 +402,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
     ) -> Result<Self, BackendError> {
         let mut struct_types = HashMap::new();
         for (decl_id, shape) in &mir.structs {
-            struct_types.insert(*decl_id, context.opaque_struct_type(&shape.name));
+            struct_types.insert(decl_id.clone(), context.opaque_struct_type(&shape.name));
         }
         let debug = create_debug_info(context, module, mir);
         Ok(Self {
@@ -431,6 +442,52 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             self.function_values
                 .insert(function.canonical_name.clone(), llvm_function);
         }
+        for function in &self.mir.functions {
+            for block in &function.blocks {
+                for statement in &block.statements {
+                    let value = match statement {
+                        Statement::Assign { value, .. } | Statement::Eval { value, .. } => value,
+                    };
+                    self.declare_external_call_target(function, value)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn declare_external_call_target(
+        &mut self,
+        function: &MirFunction,
+        value: &Rvalue,
+    ) -> Result<(), BackendError> {
+        let Rvalue::Call {
+            ty, callee, args, ..
+        } = value
+        else {
+            return Ok(());
+        };
+        if self.function_values.contains_key(callee) {
+            return Ok(());
+        }
+
+        let param_types = args
+            .iter()
+            .map(|operand| operand_type(function, operand, self.mir))
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .map(|ty| self.lower_basic_type(ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        let param_types = param_types
+            .iter()
+            .copied()
+            .map(BasicMetadataTypeEnum::from)
+            .collect::<Vec<_>>();
+        let fn_type = match self.lower_return_type(ty)? {
+            Some(return_ty) => return_ty.fn_type(&param_types, false),
+            None => self.context.void_type().fn_type(&param_types, false),
+        };
+        let llvm_function = self.module.add_function(callee, fn_type, None);
+        self.function_values.insert(callee.clone(), llvm_function);
         Ok(())
     }
 
@@ -592,7 +649,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             }
             Type::Aggregate(aggregate) => self
                 .struct_types
-                .get(&aggregate.decl_id)
+                .get(&aggregate_key(aggregate))
                 .copied()
                 .or_else(|| llvm_struct_type(&self.struct_types, aggregate))
                 .map(Into::into)
@@ -1077,7 +1134,7 @@ fn debug_aggregate_type<'ctx>(
     if let Some(cached) = module
         .debug_aggregate_types
         .borrow()
-        .get(&aggregate.decl_id)
+        .get(&aggregate_key(aggregate))
         .copied()
     {
         return Ok(cached.as_type());
@@ -1093,14 +1150,18 @@ fn debug_aggregate_type<'ctx>(
     module
         .debug_aggregate_types
         .borrow_mut()
-        .insert(aggregate.decl_id, placeholder);
+        .insert(aggregate_key(aggregate), placeholder);
 
-    let shape = module.mir.structs.get(&aggregate.decl_id).ok_or_else(|| {
-        BackendError::InvalidMir(format!("missing MIR shape for `{}`", aggregate.name))
-    })?;
+    let shape = module
+        .mir
+        .structs
+        .get(&aggregate_key(aggregate))
+        .ok_or_else(|| {
+            BackendError::InvalidMir(format!("missing MIR shape for `{}`", aggregate.name))
+        })?;
     let llvm_struct = module
         .struct_types
-        .get(&aggregate.decl_id)
+        .get(&aggregate_key(aggregate))
         .copied()
         .ok_or_else(|| {
             BackendError::InvalidMir(format!("missing LLVM struct type for `{}`", aggregate.name))
@@ -1129,7 +1190,7 @@ fn debug_aggregate_type<'ctx>(
     module
         .debug_aggregate_types
         .borrow_mut()
-        .insert(aggregate.decl_id, typedef);
+        .insert(aggregate_key(aggregate), typedef);
     Ok(typedef.as_type())
 }
 
@@ -1506,7 +1567,9 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
     fn set_debug_location(&self, span: ysa_diagnostics::Span) {
         let Some(debug_scope) = self
             .debug_scope
-            .and_then(|scope| lexical_scope_for_span(self.module, scope, &self.lexical_blocks, span))
+            .and_then(|scope| {
+                lexical_scope_for_span(self.module, scope, &self.lexical_blocks, span)
+            })
             .or_else(|| self.debug_scope.map(|scope| scope.as_debug_info_scope()))
         else {
             return;
@@ -1673,7 +1736,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 let struct_ty = self
                     .module
                     .struct_types
-                    .get(&aggregate.decl_id)
+                    .get(&aggregate_key(aggregate))
                     .copied()
                     .or_else(|| llvm_struct_type(&self.module.struct_types, aggregate))
                     .ok_or_else(|| {
@@ -2332,6 +2395,49 @@ fn op_name(op: BinaryOp) -> &'static str {
     }
 }
 
+fn operand_type(
+    function: &MirFunction,
+    operand: &Operand,
+    mir: &MirModule,
+) -> Result<Type, BackendError> {
+    match operand {
+        Operand::Const(Constant::Int(_)) => Ok(Type::ConstInt),
+        Operand::Const(Constant::Bool(_)) => Ok(Type::Bool),
+        Operand::Const(Constant::String(_)) => Ok(Type::String),
+        Operand::Copy(place) => mir_place_type(function, place, mir),
+    }
+}
+
+fn mir_place_type(
+    function: &MirFunction,
+    place: &Place,
+    mir: &MirModule,
+) -> Result<Type, BackendError> {
+    let mut current_ty = function
+        .locals
+        .get(place.local.0 as usize)
+        .map(|local| local.ty.clone())
+        .ok_or_else(|| {
+            BackendError::InvalidMir(format!("missing local type for `{}`", place.local.0))
+        })?;
+    for projection in &place.projections {
+        match projection {
+            Projection::Deref => match current_ty {
+                Type::Pointer { pointee, .. } => current_ty = pointee.as_ref().clone(),
+                _ => {
+                    return Err(BackendError::InvalidMir(
+                        "deref projection requires a pointer-typed place".to_string(),
+                    ));
+                }
+            },
+            Projection::Field(index) => {
+                current_ty = projected_field_type(&current_ty, *index, mir)?;
+            }
+        }
+    }
+    Ok(current_ty)
+}
+
 fn display_type(ty: &Type) -> &'static str {
     match ty {
         Type::Type => "type",
@@ -2434,7 +2540,7 @@ fn lower_variant_value<'ctx, 'mir, 'm>(
             let struct_ty = lowerer
                 .module
                 .struct_types
-                .get(&aggregate.decl_id)
+                .get(&aggregate_key(aggregate))
                 .copied()
                 .or_else(|| llvm_struct_type(&lowerer.module.struct_types, aggregate))
                 .ok_or_else(|| {
@@ -2584,7 +2690,7 @@ mod tests {
         MirModule, MirStruct, Operand, Place, Projection, Rvalue, SourceInfo, Statement,
         Terminator,
     };
-    use ysa_sema::{AggregateType, BinaryOp, DeclId, Type};
+    use ysa_sema::{AggregateType, BinaryOp, DeclId, ModuleKey, Type};
 
     use super::{
         CodegenOptions, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel, Target, emit_llvm_ir,
@@ -2594,6 +2700,7 @@ mod tests {
     fn aggregate(name: &str) -> Type {
         Type::Aggregate(AggregateType {
             decl_id: DeclId(1),
+            module_key: Some(ysa_sema::ModuleKey::SourcePath("test.ysa".to_string())),
             name: name.to_string(),
         })
     }
@@ -2999,7 +3106,7 @@ mod tests {
     fn emits_llvm_ir_for_structs() {
         let mut structs = HashMap::new();
         structs.insert(
-            DeclId(1),
+            (ModuleKey::SourcePath("test.ysa".to_string()), DeclId(1)),
             MirStruct {
                 name: "Vec2".to_string(),
                 kind: MirAggregateKind::Struct,
@@ -3096,7 +3203,7 @@ mod tests {
     fn emits_llvm_ir_with_tag_debug_field_metadata() {
         let mut structs = HashMap::new();
         structs.insert(
-            DeclId(1),
+            (ModuleKey::SourcePath("tag.ysa".to_string()), DeclId(1)),
             MirStruct {
                 name: "MyTag".to_string(),
                 kind: MirAggregateKind::Tag,
@@ -3117,6 +3224,7 @@ mod tests {
                     definition_span: None,
                     ty: Type::Aggregate(AggregateType {
                         decl_id: DeclId(1),
+                        module_key: Some(ysa_sema::ModuleKey::SourcePath("tag.ysa".to_string())),
                         name: "MyTag".to_string(),
                     }),
                     mutable: false,
@@ -3175,7 +3283,7 @@ mod tests {
     fn emits_llvm_ir_with_error_union_debug_field_metadata() {
         let mut structs = HashMap::new();
         structs.insert(
-            DeclId(1),
+            (ModuleKey::SourcePath("result.ysa".to_string()), DeclId(1)),
             MirStruct {
                 name: "MyError".to_string(),
                 kind: MirAggregateKind::Tag,
@@ -3197,6 +3305,9 @@ mod tests {
                     ty: Type::ErrorUnion {
                         error: Arc::new(Type::Aggregate(AggregateType {
                             decl_id: DeclId(1),
+                            module_key: Some(ysa_sema::ModuleKey::SourcePath(
+                                "result.ysa".to_string(),
+                            )),
                             name: "MyError".to_string(),
                         })),
                         payload: Arc::new(Type::I32),

@@ -7,6 +7,7 @@ use std::{
 
 use serde::Deserialize;
 use ysa_backend_llvm::Target;
+use ysa_diagnostics::Severity;
 use ysa_driver::{
     BuildProfile, NativeBuildOptions, NativeToolchainOptions, build_native_executable,
     compile_path, host_target, parse_target_name,
@@ -26,6 +27,7 @@ fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         Some("e2e") => run_e2e(args.collect()),
+        Some("e2e-matrix") => run_e2e_matrix(args.collect()),
         _ => {
             print_usage();
             Ok(())
@@ -34,93 +36,44 @@ fn run() -> Result<(), String> {
 }
 
 fn run_e2e(args: Vec<String>) -> Result<(), String> {
-    let mut target = None;
-    let mut profile = BuildProfile::Dev;
-    let mut toolchain = NativeToolchainOptions::default();
-    let mut selected = Vec::new();
-    let mut list_only = false;
-
-    let mut iter = args.into_iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--target" => {
-                let Some(value) = iter.next() else {
-                    return Err("missing value after `--target`".to_string());
-                };
-                target = Some(
-                    parse_target_name(&value).ok_or_else(|| format!("unknown target `{value}`"))?,
-                );
-            }
-            "--release" => profile = BuildProfile::Release,
-            "--sysroot" => {
-                let Some(value) = iter.next() else {
-                    return Err("missing value after `--sysroot`".to_string());
-                };
-                toolchain.sysroot = Some(PathBuf::from(value));
-            }
-            "--runner" => {
-                let Some(value) = iter.next() else {
-                    return Err("missing value after `--runner`".to_string());
-                };
-                let mut runner = vec![value];
-                while let Some(next) = iter.next() {
-                    if next == "--" {
-                        break;
-                    }
-                    runner.push(next);
-                }
-                toolchain.runner = Some(runner);
-            }
-            "--list" => list_only = true,
-            other => selected.push(other.to_string()),
-        }
-    }
-
+    let options = parse_e2e_options(args)?;
     let cases = discover_cases(&repo_root().join("e2e").join("cases"))?;
-    if list_only {
-        for case in &cases {
-            println!("{}/{}", case.suite, case.name);
-        }
+    if options.list_only {
+        print_case_names(&cases);
         return Ok(());
     }
+    let selected = select_cases(&cases, &options.selected)?;
+    run_cases_for_targets(
+        &selected,
+        &options.targets,
+        options.profile,
+        &options.toolchain,
+    )
+}
 
-    let target = match target {
-        Some(target) => target,
-        None => {
-            host_target().map_err(|error| format!("failed to detect host target: {error:?}"))?
-        }
-    };
-
-    let cases = if selected.is_empty() {
-        cases
-    } else {
-        let mut filtered = Vec::new();
-        for name in selected {
-            let Some(case) = cases
-                .iter()
-                .find(|case| format!("{}/{}", case.suite, case.name) == name)
-            else {
-                return Err(format!("unknown e2e case `{name}`"));
-            };
-            filtered.push(case.clone());
-        }
-        filtered
-    };
-
-    if cases.is_empty() {
-        return Err("no e2e cases found".to_string());
+fn run_e2e_matrix(args: Vec<String>) -> Result<(), String> {
+    let options = parse_e2e_options(args)?;
+    let cases = discover_cases(&repo_root().join("e2e").join("cases"))?;
+    let selected = select_cases(&cases, E2E_MATRIX_CASES)?;
+    if options.list_only {
+        print_case_refs(&selected);
+        return Ok(());
     }
+    run_cases_for_targets(
+        &selected,
+        &options.targets,
+        options.profile,
+        &options.toolchain,
+    )
+}
 
-    for case in &cases {
-        run_case(case, target, profile, &toolchain)?;
-    }
-
-    println!(
-        "e2e: {} case(s) passed for target {}",
-        cases.len(),
-        format_target(target)
-    );
-    Ok(())
+#[derive(Debug)]
+struct E2eOptions {
+    targets: Vec<Target>,
+    profile: BuildProfile,
+    toolchain: NativeToolchainOptions,
+    selected: Vec<String>,
+    list_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +83,17 @@ struct E2eCase {
     source_path: PathBuf,
     expectation: E2eExpectation,
 }
+
+const E2E_MATRIX_CASES: &[&str] = &[
+    "main_return/exit_0",
+    "main_return/return_42",
+    "for_loop/range_inclusive_u8_max_once",
+    "pointer/nested_field_write",
+    "option/pointer_chain",
+    "error/error_catch_recovers",
+    "tag/struct_payload_field",
+    "struct/imported_nested_comptime_type_call",
+];
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct E2eExpectation {
@@ -183,10 +147,7 @@ fn discover_cases(dir: &Path) -> Result<Vec<E2eCase>, String> {
             };
             let expectation_path = source_path.with_extension("toml");
             if !expectation_path.exists() {
-                return Err(format!(
-                    "e2e case `{suite_name}/{case_name}` must have expectation file {}",
-                    expectation_path.display()
-                ));
+                continue;
             }
             let expectation_source = fs::read_to_string(&expectation_path).map_err(|error| {
                 format!(
@@ -216,6 +177,133 @@ fn discover_cases(dir: &Path) -> Result<Vec<E2eCase>, String> {
             .then_with(|| lhs.name.cmp(&rhs.name))
     });
     Ok(cases)
+}
+
+fn parse_e2e_options(args: Vec<String>) -> Result<E2eOptions, String> {
+    let mut targets = Vec::new();
+    let mut profile = BuildProfile::Dev;
+    let mut toolchain = NativeToolchainOptions::default();
+    let mut selected = Vec::new();
+    let mut list_only = false;
+
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--target" => {
+                let Some(value) = iter.next() else {
+                    return Err("missing value after `--target`".to_string());
+                };
+                targets.push(
+                    parse_target_name(&value).ok_or_else(|| format!("unknown target `{value}`"))?,
+                );
+            }
+            "--release" => profile = BuildProfile::Release,
+            "--sysroot" => {
+                let Some(value) = iter.next() else {
+                    return Err("missing value after `--sysroot`".to_string());
+                };
+                toolchain.sysroot = Some(PathBuf::from(value));
+            }
+            "--runner" => {
+                let Some(value) = iter.next() else {
+                    return Err("missing value after `--runner`".to_string());
+                };
+                let mut runner = vec![value];
+                while let Some(next) = iter.next() {
+                    if next == "--" {
+                        break;
+                    }
+                    runner.push(next);
+                }
+                toolchain.runner = Some(runner);
+            }
+            "--list" => list_only = true,
+            other => selected.push(other.to_string()),
+        }
+    }
+
+    if targets.is_empty() {
+        targets.push(
+            host_target().map_err(|error| format!("failed to detect host target: {error:?}"))?,
+        );
+    }
+
+    Ok(E2eOptions {
+        targets,
+        profile,
+        toolchain,
+        selected,
+        list_only,
+    })
+}
+
+fn print_case_names(cases: &[E2eCase]) {
+    for case in cases {
+        println!("{}/{}", case.suite, case.name);
+    }
+}
+
+fn print_case_refs(cases: &[&E2eCase]) {
+    for case in cases {
+        println!("{}/{}", case.suite, case.name);
+    }
+}
+
+fn select_cases<'a>(
+    cases: &'a [E2eCase],
+    selected: &[impl AsRef<str>],
+) -> Result<Vec<&'a E2eCase>, String> {
+    if selected.is_empty() {
+        return Ok(cases.iter().collect());
+    }
+
+    let mut filtered: Vec<&E2eCase> = Vec::with_capacity(selected.len());
+    for name in selected {
+        let case_name = name.as_ref();
+        let Some(case) = cases
+            .iter()
+            .find(|case| format!("{}/{}", case.suite, case.name) == case_name)
+        else {
+            return Err(format!("unknown e2e case `{case_name}`"));
+        };
+        if !filtered
+            .iter()
+            .any(|existing: &&E2eCase| std::ptr::eq(*existing, case))
+        {
+            filtered.push(case);
+        }
+    }
+
+    if filtered.is_empty() {
+        return Err("no e2e cases found".to_string());
+    }
+
+    Ok(filtered)
+}
+
+fn run_cases_for_targets(
+    cases: &[&E2eCase],
+    targets: &[Target],
+    profile: BuildProfile,
+    toolchain: &NativeToolchainOptions,
+) -> Result<(), String> {
+    if cases.is_empty() {
+        return Err("no e2e cases found".to_string());
+    }
+
+    for &target in targets {
+        for case in cases {
+            run_case(case, target, profile, toolchain)?;
+        }
+
+        println!(
+            "e2e: {} case(s) passed for target {}",
+            cases.len(),
+            format_target(target)
+        );
+    }
+
+    Ok(())
 }
 
 fn run_case(
@@ -314,9 +402,9 @@ fn run_compile_error_case(case: &E2eCase) -> Result<(), String> {
         )
     })?;
 
-    if output.diagnostics.is_empty() {
+    if !contains_error_diagnostic(&output.diagnostics) {
         return Err(format!(
-            "case `{}/{}` compiled successfully but expected compile errors",
+            "case `{}/{}` produced no error diagnostics but expected compile errors",
             case.suite, case.name
         ));
     }
@@ -338,6 +426,12 @@ fn run_compile_error_case(case: &E2eCase) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+fn contains_error_diagnostic(diagnostics: &[ysa_diagnostics::Diagnostic]) -> bool {
+    diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
 }
 
 fn unique_temp_dir(prefix: &str) -> PathBuf {
@@ -369,11 +463,80 @@ fn print_usage() {
     println!(
         "  cargo run -p xtask -- e2e [--target <x86_64-linux|aarch64-linux>] [--sysroot <path>] [--runner <cmd...>] [--release] [--list] [case...]"
     );
+    println!(
+        "  cargo run -p xtask -- e2e-matrix [--target <x86_64-linux|aarch64-linux>] [--sysroot <path>] [--runner <cmd...>] [--release] [--list]"
+    );
     println!();
     println!("notes:");
     println!(
-        "  - cross-target execution uses the existing runner/toolchain resolution in `ysa-driver`"
+        "  - `e2e` runs any selected cases; `e2e-matrix` runs the curated cross-feature parity set"
     );
     println!("  - aarch64 runs default to `qemu-aarch64 -L <sysroot>` when given a sysroot");
     println!("  - `--runner` overrides the default QEMU resolution entirely");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use ysa_diagnostics::{Diagnostic, Severity};
+
+    use super::{
+        E2E_MATRIX_CASES, E2eCase, E2eExpectation, contains_error_diagnostic, select_cases,
+    };
+
+    #[test]
+    fn compile_error_cases_require_error_severity() {
+        let warning = Diagnostic {
+            severity: Severity::Warning,
+            message: "warning".to_string(),
+            span: None,
+        };
+        let error = Diagnostic::error("error", None);
+
+        assert!(!contains_error_diagnostic(&[warning]));
+        assert!(contains_error_diagnostic(&[error]));
+    }
+
+    #[test]
+    fn select_cases_keeps_requested_order_without_duplicates() {
+        let cases = [
+            test_case("main_return", "exit_0"),
+            test_case("main_return", "return_42"),
+            test_case("error", "error_basic"),
+        ];
+
+        let selected = select_cases(
+            &cases,
+            &[
+                "error/error_basic",
+                "main_return/exit_0",
+                "error/error_basic",
+            ],
+        )
+        .unwrap();
+
+        let names = selected
+            .into_iter()
+            .map(|case| format!("{}/{}", case.suite, case.name))
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["error/error_basic", "main_return/exit_0"]);
+    }
+
+    #[test]
+    fn matrix_cases_are_unique() {
+        let mut sorted = E2E_MATRIX_CASES.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), E2E_MATRIX_CASES.len());
+    }
+
+    fn test_case(suite: &str, name: &str) -> E2eCase {
+        E2eCase {
+            suite: suite.to_string(),
+            name: name.to_string(),
+            source_path: PathBuf::from(format!("{suite}/{name}.ysa")),
+            expectation: E2eExpectation::default(),
+        }
+    }
 }

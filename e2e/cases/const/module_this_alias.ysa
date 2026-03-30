@@ -1,0 +1,6 @@
+Name :: @This()
+Value :: 42
+
+main :: proc() i32 {
+    return Name.Value
+}

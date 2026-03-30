@@ -582,6 +582,7 @@ dependencies = [
  "serde",
  "toml",
  "ysa-backend-llvm",
+ "ysa-diagnostics",
  "ysa-driver",
 ]
 

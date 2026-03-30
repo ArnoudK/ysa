@@ -1,0 +1,5 @@
+Outer :: struct {
+    Inner :: struct {
+        Value :: 42
+    }
+}

@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "tag variant `MyTag.empty` has no payload; use `.empty`",
+]

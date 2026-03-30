@@ -5,7 +5,7 @@ use ysa_mir::{
     BasicBlock, BasicBlockId, Constant, Local, LocalId, MirFunction, MirModule, MirStruct, Operand,
     Place, Projection, Rvalue, SourceInfo, Statement, Terminator, lower_to_mir,
 };
-use ysa_sema::{AggregateType, DeclId, Type, analyze};
+use ysa_sema::{AggregateType, DeclId, ModuleKey, Type, analyze};
 use ysa_syntax::parse;
 
 use crate::{RuntimeError, RuntimeValue, run_main};
@@ -13,6 +13,7 @@ use crate::{RuntimeError, RuntimeValue, run_main};
 fn aggregate(name: &str) -> Type {
     Type::Aggregate(AggregateType {
         decl_id: DeclId(1),
+        module_key: Some(ModuleKey::SourcePath("runtime-test".to_string())),
         name: name.to_string(),
     })
 }
@@ -74,7 +75,7 @@ fn run_main_reports_divide_by_zero_with_location() {
 fn run_main_executes_struct_aggregate_and_field_projection() {
     let mut structs = HashMap::new();
     structs.insert(
-        DeclId(1),
+        (ModuleKey::SourcePath("runtime-test".to_string()), DeclId(1)),
         MirStruct {
             name: "Vec2".to_string(),
             kind: ysa_mir::MirAggregateKind::Struct,

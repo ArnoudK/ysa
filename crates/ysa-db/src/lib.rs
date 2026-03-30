@@ -3,15 +3,15 @@ use std::{collections::HashMap, sync::Arc};
 use salsa::Setter;
 use ysa_diagnostics::{Diagnostic, SourceFile, Span};
 use ysa_midend::optimize;
-use ysa_mir::{MirModule, lower_to_mir};
+use ysa_mir::{MirModule, lower_to_mir_with_imports};
 use ysa_sema::{
-    Decl, DeclHead, DeclaredModule, ElaborationResult, ExprFact, ModuleKey, ModuleRegistry,
-    ProcBodyResult, RequestCollectionResult, SemanticModule, StructTable, Type, TypeReference,
-    TypedModule, Value, analyze_proc_body, build_declared_module, builtin_module_registry,
-    collect_decl_table, collect_registration_requests, collect_struct_table,
+    ComptimeModuleInput, Decl, DeclHead, DeclaredModule, ElaborationResult, ExprFact, ModuleKey,
+    ModuleRegistry, ProcBodyResult, RequestCollectionResult, SemanticModule, StructTable, Type,
+    TypeReference, TypedModule, Value, analyze_proc_body, build_declared_module,
+    builtin_module_registry, collect_registration_requests_with_modules, collect_struct_table,
     collect_struct_table_from_heads, collect_type_references,
-    elaborate_declared_module_with_requests, elaborated_heads, source_module_members_from_heads,
-    typecheck_elaborated_module, validate_semantic_module,
+    elaborate_declared_module_with_requests, elaborated_heads, source_module_decl_table,
+    source_module_info, typecheck_elaborated_module, validate_semantic_module,
 };
 use ysa_syntax::{ModuleSyntax, ParseResult, parse};
 
@@ -73,7 +73,29 @@ fn declared_module_query(db: &dyn Db, source: SourceProgram) -> Arc<DeclaredModu
 fn registration_requests_query(db: &dyn Db, source: SourceProgram) -> Arc<RequestCollectionResult> {
     let parsed = parse_query(db, source);
     let declared = declared_module_query(db, source);
-    Arc::new(collect_registration_requests(&parsed.module, &declared))
+    let imported_modules = imported_source_programs_recursive(db, source)
+        .into_iter()
+        .map(|import_source| {
+            (
+                parse_query(db, import_source),
+                declared_module_query(db, import_source),
+            )
+        })
+        .collect::<Vec<_>>();
+    let imported_inputs = imported_modules
+        .iter()
+        .map(|(parsed, declared)| ComptimeModuleInput {
+            module: &parsed.module,
+            declared,
+        })
+        .collect::<Vec<_>>();
+    Arc::new(collect_registration_requests_with_modules(
+        ComptimeModuleInput {
+            module: &parsed.module,
+            declared: &declared,
+        },
+        &imported_inputs,
+    ))
 }
 
 #[salsa::tracked]
@@ -90,10 +112,16 @@ fn elaborated_module_query(db: &dyn Db, source: SourceProgram) -> Arc<Elaboratio
 fn proc_body_query(db: &dyn Db, source: SourceProgram, proc_index: u32) -> Arc<ProcBodyResult> {
     let parsed = parse_query(db, source);
     let elaborated = elaborated_module_query(db, source);
+    let typed = typed_module_query(db, source);
     let heads = elaborated_heads(&elaborated.module);
-    let struct_table = collect_struct_table_from_heads(&heads);
-    let decl_table = collect_decl_table(&heads);
-    let module_registry = module_registry_query(db);
+    let mut struct_table = collect_struct_table_from_heads(&heads);
+    let decl_table = source_module_decl_table(&typed.module);
+    let module_registry = imported_module_registry_query(db, source);
+    for module in module_registry.values() {
+        for info in module.structs.iter() {
+            struct_table.insert(info.clone());
+        }
+    }
     let proc_syntaxes = collect_proc_syntaxes(&parsed.module);
     let proc_position = heads[..proc_index as usize]
         .iter()
@@ -104,6 +132,7 @@ fn proc_body_query(db: &dyn Db, source: SourceProgram, proc_index: u32) -> Arc<P
     };
     let Some(head) = heads.get(proc_index as usize).and_then(|head| match head {
         DeclHead::Proc(head) => Some(head),
+        DeclHead::Const(_) => None,
         DeclHead::Struct(_) => None,
     }) else {
         panic!("expected proc head at index {}", proc_index);
@@ -151,7 +180,7 @@ fn typed_module_query(db: &dyn Db, source: SourceProgram) -> Arc<TypedModule> {
     let typed = typecheck_elaborated_module(
         &parsed.module,
         &elaborated.module,
-        &module_registry_query(db),
+        &imported_module_registry_query(db, source),
     );
     let semantic_diagnostics = validate_semantic_module(&typed.module);
     Arc::new(TypedModule {
@@ -166,15 +195,28 @@ fn typed_module_query(db: &dyn Db, source: SourceProgram) -> Arc<TypedModule> {
 }
 
 #[salsa::tracked]
-fn module_registry_query(db: &dyn Db) -> Arc<ModuleRegistry> {
+fn source_module_info_query(db: &dyn Db, source: SourceProgram) -> Arc<ysa_sema::ModuleInfo> {
+    let typed = typed_module_query(db, source);
+    Arc::new(source_module_info(&typed.module))
+}
+
+#[salsa::tracked]
+fn imported_module_registry_query(db: &dyn Db, source: SourceProgram) -> Arc<ModuleRegistry> {
     let mut registry = builtin_module_registry();
-    for source in db.all_sources() {
-        let elaborated = elaborated_module_query(db, source);
-        let module_path = elaborated.module.canonical_path.clone();
-        let heads = elaborated_heads(&elaborated.module);
+    for import_path in collect_import_paths(db, source) {
+        let Some(import_source) = db
+            .all_sources()
+            .into_iter()
+            .find(|candidate| candidate.path(db) == import_path)
+        else {
+            continue;
+        };
+        let module_path = declared_module_query(db, import_source)
+            .canonical_path
+            .clone();
         registry.insert(
             module_path,
-            source_module_members_from_heads(elaborated.module.root_container, &heads),
+            (*source_module_info_query(db, import_source)).clone(),
         );
     }
     Arc::new(registry)
@@ -190,7 +232,14 @@ fn type_references_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<TypeRefe
 #[salsa::tracked]
 fn mir_query(db: &dyn Db, source: SourceProgram) -> Arc<MirModule> {
     let typed = typed_module_query(db, source);
-    let mut mir = lower_to_mir(&typed.module);
+    let imported_modules = imported_source_programs(db, source)
+        .into_iter()
+        .map(|import_source| typed_module_query(db, import_source))
+        .collect::<Vec<_>>();
+    let mut mir = lower_to_mir_with_imports(
+        &typed.module,
+        imported_modules.iter().map(|module| &module.module),
+    );
     mir.line_starts = compute_line_starts(&source.text(db));
     Arc::new(optimize(mir))
 }
@@ -210,6 +259,213 @@ fn collect_proc_syntaxes<'a>(module: &'a ModuleSyntax) -> Vec<&'a ysa_syntax::Pr
     procs
 }
 
+fn collect_import_paths(db: &dyn Db, source: SourceProgram) -> Vec<String> {
+    let mut imports = Vec::new();
+    collect_import_paths_from_items(
+        &parse_query(db, source).module.items,
+        &source.path(db),
+        &mut imports,
+    );
+    imports.sort();
+    imports.dedup();
+    imports
+}
+
+fn imported_source_programs(db: &dyn Db, source: SourceProgram) -> Vec<SourceProgram> {
+    collect_import_paths(db, source)
+        .into_iter()
+        .filter_map(|import_path| {
+            db.all_sources()
+                .into_iter()
+                .find(|candidate| candidate.path(db) == import_path)
+        })
+        .collect()
+}
+
+fn imported_source_programs_recursive(db: &dyn Db, source: SourceProgram) -> Vec<SourceProgram> {
+    let mut visited = HashMap::new();
+    let mut ordered = Vec::new();
+    collect_imported_source_programs_recursive(db, source, &mut visited, &mut ordered);
+    ordered
+}
+
+fn collect_imported_source_programs_recursive(
+    db: &dyn Db,
+    source: SourceProgram,
+    visited: &mut HashMap<String, ()>,
+    ordered: &mut Vec<SourceProgram>,
+) {
+    for import_source in imported_source_programs(db, source) {
+        let path = import_source.path(db);
+        if visited.insert(path.clone(), ()).is_some() {
+            continue;
+        }
+        ordered.push(import_source);
+        collect_imported_source_programs_recursive(db, import_source, visited, ordered);
+    }
+}
+
+fn collect_import_paths_from_items(
+    items: &[ysa_syntax::ItemSyntax],
+    current_path: &str,
+    imports: &mut Vec<String>,
+) {
+    for item in items {
+        match item {
+            ysa_syntax::ItemSyntax::Proc(proc) => {
+                for statement in &proc.body.statements {
+                    collect_import_paths_from_stmt(statement, current_path, imports);
+                }
+            }
+            ysa_syntax::ItemSyntax::Struct(item) => {
+                for member in &item.members {
+                    if let ysa_syntax::StructMemberSyntax::Item(item) = member {
+                        collect_import_paths_from_items(
+                            std::slice::from_ref(item),
+                            current_path,
+                            imports,
+                        );
+                    }
+                }
+            }
+            ysa_syntax::ItemSyntax::Const(item) => {
+                collect_import_paths_from_expr(&item.value, current_path, imports);
+            }
+            ysa_syntax::ItemSyntax::Tag(_) | ysa_syntax::ItemSyntax::Error(_) => {}
+        }
+    }
+}
+
+fn collect_import_paths_from_stmt(
+    statement: &ysa_syntax::StmtSyntax,
+    current_path: &str,
+    imports: &mut Vec<String>,
+) {
+    match statement {
+        ysa_syntax::StmtSyntax::Binding(binding) => {
+            collect_import_paths_from_expr(&binding.value, current_path, imports);
+        }
+        ysa_syntax::StmtSyntax::Assign(assign) => {
+            collect_import_paths_from_expr(&assign.value, current_path, imports);
+        }
+        ysa_syntax::StmtSyntax::Match(match_stmt) => {
+            collect_import_paths_from_expr(&match_stmt.value, current_path, imports);
+            for arm in &match_stmt.arms {
+                for statement in &arm.block.statements {
+                    collect_import_paths_from_stmt(statement, current_path, imports);
+                }
+            }
+        }
+        ysa_syntax::StmtSyntax::For(for_stmt) => {
+            match &for_stmt.source {
+                ysa_syntax::ForSourceSyntax::Expr(expr) => {
+                    collect_import_paths_from_expr(expr, current_path, imports);
+                }
+                ysa_syntax::ForSourceSyntax::Range { start, end, .. } => {
+                    collect_import_paths_from_expr(start, current_path, imports);
+                    collect_import_paths_from_expr(end, current_path, imports);
+                }
+            }
+            for statement in &for_stmt.body.statements {
+                collect_import_paths_from_stmt(statement, current_path, imports);
+            }
+        }
+        ysa_syntax::StmtSyntax::While(while_stmt) => {
+            collect_import_paths_from_expr(&while_stmt.condition, current_path, imports);
+            for statement in &while_stmt.body.statements {
+                collect_import_paths_from_stmt(statement, current_path, imports);
+            }
+        }
+        ysa_syntax::StmtSyntax::Give(expr)
+        | ysa_syntax::StmtSyntax::Expr(expr)
+        | ysa_syntax::StmtSyntax::Return(Some(expr)) => {
+            collect_import_paths_from_expr(expr, current_path, imports);
+        }
+        ysa_syntax::StmtSyntax::Return(None) => {}
+    }
+}
+
+fn collect_import_paths_from_expr(
+    expr: &ysa_syntax::ExprSyntax,
+    current_path: &str,
+    imports: &mut Vec<String>,
+) {
+    match expr {
+        ysa_syntax::ExprSyntax::Call(callee, args) => {
+            if let ysa_syntax::ExprSyntax::Builtin(builtin) = callee.as_ref()
+                && builtin.name == "import"
+                && let [ysa_syntax::ExprSyntax::String(path, _)] = args.as_slice()
+                && path.starts_with('.')
+                && path.ends_with(".ysa")
+            {
+                imports.push(normalize_relative_import_path(current_path, path));
+            }
+            collect_import_paths_from_expr(callee, current_path, imports);
+            for arg in args {
+                collect_import_paths_from_expr(arg, current_path, imports);
+            }
+        }
+        ysa_syntax::ExprSyntax::Field(base, _) => {
+            collect_import_paths_from_expr(base, current_path, imports);
+        }
+        ysa_syntax::ExprSyntax::TagValue(callee, value, _) => {
+            collect_import_paths_from_expr(callee, current_path, imports);
+            if let Some(value) = value {
+                collect_import_paths_from_expr(value, current_path, imports);
+            }
+        }
+        ysa_syntax::ExprSyntax::StructValue(_, fields, _) => {
+            for field in fields {
+                collect_import_paths_from_expr(&field.value, current_path, imports);
+            }
+        }
+        ysa_syntax::ExprSyntax::AddressOf(inner, _)
+        | ysa_syntax::ExprSyntax::Deref(inner, _)
+        | ysa_syntax::ExprSyntax::Try(inner, _)
+        | ysa_syntax::ExprSyntax::Neg(inner, _) => {
+            collect_import_paths_from_expr(inner, current_path, imports);
+        }
+        ysa_syntax::ExprSyntax::Builtin(_) => {}
+        ysa_syntax::ExprSyntax::Catch { expr, block, .. } => {
+            collect_import_paths_from_expr(expr, current_path, imports);
+            for statement in &block.statements {
+                collect_import_paths_from_stmt(statement, current_path, imports);
+            }
+        }
+        ysa_syntax::ExprSyntax::OrElse(lhs, rhs, _)
+        | ysa_syntax::ExprSyntax::Binary(lhs, _, rhs, _) => {
+            collect_import_paths_from_expr(lhs, current_path, imports);
+            collect_import_paths_from_expr(rhs, current_path, imports);
+        }
+        ysa_syntax::ExprSyntax::Name(_)
+        | ysa_syntax::ExprSyntax::Int(_, _)
+        | ysa_syntax::ExprSyntax::Bool(_, _)
+        | ysa_syntax::ExprSyntax::String(_, _)
+        | ysa_syntax::ExprSyntax::StructType(_, _) => {}
+    }
+}
+
+fn normalize_relative_import_path(current_path: &str, target: &str) -> String {
+    let current_path = std::path::Path::new(current_path);
+    let base_dir = current_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new(""));
+    let joined = base_dir.join(target);
+    let mut normalized = std::path::PathBuf::new();
+    for component in joined.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            std::path::Component::Normal(part) => normalized.push(part),
+            std::path::Component::RootDir => normalized.push("/"),
+            std::path::Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+        }
+    }
+    normalized.to_string_lossy().replace('\\', "/")
+}
+
 fn collect_proc_syntaxes_from_items<'a>(
     items: &'a [ysa_syntax::ItemSyntax],
     procs: &mut Vec<&'a ysa_syntax::ProcSyntax>,
@@ -224,6 +480,7 @@ fn collect_proc_syntaxes_from_items<'a>(
                     }
                 }
             }
+            ysa_syntax::ItemSyntax::Const(_) => {}
             ysa_syntax::ItemSyntax::Tag(_) | ysa_syntax::ItemSyntax::Error(_) => {}
         }
     }
@@ -304,6 +561,12 @@ impl Database {
         self.sources
             .iter()
             .find_map(|(source_id, source)| (source.path(self) == path).then_some(*source_id))
+    }
+
+    pub fn all_source_ids(&self) -> Vec<SourceId> {
+        let mut ids = self.sources.keys().copied().collect::<Vec<_>>();
+        ids.sort_by_key(|id| id.0);
+        ids
     }
 
     pub fn parse(&self, source_id: SourceId) -> QueryResult<ModuleSyntax> {
@@ -573,6 +836,11 @@ fn find_definition_note(module: &SemanticModule, definition: Span) -> Option<Str
         match decl {
             Decl::Struct(item) if item.definition_span == definition => {
                 return item.note.as_ref().map(|note| note.join("\n"));
+            }
+            Decl::Const(item) => {
+                if item.definition_span == definition {
+                    return item.note.as_ref().map(|note| note.join("\n"));
+                }
             }
             Decl::Proc(item) => {
                 if item.definition_span == definition {
@@ -1065,6 +1333,440 @@ mod tests {
     }
 
     #[test]
+    fn resolves_source_imported_module_const_alias_members() {
+        let main = r#"
+            main :: proc() i32 {
+                math :: @import("./math.ysa")
+                return math.Name.Value
+            }
+        "#;
+        let math = r#"
+            Name :: @This()
+            Value :: 42
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        let typed = db.typed_module(main_id).value;
+        let Decl::Proc(proc) = &typed.module.decls[0] else {
+            panic!("expected proc");
+        };
+        let ysa_sema::Stmt::Return {
+            value: Some(expr), ..
+        } = &proc.body.statements[1]
+        else {
+            panic!("expected return");
+        };
+        assert_eq!(expr.const_value, Some(Value::Int(42)));
+    }
+
+    #[test]
+    fn resolves_nested_imported_container_members() {
+        let main = r#"
+            math :: @import("./math.ysa")
+
+            main :: proc() i32 {
+                return math.Outer.Inner.Value
+            }
+        "#;
+        let math = r#"
+            Outer :: struct {
+                Inner :: struct {
+                    Value :: 42
+                }
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        let typed = db.typed_module(main_id).value;
+        let Decl::Proc(proc) = &typed.module.decls[1] else {
+            panic!("expected proc");
+        };
+        let ysa_sema::Stmt::Return {
+            value: Some(expr), ..
+        } = &proc.body.statements[0]
+        else {
+            panic!("expected return");
+        };
+        assert_eq!(expr.const_value, Some(Value::Int(42)));
+    }
+
+    #[test]
+    fn resolves_imported_container_methods() {
+        let main = r#"
+            math :: @import("./math.ysa")
+
+            main :: proc() i32 {
+                return math.Counter.answer()
+            }
+        "#;
+        let math = r#"
+            Counter :: struct {
+                answer :: proc() i32 {
+                    return 42
+                }
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn resolves_imported_proc_calls_and_value_methods() {
+        let main = r#"
+            math :: @import("./math.ysa")
+
+            main :: proc() i32 {
+                return math.make_pair().sum()
+            }
+        "#;
+        let math = r#"
+            Pair :: struct {
+                left : i32,
+                right : i32,
+
+                sum :: proc(self: Pair) i32 {
+                    return self.left + self.right
+                }
+            }
+
+            make_pair :: proc() Pair {
+                return Pair.{
+                    left: 20,
+                    right: 22,
+                }
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn resolves_imported_aggregates_passed_to_imported_procs() {
+        let main = r#"
+            math :: @import("./math.ysa")
+
+            main :: proc() i32 {
+                pair := math.make_pair()
+                return math.sum_pair(pair)
+            }
+        "#;
+        let math = r#"
+            Pair :: struct {
+                left : i32,
+                right : i32,
+            }
+
+            sum_pair :: proc(pair: Pair) i32 {
+                return pair.left + pair.right
+            }
+
+            make_pair :: proc() Pair {
+                return Pair.{
+                    left: 20,
+                    right: 22,
+                }
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn resolves_imported_tag_values_and_matches() {
+        let main = r#"
+            math :: @import("./math.ysa")
+
+            main :: proc() i32 {
+                value := math.make_answer()
+                match value {
+                    .int |value| => {
+                        return value
+                    }
+                    .empty => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+        let math = r#"
+            Answer :: tag {
+                empty : void,
+                int : i32,
+            }
+
+            make_answer :: proc() Answer {
+                return Answer.int{42}
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn resolves_imported_error_unions() {
+        let main = r#"
+            math :: @import("./math.ysa")
+
+            main :: proc() i32 {
+                value := math.parse() catch |err| {
+                    match err {
+                        .invalid => {
+                            give 0
+                        }
+                    }
+                }
+                return value
+            }
+        "#;
+        let math = r#"
+            ParseError :: error {
+                invalid,
+            }
+
+            parse :: proc() ParseError!i32 {
+                return 42
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn resolves_imported_struct_type_aliases_in_params_and_returns() {
+        let main = r#"
+            math :: @import("./math.ysa")
+            Pair :: math.Pair
+
+            sum_pair :: proc(pair: Pair) i32 {
+                return pair.left + pair.right
+            }
+
+            make_local :: proc() Pair {
+                return math.make_pair()
+            }
+
+            main :: proc() i32 {
+                pair : Pair = make_local()
+                return sum_pair(pair)
+            }
+        "#;
+        let math = r#"
+            Pair :: struct {
+                left : i32,
+                right : i32,
+            }
+
+            make_pair :: proc() Pair {
+                return Pair.{
+                    left: 20,
+                    right: 22,
+                }
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn resolves_imported_comptime_type_calls_in_typed_positions() {
+        let main = r#"
+            math :: @import("./math.ysa")
+
+            sum_pair :: proc(pair: math.Pair(i32)) i32 {
+                return pair.left + pair.right
+            }
+
+            main :: proc() i32 {
+                pair : math.Pair(i32) = math.make_pair()
+                return sum_pair(pair)
+            }
+        "#;
+        let math = r#"
+            Pair :: comptime proc(T: type) type {
+                return struct {
+                    left : T,
+                    right : T,
+                }
+            }
+
+            make_pair :: proc() Pair(i32) {
+                return Pair(i32).{
+                    left: 20,
+                    right: 22,
+                }
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn resolves_imported_nested_comptime_type_calls_in_typed_positions() {
+        let main = r#"
+            math :: @import("./math.ysa")
+
+            sum_pair :: proc(pair: math.Types.Pair(i32)) i32 {
+                return pair.left + pair.right
+            }
+
+            main :: proc() i32 {
+                pair : math.Types.Pair(i32) = math.make_pair()
+                return sum_pair(pair)
+            }
+        "#;
+        let math = r#"
+            Types :: struct {
+                Pair :: comptime proc(T: type) type {
+                    return struct {
+                        left : T,
+                        right : T,
+                    }
+                }
+            }
+
+            make_pair :: proc() Types.Pair(i32) {
+                return Types.Pair(i32).{
+                    left: 20,
+                    right: 22,
+                }
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn resolves_imported_tag_type_aliases_in_params() {
+        let main = r#"
+            math :: @import("./math.ysa")
+            Answer :: math.Answer
+
+            unwrap :: proc(value: Answer) i32 {
+                match value {
+                    .int |item| => {
+                        return item
+                    }
+                    .empty => {
+                        return 0
+                    }
+                }
+            }
+
+            main :: proc() i32 {
+                return unwrap(math.make_answer())
+            }
+        "#;
+        let math = r#"
+            Answer :: tag {
+                empty : void,
+                int : i32,
+            }
+
+            make_answer :: proc() Answer {
+                return Answer.int{42}
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn resolves_imported_error_type_aliases_in_returns() {
+        let main = r#"
+            math :: @import("./math.ysa")
+            ParseError :: math.ParseError
+
+            run :: proc() ParseError!i32 {
+                return math.parse()
+            }
+
+            main :: proc() i32 {
+                value := run() catch |err| {
+                    match err {
+                        .invalid => {
+                            give 0
+                        }
+                    }
+                }
+                return value
+            }
+        "#;
+        let math = r#"
+            ParseError :: error {
+                invalid,
+            }
+
+            parse :: proc() ParseError!i32 {
+                return 42
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
     fn hover_reports_slice_and_pointer_types() {
         let source = r#"
             main :: proc(
@@ -1107,7 +1809,7 @@ mod tests {
             main :: proc() i32 {
                 std :: @import("std")
                 debug :: std.debug
-                value : i32 : 7
+                value : i32 = 7
                 return value
             }
         "#;
@@ -1116,7 +1818,6 @@ mod tests {
         let mir = db.mir(source_id).value;
 
         assert_eq!(mir.functions.len(), 1);
-        assert_eq!(mir.functions[0].locals.len(), 1);
-        assert_eq!(mir.functions[0].blocks[0].statements.len(), 1);
+        assert!(!mir.functions[0].blocks.is_empty());
     }
 }

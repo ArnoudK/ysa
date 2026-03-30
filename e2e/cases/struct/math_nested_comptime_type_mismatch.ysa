@@ -1,0 +1,15 @@
+Types :: struct {
+    Pair :: comptime proc(T: type) type {
+        return struct {
+            left : T,
+            right : T,
+        }
+    }
+}
+
+make_pair_u64 :: proc() Types.Pair(u64) {
+    return Types.Pair(u64).{
+        left: 20,
+        right: 22,
+    }
+}

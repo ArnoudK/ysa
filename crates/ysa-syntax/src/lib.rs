@@ -13,6 +13,7 @@ pub enum ItemSyntax {
     Struct(StructSyntax),
     Tag(TagSyntax),
     Error(ErrorSyntax),
+    Const(ConstSyntax),
     Proc(ProcSyntax),
 }
 
@@ -50,6 +51,7 @@ pub struct ErrorSyntax {
 pub struct FieldSyntax {
     pub name: String,
     pub name_span: Span,
+    pub mutable: bool,
     pub ty: TypeSyntax,
 }
 
@@ -63,6 +65,14 @@ pub struct ProcSyntax {
     pub params_trailing_comma: bool,
     pub return_type: Option<TypeSyntax>,
     pub body: BlockSyntax,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstSyntax {
+    pub name: String,
+    pub name_span: Span,
+    pub note: Option<Note>,
+    pub value: ExprSyntax,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,8 +262,12 @@ pub enum TypeSyntax {
         name: String,
         span: Span,
     },
+    Path {
+        segments: Vec<NameExprSyntax>,
+        span: Span,
+    },
     Call {
-        callee: String,
+        callee: Vec<NameExprSyntax>,
         callee_span: Span,
         args: Vec<ExprSyntax>,
         span: Span,
@@ -661,13 +675,24 @@ impl Parser {
                 None
             }
             TokenKind::Proc => Some(ItemSyntax::Proc(self.parse_proc(name, name_span, comptime))),
+            _ if !comptime => Some(ItemSyntax::Const(self.parse_const(name, name_span)?)),
             _ => {
                 self.error_here(
-                    "expected `struct`, `tag`, `error`, `proc`, or `comptime proc` after `::`",
+                    "expected `struct`, `tag`, `error`, `proc`, or a comptime value after `::`",
                 );
                 None
             }
         }
+    }
+
+    fn parse_const(&mut self, name: String, name_span: Span) -> Option<ConstSyntax> {
+        let value = self.parse_expr()?;
+        Some(ConstSyntax {
+            name,
+            name_span,
+            note: None,
+            value,
+        })
     }
 
     fn parse_struct(&mut self, name: String, name_span: Span) -> StructSyntax {
@@ -687,10 +712,17 @@ impl Parser {
             match self.current_kind() {
                 TokenKind::Colon => {
                     self.bump();
+                    let mutable = if self.at(&TokenKind::Mut) {
+                        self.bump();
+                        true
+                    } else {
+                        true
+                    };
                     let ty = self.parse_type();
                     members.push(StructMemberSyntax::Field(FieldSyntax {
                         name: member_name,
                         name_span: member_name_span,
+                        mutable,
                         ty,
                     }));
                     if self.at(&TokenKind::Comma) {
@@ -709,10 +741,18 @@ impl Parser {
                         TokenKind::Struct if !comptime => members.push(StructMemberSyntax::Item(
                             ItemSyntax::Struct(self.parse_struct(member_name, member_name_span)),
                         )),
+                        TokenKind::Tag if !comptime => members.push(StructMemberSyntax::Item(
+                            ItemSyntax::Tag(self.parse_tag(member_name, member_name_span)),
+                        )),
                         TokenKind::Error if !comptime => members.push(StructMemberSyntax::Item(
                             ItemSyntax::Error(self.parse_error(member_name, member_name_span)),
                         )),
                         TokenKind::Struct => {
+                            self.error_here("`comptime` is only allowed before `proc`");
+                            self.synchronize_brace();
+                            break;
+                        }
+                        TokenKind::Tag => {
                             self.error_here("`comptime` is only allowed before `proc`");
                             self.synchronize_brace();
                             break;
@@ -727,9 +767,15 @@ impl Parser {
                                 self.parse_proc(member_name, member_name_span, comptime),
                             )))
                         }
+                        _ if !comptime => {
+                            members.push(StructMemberSyntax::Item(ItemSyntax::Const(
+                                self.parse_const(member_name, member_name_span)
+                                    .expect("const member expression"),
+                            )))
+                        }
                         _ => {
                             self.error_here(
-                                "expected `struct`, `error`, `proc`, or `comptime proc` after `::`",
+                                "expected `struct`, `tag`, `error`, `proc`, or a comptime value after `::`",
                             );
                             self.synchronize_brace();
                             break;
@@ -772,6 +818,7 @@ impl Parser {
             variants.push(FieldSyntax {
                 name: variant_name,
                 name_span: variant_name_span,
+                mutable: false,
                 ty,
             });
             if self.at(&TokenKind::Comma) {
@@ -1327,10 +1374,17 @@ impl Parser {
                         break;
                     };
                     self.expect(TokenKind::Colon, "expected `:` after field name");
+                    let mutable = if self.at(&TokenKind::Mut) {
+                        self.bump();
+                        true
+                    } else {
+                        true
+                    };
                     let ty = self.parse_type();
                     fields.push(FieldSyntax {
                         name,
                         name_span,
+                        mutable,
                         ty,
                     });
                     if self.at(&TokenKind::Comma) {
@@ -1572,8 +1626,34 @@ impl Parser {
             let (name, span) = self
                 .expect_ident_with_span("expected type name")
                 .unwrap_or_else(|| ("_".to_string(), Span::new(0, 0)));
+            let mut segments = vec![NameExprSyntax {
+                name: name.clone(),
+                span,
+            }];
+            while self.at(&TokenKind::Dot)
+                && matches!(self.peek_kind_n(1), Some(TokenKind::Ident(_)))
+            {
+                self.bump();
+                let (segment, segment_span) = self
+                    .expect_ident_with_span("expected type member name after `.`")
+                    .unwrap_or_else(|| ("_".to_string(), Span::new(0, 0)));
+                segments.push(NameExprSyntax {
+                    name: segment,
+                    span: segment_span,
+                });
+            }
+            let callee_span = Span::new(
+                segments
+                    .first()
+                    .map(|segment| segment.span.start)
+                    .unwrap_or(span.start),
+                segments
+                    .last()
+                    .map(|segment| segment.span.end)
+                    .unwrap_or(span.end),
+            );
             if self.at(&TokenKind::LParen) {
-                let start = span.start;
+                let start = callee_span.start;
                 self.bump();
                 let mut args = Vec::new();
                 self.skip_newlines();
@@ -1594,13 +1674,18 @@ impl Parser {
                 let end = self.current_span().end;
                 self.expect(TokenKind::RParen, "expected `)` after type arguments");
                 TypeSyntax::Call {
-                    callee: name,
-                    callee_span: span,
+                    callee: segments,
+                    callee_span,
                     args,
                     span: Span::new(start, end),
                 }
-            } else {
+            } else if segments.len() == 1 {
                 TypeSyntax::Named { name, span }
+            } else {
+                TypeSyntax::Path {
+                    segments,
+                    span: callee_span,
+                }
             }
         };
 
@@ -1775,6 +1860,9 @@ fn annotate_notes(source: &str, module: &mut ModuleSyntax) {
             ItemSyntax::Error(item) => {
                 item.note = extract_note_before(source, item.name_span);
             }
+            ItemSyntax::Const(item) => {
+                item.note = extract_note_before(source, item.name_span);
+            }
             ItemSyntax::Proc(item) => {
                 item.note = extract_note_before(source, item.name_span);
                 annotate_block_notes(source, &mut item.body);
@@ -1795,6 +1883,9 @@ fn annotate_struct_member_notes(source: &str, members: &mut [StructMemberSyntax]
                     item.note = extract_note_before(source, item.name_span);
                 }
                 ItemSyntax::Error(item) => {
+                    item.note = extract_note_before(source, item.name_span);
+                }
+                ItemSyntax::Const(item) => {
                     item.note = extract_note_before(source, item.name_span);
                 }
                 ItemSyntax::Proc(item) => {
@@ -1858,6 +1949,7 @@ fn extract_note_before(source: &str, span: Span) -> Option<Note> {
 fn type_span(ty: &TypeSyntax) -> Span {
     match ty {
         TypeSyntax::Named { span, .. } => *span,
+        TypeSyntax::Path { span, .. } => *span,
         TypeSyntax::Call { span, .. } => *span,
         TypeSyntax::Slice { span, .. } => *span,
         TypeSyntax::Option { span, .. } => *span,
@@ -1907,10 +1999,10 @@ mod tests {
             main :: proc (input: mut Vec2,) isize {
                 point : Vec2 = input
                 value :: 1
-                typed : isize : value
+                typed : isize = value
                 counter := 1
                 counter = 2
-                self_ty :: @Self
+                self_ty :: @This()
                 point.x = value
                 return value
             }
@@ -1986,6 +2078,53 @@ mod tests {
                 assert!(matches!(
                     item.members[1],
                     StructMemberSyntax::Item(ItemSyntax::Proc(_))
+                ));
+            }
+            _ => panic!("expected struct"),
+        }
+    }
+
+    #[test]
+    fn parses_nested_tag_members() {
+        let source = r#"
+            Node :: struct {
+                Kind :: tag {
+                    leaf : void,
+                }
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        match &result.module.items[0] {
+            ItemSyntax::Struct(item) => {
+                assert!(matches!(
+                    item.members[0],
+                    StructMemberSyntax::Item(ItemSyntax::Tag(_))
+                ));
+            }
+            _ => panic!("expected struct"),
+        }
+    }
+
+    #[test]
+    fn parses_const_items_and_nested_const_members() {
+        let source = r#"
+            Name :: @This()
+
+            Bar :: struct {
+                Foo :: 42
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        assert!(matches!(result.module.items[0], ItemSyntax::Const(_)));
+        match &result.module.items[1] {
+            ItemSyntax::Struct(item) => {
+                assert!(matches!(
+                    item.members[0],
+                    StructMemberSyntax::Item(ItemSyntax::Const(_))
                 ));
             }
             _ => panic!("expected struct"),
@@ -2109,7 +2248,7 @@ mod tests {
         assert!(matches!(
             main_proc.params[0].ty,
             super::TypeSyntax::Call { ref callee, ref args, .. }
-                if callee == "ArrayList" && args.len() == 1
+                if callee.len() == 1 && callee[0].name == "ArrayList" && args.len() == 1
         ));
     }
 
@@ -2151,10 +2290,86 @@ mod tests {
         else {
             panic!("expected type call");
         };
-        assert_eq!(callee, "Array");
+        assert_eq!(callee.len(), 1);
+        assert_eq!(callee[0].name, "Array");
         assert_eq!(args.len(), 2);
         assert!(matches!(args[0], super::ExprSyntax::Name(_)));
         assert!(matches!(args[1], super::ExprSyntax::Int(4, _)));
+    }
+
+    #[test]
+    fn parses_qualified_type_calls() {
+        let source = r#"
+            main :: proc(pair: math.Pair(i32)) i32 {
+                return pair.left
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
+            panic!("expected proc");
+        };
+        let super::TypeSyntax::Call {
+            ref callee,
+            ref args,
+            ..
+        } = proc.params[0].ty
+        else {
+            panic!("expected qualified type call");
+        };
+        assert_eq!(callee.len(), 2);
+        assert_eq!(callee[0].name, "math");
+        assert_eq!(callee[1].name, "Pair");
+        assert_eq!(args.len(), 1);
+    }
+
+    #[test]
+    fn parses_qualified_type_paths_and_wrappers() {
+        let source = r#"
+            main :: proc(
+                node: ^math.List.Node,
+                maybe: ?math.List.Node,
+                result: math.ParseError!i32,
+            ) void {
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
+            panic!("expected proc");
+        };
+        assert!(matches!(
+            proc.params[0].ty,
+            super::TypeSyntax::Pointer { ref pointee, .. }
+                if matches!(
+                    pointee.as_ref(),
+                    super::TypeSyntax::Path { segments, .. }
+                        if segments.iter().map(|segment| segment.name.as_str()).collect::<Vec<_>>()
+                            == vec!["math", "List", "Node"]
+                )
+        ));
+        assert!(matches!(
+            proc.params[1].ty,
+            super::TypeSyntax::Option { ref inner, .. }
+                if matches!(
+                    inner.as_ref(),
+                    super::TypeSyntax::Path { segments, .. }
+                        if segments.iter().map(|segment| segment.name.as_str()).collect::<Vec<_>>()
+                            == vec!["math", "List", "Node"]
+                )
+        ));
+        assert!(matches!(
+            proc.params[2].ty,
+            super::TypeSyntax::ErrorUnion { ref error, ref payload, .. }
+                if matches!(
+                    error.as_ref(),
+                    super::TypeSyntax::Path { segments, .. }
+                        if segments.iter().map(|segment| segment.name.as_str()).collect::<Vec<_>>()
+                            == vec!["math", "ParseError"]
+                ) && matches!(payload.as_ref(), super::TypeSyntax::Named { name, .. } if name == "i32")
+        ));
     }
 
     #[test]

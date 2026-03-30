@@ -1,0 +1,10 @@
+math :: @import("./math_nested_type_path.ysa")
+
+read_node :: proc(node: ^math.List.Node) i32 {
+    return node^.value
+}
+
+main :: proc() i32 {
+    node : math.List.Node = math.make_node()
+    return read_node(^node)
+}

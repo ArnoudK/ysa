@@ -1,0 +1,13 @@
+math :: @import("./math_value_match.ysa")
+
+main :: proc() i32 {
+    value := math.make_answer()
+    match value {
+        .int |value| => {
+            return value
+        }
+        .empty => {
+            return 0
+        }
+    }
+}

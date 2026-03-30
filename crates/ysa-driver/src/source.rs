@@ -46,6 +46,7 @@ fn collect_item_imports(item: &ItemSyntax, imports: &mut Vec<String>) {
                 }
             }
         }
+        ItemSyntax::Const(item) => collect_expr_imports(&item.value, imports),
         ItemSyntax::Tag(_) | ItemSyntax::Error(_) => {}
         ItemSyntax::Proc(item) => {
             for statement in &item.body.statements {

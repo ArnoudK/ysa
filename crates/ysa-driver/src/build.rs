@@ -28,6 +28,7 @@ use crate::{
 
 pub fn compile_text(path: impl Into<String>, text: impl Into<String>) -> CompileOutput {
     let (db, source_id) = Database::from_source(path, text);
+    let source_ids = db.all_source_ids();
     let source = db.source(source_id).clone();
     let syntax = db.parse(source_id).value;
     let typed = db.typed_module(source_id).value;
@@ -37,6 +38,7 @@ pub fn compile_text(path: impl Into<String>, text: impl Into<String>) -> Compile
     CompileOutput {
         db,
         source_id,
+        source_ids,
         source,
         syntax,
         typed,
@@ -51,15 +53,20 @@ pub fn compile_path(path: impl Into<String>) -> Result<CompileOutput, std::io::E
     let mut db = Database::new();
     let mut visited = HashSet::new();
     let source_id = load_source_graph(&mut db, &root_path, &mut visited)?;
+    let source_ids = db.all_source_ids();
     let source = db.source(source_id).clone();
     let syntax = db.parse(source_id).value;
     let typed = db.typed_module(source_id).value;
     let mir = db.mir(source_id).value;
-    let diagnostics = db.diagnostics(source_id);
+    let diagnostics = source_ids
+        .iter()
+        .flat_map(|source_id| db.diagnostics(*source_id))
+        .collect();
 
     Ok(CompileOutput {
         db,
         source_id,
+        source_ids,
         source,
         syntax,
         typed,
@@ -141,20 +148,6 @@ pub fn build_native_executable(
         fs::create_dir_all(parent)?;
     }
 
-    let object = match options.backend {
-        BackendKind::Llvm => emit_object(
-            &output.mir,
-            &CodegenOptions {
-                target: options.target,
-                emit_ir: false,
-                optimize: matches!(options.profile, BuildProfile::Release),
-                llvm: resolve_llvm_target_options(&merged_llvm),
-            },
-        )
-        .map_err(|failure| persist_backend_failure(failure, &executable_path))?,
-    };
-    fs::write(&object_path, object)?;
-
     let shim_source = build_entry_shim(
         output
             .mir
@@ -167,8 +160,39 @@ pub fn build_native_executable(
     fs::create_dir_all(&temp_dir)?;
     let shim_path = temp_dir.join("entry.c");
     fs::write(&shim_path, shim_source)?;
+    let mut object_paths = Vec::with_capacity(output.source_ids.len());
+    for source_id in &output.source_ids {
+        let mir = output.db.mir(*source_id).value;
+        let source_path = output.db.source(*source_id).path.clone();
+        let object_output_path = if *source_id == output.source_id {
+            object_path.clone()
+        } else {
+            temp_dir
+                .join(
+                    Path::new(&source_path)
+                        .file_stem()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("module"),
+                )
+                .with_extension(options.target.object_extension())
+        };
+        let object = match options.backend {
+            BackendKind::Llvm => emit_object(
+                &mir,
+                &CodegenOptions {
+                    target: options.target,
+                    emit_ir: false,
+                    optimize: matches!(options.profile, BuildProfile::Release),
+                    llvm: resolve_llvm_target_options(&merged_llvm),
+                },
+            )
+            .map_err(|failure| persist_backend_failure(failure, &object_output_path))?,
+        };
+        fs::write(&object_output_path, object)?;
+        object_paths.push(object_output_path);
+    }
 
-    link_native_executable(&toolchain, &object_path, &shim_path, &executable_path)?;
+    link_native_executable(&toolchain, &object_paths, &shim_path, &executable_path)?;
 
     Ok(NativeBuildArtifact {
         execution_plan: build_execution_plan(&toolchain, &executable_path),
@@ -368,7 +392,7 @@ fn build_execution_plan(toolchain: &NativeToolchain, executable_path: &Path) -> 
 
 fn link_native_executable(
     toolchain: &NativeToolchain,
-    object_path: &Path,
+    object_paths: &[PathBuf],
     shim_path: &Path,
     executable_path: &Path,
 ) -> Result<(), NativeBuildError> {
@@ -379,7 +403,7 @@ fn link_native_executable(
     }
     command.args(&toolchain.link_args);
     command.arg(shim_path);
-    command.arg(object_path);
+    command.args(object_paths);
     command.arg("-o");
     command.arg(executable_path);
 
@@ -404,7 +428,11 @@ fn link_native_executable(
                 format!(" {}", toolchain.link_args.join(" "))
             },
             shim_path.display(),
-            object_path.display(),
+            object_paths
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" "),
             executable_path.display()
         ),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),

@@ -78,12 +78,14 @@ pub enum ContainerKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decl {
     Struct(StructDecl),
+    Const(ConstDecl),
     Proc(ProcDecl),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeclHead {
     Struct(StructDecl),
+    Const(ConstHead),
     Proc(ProcHead),
 }
 
@@ -131,6 +133,28 @@ pub struct ProcDecl {
     pub params: Vec<ProcParam>,
     pub return_type: Type,
     pub body: Block,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstHead {
+    pub decl_id: DeclId,
+    pub container_id: ContainerId,
+    pub canonical_path: CanonicalPath,
+    pub name: String,
+    pub definition_span: Span,
+    pub note: Option<syntax::Note>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstDecl {
+    pub decl_id: DeclId,
+    pub container_id: ContainerId,
+    pub canonical_path: CanonicalPath,
+    pub name: String,
+    pub definition_span: Span,
+    pub note: Option<syntax::Note>,
+    pub ty: Type,
+    pub value: Expr,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,6 +212,7 @@ pub struct TypeReference {
 pub struct FieldDecl {
     pub name: String,
     pub definition_span: Span,
+    pub mutable: bool,
     pub ty: Type,
 }
 
@@ -387,6 +412,7 @@ pub enum Type {
 #[derive(Clone, Debug)]
 pub struct AggregateType {
     pub decl_id: DeclId,
+    pub module_key: Option<ModuleKey>,
     pub name: String,
 }
 
@@ -453,6 +479,10 @@ pub enum RegistrationRequest {
         container: Container,
         provenance: Provenance,
     },
+    Const {
+        head: ConstHead,
+        provenance: Provenance,
+    },
     Proc {
         head: ProcHead,
         provenance: Provenance,
@@ -515,9 +545,10 @@ pub struct StructInfo {
     pub name: String,
     pub decl_id: DeclId,
     pub container_id: ContainerId,
+    pub canonical_path: CanonicalPath,
     pub definition_span: Span,
     pub kind: AggregateKind,
-    pub fields: HashMap<String, Type>,
+    pub fields: HashMap<String, FieldDecl>,
     pub layout: StructLayout,
 }
 
@@ -550,7 +581,14 @@ pub struct TypeLayout {
     pub align: u64,
 }
 
-pub type ModuleRegistry = HashMap<CanonicalPath, DeclTable>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleInfo {
+    pub decls: DeclTable,
+    pub structs: StructTable,
+    pub proc_heads: HashMap<CanonicalPath, ProcHead>,
+}
+
+pub type ModuleRegistry = HashMap<CanonicalPath, ModuleInfo>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeclInfo {
@@ -561,12 +599,14 @@ pub struct DeclInfo {
     pub definition_span: Span,
     pub canonical_path: CanonicalPath,
     pub ty: Type,
+    pub const_value: Option<Value>,
 }
 
 impl DeclHead {
     pub(crate) fn canonical_module_key(&self) -> ModuleKey {
         match self {
             DeclHead::Struct(item) => item.canonical_path.module.clone(),
+            DeclHead::Const(item) => item.canonical_path.module.clone(),
             DeclHead::Proc(item) => item.canonical_path.module.clone(),
         }
     }
@@ -627,19 +667,24 @@ impl AggregateType {
     pub fn unresolved(name: String) -> Self {
         Self {
             decl_id: Self::UNRESOLVED_DECL_ID,
+            module_key: None,
             name,
         }
     }
 
     pub fn is_resolved(&self) -> bool {
-        self.decl_id != Self::UNRESOLVED_DECL_ID
+        self.decl_id != Self::UNRESOLVED_DECL_ID && self.module_key.is_some()
     }
 }
 
 impl PartialEq for AggregateType {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name
-            && (self.decl_id == other.decl_id || !self.is_resolved() || !other.is_resolved())
+            && (self.module_key == other.module_key
+                && (self.decl_id == other.decl_id
+                    || (self.name.contains('(') && self.module_key.is_some()))
+                || !self.is_resolved()
+                || !other.is_resolved())
     }
 }
 
@@ -668,6 +713,7 @@ impl StructTable {
         let info = self.get(name)?;
         Some(AggregateType {
             decl_id: info.decl_id,
+            module_key: Some(info.canonical_path.module.clone()),
             name: info.name.clone(),
         })
     }
@@ -707,6 +753,14 @@ impl DeclTable {
 
     pub fn get_by_id(&self, decl_id: DeclId) -> Option<&DeclInfo> {
         self.by_id.get(&decl_id)
+    }
+
+    pub fn update_value(&mut self, decl_id: DeclId, ty: Type, const_value: Option<Value>) {
+        let Some(info) = self.by_id.get_mut(&decl_id) else {
+            return;
+        };
+        info.ty = ty;
+        info.const_value = const_value;
     }
 
     pub fn resolve_in_scope(&self, container_id: ContainerId, name: &str) -> Option<&DeclInfo> {

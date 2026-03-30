@@ -1,0 +1,5 @@
+kind = "compile_error"
+messages = [
+  "Expected `i32`. Found `MyError!i32` instead. Handle the error union with `try`, `catch`, or `match`.",
+  "/e2e/cases/error/error_union_argument_unhandled.ysa:12:11: error:",
+]

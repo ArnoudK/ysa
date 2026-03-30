@@ -1,0 +1,5 @@
+math :: @import("./math_nested_comptime_type_mismatch.ysa")
+
+main :: proc() void {
+    pair : math.Types.Pair(i32) = math.make_pair_u64()
+}

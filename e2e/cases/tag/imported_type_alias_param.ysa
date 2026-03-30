@@ -1,0 +1,17 @@
+math :: @import("./math_type_alias_param.ysa")
+Answer :: math.Answer
+
+unwrap :: proc(value: Answer) i32 {
+    match value {
+        .int |item| => {
+            return item
+        }
+        .empty => {
+            return 0
+        }
+    }
+}
+
+main :: proc() i32 {
+    return unwrap(math.make_answer())
+}

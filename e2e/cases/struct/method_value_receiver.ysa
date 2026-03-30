@@ -1,0 +1,16 @@
+Pair :: struct {
+    left : i32,
+    right : i32,
+
+    sum :: proc(self: Pair) i32 {
+        return self.left + self.right
+    }
+}
+
+main :: proc() i32 {
+    pair : Pair = Pair.{
+        left: 10,
+        right: 32,
+    }
+    return pair.sum()
+}

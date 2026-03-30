@@ -10,9 +10,12 @@ mod model;
 mod typecheck;
 
 pub use builtins::{
-    builtin_module_registry, source_module_members, source_module_members_from_heads,
+    builtin_module_registry, source_module_decl_table, source_module_info, source_module_members,
+    source_module_members_from_heads,
 };
-pub use comptime::collect_registration_requests;
+pub use comptime::{
+    ComptimeModuleInput, collect_registration_requests, collect_registration_requests_with_modules,
+};
 pub use decls::{collect_containers, collect_decl_heads, collect_decl_table, normalize_decl_heads};
 pub use elaboration::{
     elaborate_declared_module_with_requests, elaborated_containers, register_generated_container,
@@ -94,6 +97,14 @@ pub fn validate_semantic_module(module: &SemanticModule) -> Vec<Diagnostic> {
         match decl {
             Decl::Struct(item)
                 if item.parent_container_id == module.root_container && item.name == "main" =>
+            {
+                diagnostics.push(Diagnostic::error(
+                    "top-level `main` is reserved for the program entry proc",
+                    Some(item.definition_span),
+                ));
+            }
+            Decl::Const(item)
+                if item.container_id == module.root_container && item.name == "main" =>
             {
                 diagnostics.push(Diagnostic::error(
                     "top-level `main` is reserved for the program entry proc",

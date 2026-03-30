@@ -16,6 +16,7 @@ pub const PROJECT_CONFIG_FILE: &str = "ysa.toml";
 pub struct CompileOutput {
     pub db: Database,
     pub source_id: SourceId,
+    pub source_ids: Vec<SourceId>,
     pub source: SourceFile,
     pub syntax: Arc<ModuleSyntax>,
     pub typed: Arc<TypedModule>,

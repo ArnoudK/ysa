@@ -1,0 +1,7 @@
+ParseError :: error {
+    invalid,
+}
+
+parse :: proc() ParseError!i32 {
+    return 42
+}

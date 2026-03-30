@@ -4,7 +4,8 @@ use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax as syntax;
 
 use crate::{
-    decls::collect_proc_syntaxes,
+    builtins::resolve_import_target,
+    decls::{collect_const_syntaxes, collect_proc_syntaxes},
     elaboration::{next_generated_container_id, next_generated_decl_id},
     typecheck::syntax_expr_span,
     *,
@@ -21,6 +22,7 @@ enum ComptimeValue {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ComptimeCall<'a> {
+    declared: &'a DeclaredModule,
     proc_syntax: &'a syntax::ProcSyntax,
     proc_head: &'a ProcHead,
     args: Vec<ComptimeValue>,
@@ -45,7 +47,7 @@ enum ComptimeExprIr {
         span: Span,
     },
     Call {
-        callee: String,
+        callee: Vec<String>,
         args: Vec<ComptimeExprIr>,
         span: Span,
     },
@@ -56,6 +58,7 @@ enum ComptimeExprIr {
 struct ComptimeFieldIr {
     name: String,
     definition_span: Span,
+    mutable: bool,
     ty: ComptimeTypeIr,
 }
 
@@ -63,7 +66,7 @@ struct ComptimeFieldIr {
 enum ComptimeTypeIr {
     Named(String),
     Call {
-        callee: String,
+        callee: Vec<String>,
         args: Vec<ComptimeExprIr>,
         span: Span,
     },
@@ -93,8 +96,7 @@ struct ComptimeVmResult {
 }
 
 struct ComptimeVm<'a, 'b> {
-    declared: &'a DeclaredModule,
-    comptime_procs: &'a [(&'a syntax::ProcSyntax, &'a ProcHead)],
+    module_envs: &'a HashMap<ModuleKey, ComptimeModuleEnv<'a>>,
     seen_instantiations: &'b mut HashMap<String, (DeclId, ContainerId)>,
     next_decl_id: &'b mut u32,
     next_container_id: &'b mut u32,
@@ -102,8 +104,8 @@ struct ComptimeVm<'a, 'b> {
 }
 
 struct ComptimeCollectionCtx<'a, 'b> {
-    declared: &'a DeclaredModule,
-    comptime_procs: &'a [(&'a syntax::ProcSyntax, &'a ProcHead)],
+    module_envs: &'a HashMap<ModuleKey, ComptimeModuleEnv<'a>>,
+    current_declared: &'a DeclaredModule,
     seen_instantiations: &'b mut HashMap<String, (DeclId, ContainerId)>,
     next_decl_id: &'b mut u32,
     next_container_id: &'b mut u32,
@@ -115,42 +117,66 @@ struct RegistrationRequestCollector<'a, 'b> {
     ctx: &'a mut ComptimeCollectionCtx<'a, 'b>,
 }
 
-pub fn collect_registration_requests(
-    module: &syntax::ModuleSyntax,
-    declared: &DeclaredModule,
+#[derive(Clone, Copy)]
+pub struct ComptimeModuleInput<'a> {
+    pub module: &'a syntax::ModuleSyntax,
+    pub declared: &'a DeclaredModule,
+}
+
+#[derive(Clone, Copy)]
+struct ComptimeProcDef<'a> {
+    proc_syntax: &'a syntax::ProcSyntax,
+    proc_head: &'a ProcHead,
+    declared: &'a DeclaredModule,
+}
+
+struct ComptimeModuleEnv<'a> {
+    declared: &'a DeclaredModule,
+    decl_table: DeclTable,
+    proc_defs: HashMap<CanonicalPath, ComptimeProcDef<'a>>,
+}
+
+fn lower_comptime_callee(expr: &syntax::ExprSyntax) -> Option<Vec<String>> {
+    match expr {
+        syntax::ExprSyntax::Name(name) => Some(vec![name.name.clone()]),
+        syntax::ExprSyntax::Field(base, field) => Some(
+            lower_comptime_callee(base)?
+                .into_iter()
+                .chain(std::iter::once(field.name.clone()))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+pub fn collect_registration_requests_with_modules(
+    current: ComptimeModuleInput<'_>,
+    imported: &[ComptimeModuleInput<'_>],
 ) -> RequestCollectionResult {
     let mut requests = Vec::new();
     let mut diagnostics = Vec::new();
-    let mut next_decl_id = next_generated_decl_id(declared);
-    let mut next_container_id = next_generated_container_id(declared);
-    let proc_syntaxes = collect_proc_syntaxes(module);
-    let proc_heads = declared
-        .source_heads
-        .iter()
-        .filter_map(|head| match head {
-            DeclHead::Proc(head) => Some(head),
-            DeclHead::Struct(_) => None,
-        })
-        .collect::<Vec<_>>();
-    let comptime_procs = proc_syntaxes
-        .iter()
-        .zip(proc_heads.iter().copied())
-        .filter_map(|(proc_syntax, proc_head)| {
-            (proc_head.comptime && matches!(proc_head.return_type, Type::Type))
-                .then_some((*proc_syntax, proc_head))
-        })
-        .collect::<Vec<_>>();
+    let mut next_decl_id = next_generated_decl_id(current.declared);
+    let mut next_container_id = next_generated_container_id(current.declared);
     let mut seen_instantiations = HashMap::new();
+    let mut module_envs = HashMap::new();
+
+    for input in std::iter::once(current).chain(imported.iter().copied()) {
+        module_envs.insert(
+            input.declared.module_key.clone(),
+            build_comptime_module_env(input, &mut diagnostics),
+        );
+    }
+
     let mut ctx = ComptimeCollectionCtx {
-        declared,
-        comptime_procs: &comptime_procs,
+        module_envs: &module_envs,
+        current_declared: current.declared,
         seen_instantiations: &mut seen_instantiations,
         next_decl_id: &mut next_decl_id,
         next_container_id: &mut next_container_id,
         requests: &mut requests,
         diagnostics: &mut diagnostics,
     };
-    RegistrationRequestCollector::new(&mut ctx).collect_module(module);
+    RegistrationRequestCollector::new(&mut ctx).collect_module(current.module);
 
     RequestCollectionResult {
         requests,
@@ -158,40 +184,241 @@ pub fn collect_registration_requests(
     }
 }
 
+pub fn collect_registration_requests(
+    module: &syntax::ModuleSyntax,
+    declared: &DeclaredModule,
+) -> RequestCollectionResult {
+    collect_registration_requests_with_modules(ComptimeModuleInput { module, declared }, &[])
+}
+
+fn build_comptime_module_env<'a>(
+    input: ComptimeModuleInput<'a>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> ComptimeModuleEnv<'a> {
+    let mut decl_table = collect_decl_table(input.declared.source_heads.iter());
+    let const_syntaxes = collect_const_syntaxes(input.module);
+    let const_heads = input
+        .declared
+        .source_heads
+        .iter()
+        .filter_map(|head| match head {
+            DeclHead::Const(head) => Some(head),
+            DeclHead::Struct(_) | DeclHead::Proc(_) => None,
+        })
+        .collect::<Vec<_>>();
+
+    for (const_syntax, const_head) in const_syntaxes.into_iter().zip(const_heads.into_iter()) {
+        if let Some(value) =
+            comptime_decl_const_value(&const_syntax.value, const_head, input.declared, diagnostics)
+        {
+            let ty = match &value {
+                Value::Type(ty) => ty.clone(),
+                _ => continue,
+            };
+            decl_table.update_value(const_head.decl_id, ty, Some(value));
+        }
+    }
+
+    let proc_syntaxes = collect_proc_syntaxes(input.module);
+    let proc_heads = input
+        .declared
+        .source_heads
+        .iter()
+        .filter_map(|head| match head {
+            DeclHead::Proc(head) => Some(head),
+            DeclHead::Struct(_) | DeclHead::Const(_) => None,
+        })
+        .collect::<Vec<_>>();
+    let proc_defs = proc_syntaxes
+        .iter()
+        .zip(proc_heads.iter().copied())
+        .filter_map(|(proc_syntax, proc_head)| {
+            (proc_head.comptime && matches!(proc_head.return_type, Type::Type)).then_some((
+                proc_head.canonical_path.clone(),
+                ComptimeProcDef {
+                    proc_syntax,
+                    proc_head,
+                    declared: input.declared,
+                },
+            ))
+        })
+        .collect();
+
+    ComptimeModuleEnv {
+        declared: input.declared,
+        decl_table,
+        proc_defs,
+    }
+}
+
+fn comptime_decl_const_value(
+    expr: &syntax::ExprSyntax,
+    const_head: &ConstHead,
+    declared: &DeclaredModule,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Value> {
+    match expr {
+        syntax::ExprSyntax::Call(callee, args) => match callee.as_ref() {
+            syntax::ExprSyntax::Builtin(builtin) if builtin.name == "import" => {
+                let [syntax::ExprSyntax::String(target, span)] = args.as_slice() else {
+                    diagnostics.push(Diagnostic::error(
+                        "@import expects one string argument",
+                        Some(syntax_expr_span(expr)),
+                    ));
+                    return None;
+                };
+                let module_key =
+                    resolve_import_target(&declared.module_key, target, *span, diagnostics)?;
+                let path = CanonicalPath::new(module_key);
+                Some(Value::Type(Type::Module(path)))
+            }
+            syntax::ExprSyntax::Builtin(builtin) if builtin.name == "This" => {
+                let ty = this_type_for_container(const_head.container_id, declared)?;
+                Some(Value::Type(ty))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn this_type_for_container(container_id: ContainerId, declared: &DeclaredModule) -> Option<Type> {
+    if container_id == declared.root_container {
+        return Some(Type::Module(CanonicalPath::new(
+            declared.module_key.clone(),
+        )));
+    }
+
+    let container = declared
+        .containers
+        .iter()
+        .find(|container| container.container_id == container_id)?;
+    let decl_id = container.decl_id?;
+    declared.source_heads.iter().find_map(|head| match head {
+        DeclHead::Struct(item) if item.decl_id == decl_id => Some(Type::Aggregate(AggregateType {
+            decl_id: item.decl_id,
+            module_key: Some(item.canonical_path.module.clone()),
+            name: item.name.clone(),
+        })),
+        DeclHead::Const(_) | DeclHead::Proc(_) | DeclHead::Struct(_) => None,
+    })
+}
+
+fn resolve_comptime_proc<'a>(
+    module_envs: &'a HashMap<ModuleKey, ComptimeModuleEnv<'a>>,
+    current_module: &ModuleKey,
+    container_id: ContainerId,
+    callee: &[String],
+) -> Option<ComptimeProcDef<'a>> {
+    let first = callee.first()?;
+    let current_env = module_envs.get(current_module)?;
+    let mut member_decl = current_env
+        .decl_table
+        .resolve_in_scope(container_id, first)?;
+    if callee.len() == 1 {
+        return current_env
+            .proc_defs
+            .get(&member_decl.canonical_path)
+            .copied();
+    }
+
+    let mut current_ty = member_decl
+        .const_value
+        .as_ref()
+        .and_then(|value| match value {
+            Value::Type(ty) => Some(ty.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| member_decl.ty.clone());
+    let mut current_module_key = member_decl.canonical_path.module.clone();
+
+    for segment in &callee[1..] {
+        member_decl = match &current_ty {
+            Type::Module(path) => module_envs
+                .get(&path.module)
+                .and_then(|env| env.decl_table.resolve_member(ContainerId(0), segment)),
+            Type::Aggregate(aggregate) => {
+                let module_key = aggregate
+                    .module_key
+                    .clone()
+                    .unwrap_or_else(|| current_module_key.clone());
+                let env = module_envs.get(&module_key)?;
+                let decl = env.decl_table.get_by_id(aggregate.decl_id)?;
+                env.decl_table.resolve_member(decl.container_id, segment)
+            }
+            _ => None,
+        }?;
+
+        current_module_key = member_decl.canonical_path.module.clone();
+        current_ty = member_decl
+            .const_value
+            .as_ref()
+            .and_then(|value| match value {
+                Value::Type(ty) => Some(ty.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| member_decl.ty.clone());
+    }
+
+    module_envs
+        .get(&current_module_key)?
+        .proc_defs
+        .get(&member_decl.canonical_path)
+        .copied()
+}
+
+fn call_declared_module<'a>(
+    frame: &ComptimeFrame<'_>,
+    module_envs: &'a HashMap<ModuleKey, ComptimeModuleEnv<'a>>,
+) -> &'a DeclaredModule {
+    module_envs
+        .get(&frame.proc_head.canonical_path.module)
+        .map(|env| env.declared)
+        .unwrap_or_else(|| {
+            panic!(
+                "missing comptime module env for `{}`",
+                frame.proc_head.canonical_path.module.display()
+            )
+        })
+}
+
 fn collect_comptime_call(
-    callee: &str,
+    callee: &[String],
+    container_id: ContainerId,
     args: &[syntax::ExprSyntax],
     span: Span,
-    display: String,
     ctx: &mut ComptimeCollectionCtx<'_, '_>,
 ) {
-    let Some((proc_syntax, proc_head)) = ctx
-        .comptime_procs
-        .iter()
-        .find(|(_, proc_head)| proc_head.name == callee)
-        .copied()
-    else {
+    let requested_display = format!(
+        "{}({})",
+        callee.join("."),
+        args.iter()
+            .map(format_comptime_arg_syntax)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let Some(target) = resolve_comptime_proc(
+        ctx.module_envs,
+        &ctx.current_declared.module_key,
+        container_id,
+        callee,
+    ) else {
         ctx.diagnostics.push(Diagnostic::error(
-            format!("unknown comptime proc `{callee}`"),
+            format!("unknown comptime proc `{}`", callee.join(".")),
             Some(span),
         ));
         return;
     };
 
-    if ctx.seen_instantiations.contains_key(&display) {
-        return;
-    }
-
     let mut vm = ComptimeVm::new(
-        ctx.declared,
-        ctx.comptime_procs,
+        ctx.module_envs,
         ctx.seen_instantiations,
         ctx.next_decl_id,
         ctx.next_container_id,
         ctx.diagnostics,
     );
     let frame = ComptimeFrame {
-        proc_head,
+        proc_head: target.proc_head,
         locals: HashMap::new(),
         arg_displays: Vec::new(),
         call_span: span,
@@ -206,23 +433,31 @@ fn collect_comptime_call(
         .collect::<Option<Vec<_>>>()
     else {
         ctx.diagnostics.push(Diagnostic::error(
-            format!("could not resolve comptime arguments for `{display}`"),
+            format!("could not resolve comptime arguments for `{requested_display}`"),
             Some(span),
         ));
         return;
     };
+    let arg_displays = args
+        .iter()
+        .map(format_comptime_arg_syntax)
+        .collect::<Vec<_>>();
+    let display = comptime_instantiation_display(target.proc_head, &arg_displays);
+    if ctx.seen_instantiations.contains_key(&display) {
+        return;
+    }
     ctx.requests.extend(vm_effects_to_requests(arg_effects));
     let call = ComptimeCall {
-        proc_syntax,
-        proc_head,
+        declared: target.declared,
+        proc_syntax: target.proc_syntax,
+        proc_head: target.proc_head,
         args: call_args,
-        arg_displays: args.iter().map(format_comptime_arg_syntax).collect(),
+        arg_displays,
         call_span: span,
     };
     let Some(eval_result) = evaluate_comptime_call(
         &call,
-        ctx.declared,
-        ctx.comptime_procs,
+        ctx.module_envs,
         ctx.seen_instantiations,
         ctx.next_decl_id,
         ctx.next_container_id,
@@ -278,14 +513,15 @@ fn collect_comptime_call(
     *ctx.next_container_id += 1;
     ctx.seen_instantiations
         .insert(display.clone(), (decl_id, container_id));
-    let canonical_path = proc_head
+    let canonical_path = target
+        .proc_head
         .canonical_path
         .with_instantiation(call.arg_displays.join(","));
     ctx.requests.push(RegistrationRequest::Struct {
         head: StructDecl {
             decl_id,
             container_id,
-            parent_container_id: ctx.declared.root_container,
+            parent_container_id: ctx.current_declared.root_container,
             canonical_path: canonical_path.clone(),
             name: display.clone(),
             kind: AggregateKind::Struct,
@@ -298,26 +534,24 @@ fn collect_comptime_call(
             kind: ContainerKind::Struct,
             name: Some(display),
             decl_id: Some(decl_id),
-            parent_container_id: Some(ctx.declared.root_container),
+            parent_container_id: Some(ctx.current_declared.root_container),
             canonical_path,
             members: Vec::new(),
         },
-        provenance: call_provenance(&call, ctx.declared),
+        provenance: call_provenance(&call),
     });
 }
 
 fn evaluate_comptime_call(
     call: &ComptimeCall<'_>,
-    declared: &DeclaredModule,
-    comptime_procs: &[(&syntax::ProcSyntax, &ProcHead)],
+    module_envs: &HashMap<ModuleKey, ComptimeModuleEnv<'_>>,
     seen_instantiations: &mut HashMap<String, (DeclId, ContainerId)>,
     next_decl_id: &mut u32,
     next_container_id: &mut u32,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<ComptimeVmResult> {
     let mut vm = ComptimeVm::new(
-        declared,
-        comptime_procs,
+        module_envs,
         seen_instantiations,
         next_decl_id,
         next_container_id,
@@ -365,6 +599,7 @@ fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeExprIr> {
                     Some(ComptimeFieldIr {
                         name: field.name.clone(),
                         definition_span: field.name_span,
+                        mutable: field.mutable,
                         ty: lower_comptime_type(&field.ty)?,
                     })
                 })
@@ -372,11 +607,9 @@ fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeExprIr> {
             span: *span,
         }),
         syntax::ExprSyntax::Call(callee, args) => {
-            let syntax::ExprSyntax::Name(name) = callee.as_ref() else {
-                return None;
-            };
+            let callee = lower_comptime_callee(callee)?;
             Some(ComptimeExprIr::Call {
-                callee: name.name.clone(),
+                callee,
                 args: args
                     .iter()
                     .map(lower_comptime_expr)
@@ -403,10 +636,17 @@ fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeExprIr> {
 fn lower_comptime_type(ty: &syntax::TypeSyntax) -> Option<ComptimeTypeIr> {
     match ty {
         syntax::TypeSyntax::Named { name, .. } => Some(ComptimeTypeIr::Named(name.clone())),
+        syntax::TypeSyntax::Path { segments, .. } => Some(ComptimeTypeIr::Named(
+            segments
+                .iter()
+                .map(|segment| segment.name.as_str())
+                .collect::<Vec<_>>()
+                .join("."),
+        )),
         syntax::TypeSyntax::Call {
             callee, args, span, ..
         } => Some(ComptimeTypeIr::Call {
-            callee: callee.clone(),
+            callee: callee.iter().map(|segment| segment.name.clone()).collect(),
             args: args
                 .iter()
                 .map(lower_comptime_expr)
@@ -431,16 +671,14 @@ fn lower_comptime_type(ty: &syntax::TypeSyntax) -> Option<ComptimeTypeIr> {
 
 impl<'a, 'b> ComptimeVm<'a, 'b> {
     fn new(
-        declared: &'a DeclaredModule,
-        comptime_procs: &'a [(&'a syntax::ProcSyntax, &'a ProcHead)],
+        module_envs: &'a HashMap<ModuleKey, ComptimeModuleEnv<'a>>,
         seen_instantiations: &'b mut HashMap<String, (DeclId, ContainerId)>,
         next_decl_id: &'b mut u32,
         next_container_id: &'b mut u32,
         diagnostics: &'b mut Vec<Diagnostic>,
     ) -> Self {
         Self {
-            declared,
-            comptime_procs,
+            module_envs,
             seen_instantiations,
             next_decl_id,
             next_container_id,
@@ -521,11 +759,9 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
             ComptimeExprIr::Int(value) => Some(ComptimeValue::Int(*value)),
             ComptimeExprIr::Bool(value) => Some(ComptimeValue::Bool(*value)),
             ComptimeExprIr::String(value) => Some(ComptimeValue::String(value.clone())),
-            ComptimeExprIr::Name(name) => frame
-                .locals
-                .get(name)
-                .cloned()
-                .or_else(|| resolve_named_comptime_value(name, self.declared)),
+            ComptimeExprIr::Name(name) => frame.locals.get(name).cloned().or_else(|| {
+                resolve_named_comptime_value(name, call_declared_module(frame, self.module_envs))
+            }),
             ComptimeExprIr::StructType { fields, span } => Some(ComptimeValue::StructLiteral(
                 fields
                     .iter()
@@ -533,6 +769,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                         Some(FieldDecl {
                             name: field.name.clone(),
                             definition_span: field.definition_span,
+                            mutable: field.mutable,
                             ty: self.lower_type_in_frame(&field.ty, frame, effects)?,
                         })
                     })
@@ -540,11 +777,12 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 *span,
             )),
             ComptimeExprIr::Call { callee, args, span } => {
-                let (target_syntax, target_head) = self
-                    .comptime_procs
-                    .iter()
-                    .find(|(_, head)| head.name == *callee)
-                    .copied()?;
+                let target = resolve_comptime_proc(
+                    self.module_envs,
+                    &frame.proc_head.canonical_path.module,
+                    frame.proc_head.container_id,
+                    callee,
+                )?;
                 let call_args = args
                     .iter()
                     .map(|arg| self.eval_expr(arg, frame, effects))
@@ -554,23 +792,16 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                     .map(display_comptime_value)
                     .collect::<Vec<_>>();
                 let call = ComptimeCall {
-                    proc_syntax: target_syntax,
-                    proc_head: target_head,
+                    declared: target.declared,
+                    proc_syntax: target.proc_syntax,
+                    proc_head: target.proc_head,
                     args: call_args,
                     arg_displays,
                     call_span: *span,
                 };
                 let mut eval_result = self.execute_call(&call)?;
                 effects.append(&mut eval_result.effects);
-                let display = format!(
-                    "{}({})",
-                    callee,
-                    call.arg_displays
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
+                let display = comptime_instantiation_display(call.proc_head, &call.arg_displays);
                 match eval_result.value {
                     ComptimeValue::StructLiteral(fields, span) => Some(
                         self.instantiate_struct_literal(
@@ -613,14 +844,14 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 }
             }
             ComptimeTypeIr::Call { callee, args, span } => {
-                let Some((target_syntax, target_head)) = self
-                    .comptime_procs
-                    .iter()
-                    .find(|(_, head)| head.name == *callee)
-                    .copied()
-                else {
+                let Some(target) = resolve_comptime_proc(
+                    self.module_envs,
+                    &frame.proc_head.canonical_path.module,
+                    frame.proc_head.container_id,
+                    callee,
+                ) else {
                     self.diagnostics.push(Diagnostic::error(
-                        format!("unknown comptime proc `{callee}`"),
+                        format!("unknown comptime proc `{}`", callee.join(".")),
                         Some(*span),
                     ));
                     return None;
@@ -633,16 +864,17 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                     .iter()
                     .map(display_comptime_value)
                     .collect::<Vec<_>>();
-                let display = format!("{}({})", callee, arg_displays.join(", "));
                 let call = ComptimeCall {
-                    proc_syntax: target_syntax,
-                    proc_head: target_head,
+                    declared: target.declared,
+                    proc_syntax: target.proc_syntax,
+                    proc_head: target.proc_head,
                     args: resolved_args,
                     arg_displays,
                     call_span: *span,
                 };
                 let mut eval_result = self.execute_call(&call)?;
                 effects.append(&mut eval_result.effects);
+                let display = comptime_instantiation_display(call.proc_head, &call.arg_displays);
                 match eval_result.value {
                     ComptimeValue::Type(ty) => Some(ty),
                     ComptimeValue::StructLiteral(_, _) => {
@@ -685,6 +917,16 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         provenance: Provenance,
         effects: &mut Vec<VmEffect>,
     ) -> ComptimeValue {
+        let declared = self
+            .module_envs
+            .get(&canonical_path.module)
+            .map(|env| env.declared)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing comptime module env for `{}`",
+                    canonical_path.module.display()
+                )
+            });
         if !self.seen_instantiations.contains_key(&display) {
             let decl_id = DeclId(*self.next_decl_id);
             *self.next_decl_id += 1;
@@ -696,7 +938,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 head: StructDecl {
                     decl_id,
                     container_id,
-                    parent_container_id: self.declared.root_container,
+                    parent_container_id: declared.root_container,
                     canonical_path: canonical_path.clone(),
                     name: display.clone(),
                     kind: AggregateKind::Struct,
@@ -709,7 +951,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                     kind: ContainerKind::Struct,
                     name: Some(display.clone()),
                     decl_id: Some(decl_id),
-                    parent_container_id: Some(self.declared.root_container),
+                    parent_container_id: Some(declared.root_container),
                     canonical_path,
                     members: Vec::new(),
                 },
@@ -733,8 +975,9 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
     }
 
     fn call_provenance(&self, frame: &ComptimeFrame<'a>) -> Provenance {
+        let declared = call_declared_module(frame, self.module_envs);
         Provenance {
-            origin_module_key: self.declared.module_key.clone(),
+            origin_module_key: declared.module_key.clone(),
             origin_span: frame.call_span,
             origin_decl_id: Some(frame.proc_head.decl_id),
             origin_container_id: Some(frame.proc_head.container_id),
@@ -744,7 +987,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
 
     fn call_provenance_from_call(&self, call: &ComptimeCall<'a>) -> Provenance {
         Provenance {
-            origin_module_key: self.declared.module_key.clone(),
+            origin_module_key: call.declared.module_key.clone(),
             origin_span: call.call_span,
             origin_decl_id: Some(call.proc_head.decl_id),
             origin_container_id: Some(call.proc_head.container_id),
@@ -763,6 +1006,14 @@ fn display_comptime_value(value: &ComptimeValue) -> String {
     }
 }
 
+fn comptime_instantiation_display(proc_head: &ProcHead, arg_displays: &[String]) -> String {
+    format!(
+        "{}({})",
+        proc_head.canonical_path.segments.join("."),
+        arg_displays.join(", ")
+    )
+}
+
 fn vm_effects_to_requests(effects: Vec<VmEffect>) -> Vec<RegistrationRequest> {
     effects
         .into_iter()
@@ -772,9 +1023,9 @@ fn vm_effects_to_requests(effects: Vec<VmEffect>) -> Vec<RegistrationRequest> {
         .collect()
 }
 
-fn call_provenance(call: &ComptimeCall<'_>, declared: &DeclaredModule) -> Provenance {
+fn call_provenance(call: &ComptimeCall<'_>) -> Provenance {
     Provenance {
-        origin_module_key: declared.module_key.clone(),
+        origin_module_key: call.declared.module_key.clone(),
         origin_span: call.call_span,
         origin_decl_id: Some(call.proc_head.decl_id),
         origin_container_id: Some(call.proc_head.container_id),
@@ -878,10 +1129,11 @@ fn resolve_named_comptime_value(name: &str, declared: &DeclaredModule) -> Option
         DeclHead::Struct(item) if item.name == name => {
             Some(ComptimeValue::Type(Type::Aggregate(AggregateType {
                 decl_id: item.decl_id,
+                module_key: Some(item.canonical_path.module.clone()),
                 name: item.name.clone(),
             })))
         }
-        DeclHead::Proc(_) | DeclHead::Struct(_) => None,
+        DeclHead::Const(_) | DeclHead::Proc(_) | DeclHead::Struct(_) => None,
     })
 }
 
@@ -913,52 +1165,95 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
     }
 
     fn collect_module(&mut self, module: &syntax::ModuleSyntax) {
-        self.collect_items(&module.items);
+        self.collect_items(&module.items, self.ctx.current_declared.root_container);
     }
 
-    fn collect_items(&mut self, items: &[syntax::ItemSyntax]) {
+    fn collect_items(&mut self, items: &[syntax::ItemSyntax], container_id: ContainerId) {
         for item in items {
-            self.collect_item(item);
+            self.collect_item(item, container_id);
         }
     }
 
-    fn collect_item(&mut self, item: &syntax::ItemSyntax) {
+    fn collect_item(&mut self, item: &syntax::ItemSyntax, container_id: ContainerId) {
         match item {
-            syntax::ItemSyntax::Struct(item) => self.collect_struct(item),
-            syntax::ItemSyntax::Tag(_) | syntax::ItemSyntax::Error(_) => {}
-            syntax::ItemSyntax::Proc(proc) => self.collect_proc(proc),
+            syntax::ItemSyntax::Struct(item) => self.collect_struct(item, container_id),
+            syntax::ItemSyntax::Tag(_)
+            | syntax::ItemSyntax::Error(_)
+            | syntax::ItemSyntax::Const(_) => {}
+            syntax::ItemSyntax::Proc(proc) => self.collect_proc(proc, container_id),
         }
     }
 
-    fn collect_struct(&mut self, item: &syntax::StructSyntax) {
+    fn collect_struct(&mut self, item: &syntax::StructSyntax, parent_container_id: ContainerId) {
+        let Some(struct_head) = self
+            .ctx
+            .current_declared
+            .source_heads
+            .iter()
+            .find_map(|head| match head {
+                DeclHead::Struct(head)
+                    if head.name == item.name
+                        && head.parent_container_id == parent_container_id =>
+                {
+                    Some(head)
+                }
+                DeclHead::Const(_) | DeclHead::Proc(_) | DeclHead::Struct(_) => None,
+            })
+        else {
+            return;
+        };
         for member in &item.members {
             match member {
-                syntax::StructMemberSyntax::Field(field) => self.collect_type(&field.ty),
-                syntax::StructMemberSyntax::Item(item) => self.collect_item(item),
+                syntax::StructMemberSyntax::Field(field) => {
+                    self.collect_type(&field.ty, struct_head.container_id)
+                }
+                syntax::StructMemberSyntax::Item(item) => {
+                    self.collect_item(item, struct_head.container_id)
+                }
             }
         }
     }
 
-    fn collect_proc(&mut self, proc: &syntax::ProcSyntax) {
+    fn collect_proc(&mut self, proc: &syntax::ProcSyntax, container_id: ContainerId) {
+        let Some(proc_head) = self
+            .ctx
+            .current_declared
+            .source_heads
+            .iter()
+            .find_map(|head| match head {
+                DeclHead::Proc(head)
+                    if head.name == proc.name && head.container_id == container_id =>
+                {
+                    Some(head)
+                }
+                DeclHead::Struct(_) | DeclHead::Const(_) | DeclHead::Proc(_) => None,
+            })
+        else {
+            return;
+        };
         for param in &proc.params {
-            self.collect_type(&param.ty);
+            self.collect_type(&param.ty, proc_head.container_id);
         }
         if let Some(return_type) = &proc.return_type {
-            self.collect_type(return_type);
+            self.collect_type(return_type, proc_head.container_id);
         }
         for statement in &proc.body.statements {
             match statement {
                 syntax::StmtSyntax::Binding(binding) => {
                     if let Some(ty) = &binding.ty {
-                        self.collect_type(ty);
+                        self.collect_type(ty, proc_head.container_id);
                     }
                 }
-                syntax::StmtSyntax::Match(match_stmt) => self.collect_expr(&match_stmt.value),
+                syntax::StmtSyntax::Match(match_stmt) => {
+                    self.collect_expr(&match_stmt.value, proc_head.container_id)
+                }
                 syntax::StmtSyntax::For(for_stmt) => match &for_stmt.source {
-                    syntax::ForSourceSyntax::Expr(expr) => self.collect_expr(expr),
+                    syntax::ForSourceSyntax::Expr(expr) => {
+                        self.collect_expr(expr, proc_head.container_id)
+                    }
                     syntax::ForSourceSyntax::Range { start, end, .. } => {
-                        self.collect_expr(start);
-                        self.collect_expr(end);
+                        self.collect_expr(start, proc_head.container_id);
+                        self.collect_expr(end, proc_head.container_id);
                     }
                 },
                 syntax::StmtSyntax::Assign(_)
@@ -970,71 +1265,68 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
         }
     }
 
-    fn collect_type(&mut self, ty: &syntax::TypeSyntax) {
+    fn collect_type(&mut self, ty: &syntax::TypeSyntax, container_id: ContainerId) {
         match ty {
             syntax::TypeSyntax::Call {
                 callee, args, span, ..
             } => {
                 for arg in args {
-                    self.collect_expr(arg);
+                    self.collect_expr(arg, container_id);
                 }
-                collect_comptime_call(callee, args, *span, format_type_syntax(ty), self.ctx);
+                let callee = callee
+                    .iter()
+                    .map(|segment| segment.name.clone())
+                    .collect::<Vec<_>>();
+                collect_comptime_call(&callee, container_id, args, *span, self.ctx);
             }
-            syntax::TypeSyntax::Slice { element, .. } => self.collect_type(element),
-            syntax::TypeSyntax::Option { inner, .. } => self.collect_type(inner),
+            syntax::TypeSyntax::Slice { element, .. } => self.collect_type(element, container_id),
+            syntax::TypeSyntax::Option { inner, .. } => self.collect_type(inner, container_id),
             syntax::TypeSyntax::ErrorUnion { error, payload, .. } => {
-                self.collect_type(error);
-                self.collect_type(payload);
+                self.collect_type(error, container_id);
+                self.collect_type(payload, container_id);
             }
-            syntax::TypeSyntax::Pointer { pointee, .. } => self.collect_type(pointee),
-            syntax::TypeSyntax::Named { .. } => {}
+            syntax::TypeSyntax::Pointer { pointee, .. } => self.collect_type(pointee, container_id),
+            syntax::TypeSyntax::Named { .. } | syntax::TypeSyntax::Path { .. } => {}
         }
     }
 
-    fn collect_expr(&mut self, expr: &syntax::ExprSyntax) {
+    fn collect_expr(&mut self, expr: &syntax::ExprSyntax, container_id: ContainerId) {
         match expr {
             syntax::ExprSyntax::StructType(fields, _) => {
                 for field in fields {
-                    self.collect_type(&field.ty);
+                    self.collect_type(&field.ty, container_id);
                 }
             }
             syntax::ExprSyntax::StructValue(ty, fields, _) => {
-                self.collect_type(ty);
+                self.collect_type(ty, container_id);
                 for field in fields {
-                    self.collect_expr(&field.value);
+                    self.collect_expr(&field.value, container_id);
                 }
             }
             syntax::ExprSyntax::Call(callee, args) => {
                 for arg in args {
-                    self.collect_expr(arg);
+                    self.collect_expr(arg, container_id);
                 }
-                if let syntax::ExprSyntax::Name(name) = callee.as_ref() {
+                if let Some(callee) = lower_comptime_callee(callee) {
                     collect_comptime_call(
-                        &name.name,
+                        &callee,
+                        container_id,
                         args,
                         syntax_expr_span(expr),
-                        format!(
-                            "{}({})",
-                            name.name,
-                            args.iter()
-                                .map(format_comptime_arg_syntax)
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
                         self.ctx,
                     );
                 }
             }
             syntax::ExprSyntax::TagValue(callee, value, _) => {
-                self.collect_expr(callee);
+                self.collect_expr(callee, container_id);
                 if let Some(value) = value {
-                    self.collect_expr(value);
+                    self.collect_expr(value, container_id);
                 }
             }
-            syntax::ExprSyntax::Try(inner, _) => self.collect_expr(inner),
+            syntax::ExprSyntax::Try(inner, _) => self.collect_expr(inner, container_id),
             syntax::ExprSyntax::OrElse(inner, fallback, _) => {
-                self.collect_expr(inner);
-                self.collect_expr(fallback);
+                self.collect_expr(inner, container_id);
+                self.collect_expr(fallback, container_id);
             }
             syntax::ExprSyntax::Catch {
                 expr,
@@ -1042,20 +1334,41 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 block,
                 ..
             } => {
-                self.collect_expr(expr);
+                self.collect_expr(expr, container_id);
                 for statement in &block.statements {
-                    if let syntax::StmtSyntax::Give(value) = statement {
-                        self.collect_expr(value);
+                    match statement {
+                        syntax::StmtSyntax::Give(value) => self.collect_expr(value, container_id),
+                        syntax::StmtSyntax::Binding(binding) => {
+                            if let Some(ty) = &binding.ty {
+                                self.collect_type(ty, container_id);
+                            }
+                        }
+                        syntax::StmtSyntax::Match(match_stmt) => {
+                            self.collect_expr(&match_stmt.value, container_id)
+                        }
+                        syntax::StmtSyntax::For(for_stmt) => match &for_stmt.source {
+                            syntax::ForSourceSyntax::Expr(expr) => {
+                                self.collect_expr(expr, container_id)
+                            }
+                            syntax::ForSourceSyntax::Range { start, end, .. } => {
+                                self.collect_expr(start, container_id);
+                                self.collect_expr(end, container_id);
+                            }
+                        },
+                        syntax::StmtSyntax::Assign(_)
+                        | syntax::StmtSyntax::While(_)
+                        | syntax::StmtSyntax::Return(_)
+                        | syntax::StmtSyntax::Expr(_) => {}
                     }
                 }
             }
             syntax::ExprSyntax::AddressOf(inner, _)
             | syntax::ExprSyntax::Deref(inner, _)
-            | syntax::ExprSyntax::Field(inner, _) => self.collect_expr(inner),
-            syntax::ExprSyntax::Neg(inner, _) => self.collect_expr(inner),
+            | syntax::ExprSyntax::Field(inner, _) => self.collect_expr(inner, container_id),
+            syntax::ExprSyntax::Neg(inner, _) => self.collect_expr(inner, container_id),
             syntax::ExprSyntax::Binary(lhs, _, rhs, _) => {
-                self.collect_expr(lhs);
-                self.collect_expr(rhs);
+                self.collect_expr(lhs, container_id);
+                self.collect_expr(rhs, container_id);
             }
             syntax::ExprSyntax::Int(_, _)
             | syntax::ExprSyntax::Bool(_, _)

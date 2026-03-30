@@ -1,0 +1,5 @@
+Counter :: struct {
+    answer :: proc() i32 {
+        return 42
+    }
+}

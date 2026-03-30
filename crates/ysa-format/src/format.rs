@@ -1,6 +1,6 @@
 use ysa_diagnostics::Diagnostic;
 use ysa_syntax::{
-    BinaryOpSyntax, BindingSyntax, BlockSyntax, ErrorSyntax, ExprSyntax, FieldSyntax,
+    BinaryOpSyntax, BindingSyntax, BlockSyntax, ConstSyntax, ErrorSyntax, ExprSyntax, FieldSyntax,
     ForSourceSyntax, ForSyntax, ItemSyntax, MatchPatternSyntax, MatchSyntax, ModuleSyntax,
     ParamSyntax, PlaceProjectionSyntax, PlaceSyntax, ProcSyntax, StmtSyntax, StructMemberSyntax,
     StructSyntax, StructValueFieldSyntax, TagSyntax, TypeSyntax, WhileSyntax, parse,
@@ -31,6 +31,7 @@ pub fn format_module(module: &ModuleSyntax) -> String {
             ItemSyntax::Struct(item) => format_struct(&mut out, item),
             ItemSyntax::Tag(item) => format_tag(&mut out, item),
             ItemSyntax::Error(item) => format_error(&mut out, item),
+            ItemSyntax::Const(item) => format_const(&mut out, item, 0),
             ItemSyntax::Proc(item) => format_proc(&mut out, item),
         }
     }
@@ -57,6 +58,15 @@ fn format_tag(out: &mut String, item: &TagSyntax) {
 
 fn format_error(out: &mut String, item: &ErrorSyntax) {
     format_error_with_indent(out, item, 0);
+}
+
+fn format_const(out: &mut String, item: &ConstSyntax, indent: usize) {
+    format_note(out, &item.note, indent);
+    out.push_str(&" ".repeat(indent));
+    out.push_str(&item.name);
+    out.push_str(" :: ");
+    format_expr(out, &item.value);
+    out.push('\n');
 }
 
 fn format_error_with_indent(out: &mut String, item: &ErrorSyntax, indent: usize) {
@@ -97,9 +107,24 @@ fn format_struct_member(out: &mut String, member: &StructMemberSyntax, indent: u
         StructMemberSyntax::Item(ItemSyntax::Struct(item)) => {
             format_struct_with_indent(out, item, indent);
         }
-        StructMemberSyntax::Item(ItemSyntax::Tag(_)) => {}
+        StructMemberSyntax::Item(ItemSyntax::Tag(item)) => {
+            format_note(out, &item.note, indent);
+            out.push_str(&" ".repeat(indent));
+            out.push_str(&item.name);
+            out.push_str(" :: tag {\n");
+            for variant in &item.variants {
+                out.push_str(&" ".repeat(indent + 4));
+                format_field(out, variant);
+                out.push_str(",\n");
+            }
+            out.push_str(&" ".repeat(indent));
+            out.push_str("}\n");
+        }
         StructMemberSyntax::Item(ItemSyntax::Error(item)) => {
             format_error_with_indent(out, item, indent);
+        }
+        StructMemberSyntax::Item(ItemSyntax::Const(item)) => {
+            format_const(out, item, indent);
         }
         StructMemberSyntax::Item(ItemSyntax::Proc(item)) => {
             format_proc_with_indent(out, item, indent);
@@ -473,8 +498,21 @@ fn format_struct_value_field(out: &mut String, field: &StructValueFieldSyntax) {
 fn format_type(out: &mut String, ty: &TypeSyntax) {
     match ty {
         TypeSyntax::Named { name, .. } => out.push_str(name),
+        TypeSyntax::Path { segments, .. } => {
+            for (index, segment) in segments.iter().enumerate() {
+                if index > 0 {
+                    out.push('.');
+                }
+                out.push_str(&segment.name);
+            }
+        }
         TypeSyntax::Call { callee, args, .. } => {
-            out.push_str(callee);
+            for (index, segment) in callee.iter().enumerate() {
+                if index > 0 {
+                    out.push('.');
+                }
+                out.push_str(&segment.name);
+            }
             out.push('(');
             for (index, arg) in args.iter().enumerate() {
                 if index > 0 {
