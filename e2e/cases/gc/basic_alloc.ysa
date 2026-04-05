@@ -1,0 +1,16 @@
+main :: proc() i32 {
+    @withGC()
+    single :: @create(.gc_alloc, i32)
+    single^ = 7
+    many :: @alloc(.gc_alloc, i32, 4)
+    head :: many.ptr
+    head^ = 9
+    match many.len {
+        4 => {
+            return single^ + head^ + 4
+        }
+        _ => {
+            return 0
+        }
+    }
+}

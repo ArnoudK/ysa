@@ -1,0 +1,8 @@
+main :: proc() i32 {
+    items := @alloc(.c_alloc, i32, 2)
+    head :: items.ptr
+    head^ = 5
+    items = @realloc(.c_alloc, items, 4)
+    grown_head :: items.ptr
+    return grown_head^ + 4
+}

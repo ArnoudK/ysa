@@ -154,7 +154,7 @@ fn classify_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
         ParamMode::Comptime
     } else {
         match ty {
-            Type::Type => ParamMode::Comptime,
+            Type::Type | Type::Allocator | Type::Abi | Type::Proc { .. } => ParamMode::Comptime,
             _ => ParamMode::Runtime,
         }
     }
@@ -172,6 +172,7 @@ pub(crate) fn collect_proc_syntaxes_from_items<'a>(
 ) {
     for item in items {
         match item {
+            syntax::ItemSyntax::Directive(_) => {}
             syntax::ItemSyntax::Proc(proc) => procs.push(proc),
             syntax::ItemSyntax::Struct(item) => {
                 for member in &item.members {
@@ -199,6 +200,7 @@ pub(crate) fn collect_const_syntaxes_from_items<'a>(
 ) {
     for item in items {
         match item {
+            syntax::ItemSyntax::Directive(_) => {}
             syntax::ItemSyntax::Const(item) => consts.push(item),
             syntax::ItemSyntax::Struct(item) => {
                 for member in &item.members {
@@ -248,6 +250,7 @@ impl DeclCollector<'_> {
         parent_path: &CanonicalPath,
     ) {
         match item {
+            syntax::ItemSyntax::Directive(_) => {}
             syntax::ItemSyntax::Struct(item) => {
                 self.collect_struct(item, parent_container_id, parent_path)
             }
@@ -511,7 +514,7 @@ fn normalize_decl_head(head: &mut DeclHead, resolver: &AggregateResolver) {
 
 fn normalize_type(ty: &mut Type, container_id: ContainerId, resolver: &AggregateResolver) {
     match ty {
-        Type::Slice(element) | Type::Option(element) => {
+        Type::Slice { element, .. } | Type::Option(element) => {
             normalize_type(Arc::make_mut(element), container_id, resolver);
         }
         Type::ErrorUnion { error, payload } => {

@@ -14,6 +14,7 @@ It is the source of truth for:
 The source-of-truth document for how file modules and `struct` containers work is [modules-and-containers.md](./modules-and-containers.md).
 The source-of-truth document for declaration elaboration and compile-time registration is [elaboration-and-comptime.md](./elaboration-and-comptime.md).
 The source-of-truth document for `type`, type functions, and generated types is [type-functions-and-generated-types.md](./type-functions-and-generated-types.md).
+The source-of-truth document for memory, sequence types, allocation, and GC integration is [memory-and-sequence-types.md](./memory-and-sequence-types.md).
 The source-of-truth document for the comptime VM is [comptime-vm.md](./comptime-vm.md).
 The source-of-truth document for MIR direction is [mir.md](./mir.md).
 The source-of-truth document for native target support and LLVM backend direction is [llvm-backend.md](./llvm-backend.md).
@@ -116,6 +117,29 @@ Responsible for:
 - future native backend lowering.
 
 Runtime code must not have unrestricted access to compiler-only operations.
+
+For GC-enabled runtime code, this also implies:
+
+- the semantic layer must classify GC-managed references before LLVM lowering,
+- MIR must retain which operations may allocate or safepoint,
+- LLVM statepoint passes can only be enabled on code whose allocator policy can use `.gc_alloc`.
+
+More generally, allocation policy should be a comptime-known compiler input.
+That allows the semantic layer and MIR to distinguish:
+
+- `.c_alloc` and `.arena_alloc` paths, which produce raw references
+- `.gc_alloc` paths, which produce GC-managed references and require safepoint-aware lowering
+
+The intended semantic representation is:
+
+- builtin comptime type `Allocator`
+- builtin allocator values `.c_alloc`, `.arena_alloc`, and `.gc_alloc`
+- resolution of those leading-dot members in `Allocator`-expected contexts before MIR lowering
+- precise builtin reference type constructors `@ptr(T, A)` and `@slice(T, A)`
+- erased surface forms `^T` and `[]T` that can accept precise allocator-specific references by coercion
+
+That split is important for container design.
+It allows the compiler to keep precise allocator information for GC and runtime lowering while still allowing user-written structs to erase allocator policy in individual fields when that is the correct abstraction.
 
 ## Compiler Stages
 

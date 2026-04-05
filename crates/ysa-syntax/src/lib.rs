@@ -10,11 +10,17 @@ pub struct ModuleSyntax {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ItemSyntax {
+    Directive(DirectiveSyntax),
     Struct(StructSyntax),
     Tag(TagSyntax),
     Error(ErrorSyntax),
     Const(ConstSyntax),
     Proc(ProcSyntax),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectiveSyntax {
+    pub expr: ExprSyntax,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,6 +198,7 @@ pub struct PlaceSyntax {
 pub enum PlaceProjectionSyntax {
     Deref(Span),
     Field(String, Span),
+    Index(ExprSyntax, Span),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,15 +213,19 @@ pub enum ExprSyntax {
     Int(i64, Span),
     Bool(bool, Span),
     String(String, Span),
-    StructType(Vec<FieldSyntax>, Span),
+    StructType(Vec<StructMemberSyntax>, Span),
     StructValue(TypeSyntax, Vec<StructValueFieldSyntax>, Span),
+    Type(TypeSyntax),
     Name(NameExprSyntax),
+    InferredMember(NameExprSyntax),
     Builtin(BuiltinExprSyntax),
     AddressOf(Box<ExprSyntax>, Span),
     Deref(Box<ExprSyntax>, Span),
     Field(Box<ExprSyntax>, NameExprSyntax),
+    Index(Box<ExprSyntax>, Box<ExprSyntax>, Span),
     TagValue(Box<ExprSyntax>, Option<Box<ExprSyntax>>, Span),
     Call(Box<ExprSyntax>, Vec<ExprSyntax>),
+    Not(Box<ExprSyntax>, Span),
     Try(Box<ExprSyntax>, Span),
     OrElse(Box<ExprSyntax>, Box<ExprSyntax>, Span),
     Catch {
@@ -242,6 +253,8 @@ pub enum BinaryOpSyntax {
     BitXor,
     BitShl,
     BitShr,
+    BitRotL,
+    BitRotR,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -290,6 +303,12 @@ pub enum TypeSyntax {
         mutable: bool,
         pointee: Box<TypeSyntax>,
     },
+    Proc {
+        span: Span,
+        params: Vec<ParamSyntax>,
+        params_trailing_comma: bool,
+        return_type: Option<Box<TypeSyntax>>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -311,6 +330,7 @@ enum TokenKind {
     Match,
     For,
     While,
+    Not,
     Try,
     Orelse,
     Catch,
@@ -359,6 +379,8 @@ enum TokenKind {
     BXor,
     BShl,
     BShr,
+    BRotL,
+    BRotR,
     Newline,
     Eof,
 }
@@ -575,6 +597,7 @@ impl<'a> Lexer<'a> {
             "give" => TokenKind::Give,
             "return" => TokenKind::Return,
             "mut" => TokenKind::Mut,
+            "not" => TokenKind::Not,
             "true" => TokenKind::True,
             "false" => TokenKind::False,
             "bAnd" => TokenKind::BAnd,
@@ -582,6 +605,8 @@ impl<'a> Lexer<'a> {
             "bXor" => TokenKind::BXor,
             "bShl" => TokenKind::BShl,
             "bShr" => TokenKind::BShr,
+            "bRotL" => TokenKind::BRotL,
+            "bRotR" => TokenKind::BRotR,
             other => TokenKind::Ident(other.to_string()),
         };
         Token {
@@ -646,6 +671,10 @@ impl Parser {
     }
 
     fn parse_item(&mut self) -> Option<ItemSyntax> {
+        if matches!(self.current_kind(), TokenKind::Builtin(_)) {
+            let expr = self.parse_expr()?;
+            return Some(ItemSyntax::Directive(DirectiveSyntax { expr }));
+        }
         let (name, name_span) = self.expect_ident_with_span("expected item name")?;
         self.expect(TokenKind::DoubleColon, "expected `::` after item name");
         let comptime = if self.at(&TokenKind::Comptime) {
@@ -702,6 +731,10 @@ impl Parser {
 
         let mut members = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            self.skip_newlines();
+            if self.at(&TokenKind::RBrace) || self.at(&TokenKind::Eof) {
+                break;
+            }
             let Some((member_name, member_name_span)) =
                 self.expect_ident_with_span("expected member name")
             else {
@@ -1233,6 +1266,14 @@ impl Parser {
                 projections.push(PlaceProjectionSyntax::Field(field, span));
                 continue;
             }
+            if self.at(&TokenKind::LBracket) {
+                let span = self.current_span();
+                self.bump();
+                let index = self.parse_expr()?;
+                self.expect(TokenKind::RBracket, "expected `]` after index expression");
+                projections.push(PlaceProjectionSyntax::Index(index, span));
+                continue;
+            }
             break;
         }
         Some(PlaceSyntax {
@@ -1297,6 +1338,13 @@ impl Parser {
     }
 
     fn parse_unary_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
+        if self.at(&TokenKind::Not) {
+            let span = self.current_span();
+            self.bump();
+            let expr = self.parse_unary_expr(allow_tag_value)?;
+            return Some(ExprSyntax::Not(Box::new(expr), span));
+        }
+
         if self.at(&TokenKind::Minus) {
             let span = self.current_span();
             self.bump();
@@ -1361,46 +1409,119 @@ impl Parser {
                 self.bump();
                 ExprSyntax::Builtin(BuiltinExprSyntax { name, span })
             }
+            TokenKind::Dot => {
+                let start = self.current_span().start;
+                self.bump();
+                let (name, end_span) =
+                    self.expect_ident_with_span("expected member name after leading `.`")?;
+                ExprSyntax::InferredMember(NameExprSyntax {
+                    name,
+                    span: Span::new(start, end_span.end),
+                })
+            }
             TokenKind::Struct => {
                 let start = self.current_span().start;
                 self.bump();
                 self.expect(TokenKind::LBrace, "expected `{` after `struct`");
                 self.skip_newlines();
-                let mut fields = Vec::new();
+                let mut members = Vec::new();
                 while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-                    let Some((name, name_span)) =
-                        self.expect_ident_with_span("expected field name in anonymous struct")
+                    self.skip_newlines();
+                    if self.at(&TokenKind::RBrace) || self.at(&TokenKind::Eof) {
+                        break;
+                    }
+                    let Some((member_name, member_name_span)) =
+                        self.expect_ident_with_span("expected member name in anonymous struct")
                     else {
                         break;
                     };
-                    self.expect(TokenKind::Colon, "expected `:` after field name");
-                    let mutable = if self.at(&TokenKind::Mut) {
-                        self.bump();
-                        true
-                    } else {
-                        true
-                    };
-                    let ty = self.parse_type();
-                    fields.push(FieldSyntax {
-                        name,
-                        name_span,
-                        mutable,
-                        ty,
-                    });
-                    if self.at(&TokenKind::Comma) {
-                        self.bump();
-                        self.skip_newlines();
-                    } else {
-                        break;
+                    match self.current_kind() {
+                        TokenKind::Colon => {
+                            self.bump();
+                            let mutable = if self.at(&TokenKind::Mut) {
+                                self.bump();
+                                true
+                            } else {
+                                true
+                            };
+                            let ty = self.parse_type();
+                            members.push(StructMemberSyntax::Field(FieldSyntax {
+                                name: member_name,
+                                name_span: member_name_span,
+                                mutable,
+                                ty,
+                            }));
+                            if self.at(&TokenKind::Comma) {
+                                self.bump();
+                                self.skip_newlines();
+                            }
+                        }
+                        TokenKind::DoubleColon => {
+                            self.bump();
+                            let comptime = if self.at(&TokenKind::Comptime) {
+                                self.bump();
+                                true
+                            } else {
+                                false
+                            };
+                            match self.current_kind() {
+                                TokenKind::Struct if !comptime => {
+                                    members.push(StructMemberSyntax::Item(ItemSyntax::Struct(
+                                        self.parse_struct(member_name, member_name_span),
+                                    )))
+                                }
+                                TokenKind::Tag if !comptime => {
+                                    members.push(StructMemberSyntax::Item(ItemSyntax::Tag(
+                                        self.parse_tag(member_name, member_name_span),
+                                    )))
+                                }
+                                TokenKind::Error if !comptime => {
+                                    members.push(StructMemberSyntax::Item(ItemSyntax::Error(
+                                        self.parse_error(member_name, member_name_span),
+                                    )))
+                                }
+                                TokenKind::Struct | TokenKind::Tag | TokenKind::Error
+                                    if comptime =>
+                                {
+                                    self.error_here("`comptime` is only allowed before `proc`");
+                                    self.synchronize_brace();
+                                    break;
+                                }
+                                TokenKind::Proc => {
+                                    members.push(StructMemberSyntax::Item(ItemSyntax::Proc(
+                                        self.parse_proc(member_name, member_name_span, comptime),
+                                    )))
+                                }
+                                _ if !comptime => {
+                                    members.push(StructMemberSyntax::Item(ItemSyntax::Const(
+                                        self.parse_const(member_name, member_name_span)
+                                            .expect("const member expression"),
+                                    )))
+                                }
+                                _ => {
+                                    self.error_here(
+                                        "expected `struct`, `tag`, `error`, `proc`, or a comptime value after `::`",
+                                    );
+                                    self.synchronize_brace();
+                                    break;
+                                }
+                            }
+                        }
+                        _ => {
+                            self.error_here("expected `:` for field or `::` for nested item");
+                            self.synchronize_brace();
+                            break;
+                        }
                     }
                 }
                 let end = self.current_span().end;
                 self.expect(
                     TokenKind::RBrace,
-                    "expected `}` after anonymous struct fields",
+                    "expected `}` after anonymous struct members",
                 );
-                ExprSyntax::StructType(fields, Span::new(start, end))
+                ExprSyntax::StructType(members, Span::new(start, end))
             }
+            TokenKind::Proc => ExprSyntax::Type(self.parse_type()),
             _ => {
                 self.error_here("expected expression");
                 return None;
@@ -1418,6 +1539,15 @@ impl Parser {
                 self.bump();
                 let (field, span) = self.expect_ident_with_span("expected field name after `.`")?;
                 expr = ExprSyntax::Field(Box::new(expr), NameExprSyntax { name: field, span });
+                continue;
+            }
+            if self.at(&TokenKind::LBracket) {
+                let start = syntax_expr_span(&expr).start;
+                self.bump();
+                let index = self.parse_expr()?;
+                let end = syntax_expr_span(&index).end;
+                self.expect(TokenKind::RBracket, "expected `]` after index expression");
+                expr = ExprSyntax::Index(Box::new(expr), Box::new(index), Span::new(start, end));
                 continue;
             }
             if allow_tag_value
@@ -1582,6 +1712,8 @@ impl Parser {
             TokenKind::BXor => Some(BinaryOpSyntax::BitXor),
             TokenKind::BShl => Some(BinaryOpSyntax::BitShl),
             TokenKind::BShr => Some(BinaryOpSyntax::BitShr),
+            TokenKind::BRotL => Some(BinaryOpSyntax::BitRotL),
+            TokenKind::BRotR => Some(BinaryOpSyntax::BitRotR),
             _ => None,
         }
     }
@@ -1622,6 +1754,8 @@ impl Parser {
                 mutable,
                 pointee: Box::new(pointee),
             }
+        } else if self.at(&TokenKind::Proc) {
+            self.parse_proc_type()
         } else {
             let (name, span) = self
                 .expect_ident_with_span("expected type name")
@@ -1703,6 +1837,62 @@ impl Parser {
         }
     }
 
+    fn parse_proc_type(&mut self) -> TypeSyntax {
+        let start = self.current_span().start;
+        self.bump();
+        self.expect(TokenKind::LParen, "expected `(` after `proc`");
+
+        let mut params = Vec::new();
+        let mut params_trailing_comma = false;
+        self.skip_newlines();
+        while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
+            let Some((param_name, param_name_span)) =
+                self.expect_ident_with_span("expected parameter name")
+            else {
+                break;
+            };
+            self.expect(TokenKind::Colon, "expected `:` after parameter name");
+            let mutable = if self.at(&TokenKind::Mut) {
+                self.bump();
+                true
+            } else {
+                false
+            };
+            let ty = self.parse_type();
+            params.push(ParamSyntax {
+                mutable,
+                name: param_name,
+                name_span: param_name_span,
+                ty,
+            });
+
+            if self.at(&TokenKind::Comma) {
+                self.bump();
+                params_trailing_comma = true;
+                self.skip_newlines();
+            } else {
+                break;
+            }
+        }
+        self.expect(TokenKind::RParen, "expected `)` after parameters");
+
+        let return_type = if self.at_type_start() {
+            Some(Box::new(self.parse_type()))
+        } else {
+            None
+        };
+        let end = return_type
+            .as_ref()
+            .map(|ty| type_span(ty).end)
+            .unwrap_or_else(|| self.current_span().start);
+        TypeSyntax::Proc {
+            span: Span::new(start, end),
+            params,
+            params_trailing_comma,
+            return_type,
+        }
+    }
+
     fn looks_like_binding(&self) -> bool {
         matches!(
             (self.current_kind(), self.peek_kind()),
@@ -1735,6 +1925,28 @@ impl Parser {
                     }
                     idx += 1;
                 }
+                Some(TokenKind::LBracket) => {
+                    idx += 1;
+                    let mut depth = 1usize;
+                    while let Some(kind) = self.tokens.get(idx).map(|token| &token.kind) {
+                        match kind {
+                            TokenKind::LBracket => depth += 1,
+                            TokenKind::RBracket => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    idx += 1;
+                                    break;
+                                }
+                            }
+                            TokenKind::Eof => return false,
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                    if depth != 0 {
+                        return false;
+                    }
+                }
                 _ => break,
             }
         }
@@ -1747,7 +1959,11 @@ impl Parser {
     fn at_type_start(&self) -> bool {
         matches!(
             self.current_kind(),
-            TokenKind::Ident(_) | TokenKind::LBracket | TokenKind::Question | TokenKind::Caret
+            TokenKind::Ident(_)
+                | TokenKind::LBracket
+                | TokenKind::Question
+                | TokenKind::Caret
+                | TokenKind::Proc
         )
     }
 
@@ -1850,6 +2066,7 @@ impl TokenKind {
 fn annotate_notes(source: &str, module: &mut ModuleSyntax) {
     for item in &mut module.items {
         match item {
+            ItemSyntax::Directive(_) => {}
             ItemSyntax::Struct(item) => {
                 item.note = extract_note_before(source, item.name_span);
                 annotate_struct_member_notes(source, &mut item.members);
@@ -1875,6 +2092,7 @@ fn annotate_struct_member_notes(source: &str, members: &mut [StructMemberSyntax]
     for member in members {
         if let StructMemberSyntax::Item(item) = member {
             match item {
+                ItemSyntax::Directive(_) => {}
                 ItemSyntax::Struct(item) => {
                     item.note = extract_note_before(source, item.name_span);
                     annotate_struct_member_notes(source, &mut item.members);
@@ -1955,6 +2173,7 @@ fn type_span(ty: &TypeSyntax) -> Span {
         TypeSyntax::Option { span, .. } => *span,
         TypeSyntax::ErrorUnion { span, .. } => *span,
         TypeSyntax::Pointer { span, .. } => *span,
+        TypeSyntax::Proc { span, .. } => *span,
     }
 }
 
@@ -1968,12 +2187,15 @@ fn syntax_expr_span(expr: &ExprSyntax) -> Span {
         | ExprSyntax::AddressOf(_, span)
         | ExprSyntax::Deref(_, span)
         | ExprSyntax::TagValue(_, _, span)
+        | ExprSyntax::Index(_, _, span)
+        | ExprSyntax::Not(_, span)
         | ExprSyntax::Try(_, span)
         | ExprSyntax::OrElse(_, _, span)
         | ExprSyntax::Catch { span, .. }
         | ExprSyntax::Neg(_, span)
         | ExprSyntax::Binary(_, _, _, span) => *span,
-        ExprSyntax::Name(name) => name.span,
+        ExprSyntax::Type(ty) => type_span(ty),
+        ExprSyntax::Name(name) | ExprSyntax::InferredMember(name) => name.span,
         ExprSyntax::Builtin(name) => name.span,
         ExprSyntax::Field(_, field) => field.span,
         ExprSyntax::Call(callee, args) => args
@@ -2235,12 +2457,12 @@ mod tests {
             type_proc.return_type,
             Some(super::TypeSyntax::Named { ref name, .. }) if name == "type"
         ));
-        let super::StmtSyntax::Return(Some(super::ExprSyntax::StructType(fields, _))) =
+        let super::StmtSyntax::Return(Some(super::ExprSyntax::StructType(members, _))) =
             &type_proc.body.statements[0]
         else {
             panic!("expected anonymous struct return");
         };
-        assert_eq!(fields.len(), 2);
+        assert_eq!(members.len(), 2);
 
         let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
             panic!("expected proc");
@@ -2250,6 +2472,56 @@ mod tests {
             super::TypeSyntax::Call { ref callee, ref args, .. }
                 if callee.len() == 1 && callee[0].name == "ArrayList" && args.len() == 1
         ));
+    }
+
+    #[test]
+    fn parses_proc_members_in_anonymous_struct_type_exprs() {
+        let source = r#"
+            ArrayList :: comptime proc(T: type) type {
+                return struct {
+                    size: usize,
+                    items: []T,
+                    first :: proc(self: ArrayList(T)) T {
+                        return self.items.ptr^
+                    }
+                }
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(type_proc) = &result.module.items[0] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::Return(Some(super::ExprSyntax::StructType(members, _))) =
+            &type_proc.body.statements[0]
+        else {
+            panic!("expected anonymous struct return");
+        };
+        assert!(matches!(
+            members[2],
+            StructMemberSyntax::Item(ItemSyntax::Proc(_))
+        ));
+    }
+
+    #[test]
+    fn parses_slice_index_expressions() {
+        let source = r#"
+            main :: proc(items: []i32) i32 {
+                return items[0]
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::Return(Some(super::ExprSyntax::Index(_, _, _))) =
+            &proc.body.statements[0]
+        else {
+            panic!("expected index expression");
+        };
     }
 
     #[test]
@@ -2818,5 +3090,57 @@ mod tests {
             panic!("expected binding");
         };
         assert!(matches!(binding.value, super::ExprSyntax::OrElse(_, _, _)));
+    }
+
+    #[test]
+    fn parses_indexed_assignment_targets() {
+        let source = "main :: proc() { items[0] = 1 }";
+        let parsed = parse(source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let super::ItemSyntax::Proc(proc) = &parsed.module.items[0] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::Assign(assign) = &proc.body.statements[0] else {
+            panic!("expected assignment");
+        };
+        assert!(matches!(
+            assign.target.projections.as_slice(),
+            [super::PlaceProjectionSyntax::Index(super::ExprSyntax::Int(0, _), _)]
+        ));
+    }
+
+    #[test]
+    fn parses_not_and_rotate_operators() {
+        let source = "main :: proc() { value := not false bRotL 1 }";
+        let parsed = parse(source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    }
+
+    #[test]
+    fn parses_extern_proc_signature_type() {
+        let source = r#"puts :: @extern(.c, "puts", proc(value: ^u8) i32)"#;
+        let parsed = parse(source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let ItemSyntax::Const(item) = &parsed.module.items[0] else {
+            panic!("expected const");
+        };
+        let super::ExprSyntax::Call(_, args) = &item.value else {
+            panic!("expected call");
+        };
+        assert!(matches!(
+            args[2],
+            super::ExprSyntax::Type(super::TypeSyntax::Proc { .. })
+        ));
+    }
+
+    #[test]
+    fn parses_top_level_builtin_directive_item() {
+        let source = r#"@linkSystemLibrary(.linux, "m")"#;
+        let parsed = parse(source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        assert!(matches!(
+            parsed.module.items[0],
+            super::ItemSyntax::Directive(super::DirectiveSyntax { .. })
+        ));
     }
 }

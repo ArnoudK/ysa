@@ -1,0 +1,13 @@
+main :: proc() i32 {
+    flag :: not false
+    left :: 1 bRotL 3
+    right :: 8 bRotR 2
+    match flag {
+        true => {
+            return left + right
+        }
+        false => {
+            return 0
+        }
+    }
+}

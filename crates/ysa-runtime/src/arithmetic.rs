@@ -79,6 +79,8 @@ fn op_name(op: BinaryOp) -> &'static str {
         BinaryOp::BitXor => "bXor",
         BinaryOp::BitShl => "bShl",
         BinaryOp::BitShr => "bShr",
+        BinaryOp::BitRotL => "bRotL",
+        BinaryOp::BitRotR => "bRotR",
     }
 }
 
@@ -132,6 +134,14 @@ macro_rules! impl_int_bin {
                 BinaryOp::BitShr => {
                     let shift = u32::try_from(rhs).map_err(|_| overflow_error(module, span, op))?;
                     Ok(lhs.wrapping_shr(shift))
+                }
+                BinaryOp::BitRotL => {
+                    let shift = u32::try_from(rhs).map_err(|_| overflow_error(module, span, op))?;
+                    Ok(lhs.rotate_left(shift))
+                }
+                BinaryOp::BitRotR => {
+                    let shift = u32::try_from(rhs).map_err(|_| overflow_error(module, span, op))?;
+                    Ok(lhs.rotate_right(shift))
                 }
             }
         }

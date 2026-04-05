@@ -3,12 +3,13 @@ use std::sync::Arc;
 use ysa_syntax::parse;
 
 use super::{
-    CanonicalPath, Container, ContainerId, ContainerKind, Decl, DeclHead, ForSource, MatchPattern,
-    ModuleKey, ParamMode, ProcHead, Provenance, RegistrationRequest, Stmt, Type, Value, analyze,
-    analyze_proc_body, analyze_with_module_key, build_declared_module, builtin_module_registry,
-    collect_decl_heads, collect_decl_table, collect_registration_requests, collect_struct_table,
-    collect_type_references, default_target_layout, elaborate_declared_module_with_requests,
-    layout_of_type, typecheck_elaborated_module, validate_struct_layouts_from_heads,
+    AbiKind, AllocatorKind, CanonicalPath, Container, ContainerId, ContainerKind, Decl, DeclHead,
+    ForSource, MatchPattern, ModuleKey, ParamMode, ProcHead, Provenance, RegistrationRequest,
+    Stmt, Type, Value, analyze, analyze_proc_body, analyze_with_module_key,
+    build_declared_module, builtin_module_registry, collect_decl_heads, collect_decl_table,
+    collect_registration_requests, collect_struct_table, collect_type_references,
+    default_target_layout, elaborate_declared_module_with_requests, layout_of_type,
+    typecheck_elaborated_module, validate_struct_layouts_from_heads,
 };
 
 fn aggregate(name: &str) -> Type {
@@ -120,6 +121,40 @@ fn resolves_this_inside_module_containers() {
         "{:?}",
         analyzed.diagnostics
     );
+}
+
+#[test]
+fn extern_builtin_produces_typed_extern_proc_value() {
+    let source = r#"
+            abs :: @extern(.c, "abs", proc(value: i32) i32)
+
+            main :: proc() i32 {
+                return abs(-7)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Const(abs_decl) = &analyzed.module.decls[0] else {
+        panic!("expected const");
+    };
+    assert!(matches!(
+        abs_decl.value.const_value,
+        Some(Value::ExternProc {
+            abi: AbiKind::C,
+            ref symbol,
+            ty: Type::Proc { .. },
+        }) if symbol == "abs"
+    ));
 }
 
 #[test]
@@ -712,6 +747,169 @@ fn resolves_builtin_imports_to_canonical_module_paths() {
 }
 
 #[test]
+fn resolves_allocator_builtins() {
+    let source = r#"
+            main :: proc() {
+                @withGC()
+                single :: @create(.gc_alloc, i32)
+                many :: @alloc(.gc_alloc, i32, 4)
+                head :: many.ptr
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Proc(proc) = &analyzed.module.decls[0] else {
+        panic!("expected proc");
+    };
+    let Stmt::Bind { value, .. } = &proc.body.statements[1] else {
+        panic!("expected single allocation binding");
+    };
+    assert_eq!(
+        value.ty,
+        Type::Pointer {
+            pointee: Arc::new(Type::I32),
+            mutable: true,
+            gc_managed: true,
+            allocator: Some(AllocatorKind::Gc),
+        }
+    );
+    let Stmt::Bind { value, .. } = &proc.body.statements[2] else {
+        panic!("expected slice allocation binding");
+    };
+    assert_eq!(
+        value.ty,
+        Type::Slice {
+            element: Arc::new(Type::I32),
+            gc_managed: true,
+            allocator: Some(AllocatorKind::Gc),
+        }
+    );
+}
+
+#[test]
+fn accepts_free_for_c_alloc_values() {
+    let source = r#"
+            main :: proc() {
+                single :: @create(.c_alloc, i32)
+                items :: @alloc(.c_alloc, i32, 4)
+                @free(.c_alloc, single)
+                @free(.c_alloc, items)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn accepts_realloc_for_c_and_gc_slices() {
+    let source = r#"
+            main :: proc() {
+                @withGC()
+                raw := @alloc(.c_alloc, i32, 2)
+                managed := @alloc(.gc_alloc, i32, 2)
+                raw = @realloc(.c_alloc, raw, 4)
+                managed = @realloc(.gc_alloc, managed, 4)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_realloc_for_arena_slices() {
+    let source = r#"
+            main :: proc() {
+                items := @alloc(.arena_alloc, i32, 2)
+                items = @realloc(.arena_alloc, items, 4)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    let messages: Vec<&str> = analyzed
+        .diagnostics
+        .iter()
+        .map(|diag| diag.message.as_str())
+        .collect();
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("@realloc currently does not support `.arena_alloc`")),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn rejects_free_for_non_c_alloc_values() {
+    let source = r#"
+            main :: proc() {
+                @withGC()
+                raw :: @create(.c_alloc, i32)
+                arena :: @create(.arena_alloc, i32)
+                managed :: @create(.gc_alloc, i32)
+                @free(.arena_alloc, raw)
+                @free(.gc_alloc, managed)
+                @free(.c_alloc, arena)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    let messages: Vec<&str> = analyzed
+        .diagnostics
+        .iter()
+        .map(|diag| diag.message.as_str())
+        .collect();
+
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("@free currently only supports `.c_alloc`")),
+        "{messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("@free(.c_alloc, ...) does not match value allocated with `.arena_alloc`")),
+        "{messages:?}"
+    );
+}
+
+#[test]
 fn accepts_relative_dot_ysa_imports() {
     let source = r#"
             main :: proc() {
@@ -894,6 +1092,7 @@ fn typecheck_consumes_generated_heads_from_elaboration() {
                     params: Vec::new(),
                     return_type: Type::Isize,
                 },
+                syntax: None,
                 provenance: provenance.clone(),
             },
         ],
@@ -1181,7 +1380,7 @@ fn type_functions_can_chain_nested_type_function_calls() {
     };
     assert!(matches!(
         array_list.fields[0].ty,
-        Type::Slice(ref element) if matches!(element.as_ref(), Type::Aggregate(aggregate) if aggregate.name == "Pair(i32)")
+        Type::Slice { ref element, .. } if matches!(element.as_ref(), Type::Aggregate(aggregate) if aggregate.name == "Pair(i32)")
     ));
 }
 
@@ -1222,6 +1421,46 @@ fn comptime_proc_type_calls_accept_mixed_type_and_value_arguments() {
     };
     assert!(
         matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name == "Array(i32, 4)")
+    );
+}
+
+#[test]
+fn comptime_proc_type_calls_accept_allocator_arguments() {
+    let source = r#"
+            ArrayList :: comptime proc(T: type, A: Allocator) type {
+                return struct {
+                    items: []T,
+                    len: usize,
+                }
+            }
+
+            main :: proc(list: ArrayList(i32, .c_alloc)) usize {
+                return list.len
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/generated.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed
+            .module
+            .decls
+            .iter()
+            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == "ArrayList(i32, .c_alloc)"))
+    );
+    let Decl::Proc(main) = &analyzed.module.decls[1] else {
+        panic!("expected proc");
+    };
+    assert!(
+        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name == "ArrayList(i32, .c_alloc)")
     );
 }
 
@@ -1304,7 +1543,11 @@ fn nested_structs_and_builtin_views_have_layouts() {
     let vec2_ty = Type::Aggregate(table.aggregate_type("Vec2").expect("Vec2 aggregate type"));
     let vec2 = layout_of_type(&vec2_ty, &table, default_target_layout()).expect("Vec2 layout");
     let slice = layout_of_type(
-        &Type::Slice(Arc::new(Type::I32)),
+        &Type::Slice {
+            element: Arc::new(Type::I32),
+            gc_managed: false,
+            allocator: None,
+        },
         &table,
         default_target_layout(),
     )
@@ -1598,7 +1841,7 @@ fn analyzes_option_types_and_some_match_bindings() {
     assert!(matches!(
         node.fields[1].ty,
         Type::Option(ref inner)
-            if matches!(inner.as_ref(), Type::Pointer { pointee, mutable: false } if matches!(pointee.as_ref(), Type::Aggregate(aggregate) if aggregate.name == "Node"))
+            if matches!(inner.as_ref(), Type::Pointer { pointee, mutable: false, .. } if matches!(pointee.as_ref(), Type::Aggregate(aggregate) if aggregate.name == "Node"))
     ));
 
     let Decl::Proc(main) = &analyzed.module.decls[1] else {
@@ -1613,7 +1856,7 @@ fn analyzes_option_types_and_some_match_bindings() {
         MatchPattern::OptionSome {
             binding: Some(ref binding),
             ..
-        } if matches!(&binding.ty, Type::Pointer { pointee, mutable: false } if matches!(pointee.as_ref(), Type::Aggregate(aggregate) if aggregate.name == "Node"))
+        } if matches!(&binding.ty, Type::Pointer { pointee, mutable: false, .. } if matches!(pointee.as_ref(), Type::Aggregate(aggregate) if aggregate.name == "Node"))
     ));
     let Stmt::Return {
         value: Some(return_value),
@@ -2223,4 +2466,206 @@ fn diagnoses_unhandled_error_union_binding_with_guidance() {
         diag.message
             .contains("Handle the error union with `try`, `catch`, or `match`")
     }));
+}
+
+#[test]
+fn generated_struct_methods_resolve_receiver_and_binding_types() {
+    let source = r#"
+            ArrayList :: comptime proc(T: type) type {
+                return struct {
+                    size : usize,
+                    items : []T,
+
+                    append :: proc(self: ^mut ArrayList(T), A: Allocator, value: T) void {
+                        self^.items.ptr^ = value
+                        self^.size = self^.size + 1
+                    }
+                }
+            }
+
+            main :: proc() i32 {
+                list : ArrayList(i32) = ArrayList(i32).{
+                    size: 0,
+                    items: @alloc(.c_alloc, i32, 1),
+                }
+                list.append(.c_alloc, 20)
+                return list.items.ptr^
+            }
+        "#;
+
+    let parsed = parse(source);
+    let declared = build_declared_module(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    let collected = collect_registration_requests(&parsed.module, &declared);
+    assert!(
+        collected
+            .requests
+            .iter()
+            .any(|request| matches!(request, RegistrationRequest::Proc { head, .. } if head.name == "append")),
+        "{:?}",
+        collected.requests
+    );
+    let elaborated = elaborate_declared_module_with_requests(&declared, collected.requests);
+    assert_eq!(super::elaborated_heads(&elaborated.module).len(), 4);
+    let typed = typecheck_elaborated_module(
+        &parsed.module,
+        &elaborated.module,
+        &builtin_module_registry(),
+    );
+    let append = typed
+        .module
+        .decls
+        .iter()
+        .find_map(|decl| match decl {
+            Decl::Proc(proc) if proc.name == "append" => Some(proc),
+            _ => None,
+        })
+        .expect("generated append proc");
+    assert!(matches!(
+        append.params[0].binding.ty,
+        Type::Pointer { ref pointee, .. }
+            if matches!(pointee.as_ref(), Type::Aggregate(aggregate) if aggregate.module_key.is_some())
+    ));
+
+    let main = typed
+        .module
+        .decls
+        .iter()
+        .find_map(|decl| match decl {
+            Decl::Proc(proc) if proc.name == "main" => Some(proc),
+            _ => None,
+        })
+        .expect("main proc");
+    let Stmt::Bind { binding, value, .. } = &main.body.statements[0] else {
+        panic!("expected list binding");
+    };
+    assert!(matches!(
+        binding.ty,
+        Type::Aggregate(ref aggregate) if aggregate.module_key.is_some()
+    ));
+    assert!(matches!(
+        value.ty,
+        Type::Aggregate(ref aggregate) if aggregate.module_key.is_some()
+    ));
+}
+
+#[test]
+fn slice_index_expressions_use_element_type() {
+    let source = r#"
+            main :: proc(items: []i32) i32 {
+                value :: items[0]
+                return value
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+
+    let Decl::Proc(main) = &analyzed.module.decls[0] else {
+        panic!("expected main proc");
+    };
+    let Stmt::Bind { value, binding, .. } = &main.body.statements[0] else {
+        panic!("expected value binding");
+    };
+    assert_eq!(binding.ty, Type::I32);
+    assert_eq!(value.ty, Type::I32);
+    assert!(matches!(value.kind, super::ExprKind::SliceIndex(_, _)));
+}
+
+#[test]
+fn slice_index_assignment_targets_use_element_type() {
+    let source = r#"
+            main :: proc(items: []i32) void {
+                items[0] = 7
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+
+    let Decl::Proc(main) = &analyzed.module.decls[0] else {
+        panic!("expected main proc");
+    };
+    let Stmt::Assign { target, value, .. } = &main.body.statements[0] else {
+        panic!("expected assignment");
+    };
+    assert_eq!(target.ty, Type::I32);
+    assert_eq!(value.ty, Type::I32);
+    assert!(matches!(
+        target.projections.as_slice(),
+        [super::PlaceProjection::Index(index)] if index.ty == Type::ConstInt
+    ));
+}
+
+#[test]
+fn can_take_address_of_slice_index_places() {
+    let source = r#"
+            main :: proc(items: []i32) ^mut i32 {
+                return ^items[0]
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+
+    let Decl::Proc(main) = &analyzed.module.decls[0] else {
+        panic!("expected main proc");
+    };
+    let Stmt::Return { value: Some(value), .. } = &main.body.statements[0] else {
+        panic!("expected return");
+    };
+    assert!(matches!(
+        value.kind,
+        super::ExprKind::AddressOf(ref inner) if matches!(inner.kind, super::ExprKind::SliceIndex(_, _))
+    ));
+    assert!(matches!(value.ty, Type::Pointer { mutable: true, .. }));
+}
+
+#[test]
+fn analyzes_logical_not_and_rotate_operators() {
+    let source = r#"
+            main :: proc() i32 {
+                flag :: not false
+                left :: 1 bRotL 3
+                right :: 8 bRotR 2
+                match flag {
+                    true => {
+                        return left + right
+                    }
+                    false => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+
+    let Decl::Proc(main) = &analyzed.module.decls[0] else {
+        panic!("expected main proc");
+    };
+    let Stmt::Bind { value, .. } = &main.body.statements[0] else {
+        panic!("expected flag binding");
+    };
+    assert!(matches!(value.kind, super::ExprKind::Not(_)));
+    assert_eq!(value.ty, Type::Bool);
 }

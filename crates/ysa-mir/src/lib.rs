@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use ysa_diagnostics::Span;
 use ysa_sema::{
-    AggregateKind, AggregateType, BinaryOp, Block, Decl, DeclId, Expr, ExprKind, ForSource,
-    MatchPattern, ModuleKey, ParamMode, SemanticModule, Stmt, Type,
+    AggregateKind, AggregateType, AllocatorKind, BinaryOp, Block, Decl, DeclId, Expr, ExprKind,
+    ForSource, MatchPattern, ModuleKey, ParamMode, SemanticModule, Stmt, Type,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +48,7 @@ pub enum MirAggregateKind {
 pub struct MirFunction {
     pub name: String,
     pub canonical_name: String,
+    pub gc_enabled: bool,
     pub param_count: usize,
     pub locals: Vec<Local>,
     pub blocks: Vec<BasicBlock>,
@@ -120,6 +121,13 @@ pub struct Place {
 pub enum Projection {
     Deref,
     Field(u32),
+    Index(PlaceIndex),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaceIndex {
+    Const(i64),
+    Local(LocalId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +151,10 @@ pub enum Rvalue {
         op: CompareOp,
         rhs: Operand,
     },
+    Not {
+        source: SourceInfo,
+        operand: Operand,
+    },
     AggregateStruct {
         source: SourceInfo,
         ty: Type,
@@ -165,10 +177,37 @@ pub enum Rvalue {
         slice: Operand,
         index: Operand,
     },
+    GcEnable {
+        source: SourceInfo,
+    },
+    Alloc {
+        source: SourceInfo,
+        allocator: AllocatorKind,
+        ty: Type,
+        element_ty: Type,
+        count: Operand,
+    },
+    Collect {
+        source: SourceInfo,
+        allocator: AllocatorKind,
+    },
+    Realloc {
+        source: SourceInfo,
+        allocator: AllocatorKind,
+        ty: Type,
+        value: Operand,
+        count: Operand,
+    },
+    Free {
+        source: SourceInfo,
+        allocator: AllocatorKind,
+        value: Operand,
+    },
     Call {
         source: SourceInfo,
         ty: Type,
         callee: String,
+        safepoint: bool,
         args: Vec<Operand>,
     },
 }
@@ -200,7 +239,12 @@ pub fn lower_to_mir_with_imports<'a>(
     module: &'a SemanticModule,
     imported_modules: impl IntoIterator<Item = &'a SemanticModule>,
 ) -> MirModule {
-    let struct_info = build_struct_lowering_info(std::iter::once(module).chain(imported_modules));
+    let imported_modules = imported_modules.into_iter().collect::<Vec<_>>();
+    let struct_info =
+        build_struct_lowering_info(std::iter::once(module).chain(imported_modules.iter().copied()));
+    let gc_enabled_procs = collect_gc_enabled_procs(
+        std::iter::once(module).chain(imported_modules.iter().copied()),
+    );
     MirModule {
         source_path: match &module.module_key {
             ysa_sema::ModuleKey::SourcePath(path) => Some(path.clone()),
@@ -217,7 +261,7 @@ pub fn lower_to_mir_with_imports<'a>(
                 Decl::Const(_) => None,
                 Decl::Struct(_) => None,
             })
-            .map(|proc| lower_function_to_mir(proc, &struct_info))
+            .map(|proc| lower_function_to_mir(proc, &struct_info, &gc_enabled_procs))
             .collect(),
     }
 }
@@ -239,6 +283,7 @@ struct StructLoweringInfo {
 
 struct FunctionLowerer<'a> {
     struct_info: &'a HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
+    gc_enabled_procs: &'a HashMap<String, bool>,
     return_type: Type,
     locals: Vec<Local>,
     blocks: Vec<BasicBlockDraft>,
@@ -247,10 +292,13 @@ struct FunctionLowerer<'a> {
 fn lower_function_to_mir(
     proc: &ysa_sema::ProcDecl,
     struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
+    gc_enabled_procs: &HashMap<String, bool>,
 ) -> MirFunction {
     let mut local_ids = HashMap::new();
+    let gc_enabled = proc_contains_gc_enable(proc);
     let mut lowerer = FunctionLowerer {
         struct_info,
+        gc_enabled_procs,
         return_type: proc.return_type.clone(),
         locals: proc
             .params
@@ -286,6 +334,7 @@ fn lower_function_to_mir(
     MirFunction {
         name: proc.name.clone(),
         canonical_name: proc.canonical_path.mangle(),
+        gc_enabled,
         param_count: proc.params.len(),
         locals: lowerer.locals,
         blocks: lowerer
@@ -378,17 +427,12 @@ impl FunctionLowerer<'_> {
                     return current;
                 }
                 let value = self.lower_rvalue(value, &mut current, local_ids);
+                let target = self.lower_place(target, &mut current, local_ids);
                 self.push_statement(
                     current,
                     Statement::Assign {
                         source: SourceInfo { span: *span },
-                        target: lower_place(
-                            target.root.as_str(),
-                            &target.projections,
-                            self.struct_info,
-                            local_ids,
-                            &self.locals,
-                        ),
+                        target,
                         value,
                     },
                 );
@@ -1231,6 +1275,118 @@ impl FunctionLowerer<'_> {
         self.blocks[block.0 as usize].statements.push(statement);
     }
 
+    fn lower_place(
+        &mut self,
+        place: &ysa_sema::Place,
+        current: &mut BasicBlockId,
+        local_ids: &HashMap<String, LocalId>,
+    ) -> Place {
+        let local = *local_ids
+            .get(place.root.as_str())
+            .unwrap_or_else(|| panic!("TODO: MIR local `{}` not found", place.root));
+        let mut projections = Vec::new();
+        let mut current_ty = self.locals[local.0 as usize].ty.clone();
+
+        for projection in &place.projections {
+            match projection {
+                ysa_sema::PlaceProjection::Deref => {
+                    projections.push(Projection::Deref);
+                    let Type::Pointer { pointee, .. } = &current_ty else {
+                        panic!("TODO: MIR deref projection on non-pointer place");
+                    };
+                    current_ty = pointee.as_ref().clone();
+                }
+                ysa_sema::PlaceProjection::Field(field) => {
+                    let index =
+                        field_projection_index(&current_ty, field.as_str(), self.struct_info);
+                    projections.push(Projection::Field(index));
+                    current_ty = current_field_type(&current_ty, field.as_str(), self.struct_info);
+                }
+                ysa_sema::PlaceProjection::Index(index) => {
+                    let index = self.lower_place_index(index, current, local_ids);
+                    let Type::Slice { element, .. } = &current_ty else {
+                        panic!("TODO: MIR index projection on non-slice place");
+                    };
+                    projections.push(Projection::Index(index));
+                    current_ty = element.as_ref().clone();
+                }
+            }
+        }
+
+        Place { local, projections }
+    }
+
+    fn lower_place_index(
+        &mut self,
+        expr: &Expr,
+        current: &mut BasicBlockId,
+        local_ids: &HashMap<String, LocalId>,
+    ) -> PlaceIndex {
+        if let Some(Constant::Int(value)) = constant_from_expr(expr) {
+            return PlaceIndex::Const(value);
+        }
+
+        let operand = self.lower_expr_operand(expr, current, local_ids);
+        match operand {
+            Operand::Copy(Place { local, projections }) if projections.is_empty() => {
+                PlaceIndex::Local(local)
+            }
+            operand => {
+                let local = self.alloc_temp_local(expr.ty.clone());
+                self.push_statement(
+                    *current,
+                    Statement::Assign {
+                        source: SourceInfo { span: expr.span },
+                        target: Place {
+                            local,
+                            projections: Vec::new(),
+                        },
+                        value: Rvalue::Use {
+                            source: SourceInfo { span: expr.span },
+                            ty: expr.ty.clone(),
+                            operand,
+                        },
+                    },
+                );
+                PlaceIndex::Local(local)
+            }
+        }
+    }
+
+    fn lower_expr_place(
+        &mut self,
+        expr: &Expr,
+        current: &mut BasicBlockId,
+        local_ids: &HashMap<String, LocalId>,
+    ) -> Place {
+        match &expr.kind {
+            ExprKind::Name(name) => Place {
+                local: *local_ids
+                    .get(name)
+                    .unwrap_or_else(|| panic!("TODO: MIR local `{name}` not found")),
+                projections: Vec::new(),
+            },
+            ExprKind::Deref(base) => {
+                let mut place = self.lower_expr_place(base, current, local_ids);
+                place.projections.push(Projection::Deref);
+                place
+            }
+            ExprKind::Field(base, field) => {
+                let mut place = self.lower_expr_place(base, current, local_ids);
+                let index = field_projection_index(&base.ty, field, self.struct_info);
+                place.projections.push(Projection::Field(index));
+                place
+            }
+            ExprKind::SliceIndex(base, index) => {
+                let mut place = self.lower_expr_place(base, current, local_ids);
+                let index = self.lower_place_index(index, current, local_ids);
+                place.projections.push(Projection::Index(index));
+                place
+            }
+            _ => panic!("TODO: MIR place lowering requires a place expression"),
+        }
+    }
+
     fn lower_value_operand(
         &mut self,
         expr: &Expr,
@@ -1410,15 +1566,94 @@ impl FunctionLowerer<'_> {
             ExprKind::AddressOf(inner) => Rvalue::AddressOf {
                 source: SourceInfo { span: expr.span },
                 ty: expr.ty.clone(),
-                place: lower_expr_place(inner, self.struct_info, local_ids, &self.locals),
+                place: self.lower_expr_place(inner, current, local_ids),
             },
+            ExprKind::Not(inner) => Rvalue::Not {
+                source: SourceInfo { span: expr.span },
+                operand: self.lower_expr_operand(inner, current, local_ids),
+            },
+            ExprKind::SliceIndex(slice, index) => Rvalue::SliceIndex {
+                source: SourceInfo { span: expr.span },
+                element_ty: expr.ty.clone(),
+                slice: self.lower_expr_operand(slice, current, local_ids),
+                index: self.lower_expr_operand(index, current, local_ids),
+            },
+            ExprKind::Call(callee, _args)
+                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "withGC") =>
+            {
+                Rvalue::GcEnable {
+                    source: SourceInfo { span: expr.span },
+                }
+            }
+            ExprKind::Call(callee, args)
+                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "create") =>
+            {
+                Rvalue::Alloc {
+                    source: SourceInfo { span: expr.span },
+                    allocator: builtin_allocator_kind(args, "create"),
+                    ty: expr.ty.clone(),
+                    element_ty: builtin_element_type_at(args, 1, "create"),
+                    count: Operand::Const(Constant::Int(1)),
+                }
+            }
+            ExprKind::Call(callee, args)
+                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "alloc") =>
+            {
+                Rvalue::Alloc {
+                    source: SourceInfo { span: expr.span },
+                    allocator: builtin_allocator_kind(args, "alloc"),
+                    ty: expr.ty.clone(),
+                    element_ty: builtin_element_type_at(args, 1, "alloc"),
+                    count: self.lower_expr_operand(&args[2], current, local_ids),
+                }
+            }
+            ExprKind::Call(callee, args)
+                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "collect") =>
+            {
+                Rvalue::Collect {
+                    source: SourceInfo { span: expr.span },
+                    allocator: builtin_allocator_kind(args, "collect"),
+                }
+            }
+            ExprKind::Call(callee, args)
+                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "realloc") =>
+            {
+                Rvalue::Realloc {
+                    source: SourceInfo { span: expr.span },
+                    allocator: builtin_allocator_kind(args, "realloc"),
+                    ty: expr.ty.clone(),
+                    value: self.lower_expr_operand(&args[1], current, local_ids),
+                    count: self.lower_expr_operand(&args[2], current, local_ids),
+                }
+            }
+            ExprKind::Call(callee, args)
+                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "free") =>
+            {
+                Rvalue::Free {
+                    source: SourceInfo { span: expr.span },
+                    allocator: builtin_allocator_kind(args, "free"),
+                    value: self.lower_expr_operand(&args[1], current, local_ids),
+                }
+            }
             ExprKind::Call(callee, args) => {
-                let Some(canonical_name) = callee
+                let (callee_name, safepoint) = if let Some(ysa_sema::Value::ExternProc {
+                    symbol, ..
+                }) = callee.const_value.as_ref()
+                {
+                    (symbol.clone(), false)
+                } else if let Some(canonical_name) = callee
                     .resolved_to
                     .as_ref()
                     .and_then(|resolved| resolved.canonical_path.as_ref())
                     .map(|path| path.mangle())
-                else {
+                {
+                    let safepoint = self
+                        .gc_enabled_procs
+                        .get(&canonical_name)
+                        .copied()
+                        .unwrap_or(false);
+                    (canonical_name, safepoint)
+                } else {
                     panic!(
                         "TODO: MIR direct call lowering requires resolved callee canonical path"
                     );
@@ -1426,7 +1661,8 @@ impl FunctionLowerer<'_> {
                 Rvalue::Call {
                     source: SourceInfo { span: expr.span },
                     ty: expr.ty.clone(),
-                    callee: canonical_name,
+                    callee: callee_name,
+                    safepoint,
                     args: args
                         .iter()
                         .map(|arg| self.lower_expr_operand(arg, current, local_ids))
@@ -1702,6 +1938,100 @@ impl FunctionLowerer<'_> {
     }
 }
 
+fn collect_gc_enabled_procs<'a>(
+    modules: impl IntoIterator<Item = &'a SemanticModule>,
+) -> HashMap<String, bool> {
+    let mut procs = HashMap::new();
+    for module in modules {
+        for decl in &module.decls {
+            let ysa_sema::Decl::Proc(proc) = decl else {
+                continue;
+            };
+            procs.insert(proc.canonical_path.mangle(), proc_contains_gc_enable(proc));
+        }
+    }
+    procs
+}
+
+fn proc_contains_gc_enable(proc: &ysa_sema::ProcDecl) -> bool {
+    block_contains_gc_enable(&proc.body)
+}
+
+fn block_contains_gc_enable(block: &Block) -> bool {
+    block.statements.iter().any(stmt_contains_gc_enable)
+}
+
+fn stmt_contains_gc_enable(statement: &Stmt) -> bool {
+    match statement {
+        Stmt::Bind { value, .. } | Stmt::Assign { value, .. } | Stmt::Give { value, .. } => {
+            expr_contains_gc_enable(value)
+        }
+        Stmt::Match { value, arms, .. } => {
+            expr_contains_gc_enable(value)
+                || arms
+                    .iter()
+                    .any(|arm| block_contains_gc_enable(&arm.block))
+        }
+        Stmt::For(statement) => match &statement.source {
+            ForSource::Slice { value, .. } => {
+                expr_contains_gc_enable(value) || block_contains_gc_enable(&statement.body)
+            }
+            ForSource::Range { start, end, .. } => {
+                expr_contains_gc_enable(start)
+                    || expr_contains_gc_enable(end)
+                    || block_contains_gc_enable(&statement.body)
+            }
+        },
+        Stmt::While(statement) => {
+            expr_contains_gc_enable(&statement.condition)
+                || block_contains_gc_enable(&statement.body)
+        }
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_contains_gc_enable),
+        Stmt::Expr(expr) => expr_contains_gc_enable(expr),
+    }
+}
+
+fn expr_contains_gc_enable(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Call(callee, args) => {
+            matches!(&callee.kind, ExprKind::Builtin(name) if name == "withGC")
+                || expr_contains_gc_enable(callee)
+                || args.iter().any(expr_contains_gc_enable)
+        }
+        ExprKind::AddressOf(inner)
+        | ExprKind::Not(inner)
+        | ExprKind::Deref(inner)
+        | ExprKind::Try(inner)
+        | ExprKind::OptionSome(inner)
+        | ExprKind::ErrorUnionOk(inner)
+        | ExprKind::ErrorUnionErr(inner) => expr_contains_gc_enable(inner),
+        ExprKind::Field(base, _) => expr_contains_gc_enable(base),
+        ExprKind::SliceIndex(base, index) => {
+            expr_contains_gc_enable(base) || expr_contains_gc_enable(index)
+        }
+        ExprKind::OrElse(lhs, rhs) | ExprKind::Binary(lhs, _, rhs) => {
+            expr_contains_gc_enable(lhs) || expr_contains_gc_enable(rhs)
+        }
+        ExprKind::Catch { expr, block, .. } => {
+            expr_contains_gc_enable(expr) || block_contains_gc_enable(block)
+        }
+        ExprKind::StructValueLiteral(fields) => {
+            fields.iter().any(|field| expr_contains_gc_enable(&field.value))
+        }
+        ExprKind::TagValueLiteral { value, .. } => value
+            .as_ref()
+            .is_some_and(|value| expr_contains_gc_enable(value)),
+        ExprKind::Int(_)
+        | ExprKind::Bool(_)
+        | ExprKind::String(_)
+        | ExprKind::StructTypeLiteral(_)
+        | ExprKind::OptionNone
+        | ExprKind::Name(_)
+        | ExprKind::InferredMember(_)
+        | ExprKind::Builtin(_) => false,
+    }
+}
+
 fn lower_match_pattern(
     pattern: &MatchPattern,
     value_ty: &Type,
@@ -1742,8 +2072,28 @@ fn value_source_span(value: &Rvalue) -> Span {
         | Rvalue::AggregateStruct { source, .. }
         | Rvalue::Variant { source, .. }
         | Rvalue::AddressOf { source, .. }
+        | Rvalue::Not { source, .. }
+        | Rvalue::GcEnable { source }
+        | Rvalue::Alloc { source, .. }
+        | Rvalue::Collect { source, .. }
+        | Rvalue::Realloc { source, .. }
+        | Rvalue::Free { source, .. }
         | Rvalue::SliceIndex { source, .. }
         | Rvalue::Call { source, .. } => source.span,
+    }
+}
+
+fn builtin_element_type_at(args: &[Expr], index: usize, builtin_name: &str) -> Type {
+    match args.get(index).and_then(|arg| arg.const_value.as_ref()) {
+        Some(ysa_sema::Value::Type(ty)) => ty.clone(),
+        _ => panic!("builtin `@{builtin_name}` missing type argument during MIR lowering"),
+    }
+}
+
+fn builtin_allocator_kind(args: &[Expr], builtin_name: &str) -> AllocatorKind {
+    match args.first().and_then(|arg| arg.const_value.as_ref()) {
+        Some(ysa_sema::Value::Allocator(allocator)) => *allocator,
+        _ => panic!("builtin `@{builtin_name}` missing allocator argument during MIR lowering"),
     }
 }
 
@@ -1777,7 +2127,7 @@ fn expr_can_lower_to_operand(expr: &Expr) -> bool {
 #[cfg(test)]
 mod tests {
     use ysa_diagnostics::Span;
-    use ysa_sema::{Stmt, Type, analyze};
+    use ysa_sema::{ModuleKey, Stmt, Type, analyze, analyze_with_module_key};
     use ysa_syntax::parse;
 
     use super::{
@@ -1972,11 +2322,113 @@ mod tests {
         let Statement::Assign { value, .. } = &block.statements[0] else {
             panic!("expected call assignment");
         };
-        let Rvalue::Call { callee, args, .. } = value else {
+        let Rvalue::Call {
+            callee,
+            safepoint,
+            args,
+            ..
+        } = value
+        else {
             panic!("expected call rvalue");
         };
         assert_eq!(callee, "<memory>::add_one");
+        assert!(!safepoint);
         assert_eq!(args, &vec![Operand::Const(super::Constant::Int(4))]);
+    }
+
+    #[test]
+    fn lowers_extern_proc_calls_to_symbol_name() {
+        let source = r#"
+            abs :: @extern(.c, "abs", proc(value: i32) i32)
+
+            main :: proc() i32 {
+                result : i32 : abs(-7)
+                return result
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let block = &mir.functions[0].blocks[0];
+
+        let Statement::Assign { value, .. } = &block.statements[0] else {
+            panic!("expected call assignment");
+        };
+        let Rvalue::Call {
+            callee,
+            safepoint,
+            args,
+            ..
+        } = value
+        else {
+            panic!("expected call rvalue");
+        };
+        assert_eq!(callee, "abs");
+        assert!(!safepoint);
+        assert_eq!(args, &vec![Operand::Const(super::Constant::Int(-7))]);
+    }
+
+    #[test]
+    fn marks_calls_to_gc_enabled_callees_as_safepoints() {
+        let source = r#"
+            bump :: proc() i32 {
+                @withGC()
+                return 1
+            }
+
+            main :: proc() i32 {
+                @withGC()
+                result : i32 : bump()
+                return result
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let block = &mir.functions[1].blocks[0];
+
+        let Some(Statement::Assign { value, .. }) = block
+            .statements
+            .iter()
+            .find(|statement| matches!(statement, Statement::Assign { .. }))
+        else {
+            panic!("expected call assignment");
+        };
+        let Rvalue::Call { safepoint, .. } = value else {
+            panic!("expected call rvalue");
+        };
+        assert!(*safepoint);
+    }
+
+    #[test]
+    fn marks_gc_enabled_callees_as_safepoints_without_local_with_gc() {
+        let source = r#"
+            bump :: proc() i32 {
+                @withGC()
+                return 1
+            }
+
+            main :: proc() i32 {
+                result : i32 : bump()
+                return result
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let block = &mir.functions[1].blocks[0];
+
+        let Some(Statement::Assign { value, .. }) = block
+            .statements
+            .iter()
+            .find(|statement| matches!(statement, Statement::Assign { .. }))
+        else {
+            panic!("expected call assignment");
+        };
+        let Rvalue::Call { safepoint, .. } = value else {
+            panic!("expected call rvalue");
+        };
+        assert!(*safepoint);
     }
 
     #[test]
@@ -2391,6 +2843,131 @@ mod tests {
             .expect("Big shape");
         assert_eq!(big.field_types[0], Type::U16);
     }
+
+    #[test]
+    fn lowers_generated_struct_methods_with_anonymous_struct_members() {
+        let source = r#"
+            ArrayList :: comptime proc(T: type) type {
+                return struct {
+                    size : usize,
+                    items : []T,
+                    set_first :: proc(self: ArrayList(T), value: T) void {
+                        self.items[0] = value
+                    }
+                    first :: proc(self: ArrayList(T)) T {
+                        return self.items[0]
+                    }
+                }
+            }
+
+            main :: proc() i32 {
+                list : ArrayList(i32) = ArrayList(i32).{
+                    size: 0,
+                    items: @alloc(.c_alloc, i32, 1),
+                }
+                list.set_first(20)
+                return list.first()
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze_with_module_key(
+            &parsed.module,
+            ModuleKey::SourcePath("src/main.ysa".to_string()),
+        );
+        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        let _mir = lower_to_mir(&analysis.module);
+    }
+
+    #[test]
+    fn lowers_slice_index_expressions_to_slice_index_rvalues() {
+        let source = r#"
+            main :: proc(items: []i32) i32 {
+                value :: items[0]
+                return value
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[0];
+        assert!(function.blocks[0].statements.iter().any(|statement| {
+            matches!(
+                statement,
+                Statement::Assign {
+                    value: Rvalue::SliceIndex { .. },
+                    ..
+                }
+            )
+        }));
+    }
+
+    #[test]
+    fn lowers_slice_index_assignment_targets_to_index_projections() {
+        let source = r#"
+            main :: proc(items: []i32) void {
+                items[0] = 7
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[0];
+        assert!(function.blocks[0].statements.iter().any(|statement| {
+            matches!(
+                statement,
+                Statement::Assign {
+                    target: Place { projections, .. },
+                    ..
+                } if matches!(projections.as_slice(), [Projection::Index(_)])
+            )
+        }));
+    }
+
+    #[test]
+    fn lowers_address_of_slice_index_places_to_index_projections() {
+        let source = r#"
+            main :: proc(items: []i32) ^mut i32 {
+                return ^items[0]
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[0];
+        assert!(function.blocks[0].statements.iter().any(|statement| {
+            matches!(
+                statement,
+                Statement::Assign {
+                    value: Rvalue::AddressOf {
+                        place: Place { projections, .. },
+                        ..
+                    },
+                    ..
+                } if matches!(projections.as_slice(), [Projection::Index(_)])
+            )
+        }));
+    }
+
+    #[test]
+    fn lowers_logical_not_rvalues() {
+        let source = r#"
+            main :: proc() bool {
+                value :: not false
+                return value
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        let mir = lower_to_mir(&analysis.module);
+        let function = &mir.functions[0];
+        assert!(function.blocks[0].statements.iter().any(|statement| {
+            matches!(statement, Statement::Assign { value: Rvalue::Not { .. }, .. })
+        }));
+    }
 }
 
 fn lower_simple_operand(
@@ -2434,11 +3011,20 @@ fn lower_simple_operand(
                 .unwrap_or_else(|| panic!("TODO: MIR local `{name}` not found")),
             projections: Vec::new(),
         }),
+        ExprKind::InferredMember(name) => {
+            unreachable!("compile-time-only inferred member `.{name}` must not lower into MIR")
+        }
         ExprKind::Builtin(name) => {
             unreachable!("compile-time-only builtin `@{name}` must not lower into MIR")
         }
         ExprKind::AddressOf(_) => {
             panic!("TODO: MIR address-of operands must lower through Rvalue::AddressOf")
+        }
+        ExprKind::Not(_) => {
+            panic!("TODO: MIR logical not operands must lower through Rvalue::Not")
+        }
+        ExprKind::SliceIndex(_, _) => {
+            panic!("TODO: MIR slice index operands must lower through Rvalue::SliceIndex")
         }
         ExprKind::Deref(base) => {
             let mut place = lower_expr_place(base, struct_info, local_ids, locals);
@@ -2478,42 +3064,12 @@ fn constant_from_sema_value(value: &ysa_sema::Value) -> Option<Constant> {
         ysa_sema::Value::String(value) => Some(Constant::String(value.clone())),
         ysa_sema::Value::OptionNone
         | ysa_sema::Value::OptionSome(_)
+        | ysa_sema::Value::Allocator(_)
+        | ysa_sema::Value::Abi(_)
         | ysa_sema::Value::Builtin(_)
+        | ysa_sema::Value::ExternProc { .. }
         | ysa_sema::Value::Type(_) => None,
     }
-}
-
-fn lower_place(
-    root: &str,
-    sema_projections: &[ysa_sema::PlaceProjection],
-    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
-    local_ids: &HashMap<String, LocalId>,
-    locals: &[Local],
-) -> Place {
-    let local = *local_ids
-        .get(root)
-        .unwrap_or_else(|| panic!("TODO: MIR local `{root}` not found"));
-    let mut projections = Vec::new();
-    let mut current_ty = locals[local.0 as usize].ty.clone();
-
-    for projection in sema_projections {
-        match projection {
-            ysa_sema::PlaceProjection::Deref => {
-                projections.push(Projection::Deref);
-                let Type::Pointer { pointee, .. } = &current_ty else {
-                    panic!("TODO: MIR deref projection on non-pointer place");
-                };
-                current_ty = pointee.as_ref().clone();
-            }
-            ysa_sema::PlaceProjection::Field(field) => {
-                let index = field_projection_index(&current_ty, field.as_str(), struct_info);
-                projections.push(Projection::Field(index));
-                current_ty = current_field_type(&current_ty, field.as_str(), struct_info);
-            }
-        }
-    }
-
-    Place { local, projections }
 }
 
 fn lower_expr_place(
@@ -2560,11 +3116,17 @@ fn current_field_type(
                     aggregate.name
                 )
             }),
-        Type::Slice(element) => match field {
+        Type::Slice {
+            element,
+            gc_managed,
+            allocator,
+        } => match field {
             "len" => Type::U64,
             "ptr" => Type::Pointer {
                 pointee: element.clone(),
-                mutable: false,
+                mutable: true,
+                gc_managed: *gc_managed,
+                allocator: *allocator,
             },
             _ => panic!("TODO: MIR slice field type missing for `{field}`"),
         },
@@ -2573,6 +3135,8 @@ fn current_field_type(
             "ptr" => Type::Pointer {
                 pointee: Arc::new(Type::U8),
                 mutable: false,
+                gc_managed: false,
+                allocator: None,
             },
             _ => panic!("TODO: MIR string field type missing for `{field}`"),
         },
@@ -2608,7 +3172,7 @@ fn field_projection_index(
                     aggregate.name
                 )
             }),
-        Type::Slice(_) | Type::String => match field {
+        Type::Slice { .. } | Type::String => match field {
             "len" => 0,
             "ptr" => 1,
             _ => panic!("TODO: MIR builtin aggregate field index missing for `{field}`"),
@@ -2659,13 +3223,13 @@ fn proc_is_runtime_lowerable(proc: &ysa_sema::ProcDecl) -> bool {
 }
 
 fn is_compile_time_only_type(ty: &Type) -> bool {
-    matches!(ty, Type::Type | Type::Module(_))
+    matches!(ty, Type::Type | Type::Allocator | Type::Module(_))
 }
 
 fn is_mir_lowerable_type(ty: &Type) -> bool {
     match ty {
         Type::Unknown => false,
-        Type::Slice(element) | Type::Option(element) => is_mir_lowerable_type(element),
+        Type::Slice { element, .. } | Type::Option(element) => is_mir_lowerable_type(element),
         Type::ErrorUnion { error, payload } => {
             is_mir_lowerable_type(error) && is_mir_lowerable_type(payload)
         }

@@ -5,8 +5,8 @@ use ysa_backend_llvm::{BackendError, BackendFailure, LlvmCodeModel, LlvmRelocati
 use crate::{
     build::{
         build_defaults_for_input, build_native_executable, host_target, host_target_for,
-        parse_profile_name, parse_target_name, persist_backend_failure, resolve_toolchain,
-        unique_temp_dir,
+        module_uses_alloc_runtime, parse_profile_name, parse_target_name, persist_backend_failure,
+        resolve_toolchain, unique_temp_dir,
     },
     config::{load_project_config_for_input, merge_llvm_options, merge_toolchain_options},
     types::{
@@ -15,6 +15,9 @@ use crate::{
         ProjectLlvmConfig, ProjectRuntimeConfig, ProjectTargetConfig,
     },
 };
+use ysa_mir::{BasicBlock, BasicBlockId, MirFunction, MirModule, Rvalue, SourceInfo, Statement, Terminator};
+use ysa_diagnostics::Span;
+use ysa_sema::Type;
 
 #[test]
 fn host_toolchain_defaults_to_direct_runner() {
@@ -53,12 +56,52 @@ fn aarch64_toolchain_uses_qemu_with_explicit_sysroot() {
 
     assert_eq!(toolchain.sysroot, Some(temp_dir.clone()));
     assert_eq!(
+        toolchain.linker,
+        std::path::PathBuf::from("aarch64-linux-gnu-gcc")
+    );
+    assert_eq!(
         toolchain.runner,
         NativeRunner::Command {
             program: "qemu-aarch64".to_string(),
             args: vec!["-L".to_string(), temp_dir.to_string_lossy().into_owned()],
         }
     );
+}
+
+#[test]
+fn links_gc_runtime_for_gc_enabled_procs_without_allocations() {
+    let module = MirModule {
+        source_path: Some("demo.ysa".to_string()),
+        line_starts: vec![0],
+        structs: std::collections::HashMap::new(),
+        functions: vec![MirFunction {
+            name: "main".to_string(),
+            canonical_name: "demo.ysa::main".to_string(),
+            gc_enabled: true,
+            param_count: 0,
+            locals: vec![],
+            blocks: vec![BasicBlock {
+                id: BasicBlockId(0),
+                statements: vec![Statement::Eval {
+                    source: SourceInfo {
+                        span: Span::new(0, 0),
+                    },
+                    value: Rvalue::GcEnable {
+                        source: SourceInfo {
+                            span: Span::new(0, 0),
+                        },
+                    },
+                }],
+                terminator: Terminator::Return {
+                    source: None,
+                    value: Some(ysa_mir::Operand::Const(ysa_mir::Constant::Int(0))),
+                },
+            }],
+            return_type: Type::I32,
+        }],
+    };
+
+    assert!(module_uses_alloc_runtime(&module));
 }
 
 #[test]
@@ -296,6 +339,34 @@ fn rejects_unknown_llvm_target_config_values() {
             assert!(message.contains("unknown llvm.relocation_model `weird`"));
         }
         other => panic!("expected config error for invalid llvm target config, got {other:?}"),
+    }
+}
+
+#[test]
+fn rejects_single_argument_link_system_library_directive() {
+    let temp_dir = unique_temp_dir("ysa-driver-link-directive-arity-test");
+    let source_path = temp_dir.join("main.ysa");
+    fs::create_dir_all(&temp_dir).unwrap();
+    fs::write(
+        &source_path,
+        r#"
+            @linkSystemLibrary("m")
+
+            main :: proc() i32 {
+                return 0
+            }
+        "#,
+    )
+    .unwrap();
+
+    match build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions::default(),
+    ) {
+        Err(NativeBuildError::Config(message)) => {
+            assert!(message.contains("@linkSystemLibrary expects `(.target, \"name\")`"));
+        }
+        other => panic!("expected config error, got {other:?}"),
     }
 }
 

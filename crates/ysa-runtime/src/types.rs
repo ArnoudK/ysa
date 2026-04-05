@@ -86,13 +86,30 @@ pub enum RuntimeValue {
     String(String),
     Struct(Vec<RuntimeValue>),
     Option(Option<Box<RuntimeValue>>),
-    Slice(Vec<RuntimeValue>),
+    Slice(RuntimeSlice),
     Pointer(RuntimePointer),
     Unit,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RuntimeAllocationId(pub u64);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RuntimePointer {
-    pub local: LocalId,
-    pub projections: Vec<Projection>,
+pub struct RuntimeSlice {
+    pub allocation: Option<RuntimeAllocationId>,
+    pub len: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimePointer {
+    Dangling,
+    Local {
+        local: LocalId,
+        projections: Vec<Projection>,
+    },
+    Heap {
+        allocation: RuntimeAllocationId,
+        element_index: usize,
+        projections: Vec<Projection>,
+    },
 }

@@ -1,0 +1,17 @@
+main :: proc() i32 {
+    single :: @create(.c_alloc, i32)
+    single^ = 5
+
+    items :: @alloc(.arena_alloc, i32, 3)
+    head :: items.ptr
+    head^ = 7
+
+    match items.len {
+        3 => {
+            return single^ + head^ + 3
+        }
+        _ => {
+            return 0
+        }
+    }
+}

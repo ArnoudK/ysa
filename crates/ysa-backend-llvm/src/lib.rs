@@ -5,7 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use inkwell::{
+    IntPredicate,
     AddressSpace, OptimizationLevel,
+    attributes::AttributeLoc,
     basic_block::BasicBlock,
     builder::Builder,
     context::Context,
@@ -15,11 +17,12 @@ use inkwell::{
     },
     module::FlagBehavior,
     module::Module,
+    passes::PassBuilderOptions,
     targets::{
         CodeModel, FileType, InitializationConfig, RelocMode, Target as LlvmTarget, TargetData,
         TargetMachine,
     },
-    types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, StructType},
+    types::{AnyType, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, StructType},
     values::{
         AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue,
         InstructionValue, IntValue, PointerValue,
@@ -27,10 +30,10 @@ use inkwell::{
 };
 use llvm_sys::debuginfo::LLVMDIBuilderInsertDeclareRecordBefore;
 use ysa_mir::{
-    BasicBlockId, CompareOp, Constant, MirFunction, MirModule, Operand, Place, Projection, Rvalue,
-    Statement, Terminator,
+    BasicBlockId, CompareOp, Constant, MirFunction, MirModule, Operand, Place, PlaceIndex,
+    Projection, Rvalue, SourceInfo, Statement, Terminator,
 };
-use ysa_sema::{AggregateType, BinaryOp, DeclId, ModuleKey, Type};
+use ysa_sema::{AggregateType, AllocatorKind, BinaryOp, DeclId, ModuleKey, Type};
 
 const DW_ATE_ADDRESS: u32 = 1;
 const DW_ATE_BOOLEAN: u32 = 2;
@@ -316,9 +319,33 @@ fn lower_module<'ctx>(
         lowerer
             .define_entry_wrapper()
             .map_err(|error| capture_failure(error, &llvm_module))?;
+        if lowerer.module_uses_gc() {
+            lowerer
+                .define_gc_safepoint_poll()
+                .map_err(|error| capture_failure(error, &llvm_module))?;
+            if lowerer.function_values.contains_key("ysa_gc_alloc") {
+                lowerer
+                    .define_gc_alloc_wrapper()
+                    .map_err(|error| capture_failure(error, &llvm_module))?;
+            }
+            if lowerer.function_values.contains_key("ysa_gc_realloc") {
+                lowerer
+                    .define_gc_realloc_wrapper()
+                    .map_err(|error| capture_failure(error, &llvm_module))?;
+            }
+        }
         if let Some(debug) = lowerer.debug.as_ref() {
             debug.builder.finalize();
         }
+    }
+    if module_uses_gc(mir) {
+        llvm_module
+            .run_passes(
+                "function(mem2reg),function(place-safepoints),module(rewrite-statepoints-for-gc)",
+                target_machine,
+                PassBuilderOptions::create(),
+            )
+            .map_err(|error| capture_failure(BackendError::Llvm(error.to_string()), &llvm_module))?;
     }
     Ok(llvm_module)
 }
@@ -345,6 +372,7 @@ struct ModuleLowerer<'ctx, 'mir, 'm> {
     target_data: TargetData,
     debug: Option<ModuleDebugInfo<'ctx>>,
     debug_aggregate_types: RefCell<HashMap<(ModuleKey, DeclId), DIDerivedType<'ctx>>>,
+    gc_trace_functions: RefCell<HashMap<String, FunctionValue<'ctx>>>,
     struct_types: HashMap<(ModuleKey, DeclId), StructType<'ctx>>,
     function_values: HashMap<String, FunctionValue<'ctx>>,
 }
@@ -392,6 +420,109 @@ fn aggregate_key(aggregate: &AggregateType) -> (ModuleKey, DeclId) {
     )
 }
 
+fn gc_address_space(gc_managed: bool) -> AddressSpace {
+    if gc_managed {
+        AddressSpace::from(1u16)
+    } else {
+        AddressSpace::default()
+    }
+}
+
+fn module_uses_gc(mir: &MirModule) -> bool {
+    mir.functions.iter().any(function_uses_gc)
+}
+
+fn function_uses_gc(function: &MirFunction) -> bool {
+    function.gc_enabled
+        || function.return_type.uses_gc_managed_refs()
+        || function.locals.iter().any(|local| local.ty.uses_gc_managed_refs())
+        || function.blocks.iter().any(|block| {
+            block.statements.iter().any(statement_uses_gc)
+                || terminator_uses_gc(&block.terminator)
+        })
+}
+
+fn statement_uses_gc(statement: &Statement) -> bool {
+    match statement {
+        Statement::Assign { target: _, value, .. } | Statement::Eval { value, .. } => {
+            rvalue_uses_gc(value)
+        }
+    }
+}
+
+fn terminator_uses_gc(terminator: &Terminator) -> bool {
+    match terminator {
+        Terminator::Return { value, .. } => value
+            .as_ref()
+            .is_some_and(|operand| operand_uses_gc(operand)),
+        Terminator::Goto { .. } => false,
+        Terminator::Switch { discr, .. } => operand_uses_gc(discr),
+    }
+}
+
+fn rvalue_uses_gc(value: &Rvalue) -> bool {
+    match value {
+        Rvalue::Use { ty, operand, .. } => ty.uses_gc_managed_refs() || operand_uses_gc(operand),
+        Rvalue::Binary { ty, lhs, rhs, .. } | Rvalue::Compare { ty, lhs, rhs, .. } => {
+            ty.uses_gc_managed_refs() || operand_uses_gc(lhs) || operand_uses_gc(rhs)
+        }
+        Rvalue::AggregateStruct { ty, fields, .. } => {
+            ty.uses_gc_managed_refs() || fields.iter().any(operand_uses_gc)
+        }
+        Rvalue::Variant { ty, payload, .. } => {
+            ty.uses_gc_managed_refs()
+                || payload
+                    .as_ref()
+                    .is_some_and(|operand| operand_uses_gc(operand))
+        }
+        Rvalue::AddressOf { ty, .. } => ty.uses_gc_managed_refs(),
+        Rvalue::Not { operand, .. } => operand_uses_gc(operand),
+        Rvalue::GcEnable { .. } => true,
+        Rvalue::Alloc {
+            allocator,
+            ty,
+            element_ty,
+            count,
+            ..
+        } => {
+            matches!(allocator, AllocatorKind::Gc)
+                && (ty.uses_gc_managed_refs()
+                    || element_ty.uses_gc_managed_refs()
+                    || operand_uses_gc(count))
+        }
+        Rvalue::Collect { allocator, .. } => matches!(allocator, AllocatorKind::Gc),
+        Rvalue::Realloc {
+            allocator,
+            ty,
+            value,
+            count,
+            ..
+        } => {
+            matches!(allocator, AllocatorKind::Gc)
+                && (ty.uses_gc_managed_refs() || operand_uses_gc(value) || operand_uses_gc(count))
+        }
+        Rvalue::Free { value, .. } => operand_uses_gc(value),
+        Rvalue::Call { ty, args, .. } => {
+            ty.uses_gc_managed_refs() || args.iter().any(operand_uses_gc)
+        }
+        Rvalue::SliceIndex {
+            element_ty,
+            slice,
+            index,
+            ..
+        } => {
+            element_ty.uses_gc_managed_refs() || operand_uses_gc(slice) || operand_uses_gc(index)
+        }
+    }
+}
+
+fn operand_uses_gc(operand: &Operand) -> bool {
+    match operand {
+        Operand::Const(_) => false,
+        Operand::Copy(_) => false,
+    }
+}
+
 impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
     fn new(
         context: &'ctx Context,
@@ -414,6 +545,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             target_data: TargetData::create(&module.get_data_layout().as_str().to_string_lossy()),
             debug,
             debug_aggregate_types: RefCell::new(HashMap::new()),
+            gc_trace_functions: RefCell::new(HashMap::new()),
             struct_types,
             function_values: HashMap::new(),
         })
@@ -439,6 +571,11 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             let llvm_function = self
                 .module
                 .add_function(&function.canonical_name, fn_type, None);
+            if function_uses_gc(function) {
+                llvm_function.set_gc("statepoint-example");
+            } else {
+                self.set_gc_leaf_attribute(llvm_function, true);
+            }
             self.function_values
                 .insert(function.canonical_name.clone(), llvm_function);
         }
@@ -448,10 +585,810 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                     let value = match statement {
                         Statement::Assign { value, .. } | Statement::Eval { value, .. } => value,
                     };
+                    if let Rvalue::Alloc { allocator, .. } = value {
+                        match allocator {
+                            AllocatorKind::Gc => {
+                                self.declare_gc_alloc_wrapper()?;
+                                self.declare_runtime_gc_mark_edge()?;
+                            }
+                            AllocatorKind::Arena => {
+                                self.declare_runtime_arena_alloc_raw()?;
+                            }
+                            AllocatorKind::C => {
+                                self.declare_libc_calloc()?;
+                            }
+                        }
+                    }
+                    if let Rvalue::Realloc { allocator, .. } = value {
+                        match allocator {
+                            AllocatorKind::Gc => {
+                                self.declare_gc_realloc_wrapper()?;
+                                self.declare_runtime_gc_mark_edge()?;
+                            }
+                            AllocatorKind::C => {
+                                self.declare_runtime_c_realloc_raw()?;
+                            }
+                            AllocatorKind::Arena => {}
+                        }
+                    }
+                    if let Rvalue::Free { allocator, .. } = value
+                        && matches!(allocator, AllocatorKind::C)
+                    {
+                        self.declare_libc_free()?;
+                    }
                     self.declare_external_call_target(function, value)?;
                 }
             }
         }
+        if self.module_uses_gc() {
+            self.declare_runtime_gc_collect()?;
+            self.declare_runtime_gc_register_current_thread()?;
+            self.declare_runtime_gc_unregister_current_thread()?;
+        }
+        Ok(())
+    }
+
+    fn module_uses_gc(&self) -> bool {
+        module_uses_gc(self.mir)
+    }
+
+    fn define_gc_safepoint_poll(&mut self) -> Result<(), BackendError> {
+        if self.module.get_function("gc.safepoint_poll").is_some() {
+            return Ok(());
+        }
+        self.declare_runtime_gc_safepoint_poll()?;
+        let function = self
+            .module
+            .add_function("gc.safepoint_poll", self.context.void_type().fn_type(&[], false), None);
+        let block = self.context.append_basic_block(function, "entry");
+        self.builder.position_at_end(block);
+        self.builder.unset_current_debug_location();
+        let runtime_poll = self
+            .function_values
+            .get("ysa_gc_safepoint_poll")
+            .copied()
+            .ok_or_else(|| {
+                BackendError::InvalidMir(
+                    "missing declared callee `ysa_gc_safepoint_poll`".to_string(),
+                )
+            })?;
+        let _ = self
+            .builder
+            .build_call(runtime_poll, &[], "runtime_gc_poll")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.builder
+            .build_return(None)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(())
+    }
+
+    fn declare_gc_alloc_wrapper(&mut self) -> Result<(), BackendError> {
+        if self.function_values.contains_key("ysa_gc_alloc") {
+            return Ok(());
+        }
+        self.declare_runtime_gc_alloc_raw()?;
+        let usize_ty = self.pointer_sized_int_type();
+        let raw_ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let ptr_ty = self.context.ptr_type(gc_address_space(true));
+        let fn_type = ptr_ty.fn_type(
+            &[
+                usize_ty.into(),
+                usize_ty.into(),
+                raw_ptr_ty.into(),
+                usize_ty.into(),
+            ],
+            false,
+        );
+        let function = self.module.add_function("ysa_gc_alloc", fn_type, None);
+        self.function_values
+            .insert("ysa_gc_alloc".to_string(), function);
+        Ok(())
+    }
+
+    fn declare_gc_realloc_wrapper(&mut self) -> Result<(), BackendError> {
+        if self.function_values.contains_key("ysa_gc_realloc") {
+            return Ok(());
+        }
+        self.declare_runtime_gc_realloc_raw()?;
+        let usize_ty = self.pointer_sized_int_type();
+        let raw_ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let ptr_ty = self.context.ptr_type(gc_address_space(true));
+        let fn_type = ptr_ty.fn_type(
+            &[
+                ptr_ty.into(),
+                usize_ty.into(),
+                usize_ty.into(),
+                usize_ty.into(),
+                raw_ptr_ty.into(),
+                usize_ty.into(),
+            ],
+            false,
+        );
+        let function = self.module.add_function("ysa_gc_realloc", fn_type, None);
+        self.function_values
+            .insert("ysa_gc_realloc".to_string(), function);
+        Ok(())
+    }
+
+    fn define_gc_alloc_wrapper(&mut self) -> Result<(), BackendError> {
+        let function = self
+            .function_values
+            .get("ysa_gc_alloc")
+            .copied()
+            .ok_or_else(|| {
+                BackendError::InvalidMir("missing declared callee `ysa_gc_alloc`".to_string())
+            })?;
+        if function.count_basic_blocks() != 0 {
+            return Ok(());
+        }
+
+        let runtime_alloc = self
+            .function_values
+            .get("ysa_gc_alloc_raw")
+            .copied()
+            .ok_or_else(|| {
+                BackendError::InvalidMir("missing declared callee `ysa_gc_alloc_raw`".to_string())
+            })?;
+        let block = self.context.append_basic_block(function, "entry");
+        self.builder.position_at_end(block);
+        self.builder.unset_current_debug_location();
+        let size = function
+            .get_nth_param(0)
+            .ok_or_else(|| BackendError::InvalidMir("missing `ysa_gc_alloc` size".to_string()))?;
+        let align = function
+            .get_nth_param(1)
+            .ok_or_else(|| BackendError::InvalidMir("missing `ysa_gc_alloc` align".to_string()))?;
+        let trace = function
+            .get_nth_param(2)
+            .ok_or_else(|| BackendError::InvalidMir("missing `ysa_gc_alloc` trace".to_string()))?;
+        let element_count = function.get_nth_param(3).ok_or_else(|| {
+            BackendError::InvalidMir("missing `ysa_gc_alloc` element count".to_string())
+        })?;
+        let raw = self
+            .builder
+            .build_call(
+                runtime_alloc,
+                &[size.into(), align.into(), trace.into(), element_count.into()],
+                "raw_gc_alloc",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| {
+                BackendError::InvalidMir("ysa_gc_alloc_raw did not produce a value".to_string())
+            })?
+            .into_pointer_value();
+        let gc_ptr = self
+            .builder
+            .build_address_space_cast(raw, self.context.ptr_type(gc_address_space(true)), "gc_ptr")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.builder
+            .build_return(Some(&gc_ptr))
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(())
+    }
+
+    fn define_gc_realloc_wrapper(&mut self) -> Result<(), BackendError> {
+        let function = self
+            .function_values
+            .get("ysa_gc_realloc")
+            .copied()
+            .ok_or_else(|| {
+                BackendError::InvalidMir("missing declared callee `ysa_gc_realloc`".to_string())
+            })?;
+        if function.count_basic_blocks() != 0 {
+            return Ok(());
+        }
+
+        let runtime_realloc = self
+            .function_values
+            .get("ysa_gc_realloc_raw")
+            .copied()
+            .ok_or_else(|| {
+                BackendError::InvalidMir(
+                    "missing declared callee `ysa_gc_realloc_raw`".to_string(),
+                )
+            })?;
+        let block = self.context.append_basic_block(function, "entry");
+        self.builder.position_at_end(block);
+        self.builder.unset_current_debug_location();
+        let old_ptr = function.get_nth_param(0).ok_or_else(|| {
+            BackendError::InvalidMir("missing `ysa_gc_realloc` old_ptr".to_string())
+        })?;
+        let old_ptr = self
+            .builder
+            .build_address_space_cast(
+                old_ptr.into_pointer_value(),
+                self.context.ptr_type(AddressSpace::default()),
+                "gc_old_ptr_raw",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let old_size = function.get_nth_param(1).ok_or_else(|| {
+            BackendError::InvalidMir("missing `ysa_gc_realloc` old_size".to_string())
+        })?;
+        let new_size = function.get_nth_param(2).ok_or_else(|| {
+            BackendError::InvalidMir("missing `ysa_gc_realloc` new_size".to_string())
+        })?;
+        let align = function.get_nth_param(3).ok_or_else(|| {
+            BackendError::InvalidMir("missing `ysa_gc_realloc` align".to_string())
+        })?;
+        let trace = function.get_nth_param(4).ok_or_else(|| {
+            BackendError::InvalidMir("missing `ysa_gc_realloc` trace".to_string())
+        })?;
+        let element_count = function.get_nth_param(5).ok_or_else(|| {
+            BackendError::InvalidMir("missing `ysa_gc_realloc` element_count".to_string())
+        })?;
+        let raw = self
+            .builder
+            .build_call(
+                runtime_realloc,
+                &[
+                    old_ptr.into(),
+                    old_size.into(),
+                    new_size.into(),
+                    align.into(),
+                    trace.into(),
+                    element_count.into(),
+                ],
+                "raw_gc_realloc",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| {
+                BackendError::InvalidMir("ysa_gc_realloc_raw did not produce a value".to_string())
+            })?
+            .into_pointer_value();
+        let gc_ptr = self
+            .builder
+            .build_address_space_cast(raw, self.context.ptr_type(gc_address_space(true)), "gc_ptr")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.builder
+            .build_return(Some(&gc_ptr))
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(())
+    }
+
+    fn declare_runtime_gc_alloc_raw(&mut self) -> Result<(), BackendError> {
+        if self.function_values.contains_key("ysa_gc_alloc_raw") {
+            return Ok(());
+        }
+        let usize_ty = self.pointer_sized_int_type();
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let fn_type = ptr_ty.fn_type(
+            &[usize_ty.into(), usize_ty.into(), ptr_ty.into(), usize_ty.into()],
+            false,
+        );
+        let function = self.module.add_function("ysa_gc_alloc_raw", fn_type, None);
+        self.function_values
+            .insert("ysa_gc_alloc_raw".to_string(), function);
+        Ok(())
+    }
+
+    fn declare_runtime_gc_realloc_raw(&mut self) -> Result<(), BackendError> {
+        if self.function_values.contains_key("ysa_gc_realloc_raw") {
+            return Ok(());
+        }
+        let usize_ty = self.pointer_sized_int_type();
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let fn_type = ptr_ty.fn_type(
+            &[
+                ptr_ty.into(),
+                usize_ty.into(),
+                usize_ty.into(),
+                usize_ty.into(),
+                ptr_ty.into(),
+                usize_ty.into(),
+            ],
+            false,
+        );
+        let function = self.module.add_function("ysa_gc_realloc_raw", fn_type, None);
+        self.function_values
+            .insert("ysa_gc_realloc_raw".to_string(), function);
+        Ok(())
+    }
+
+    fn declare_runtime_arena_alloc_raw(&mut self) -> Result<(), BackendError> {
+        if self.function_values.contains_key("ysa_arena_alloc_raw") {
+            return Ok(());
+        }
+        let usize_ty = self.pointer_sized_int_type();
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let fn_type = ptr_ty.fn_type(&[usize_ty.into(), usize_ty.into()], false);
+        let function = self
+            .module
+            .add_function("ysa_arena_alloc_raw", fn_type, None);
+        self.set_gc_leaf_attribute(function, true);
+        self.function_values
+            .insert("ysa_arena_alloc_raw".to_string(), function);
+        Ok(())
+    }
+
+    fn declare_libc_calloc(&mut self) -> Result<(), BackendError> {
+        if self.function_values.contains_key("calloc") {
+            return Ok(());
+        }
+        let usize_ty = self.pointer_sized_int_type();
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let fn_type = ptr_ty.fn_type(&[usize_ty.into(), usize_ty.into()], false);
+        let function = self.module.add_function("calloc", fn_type, None);
+        self.set_gc_leaf_attribute(function, true);
+        self.function_values.insert("calloc".to_string(), function);
+        Ok(())
+    }
+
+    fn declare_libc_free(&mut self) -> Result<(), BackendError> {
+        if self.function_values.contains_key("free") {
+            return Ok(());
+        }
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let fn_type = self.context.void_type().fn_type(&[ptr_ty.into()], false);
+        let function = self.module.add_function("free", fn_type, None);
+        self.set_gc_leaf_attribute(function, true);
+        self.function_values.insert("free".to_string(), function);
+        Ok(())
+    }
+
+    fn declare_runtime_c_realloc_raw(&mut self) -> Result<(), BackendError> {
+        if self.function_values.contains_key("ysa_c_realloc_raw") {
+            return Ok(());
+        }
+        let usize_ty = self.pointer_sized_int_type();
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let fn_type = ptr_ty.fn_type(
+            &[ptr_ty.into(), usize_ty.into(), usize_ty.into(), usize_ty.into()],
+            false,
+        );
+        let function = self.module.add_function("ysa_c_realloc_raw", fn_type, None);
+        self.set_gc_leaf_attribute(function, true);
+        self.function_values
+            .insert("ysa_c_realloc_raw".to_string(), function);
+        Ok(())
+    }
+
+    fn declare_runtime_gc_mark_edge(&mut self) -> Result<(), BackendError> {
+        if self.function_values.contains_key("ysa_gc_mark_edge") {
+            return Ok(());
+        }
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let fn_type = self
+            .context
+            .void_type()
+            .fn_type(&[ptr_ty.into(), ptr_ty.into()], false);
+        let function = self.module.add_function("ysa_gc_mark_edge", fn_type, None);
+        self.set_gc_leaf_attribute(function, true);
+        self.function_values
+            .insert("ysa_gc_mark_edge".to_string(), function);
+        Ok(())
+    }
+
+    fn gc_trace_callback_ptr(&self, ty: &Type) -> Result<PointerValue<'ctx>, BackendError> {
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        if !type_contains_gc_trace_edges(ty, self.mir) {
+            return Ok(ptr_ty.const_zero());
+        }
+        let function = self.ensure_gc_trace_function(ty)?;
+        Ok(function.as_global_value().as_pointer_value())
+    }
+
+    fn ensure_gc_trace_function(&self, ty: &Type) -> Result<FunctionValue<'ctx>, BackendError> {
+        let key = gc_trace_key(ty);
+        if let Some(function) = self.gc_trace_functions.borrow().get(&key).copied() {
+            return Ok(function);
+        }
+
+        let usize_ty = self.pointer_sized_int_type();
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let fn_type = self.context.void_type().fn_type(
+            &[ptr_ty.into(), usize_ty.into(), ptr_ty.into()],
+            false,
+        );
+        let function = self
+            .module
+            .add_function(&format!("ysa_gc_trace_{key}"), fn_type, None);
+        self.set_gc_leaf_attribute(function, true);
+        self.gc_trace_functions
+            .borrow_mut()
+            .insert(key, function);
+        if function.count_basic_blocks() == 0 {
+            self.define_gc_trace_function(function, ty)?;
+        }
+        Ok(function)
+    }
+
+    fn define_gc_trace_function(
+        &self,
+        function: FunctionValue<'ctx>,
+        element_ty: &Type,
+    ) -> Result<(), BackendError> {
+        let builder = self.context.create_builder();
+        let entry = self.context.append_basic_block(function, "entry");
+        let loop_check = self.context.append_basic_block(function, "loop.check");
+        let loop_body = self.context.append_basic_block(function, "loop.body");
+        let exit = self.context.append_basic_block(function, "exit");
+        builder.position_at_end(entry);
+
+        let base = function
+            .get_nth_param(0)
+            .ok_or_else(|| BackendError::InvalidMir("missing GC trace base param".to_string()))?
+            .into_pointer_value();
+        let count = function
+            .get_nth_param(1)
+            .ok_or_else(|| BackendError::InvalidMir("missing GC trace count param".to_string()))?
+            .into_int_value();
+        let context = function
+            .get_nth_param(2)
+            .ok_or_else(|| BackendError::InvalidMir("missing GC trace context param".to_string()))?
+            .into_pointer_value();
+        let index_ptr = builder
+            .build_alloca(self.pointer_sized_int_type(), "trace_index")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_store(index_ptr, self.pointer_sized_int_type().const_zero())
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_unconditional_branch(loop_check)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+        builder.position_at_end(loop_check);
+        let index = builder
+            .build_load(self.pointer_sized_int_type(), index_ptr, "trace_index")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_int_value();
+        let has_more = builder
+            .build_int_compare(inkwell::IntPredicate::ULT, index, count, "trace_has_more")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_conditional_branch(has_more, loop_body, exit)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+        builder.position_at_end(loop_body);
+        let element_ptr = self.build_indexed_trace_element_ptr(&builder, base, element_ty, index)?;
+        self.emit_gc_trace_edges(&builder, element_ty, element_ptr, context)?;
+        let next_index = builder
+            .build_int_add(
+                index,
+                self.pointer_sized_int_type().const_int(1, false),
+                "trace_next_index",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_store(index_ptr, next_index)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_unconditional_branch(loop_check)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+        builder.position_at_end(exit);
+        builder
+            .build_return(None)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(())
+    }
+
+    fn build_indexed_trace_element_ptr(
+        &self,
+        builder: &Builder<'ctx>,
+        base: PointerValue<'ctx>,
+        element_ty: &Type,
+        index: IntValue<'ctx>,
+    ) -> Result<PointerValue<'ctx>, BackendError> {
+        let i8_ptr = self.context.ptr_type(AddressSpace::default());
+        let byte_base = builder
+            .build_pointer_cast(base, i8_ptr, "trace_byte_base")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let element_basic_ty = self.lower_basic_type(element_ty)?;
+        let element_size = self
+            .pointer_sized_int_type()
+            .const_int(
+                self.target_data
+                    .get_store_size(&element_basic_ty.as_any_type_enum()),
+                false,
+            );
+        let byte_offset = builder
+            .build_int_mul(index, element_size, "trace_byte_offset")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        // SAFETY: the trace function computes element addresses within the allocation range
+        // recorded for this block using the target ABI size of the allocated element type.
+        unsafe {
+            builder
+                .build_gep(
+                    self.context.i8_type(),
+                    byte_base,
+                    &[byte_offset],
+                    "trace_element_byte_ptr",
+                )
+                .map_err(|error| BackendError::Llvm(error.to_string()))
+        }
+    }
+
+    fn emit_gc_trace_edges(
+        &self,
+        builder: &Builder<'ctx>,
+        ty: &Type,
+        storage_ptr: PointerValue<'ctx>,
+        context_ptr: PointerValue<'ctx>,
+    ) -> Result<(), BackendError> {
+        match ty {
+            Type::Pointer {
+                gc_managed: true, ..
+            } => self.emit_mark_edge_from_storage(builder, ty, storage_ptr, context_ptr),
+            Type::Slice {
+                gc_managed: true, ..
+            } => self.emit_mark_edge_from_gc_slice(builder, ty, storage_ptr, context_ptr),
+            Type::Aggregate(aggregate) => {
+                let shape = mir_struct_shape(self.mir, aggregate).ok_or_else(|| {
+                    BackendError::InvalidMir(format!(
+                        "missing MIR struct shape for `{}`",
+                        aggregate.name
+                    ))
+                })?;
+                let struct_ty = self
+                    .struct_types
+                    .get(&aggregate_key(aggregate))
+                    .copied()
+                    .ok_or_else(|| {
+                        BackendError::InvalidMir(format!(
+                            "missing LLVM struct type for `{}`",
+                            aggregate.name
+                        ))
+                    })?;
+                let typed_ptr = builder
+                    .build_pointer_cast(
+                        storage_ptr,
+                        self.context.ptr_type(AddressSpace::default()),
+                        "trace_struct_ptr",
+                    )
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                for (index, field_ty) in shape.field_types.iter().enumerate() {
+                    if !type_contains_gc_trace_edges(field_ty, self.mir) {
+                        continue;
+                    }
+                    let field_ptr = builder
+                        .build_struct_gep(struct_ty, typed_ptr, index as u32, "trace_field_ptr")
+                        .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                    self.emit_gc_trace_edges(builder, field_ty, field_ptr, context_ptr)?;
+                }
+                Ok(())
+            }
+            Type::Option(inner) => {
+                if !type_contains_gc_trace_edges(inner, self.mir) {
+                    return Ok(());
+                }
+                let option_ty = self.lower_basic_type(ty)?.into_struct_type();
+                let typed_ptr = builder
+                    .build_pointer_cast(
+                        storage_ptr,
+                        self.context.ptr_type(AddressSpace::default()),
+                        "trace_option_ptr",
+                    )
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                let tag_ptr = builder
+                    .build_struct_gep(option_ty, typed_ptr, 0, "trace_option_tag_ptr")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                let tag = builder
+                    .build_load(self.context.bool_type(), tag_ptr, "trace_option_tag")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_int_value();
+                let current_block = builder
+                    .get_insert_block()
+                    .ok_or_else(|| BackendError::InvalidMir("missing trace insert block".to_string()))?;
+                let current_fn = current_block
+                    .get_parent()
+                    .ok_or_else(|| BackendError::InvalidMir("missing trace parent function".to_string()))?;
+                let some_block = self.context.append_basic_block(current_fn, "trace.option.some");
+                let cont_block = self.context.append_basic_block(current_fn, "trace.option.cont");
+                builder
+                    .build_conditional_branch(tag, some_block, cont_block)
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                builder.position_at_end(some_block);
+                let payload_ptr = builder
+                    .build_struct_gep(option_ty, typed_ptr, 1, "trace_option_payload_ptr")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                self.emit_gc_trace_edges(builder, inner, payload_ptr, context_ptr)?;
+                builder
+                    .build_unconditional_branch(cont_block)
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                builder.position_at_end(cont_block);
+                Ok(())
+            }
+            Type::ErrorUnion { error, payload } => {
+                let traces_error = type_contains_gc_trace_edges(error, self.mir);
+                let traces_payload = type_contains_gc_trace_edges(payload, self.mir);
+                if !traces_error && !traces_payload {
+                    return Ok(());
+                }
+                let union_ty = self.lower_basic_type(ty)?.into_struct_type();
+                let typed_ptr = builder
+                    .build_pointer_cast(
+                        storage_ptr,
+                        self.context.ptr_type(AddressSpace::default()),
+                        "trace_error_union_ptr",
+                    )
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                let tag_ptr = builder
+                    .build_struct_gep(union_ty, typed_ptr, 0, "trace_error_union_tag_ptr")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                let tag = builder
+                    .build_load(self.context.bool_type(), tag_ptr, "trace_error_union_tag")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_int_value();
+                let current_block = builder
+                    .get_insert_block()
+                    .ok_or_else(|| BackendError::InvalidMir("missing trace insert block".to_string()))?;
+                let current_fn = current_block
+                    .get_parent()
+                    .ok_or_else(|| BackendError::InvalidMir("missing trace parent function".to_string()))?;
+                let err_block = self.context.append_basic_block(current_fn, "trace.error.err");
+                let ok_block = self.context.append_basic_block(current_fn, "trace.error.ok");
+                let cont_block = self.context.append_basic_block(current_fn, "trace.error.cont");
+                builder
+                    .build_conditional_branch(tag, ok_block, err_block)
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+                builder.position_at_end(err_block);
+                if traces_error {
+                    let err_ptr = builder
+                        .build_struct_gep(union_ty, typed_ptr, 1, "trace_error_payload_ptr")
+                        .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                    self.emit_gc_trace_edges(builder, error, err_ptr, context_ptr)?;
+                }
+                builder
+                    .build_unconditional_branch(cont_block)
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+                builder.position_at_end(ok_block);
+                if traces_payload {
+                    let ok_ptr = builder
+                        .build_struct_gep(union_ty, typed_ptr, 2, "trace_ok_payload_ptr")
+                        .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                    self.emit_gc_trace_edges(builder, payload, ok_ptr, context_ptr)?;
+                }
+                builder
+                    .build_unconditional_branch(cont_block)
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+                builder.position_at_end(cont_block);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn emit_mark_edge_from_storage(
+        &self,
+        builder: &Builder<'ctx>,
+        ty: &Type,
+        storage_ptr: PointerValue<'ctx>,
+        context_ptr: PointerValue<'ctx>,
+    ) -> Result<(), BackendError> {
+        let mark_edge = self
+            .function_values
+            .get("ysa_gc_mark_edge")
+            .copied()
+            .ok_or_else(|| {
+                BackendError::InvalidMir("missing declared callee `ysa_gc_mark_edge`".to_string())
+            })?;
+        let loaded = builder
+            .build_load(self.lower_basic_type(ty)?, storage_ptr, "trace_edge")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_pointer_value();
+        let raw_ptr = builder
+            .build_address_space_cast(
+                loaded,
+                self.context.ptr_type(AddressSpace::default()),
+                "trace_edge_raw",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let _ = builder
+            .build_call(mark_edge, &[context_ptr.into(), raw_ptr.into()], "trace_mark_edge")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(())
+    }
+
+    fn emit_mark_edge_from_gc_slice(
+        &self,
+        builder: &Builder<'ctx>,
+        ty: &Type,
+        storage_ptr: PointerValue<'ctx>,
+        context_ptr: PointerValue<'ctx>,
+    ) -> Result<(), BackendError> {
+        let mark_edge = self
+            .function_values
+            .get("ysa_gc_mark_edge")
+            .copied()
+            .ok_or_else(|| {
+                BackendError::InvalidMir("missing declared callee `ysa_gc_mark_edge`".to_string())
+            })?;
+        let slice_ty = self.lower_basic_type(ty)?.into_struct_type();
+        let typed_ptr = builder
+            .build_pointer_cast(
+                storage_ptr,
+                self.context.ptr_type(AddressSpace::default()),
+                "trace_slice_ptr",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let ptr_field = builder
+            .build_struct_gep(slice_ty, typed_ptr, 1, "trace_slice_field_ptr")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let gc_ptr = builder
+            .build_load(
+                slice_ty
+                    .get_field_type_at_index(1)
+                    .ok_or_else(|| {
+                        BackendError::InvalidMir(
+                            "GC slice pointer field is missing from lowered type".to_string(),
+                        )
+                    })?,
+                ptr_field,
+                "trace_slice_edge",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_pointer_value();
+        let raw_ptr = builder
+            .build_address_space_cast(
+                gc_ptr,
+                self.context.ptr_type(AddressSpace::default()),
+                "trace_slice_edge_raw",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let _ = builder
+            .build_call(mark_edge, &[context_ptr.into(), raw_ptr.into()], "trace_mark_slice")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(())
+    }
+
+    fn declare_runtime_gc_safepoint_poll(&mut self) -> Result<(), BackendError> {
+        if self.function_values.contains_key("ysa_gc_safepoint_poll") {
+            return Ok(());
+        }
+        let fn_type = self.context.void_type().fn_type(&[], false);
+        let function = self.module.add_function("ysa_gc_safepoint_poll", fn_type, None);
+        self.function_values
+            .insert("ysa_gc_safepoint_poll".to_string(), function);
+        Ok(())
+    }
+
+    fn declare_runtime_gc_collect(&mut self) -> Result<(), BackendError> {
+        if self.function_values.contains_key("ysa_gc_collect") {
+            return Ok(());
+        }
+        let fn_type = self.pointer_sized_int_type().fn_type(&[], false);
+        let function = self.module.add_function("ysa_gc_collect", fn_type, None);
+        self.function_values
+            .insert("ysa_gc_collect".to_string(), function);
+        Ok(())
+    }
+
+    fn declare_runtime_gc_register_current_thread(&mut self) -> Result<(), BackendError> {
+        if self
+            .function_values
+            .contains_key("ysa_gc_register_current_thread")
+        {
+            return Ok(());
+        }
+        let fn_type = self.context.void_type().fn_type(&[], false);
+        let function = self
+            .module
+            .add_function("ysa_gc_register_current_thread", fn_type, None);
+        self.function_values
+            .insert("ysa_gc_register_current_thread".to_string(), function);
+        Ok(())
+    }
+
+    fn declare_runtime_gc_unregister_current_thread(&mut self) -> Result<(), BackendError> {
+        if self
+            .function_values
+            .contains_key("ysa_gc_unregister_current_thread")
+        {
+            return Ok(());
+        }
+        let fn_type = self.context.void_type().fn_type(&[], false);
+        let function = self
+            .module
+            .add_function("ysa_gc_unregister_current_thread", fn_type, None);
+        self.function_values
+            .insert("ysa_gc_unregister_current_thread".to_string(), function);
         Ok(())
     }
 
@@ -461,12 +1398,17 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         value: &Rvalue,
     ) -> Result<(), BackendError> {
         let Rvalue::Call {
-            ty, callee, args, ..
+            ty,
+            callee,
+            safepoint,
+            args,
+            ..
         } = value
         else {
             return Ok(());
         };
-        if self.function_values.contains_key(callee) {
+        if let Some(function) = self.function_values.get(callee).copied() {
+            self.set_gc_leaf_attribute(function, !*safepoint);
             return Ok(());
         }
 
@@ -487,8 +1429,74 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             None => self.context.void_type().fn_type(&param_types, false),
         };
         let llvm_function = self.module.add_function(callee, fn_type, None);
+        self.set_gc_leaf_attribute(llvm_function, !*safepoint);
         self.function_values.insert(callee.clone(), llvm_function);
         Ok(())
+    }
+
+    fn set_gc_leaf_attribute(
+        &self,
+        function: FunctionValue<'ctx>,
+        gc_leaf: bool,
+    ) {
+        let key = "gc-leaf-function";
+        if gc_leaf {
+            let attr = self.context.create_string_attribute(key, "");
+            function.add_attribute(AttributeLoc::Function, attr);
+        } else {
+            function.remove_string_attribute(AttributeLoc::Function, key);
+        }
+    }
+
+    fn pointer_sized_int_type(&self) -> inkwell::types::IntType<'ctx> {
+        match self.target.pointer_size() {
+            8 => self.context.i64_type(),
+            other => panic!("unsupported pointer size `{other}`"),
+        }
+    }
+
+    fn annotate_safepoint_callsite(
+        &self,
+        call: inkwell::values::CallSiteValue<'ctx>,
+        function: &MirFunction,
+        source: &SourceInfo,
+        callee: &str,
+    ) {
+        let id_attr = self.context.create_string_attribute(
+            "statepoint-id",
+            &self.stable_statepoint_id(function, source, callee).to_string(),
+        );
+        let patch_bytes_attr = self
+            .context
+            .create_string_attribute("statepoint-num-patch-bytes", "0");
+        call.add_attribute(AttributeLoc::Function, id_attr);
+        call.add_attribute(AttributeLoc::Function, patch_bytes_attr);
+    }
+
+    fn stable_statepoint_id(
+        &self,
+        function: &MirFunction,
+        source: &SourceInfo,
+        callee: &str,
+    ) -> u64 {
+        let mut hash = 0xcbf29ce484222325u64;
+        for byte in function.canonical_name.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        for byte in callee.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        for value in [source.span.start as u64, source.span.end as u64] {
+            for byte in value.to_le_bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+        }
+        let hash = hash & i64::MAX as u64;
+        let hash = hash & i64::MAX as u64;
+        if hash == 0 { 1 } else { hash }
     }
 
     fn define_structs(&mut self) -> Result<(), BackendError> {
@@ -545,7 +1553,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         if main.param_count == 1
             && !matches!(
                 main.locals.first().map(|local| &local.ty),
-                Some(Type::Slice(element)) if matches!(element.as_ref(), Type::String)
+                Some(Type::Slice { element, .. }) if matches!(element.as_ref(), Type::String)
             )
         {
             return Err(BackendError::Unsupported(
@@ -584,6 +1592,20 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         let entry = self.context.append_basic_block(wrapper, "entry");
         let builder = self.context.create_builder();
         builder.position_at_end(entry);
+        if self.module_uses_gc() {
+            let register = self
+                .function_values
+                .get("ysa_gc_register_current_thread")
+                .copied()
+                .ok_or_else(|| {
+                    BackendError::InvalidMir(
+                        "missing declared callee `ysa_gc_register_current_thread`".to_string(),
+                    )
+                })?;
+            let _ = builder
+                .build_call(register, &[], "gc_register_thread")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        }
         let args = wrapper
             .get_param_iter()
             .map(Into::into)
@@ -591,6 +1613,20 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         let call = builder
             .build_call(wrapped, &args, "entry_call")
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        if self.module_uses_gc() {
+            let unregister = self
+                .function_values
+                .get("ysa_gc_unregister_current_thread")
+                .copied()
+                .ok_or_else(|| {
+                    BackendError::InvalidMir(
+                        "missing declared callee `ysa_gc_unregister_current_thread`".to_string(),
+                    )
+                })?;
+            let _ = builder
+                .build_call(unregister, &[], "gc_unregister_thread")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        }
         match main.return_type {
             Type::Unit => {
                 builder
@@ -622,10 +1658,13 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             }
             Type::F32 => Ok(self.context.f32_type().into()),
             Type::F64 => Ok(self.context.f64_type().into()),
-            Type::Pointer { .. } => Ok(self.context.ptr_type(AddressSpace::default()).into()),
-            Type::Slice(_element) => {
+            Type::Pointer { gc_managed, .. } => Ok(self
+                .context
+                .ptr_type(gc_address_space(*gc_managed))
+                .into()),
+            Type::Slice { gc_managed, .. } => {
                 let len = self.context.i64_type().into();
-                let ptr = self.context.ptr_type(AddressSpace::default()).into();
+                let ptr = self.context.ptr_type(gc_address_space(*gc_managed)).into();
                 Ok(self.context.struct_type(&[len, ptr], false).into())
             }
             Type::Option(inner) => {
@@ -660,8 +1699,8 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                     ))
                 }),
             Type::Unit => Ok(self.context.struct_type(&[], false).into()),
-            Type::Type => Err(BackendError::Unsupported(
-                "cannot lower builtin `type` to LLVM".to_string(),
+            Type::Type | Type::Allocator | Type::Abi | Type::Proc { .. } => Err(BackendError::Unsupported(
+                "cannot lower compile-time-only values to LLVM".to_string(),
             )),
             Type::Module(_) => Err(BackendError::Unsupported(
                 "cannot lower module values to LLVM".to_string(),
@@ -1002,6 +2041,8 @@ fn debug_type_for<'ctx>(
                 Type::Pointer {
                     pointee: Arc::new(Type::U8),
                     mutable: false,
+                    gc_managed: false,
+                    allocator: None,
                 },
             ];
             debug_lowered_composite_type(
@@ -1012,13 +2053,19 @@ fn debug_type_for<'ctx>(
                 &field_types,
             )
         }
-        Type::Slice(element) => {
+        Type::Slice {
+            element,
+            gc_managed,
+            allocator,
+        } => {
             let field_names = [String::from("len"), String::from("ptr")];
             let field_types = [
                 Type::Usize,
                 Type::Pointer {
                     pointee: element.clone(),
                     mutable: false,
+                    gc_managed: *gc_managed,
+                    allocator: *allocator,
                 },
             ];
             debug_lowered_composite_type(
@@ -1034,7 +2081,12 @@ fn debug_type_for<'ctx>(
             .create_basic_type("void", 0, DW_ATE_ADDRESS, DIFlags::PUBLIC)
             .map_err(|error| BackendError::Llvm(error.to_string()))?
             .as_type()),
-        Type::Type | Type::Module(_) | Type::Unknown => Err(BackendError::Unsupported(format!(
+        Type::Type
+        | Type::Allocator
+        | Type::Abi
+        | Type::Proc { .. }
+        | Type::Module(_)
+        | Type::Unknown => Err(BackendError::Unsupported(format!(
             "debug info for type `{:?}` is not supported",
             ty
         ))),
@@ -1212,9 +2264,11 @@ fn debug_type_name(ty: &Type) -> String {
         Type::ConstInt => "const_int".to_string(),
         Type::Unit => "void".to_string(),
         Type::String => "string".to_string(),
-        Type::Slice(element) => format!("[]{}", debug_type_name(element)),
+        Type::Slice { element, .. } => format!("[]{}", debug_type_name(element)),
         Type::Option(inner) => format!("?{}", debug_type_name(inner)),
-        Type::Pointer { pointee, mutable } => {
+        Type::Pointer {
+            pointee, mutable, ..
+        } => {
             if *mutable {
                 format!("^mut {}", debug_type_name(pointee))
             } else {
@@ -1226,8 +2280,101 @@ fn debug_type_name(ty: &Type) -> String {
             format!("{}!{}", debug_type_name(error), debug_type_name(payload))
         }
         Type::Type => "type".to_string(),
+        Type::Allocator => "Allocator".to_string(),
+        Type::Abi => "Abi".to_string(),
+        Type::Proc { .. } => "proc".to_string(),
         Type::Module(name) => format!("module({name:?})"),
         Type::Unknown => "unknown".to_string(),
+    }
+}
+
+fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
+    match ty {
+        Type::Pointer {
+            gc_managed: true, ..
+        }
+        | Type::Slice {
+            gc_managed: true, ..
+        } => true,
+        Type::Pointer {
+            gc_managed: false, ..
+        }
+        | Type::Slice {
+            gc_managed: false, ..
+        }
+        | Type::Bool
+        | Type::I8
+        | Type::I16
+        | Type::I32
+        | Type::I64
+        | Type::U8
+        | Type::U16
+        | Type::U32
+        | Type::U64
+        | Type::Isize
+        | Type::Usize
+        | Type::F32
+        | Type::F64
+        | Type::String
+        | Type::ConstInt
+        | Type::Unit
+        | Type::Type
+        | Type::Allocator
+        | Type::Abi
+        | Type::Proc { .. }
+        | Type::Module(_)
+        | Type::Unknown => false,
+        Type::Option(inner) => type_contains_gc_trace_edges(inner, mir),
+        Type::ErrorUnion { error, payload } => {
+            type_contains_gc_trace_edges(error, mir) || type_contains_gc_trace_edges(payload, mir)
+        }
+        Type::Aggregate(aggregate) => mir_struct_shape(mir, aggregate)
+            .map(|shape| {
+                shape.field_types.iter().any(|field_ty| type_contains_gc_trace_edges(field_ty, mir))
+            })
+            .unwrap_or(false),
+    }
+}
+
+fn gc_trace_key(ty: &Type) -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in trace_type_identity(ty).as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn trace_type_identity(ty: &Type) -> String {
+    match ty {
+        Type::Pointer {
+            pointee,
+            mutable,
+            gc_managed,
+            allocator,
+        } => format!(
+            "ptr(mut={mutable},gc={gc_managed},alloc={allocator:?},to={})",
+            trace_type_identity(pointee)
+        ),
+        Type::Slice {
+            element,
+            gc_managed,
+            allocator,
+        } => format!(
+            "slice(gc={gc_managed},alloc={allocator:?},elem={})",
+            trace_type_identity(element)
+        ),
+        Type::Option(inner) => format!("option({})", trace_type_identity(inner)),
+        Type::ErrorUnion { error, payload } => format!(
+            "error_union(err={},ok={})",
+            trace_type_identity(error),
+            trace_type_identity(payload)
+        ),
+        Type::Aggregate(aggregate) => format!(
+            "aggregate({:?},{}:{})",
+            aggregate.module_key, aggregate.decl_id.0, aggregate.name
+        ),
+        _ => format!("{ty:?}"),
     }
 }
 
@@ -1450,10 +2597,17 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 Ok(())
             }
             Statement::Eval { value, .. } => match value {
+                Rvalue::GcEnable { .. } => Ok(()),
+                Rvalue::Collect { .. } | Rvalue::Free { .. } => {
+                    let _ = self.lower_rvalue(value, None)?;
+                    Ok(())
+                }
                 Rvalue::Call {
                     ty: Type::Unit,
                     callee,
                     args,
+                    safepoint,
+                    source,
                     ..
                 } => {
                     let function = self
@@ -1481,10 +2635,14 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                                 .map(Into::into)
                         })
                         .collect::<Result<Vec<BasicMetadataValueEnum<'ctx>>, _>>()?;
-                    let _ = self
+                    let call = self
                         .builder
                         .build_call(function, &args, "call")
                         .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                    if *safepoint {
+                        self.module
+                            .annotate_safepoint_callsite(call, self.function, source, callee);
+                    }
                     Ok(())
                 }
                 _ => {
@@ -1783,8 +2941,31 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 lower_variant_value(self, &variant_ty, *variant_index, payload.as_ref())
             }
             Rvalue::AddressOf { place, .. } => Ok(self.lower_place_ptr(place)?.into()),
+            Rvalue::GcEnable { .. } => Err(BackendError::InvalidMir(
+                "GC enable cannot appear in a value position".to_string(),
+            )),
+            Rvalue::Collect { source, allocator } => self.lower_collect(*allocator, source),
+            Rvalue::Realloc {
+                allocator,
+                ty,
+                value,
+                count,
+                ..
+            } => self.lower_realloc(*allocator, ty, value, count),
+            Rvalue::Free { allocator, value, .. } => self.lower_free(*allocator, value),
+            Rvalue::Alloc {
+                allocator,
+                ty,
+                element_ty,
+                count,
+                ..
+            } => self.lower_alloc(*allocator, ty, element_ty, count),
             Rvalue::Call {
-                ty, callee, args, ..
+                source,
+                ty,
+                callee,
+                safepoint,
+                args,
             } => {
                 let function = self
                     .module
@@ -1815,6 +2996,10 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                     .builder
                     .build_call(function, &args, "call")
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                if *safepoint {
+                    self.module
+                        .annotate_safepoint_callsite(call, self.function, source, callee);
+                }
                 match ty {
                     Type::Unit => Err(BackendError::InvalidMir(
                         "unit-returning call cannot appear in an rvalue".to_string(),
@@ -1832,6 +3017,437 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 index,
                 ..
             } => self.lower_slice_index(element_ty, slice, index),
+            Rvalue::Not { operand, .. } => {
+                let value = self
+                    .lower_operand_with_type(operand, Some(&Type::Bool))?
+                    .into_int_value();
+                self.builder
+                    .build_not(value, "not")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))
+                    .map(Into::into)
+            }
+        }
+    }
+
+    fn lower_alloc(
+        &mut self,
+        allocator: AllocatorKind,
+        result_ty: &Type,
+        element_ty: &Type,
+        count: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        match allocator {
+            AllocatorKind::Gc => self.lower_gc_alloc(result_ty, element_ty, count),
+            AllocatorKind::C => self.lower_raw_alloc(result_ty, element_ty, count, false),
+            AllocatorKind::Arena => self.lower_raw_alloc(result_ty, element_ty, count, true),
+        }
+    }
+
+    fn lower_collect(
+        &mut self,
+        allocator: AllocatorKind,
+        source: &SourceInfo,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        if !matches!(allocator, AllocatorKind::Gc) {
+            return Err(BackendError::InvalidMir(format!(
+                "`@collect({})` is not supported",
+                allocator.display()
+            )));
+        }
+        let function = self
+            .module
+            .function_values
+            .get("ysa_gc_collect")
+            .copied()
+            .ok_or_else(|| {
+                BackendError::InvalidMir("missing declared callee `ysa_gc_collect`".to_string())
+            })?;
+        let call = self
+            .builder
+            .build_call(function, &[], "gc_collect")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.module
+            .annotate_safepoint_callsite(call, self.function, source, "ysa_gc_collect");
+        call.try_as_basic_value().basic().ok_or_else(|| {
+            BackendError::InvalidMir(
+                "native lowering for `@collect(.gc_alloc)` did not produce a value".to_string(),
+            )
+        })
+    }
+
+    fn lower_free(
+        &mut self,
+        allocator: AllocatorKind,
+        value: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        if !matches!(allocator, AllocatorKind::C) {
+            return Err(BackendError::InvalidMir(format!(
+                "`@free({})` is not supported",
+                allocator.display()
+            )));
+        }
+        let free = self
+            .module
+            .function_values
+            .get("free")
+            .copied()
+            .ok_or_else(|| BackendError::InvalidMir("missing declared callee `free`".to_string()))?;
+        let value_ty = operand_type(self.function, value, self.module.mir)?;
+        let ptr = match value_ty {
+            Type::Pointer {
+                gc_managed: false, ..
+            } => self.lower_operand_with_type(value, Some(&value_ty))?.into_pointer_value(),
+            Type::Slice {
+                gc_managed: false, ..
+            } => {
+                let slice = self.lower_operand_with_type(value, Some(&value_ty))?.into_struct_value();
+                self.builder
+                    .build_extract_value(slice, 1, "slice_ptr")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_pointer_value()
+            }
+            _ => {
+                return Err(BackendError::InvalidMir(
+                    "@free requires a raw pointer or slice operand".to_string(),
+                ))
+            }
+        };
+        let _ = self
+            .builder
+            .build_call(free, &[ptr.into()], "free")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(self.context().struct_type(&[], false).get_undef().into())
+    }
+
+    fn lower_realloc(
+        &mut self,
+        allocator: AllocatorKind,
+        result_ty: &Type,
+        value: &Operand,
+        count: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let Type::Slice { element, .. } = result_ty else {
+            return Err(BackendError::InvalidMir(
+                "@realloc requires a slice result type".to_string(),
+            ));
+        };
+        if matches!(allocator, AllocatorKind::Arena) {
+            return Err(BackendError::InvalidMir(
+                "`@realloc(.arena_alloc, ...)` is not supported".to_string(),
+            ));
+        }
+        let usize_ty = self.module.pointer_sized_int_type();
+        let new_count = self
+            .lower_operand_with_llvm_type(count, usize_ty.into())?
+            .into_int_value();
+        let slice = self
+            .lower_operand_with_type(value, Some(result_ty))?
+            .into_struct_value();
+        let old_count = self
+            .builder
+            .build_extract_value(slice, 0, "slice_len")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_int_value();
+        let old_ptr = self
+            .builder
+            .build_extract_value(slice, 1, "slice_ptr")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_pointer_value();
+        let element_basic_ty = self.module.lower_basic_type(element)?;
+        let element_size_bytes = self
+            .module
+            .target_data
+            .get_store_size(&element_basic_ty.as_any_type_enum());
+        let element_size = usize_ty.const_int(element_size_bytes, false);
+        let element_align = usize_ty.const_int(
+            u64::from(
+                self.module
+                    .target_data
+                    .get_abi_alignment(&element_basic_ty.as_any_type_enum()),
+            ),
+            false,
+        );
+        let old_size = self
+            .builder
+            .build_int_mul(old_count, element_size, "realloc_old_size")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let new_size = self
+            .builder
+            .build_int_mul(new_count, element_size, "realloc_new_size")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let new_ptr = match allocator {
+            AllocatorKind::Gc => {
+                let realloc = self
+                    .module
+                    .function_values
+                    .get("ysa_gc_realloc")
+                    .copied()
+                    .ok_or_else(|| {
+                        BackendError::InvalidMir(
+                            "missing declared callee `ysa_gc_realloc`".to_string(),
+                        )
+                    })?;
+                let trace = self.module.gc_trace_callback_ptr(element)?;
+                self.builder
+                    .build_call(
+                        realloc,
+                        &[
+                            old_ptr.into(),
+                            old_size.into(),
+                            new_size.into(),
+                            element_align.into(),
+                            trace.into(),
+                            new_count.into(),
+                        ],
+                        "gc_realloc",
+                    )
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| {
+                        BackendError::InvalidMir(
+                            "ysa_gc_realloc did not produce a value".to_string(),
+                        )
+                    })?
+                    .into_pointer_value()
+            }
+            AllocatorKind::C => {
+                let realloc = self
+                    .module
+                    .function_values
+                    .get("ysa_c_realloc_raw")
+                    .copied()
+                    .ok_or_else(|| {
+                        BackendError::InvalidMir(
+                            "missing declared callee `ysa_c_realloc_raw`".to_string(),
+                        )
+                    })?;
+                self.builder
+                    .build_call(
+                        realloc,
+                        &[
+                            old_ptr.into(),
+                            old_size.into(),
+                            new_size.into(),
+                            element_align.into(),
+                        ],
+                        "c_realloc",
+                    )
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or_else(|| {
+                        BackendError::InvalidMir(
+                            "ysa_c_realloc_raw did not produce a value".to_string(),
+                        )
+                    })?
+                    .into_pointer_value()
+            }
+            AllocatorKind::Arena => unreachable!(),
+        };
+        let slice_ty = self.module.lower_basic_type(result_ty)?.into_struct_type();
+        let mut new_slice = slice_ty.get_undef();
+        new_slice = self
+            .builder
+            .build_insert_value(new_slice, new_count, 0, "slice_len")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_struct_value();
+        new_slice = self
+            .builder
+            .build_insert_value(new_slice, new_ptr, 1, "slice_ptr")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_struct_value();
+        Ok(new_slice.into())
+    }
+
+    fn lower_gc_alloc(
+        &mut self,
+        result_ty: &Type,
+        element_ty: &Type,
+        count: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let gc_alloc = self
+            .module
+            .function_values
+            .get("ysa_gc_alloc")
+            .copied()
+            .ok_or_else(|| {
+                BackendError::InvalidMir("missing declared callee `ysa_gc_alloc`".to_string())
+            })?;
+        let usize_ty = self.module.pointer_sized_int_type();
+        let count_value = self
+            .lower_operand_with_llvm_type(count, usize_ty.into())?
+            .into_int_value();
+        let element_basic_ty = self.module.lower_basic_type(element_ty)?;
+        let element_size_bytes = self
+            .module
+            .target_data
+            .get_store_size(&element_basic_ty.as_any_type_enum());
+        let element_size = usize_ty.const_int(element_size_bytes, false);
+        let element_align = usize_ty.const_int(
+            u64::from(
+                self.module
+                    .target_data
+                    .get_abi_alignment(&element_basic_ty.as_any_type_enum()),
+            ),
+            false,
+        );
+        let trace = self.module.gc_trace_callback_ptr(element_ty)?;
+        let total_size = self
+            .builder
+            .build_int_mul(count_value, element_size, "gc_alloc_size")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let call = self
+            .builder
+            .build_call(
+                gc_alloc,
+                &[
+                    total_size.into(),
+                    element_align.into(),
+                    trace.into(),
+                    count_value.into(),
+                ],
+                "gc_alloc",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let ptr = call
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| {
+                BackendError::InvalidMir("ysa_gc_alloc did not produce a value".to_string())
+            })?
+            .into_pointer_value();
+        match result_ty {
+            Type::Pointer { gc_managed: true, .. } => {
+                Ok(ptr.into())
+            }
+            Type::Slice { gc_managed: true, .. } => {
+                let slice_ty = self.module.lower_basic_type(result_ty)?.into_struct_type();
+                let mut slice = slice_ty.get_undef();
+                slice = self
+                    .builder
+                    .build_insert_value(slice, count_value, 0, "slice_len")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_struct_value();
+                slice = self
+                    .builder
+                    .build_insert_value(slice, ptr, 1, "slice_ptr")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_struct_value();
+                Ok(slice.into())
+            }
+            Type::Pointer { gc_managed: false, .. } | Type::Slice { gc_managed: false, .. } => {
+                Err(BackendError::InvalidMir(
+                    "GC allocation cannot produce a raw pointer or slice".to_string(),
+                ))
+            }
+            other => Err(BackendError::InvalidMir(format!(
+                "GC allocation requires pointer or slice result, got `{}`",
+                display_type(other)
+            ))),
+        }
+    }
+
+    fn lower_raw_alloc(
+        &mut self,
+        result_ty: &Type,
+        element_ty: &Type,
+        count: &Operand,
+        arena: bool,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let usize_ty = self.module.pointer_sized_int_type();
+        let count_value = self
+            .lower_operand_with_llvm_type(count, usize_ty.into())?
+            .into_int_value();
+        let element_basic_ty = self.module.lower_basic_type(element_ty)?;
+        let element_size_bytes = self
+            .module
+            .target_data
+            .get_store_size(&element_basic_ty.as_any_type_enum());
+        let element_size = usize_ty.const_int(element_size_bytes, false);
+        let element_align = usize_ty.const_int(
+            u64::from(
+                self.module
+                    .target_data
+                    .get_abi_alignment(&element_basic_ty.as_any_type_enum()),
+            ),
+            false,
+        );
+        let ptr = if arena {
+            let arena_alloc = self
+                .module
+                .function_values
+                .get("ysa_arena_alloc_raw")
+                .copied()
+                .ok_or_else(|| {
+                    BackendError::InvalidMir(
+                        "missing declared callee `ysa_arena_alloc_raw`".to_string(),
+                    )
+                })?;
+            let total_size = self
+                .builder
+                .build_int_mul(count_value, element_size, "arena_alloc_size")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            self.builder
+                .build_call(
+                    arena_alloc,
+                    &[total_size.into(), element_align.into()],
+                    "arena_alloc",
+                )
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+                .try_as_basic_value()
+                .basic()
+                .ok_or_else(|| {
+                    BackendError::InvalidMir(
+                        "ysa_arena_alloc_raw did not produce a value".to_string(),
+                    )
+                })?
+                .into_pointer_value()
+        } else {
+            let calloc = self
+                .module
+                .function_values
+                .get("calloc")
+                .copied()
+                .ok_or_else(|| {
+                    BackendError::InvalidMir("missing declared callee `calloc`".to_string())
+                })?;
+            self.builder
+                .build_call(calloc, &[count_value.into(), element_size.into()], "calloc")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+                .try_as_basic_value()
+                .basic()
+                .ok_or_else(|| {
+                    BackendError::InvalidMir("calloc did not produce a value".to_string())
+                })?
+                .into_pointer_value()
+        };
+        match result_ty {
+            Type::Pointer { gc_managed: false, .. } => Ok(ptr.into()),
+            Type::Slice { gc_managed: false, .. } => {
+                let slice_ty = self.module.lower_basic_type(result_ty)?.into_struct_type();
+                let mut slice = slice_ty.get_undef();
+                slice = self
+                    .builder
+                    .build_insert_value(slice, count_value, 0, "slice_len")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_struct_value();
+                slice = self
+                    .builder
+                    .build_insert_value(slice, ptr, 1, "slice_ptr")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_struct_value();
+                Ok(slice.into())
+            }
+            Type::Pointer { gc_managed: true, .. } | Type::Slice { gc_managed: true, .. } => {
+                Err(BackendError::InvalidMir(
+                    "raw allocation cannot produce a GC-managed pointer or slice".to_string(),
+                ))
+            }
+            other => Err(BackendError::InvalidMir(format!(
+                "allocation requires pointer or slice result, got `{}`",
+                display_type(other)
+            ))),
         }
     }
 
@@ -1885,6 +3501,8 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 .into()),
             BinaryOp::BitShl => self.lower_wrapping_shift(ty, true, lhs, rhs),
             BinaryOp::BitShr => self.lower_wrapping_shift(ty, false, lhs, rhs),
+            BinaryOp::BitRotL => self.lower_rotate(ty, true, lhs, rhs),
+            BinaryOp::BitRotR => self.lower_rotate(ty, false, lhs, rhs),
         }
     }
 
@@ -1925,8 +3543,14 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
         slice: &Operand,
         index: &Operand,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let slice_ty = operand_type(self.function, slice, self.module.mir)?;
+        let Type::Slice { .. } = &slice_ty else {
+            return Err(BackendError::InvalidMir(
+                "slice index requires a slice operand".to_string(),
+            ));
+        };
         let slice = self
-            .lower_operand_with_type(slice, Some(&Type::Slice(Arc::new(element_ty.clone()))))?
+            .lower_operand_with_type(slice, Some(&slice_ty))?
             .into_struct_value();
         let ptr = self
             .builder
@@ -2086,6 +3710,46 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 .map_err(|error| BackendError::Llvm(error.to_string()))?
         };
         Ok(value.into())
+    }
+
+    fn lower_rotate(
+        &mut self,
+        ty: &Type,
+        left: bool,
+        lhs: IntValue<'ctx>,
+        rhs: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let width = self.module.bit_width(ty)?;
+        let int_ty = lhs.get_type();
+        let mask = int_ty.const_int(u64::from(width - 1), false);
+        let rhs = if rhs.get_type() == int_ty {
+            rhs
+        } else {
+            self.builder
+                .build_int_z_extend(rhs, int_ty, "rot_zext")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+        };
+        let amount = self
+            .builder
+            .build_and(rhs, mask, "rot_masked")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let inv = self
+            .builder
+            .build_int_sub(int_ty.const_int(u64::from(width), false), amount, "rot_inv")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let (a, b) = if left { (amount, inv) } else { (inv, amount) };
+        let lhs_a = self
+            .builder
+            .build_left_shift(lhs, a, "rot_a")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let lhs_b = self
+            .builder
+            .build_right_shift(lhs, b, false, "rot_b")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.builder
+            .build_or(lhs_a, lhs_b, "rot")
+            .map_err(|error| BackendError::Llvm(error.to_string()))
+            .map(Into::into)
     }
 
     fn build_checked_trap(
@@ -2253,12 +3917,18 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 Type::Pointer {
                     pointee: actual_pointee,
                     mutable: true,
+                    gc_managed: actual_gc_managed,
+                    allocator: actual_allocator,
                 },
                 Type::Pointer {
                     pointee: expected_pointee,
                     mutable: false,
+                    gc_managed: expected_gc_managed,
+                    allocator: expected_allocator,
                 },
             ) if actual_pointee == expected_pointee
+                && actual_gc_managed == expected_gc_managed
+                && actual_allocator == expected_allocator
         ) {
             return Ok(value);
         }
@@ -2325,6 +3995,42 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                         .into_pointer_value();
                     current_ty = pointee.as_ref().clone();
                 }
+                Projection::Index(index) => {
+                    let Type::Slice { element, .. } = &current_ty else {
+                        return Err(BackendError::InvalidMir(
+                            "index projection requires a slice-typed place".to_string(),
+                        ));
+                    };
+                    let slice_ty = self.module.lower_basic_type(&current_ty)?.into_struct_type();
+                    let slice = self
+                        .builder
+                        .build_load(slice_ty, ptr, "slice_value")
+                        .map_err(|error| BackendError::Llvm(error.to_string()))?
+                        .into_struct_value();
+                    let len = self
+                        .builder
+                        .build_extract_value(slice, 0, "slice_len")
+                        .map_err(|error| BackendError::Llvm(error.to_string()))?
+                        .into_int_value();
+                    let index = self.lower_place_index_value(index)?;
+                    let out_of_bounds = self
+                        .builder
+                        .build_int_compare(IntPredicate::UGE, index, len, "slice_oob")
+                        .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                    self.build_checked_trap(out_of_bounds, "slice index out of bounds")?;
+                    let data_ptr = self
+                        .builder
+                        .build_extract_value(slice, 1, "slice_ptr")
+                        .map_err(|error| BackendError::Llvm(error.to_string()))?
+                        .into_pointer_value();
+                    let element_ty = self.module.lower_basic_type(element)?;
+                    ptr = unsafe {
+                        self.builder
+                            .build_in_bounds_gep(element_ty, data_ptr, &[index], "slice_index_ptr")
+                            .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    };
+                    current_ty = element.as_ref().clone();
+                }
                 Projection::Field(index) => {
                     let aggregate_ty = self.module.lower_basic_type(&current_ty)?;
                     let struct_ty = aggregate_ty.into_struct_type();
@@ -2358,6 +4064,14 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                         ));
                     }
                 },
+                Projection::Index(_) => match current_ty {
+                    Type::Slice { element, .. } => current_ty = element.as_ref().clone(),
+                    _ => {
+                        return Err(BackendError::InvalidMir(
+                            "index projection requires a slice-typed place".to_string(),
+                        ));
+                    }
+                },
                 Projection::Field(index) => {
                     current_ty = projected_field_type(&current_ty, *index, self.module.mir)?;
                 }
@@ -2374,6 +4088,26 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
 
     fn context(&self) -> &'ctx Context {
         self.module.context
+    }
+
+    fn lower_place_index_value(
+        &mut self,
+        index: &PlaceIndex,
+    ) -> Result<IntValue<'ctx>, BackendError> {
+        match index {
+            PlaceIndex::Const(value) => Ok(self
+                .lower_operand_with_type(&Operand::Const(Constant::Int(*value)), Some(&Type::U64))?
+                .into_int_value()),
+            PlaceIndex::Local(local) => Ok(self
+                .lower_operand_with_type(
+                    &Operand::Copy(Place {
+                        local: *local,
+                        projections: Vec::new(),
+                    }),
+                    Some(&Type::U64),
+                )?
+                .into_int_value()),
+        }
     }
 }
 
@@ -2392,6 +4126,8 @@ fn op_name(op: BinaryOp) -> &'static str {
         BinaryOp::BitXor => "bXor",
         BinaryOp::BitShl => "bShl",
         BinaryOp::BitShr => "bShr",
+        BinaryOp::BitRotL => "bRotL",
+        BinaryOp::BitRotR => "bRotR",
     }
 }
 
@@ -2430,6 +4166,14 @@ fn mir_place_type(
                     ));
                 }
             },
+            Projection::Index(_) => match current_ty {
+                Type::Slice { element, .. } => current_ty = element.as_ref().clone(),
+                _ => {
+                    return Err(BackendError::InvalidMir(
+                        "index projection requires a slice-typed place".to_string(),
+                    ));
+                }
+            },
             Projection::Field(index) => {
                 current_ty = projected_field_type(&current_ty, *index, mir)?;
             }
@@ -2441,6 +4185,8 @@ fn mir_place_type(
 fn display_type(ty: &Type) -> &'static str {
     match ty {
         Type::Type => "type",
+        Type::Allocator => "Allocator",
+        Type::Abi => "Abi",
         Type::Bool => "bool",
         Type::I8 => "i8",
         Type::I16 => "i16",
@@ -2455,10 +4201,11 @@ fn display_type(ty: &Type) -> &'static str {
         Type::F32 => "f32",
         Type::F64 => "f64",
         Type::String => "string",
-        Type::Slice(_) => "slice",
+        Type::Slice { .. } => "slice",
         Type::Option(_) => "option",
         Type::ErrorUnion { .. } => "error union",
         Type::Pointer { .. } => "pointer",
+        Type::Proc { .. } => "proc",
         Type::Aggregate(_) => "struct",
         Type::Module(_) => "module",
         Type::ConstInt => "untyped int",
@@ -2487,11 +4234,17 @@ fn projected_field_type(ty: &Type, index: u32, mir: &MirModule) -> Result<Type, 
                     ))
                 })
         }
-        Type::Slice(element) => match index {
+        Type::Slice {
+            element,
+            gc_managed,
+            allocator,
+        } => match index {
             0 => Ok(Type::U64),
             1 => Ok(Type::Pointer {
                 pointee: element.clone(),
-                mutable: false,
+                mutable: true,
+                gc_managed: *gc_managed,
+                allocator: *allocator,
             }),
             other => Err(BackendError::InvalidMir(format!(
                 "slice field index {other} out of bounds"
@@ -2517,6 +4270,8 @@ fn projected_field_type(ty: &Type, index: u32, mir: &MirModule) -> Result<Type, 
             1 => Ok(Type::Pointer {
                 pointee: Arc::new(Type::U8),
                 mutable: false,
+                gc_managed: false,
+                allocator: None,
             }),
             other => Err(BackendError::InvalidMir(format!(
                 "string field index {other} out of bounds"
@@ -2688,9 +4443,10 @@ mod tests {
     use ysa_mir::{
         BasicBlock, BasicBlockId, Constant, Local, LocalId, MirAggregateKind, MirFunction,
         MirModule, MirStruct, Operand, Place, Projection, Rvalue, SourceInfo, Statement,
-        Terminator,
+        Terminator, lower_to_mir,
     };
-    use ysa_sema::{AggregateType, BinaryOp, DeclId, ModuleKey, Type};
+    use ysa_sema::{AggregateType, BinaryOp, DeclId, ModuleKey, Type, analyze};
+    use ysa_syntax::parse;
 
     use super::{
         CodegenOptions, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel, Target, emit_llvm_ir,
@@ -2761,6 +4517,220 @@ mod tests {
     }
 
     #[test]
+    fn emits_llvm_ir_for_gc_allocations_across_calls() {
+        let source = r#"
+            bump :: proc() i32 {
+                @withGC()
+                return 1
+            }
+
+            main :: proc() i32 {
+                @withGC()
+                single :: @create(.gc_alloc, i32)
+                single^ = 7
+                extra :: bump()
+                return single^ + extra
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).unwrap();
+        let statepoint_count = ir.matches("llvm.experimental.gc.statepoint").count()
+            + ir.matches("llvm.gc.statepoint").count();
+
+        assert!(ir.contains("gc \"statepoint-example\""), "{ir}");
+        assert!(ir.contains("addrspace(1)"), "{ir}");
+        assert!(ir.contains("declare ptr @ysa_gc_alloc_raw(i64, i64, ptr, i64)"), "{ir}");
+        assert!(ir.contains("declare void @ysa_gc_register_current_thread()"), "{ir}");
+        assert!(ir.contains("declare void @ysa_gc_unregister_current_thread()"), "{ir}");
+        assert!(ir.contains("call void @ysa_gc_register_current_thread()"), "{ir}");
+        assert!(ir.contains("call void @ysa_gc_unregister_current_thread()"), "{ir}");
+        assert!(ir.contains("gc.statepoint") || ir.contains("experimental.gc.statepoint"), "{ir}");
+        assert!(ir.contains("@\"<memory>::bump\""), "{ir}");
+        assert!(ir.contains("llvm.experimental.gc.result.i32") || ir.contains("llvm.gc.result"), "{ir}");
+        assert!(statepoint_count >= 2, "{ir}");
+        assert!(ir.contains("gc.relocate") || ir.contains("experimental.gc.relocate"), "{ir}");
+        assert!(
+            !ir.contains(
+                "i64 2882400000, i32 0, ptr elementtype(i32 ()) @\"<memory>::bump\""
+            ),
+            "{ir}"
+        );
+    }
+
+    #[test]
+    fn leaves_non_gc_calls_out_of_statepoint_rewrite() {
+        let source = r#"
+            bump :: proc() i32 {
+                return 1
+            }
+
+            main :: proc() i32 {
+                @withGC()
+                single :: @create(.gc_alloc, i32)
+                single^ = 7
+                extra :: bump()
+                return single^ + extra
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).unwrap();
+
+        assert!(ir.contains("\"gc-leaf-function\""), "{ir}");
+        assert!(ir.contains("%call = call i32 @\"<memory>::bump\"()"), "{ir}");
+        assert!(ir.contains("call void @ysa_gc_register_current_thread()"), "{ir}");
+        assert!(ir.contains("call void @ysa_gc_unregister_current_thread()"), "{ir}");
+        assert!(!ir.contains("gc.result.i32"), "{ir}");
+    }
+
+    #[test]
+    fn leaves_runtime_gc_thread_hooks_out_of_non_gc_modules() {
+        let source = r#"
+            bump :: proc() i32 {
+                return 1
+            }
+
+            main :: proc() i32 {
+                return bump()
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).unwrap();
+
+        assert!(!ir.contains("ysa_gc_register_current_thread"), "{ir}");
+        assert!(!ir.contains("ysa_gc_unregister_current_thread"), "{ir}");
+        assert!(!ir.contains("gc \"statepoint-example\""), "{ir}");
+    }
+
+    #[test]
+    fn emits_llvm_ir_for_gc_collect_calls() {
+        let source = r#"
+            main :: proc() usize {
+                @withGC()
+                live :: @create(.gc_alloc, i32)
+                dead :: @create(.gc_alloc, i32)
+                live^ = 7
+                dead = live
+                return @collect(.gc_alloc)
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).unwrap();
+
+        assert!(ir.contains("declare i64 @ysa_gc_collect()"), "{ir}");
+        assert!(ir.contains("@ysa_gc_collect"), "{ir}");
+        assert!(ir.contains("gc.statepoint") || ir.contains("experimental.gc.statepoint"), "{ir}");
+        assert!(ir.contains("gc.relocate") || ir.contains("experimental.gc.relocate"), "{ir}");
+        assert!(
+            !ir.contains("i64 2882400000, i32 0, ptr elementtype(i64 ()) @ysa_gc_collect"),
+            "{ir}"
+        );
+    }
+
+    #[test]
+    fn lowers_gc_enabled_functions_without_gc_allocations() {
+        let source = r#"
+            main :: proc() i32 {
+                @withGC()
+                return 5
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+        let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).unwrap();
+
+        assert!(ir.contains("gc \"statepoint-example\""), "{ir}");
+        assert!(ir.contains("ysa_gc_safepoint_poll"), "{ir}");
+        assert!(!ir.contains("define ptr addrspace(1) @ysa_gc_alloc"), "{ir}");
+    }
+
+    #[test]
+    fn emits_gc_trace_helpers_for_nested_gc_fields() {
+        let node_ty = aggregate("Node");
+        let node_ptr_ty = Type::Pointer {
+            pointee: Arc::new(node_ty.clone()),
+            mutable: true,
+            gc_managed: true,
+            allocator: Some(ysa_sema::AllocatorKind::Gc),
+        };
+        let mut structs = HashMap::new();
+        structs.insert(
+            (
+                ysa_sema::ModuleKey::SourcePath("test.ysa".to_string()),
+                DeclId(1),
+            ),
+            ysa_mir::MirStruct {
+                name: "Node".to_string(),
+                kind: ysa_mir::MirAggregateKind::Struct,
+                field_names: vec!["child".to_string()],
+                field_types: vec![Type::Pointer {
+                    pointee: Arc::new(Type::I32),
+                    mutable: true,
+                    gc_managed: true,
+                    allocator: Some(ysa_sema::AllocatorKind::Gc),
+                }],
+            },
+        );
+        let module = MirModule {
+            source_path: Some("test.ysa".to_string()),
+            line_starts: vec![0],
+            structs,
+            functions: vec![MirFunction {
+                name: "main".to_string(),
+                canonical_name: "test.ysa::main".to_string(),
+                gc_enabled: true,
+                param_count: 0,
+                locals: vec![Local {
+                    name: "node".to_string(),
+                    definition_span: None,
+                    ty: node_ptr_ty.clone(),
+                    mutable: false,
+                }],
+                blocks: vec![BasicBlock {
+                    id: BasicBlockId(0),
+                    statements: vec![Statement::Assign {
+                        source: SourceInfo {
+                            span: ysa_diagnostics::Span::new(0, 0),
+                        },
+                        target: Place {
+                            local: LocalId(0),
+                            projections: vec![],
+                        },
+                        value: Rvalue::Alloc {
+                            source: SourceInfo {
+                                span: ysa_diagnostics::Span::new(0, 0),
+                            },
+                            allocator: ysa_sema::AllocatorKind::Gc,
+                            ty: node_ptr_ty,
+                            element_ty: node_ty,
+                            count: Operand::Const(Constant::Int(1)),
+                        },
+                    }],
+                    terminator: Terminator::Return {
+                        source: None,
+                        value: Some(Operand::Const(Constant::Int(0))),
+                    },
+                }],
+                return_type: Type::I32,
+            }],
+        };
+        let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+
+        assert!(ir.contains("declare void @ysa_gc_mark_edge(ptr, ptr)"), "{ir}");
+        assert!(ir.contains("define void @ysa_gc_trace_"), "{ir}");
+        assert!(ir.contains("call void @ysa_gc_mark_edge"), "{ir}");
+        assert!(ir.contains("ptr @ysa_gc_trace_"), "{ir}");
+    }
+
+    #[test]
     fn emits_llvm_ir_with_debug_metadata() {
         let module = demo_module();
         let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
@@ -2781,6 +4751,7 @@ mod tests {
             functions: vec![MirFunction {
                 name: "flag".to_string(),
                 canonical_name: "sig.ysa::flag".to_string(),
+                gc_enabled: false,
                 param_count: 0,
                 locals: vec![],
                 blocks: vec![BasicBlock {
@@ -2809,6 +4780,7 @@ mod tests {
             functions: vec![MirFunction {
                 name: "main".to_string(),
                 canonical_name: "scope.ysa::main".to_string(),
+                gc_enabled: false,
                 param_count: 0,
                 locals: vec![Local {
                     name: "inner".to_string(),
@@ -2875,6 +4847,7 @@ mod tests {
                 MirFunction {
                     name: "add_one".to_string(),
                     canonical_name: "demo.ysa::add_one".to_string(),
+                    gc_enabled: false,
                     param_count: 1,
                     locals: vec![
                         Local {
@@ -2926,6 +4899,7 @@ mod tests {
                 MirFunction {
                     name: "main".to_string(),
                     canonical_name: "demo.ysa::main".to_string(),
+                    gc_enabled: false,
                     param_count: 0,
                     locals: vec![Local {
                         name: "result".to_string(),
@@ -2949,6 +4923,7 @@ mod tests {
                                 },
                                 ty: Type::I32,
                                 callee: "demo.ysa::add_one".to_string(),
+                                safepoint: false,
                                 args: vec![Operand::Const(Constant::Int(41))],
                             },
                         }],
@@ -2974,6 +4949,7 @@ mod tests {
             functions: vec![MirFunction {
                 name: "main".to_string(),
                 canonical_name: "demo.ysa::main".to_string(),
+                gc_enabled: false,
                 param_count: 0,
                 locals: vec![Local {
                     name: "value".to_string(),
@@ -3042,6 +5018,7 @@ mod tests {
             functions: vec![MirFunction {
                 name: "main".to_string(),
                 canonical_name: "switch.ysa::main".to_string(),
+                gc_enabled: false,
                 param_count: 0,
                 locals: vec![Local {
                     name: "flag".to_string(),
@@ -3121,6 +5098,7 @@ mod tests {
             functions: vec![MirFunction {
                 name: "main".to_string(),
                 canonical_name: "vec2.ysa::main".to_string(),
+                gc_enabled: false,
                 param_count: 0,
                 locals: vec![
                     Local {
@@ -3218,6 +5196,7 @@ mod tests {
             functions: vec![MirFunction {
                 name: "main".to_string(),
                 canonical_name: "tag.ysa::main".to_string(),
+                gc_enabled: false,
                 param_count: 0,
                 locals: vec![Local {
                     name: "value".to_string(),
@@ -3255,6 +5234,7 @@ mod tests {
             functions: vec![MirFunction {
                 name: "main".to_string(),
                 canonical_name: "option.ysa::main".to_string(),
+                gc_enabled: false,
                 param_count: 0,
                 locals: vec![Local {
                     name: "value".to_string(),
@@ -3298,6 +5278,7 @@ mod tests {
             functions: vec![MirFunction {
                 name: "main".to_string(),
                 canonical_name: "result.ysa::main".to_string(),
+                gc_enabled: false,
                 param_count: 0,
                 locals: vec![Local {
                     name: "value".to_string(),
@@ -3341,6 +5322,7 @@ mod tests {
             functions: vec![MirFunction {
                 name: "main".to_string(),
                 canonical_name: "string.ysa::main".to_string(),
+                gc_enabled: false,
                 param_count: 0,
                 locals: vec![Local {
                     name: "value".to_string(),
@@ -3374,11 +5356,16 @@ mod tests {
             functions: vec![MirFunction {
                 name: "main".to_string(),
                 canonical_name: "slice.ysa::main".to_string(),
+                gc_enabled: false,
                 param_count: 0,
                 locals: vec![Local {
                     name: "value".to_string(),
                     definition_span: None,
-                    ty: Type::Slice(Arc::new(Type::I32)),
+                    ty: Type::Slice {
+                        element: Arc::new(Type::I32),
+                        gc_managed: false,
+                        allocator: None,
+                    },
                     mutable: false,
                 }],
                 blocks: vec![BasicBlock {

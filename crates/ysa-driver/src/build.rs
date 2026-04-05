@@ -11,6 +11,8 @@ use ysa_backend_llvm::{
     TargetOs, emit_object,
 };
 use ysa_db::Database;
+use ysa_mir::{MirModule, Rvalue, Statement};
+use ysa_syntax::{ExprSyntax, ItemSyntax};
 
 use crate::{
     config::{
@@ -138,6 +140,7 @@ pub fn build_native_executable(
     }
 
     validate_native_entry(&output.mir)?;
+    let system_libraries = collect_system_libraries(&output.db, &output.source_ids, options.target)?;
 
     let executable_path = options
         .output_path
@@ -160,6 +163,15 @@ pub fn build_native_executable(
     fs::create_dir_all(&temp_dir)?;
     let shim_path = temp_dir.join("entry.c");
     fs::write(&shim_path, shim_source)?;
+    let alloc_runtime_archive = if output
+        .source_ids
+        .iter()
+        .any(|source_id| module_uses_alloc_runtime(&output.db.mir(*source_id).value))
+    {
+        Some(build_alloc_runtime_staticlib(options.target, options.profile)?)
+    } else {
+        None
+    };
     let mut object_paths = Vec::with_capacity(output.source_ids.len());
     for source_id in &output.source_ids {
         let mir = output.db.mir(*source_id).value;
@@ -192,7 +204,14 @@ pub fn build_native_executable(
         object_paths.push(object_output_path);
     }
 
-    link_native_executable(&toolchain, &object_paths, &shim_path, &executable_path)?;
+    link_native_executable(
+        &toolchain,
+        &object_paths,
+        alloc_runtime_archive.as_deref(),
+        &system_libraries,
+        &shim_path,
+        &executable_path,
+    )?;
 
     Ok(NativeBuildArtifact {
         execution_plan: build_execution_plan(&toolchain, &executable_path),
@@ -291,7 +310,7 @@ pub(crate) fn resolve_toolchain(
     let linker = options
         .linker
         .clone()
-        .unwrap_or_else(|| PathBuf::from("clang"));
+        .unwrap_or_else(|| default_linker_for_target(target));
     let configured_sysroot = options
         .sysroot
         .clone()
@@ -317,6 +336,16 @@ pub(crate) fn resolve_toolchain(
         runner,
         link_args: options.link_args.clone(),
     })
+}
+
+fn default_linker_for_target(target: Target) -> PathBuf {
+    match target {
+        Target {
+            arch: TargetArch::Aarch64,
+            os: TargetOs::Linux,
+        } => PathBuf::from("aarch64-linux-gnu-gcc"),
+        _ => PathBuf::from("clang"),
+    }
 }
 
 fn default_sysroot_from_env(target: Target) -> Option<PathBuf> {
@@ -393,17 +422,27 @@ fn build_execution_plan(toolchain: &NativeToolchain, executable_path: &Path) -> 
 fn link_native_executable(
     toolchain: &NativeToolchain,
     object_paths: &[PathBuf],
+    gc_runtime_archive: Option<&Path>,
+    system_libraries: &[String],
     shim_path: &Path,
     executable_path: &Path,
 ) -> Result<(), NativeBuildError> {
     let mut command = Command::new(&toolchain.linker);
-    command.arg(format!("--target={}", toolchain.target.llvm_triple()));
+    if linker_accepts_clang_target_flag(&toolchain.linker) {
+        command.arg(format!("--target={}", toolchain.target.llvm_triple()));
+    }
     if let Some(sysroot) = toolchain.sysroot.as_deref() {
         command.arg(format!("--sysroot={}", sysroot.display()));
     }
     command.args(&toolchain.link_args);
     command.arg(shim_path);
     command.args(object_paths);
+    if let Some(gc_runtime_archive) = gc_runtime_archive {
+        command.arg(gc_runtime_archive);
+    }
+    for library in system_libraries {
+        command.arg(format!("-l{library}"));
+    }
     command.arg("-o");
     command.arg(executable_path);
 
@@ -414,9 +453,13 @@ fn link_native_executable(
 
     Err(NativeBuildError::LinkFailed {
         command: format!(
-            "{} --target={}{}{} {} {} -o {}",
+            "{}{}{}{} {} {}{}{} -o {}",
             toolchain.linker.display(),
-            toolchain.target.llvm_triple(),
+            if linker_accepts_clang_target_flag(&toolchain.linker) {
+                format!(" --target={}", toolchain.target.llvm_triple())
+            } else {
+                String::new()
+            },
             toolchain
                 .sysroot
                 .as_deref()
@@ -433,10 +476,299 @@ fn link_native_executable(
                 .map(|path| path.display().to_string())
                 .collect::<Vec<_>>()
                 .join(" "),
+            gc_runtime_archive
+                .map(|path| format!(" {}", path.display()))
+                .unwrap_or_default(),
+            if system_libraries.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " {}",
+                    system_libraries
+                        .iter()
+                        .map(|library| format!("-l{library}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            },
             executable_path.display()
         ),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
+}
+
+fn collect_system_libraries(
+    db: &Database,
+    source_ids: &[ysa_db::SourceId],
+    target: Target,
+) -> Result<Vec<String>, NativeBuildError> {
+    let mut libraries = Vec::new();
+    let mut seen = HashSet::new();
+    for source_id in source_ids {
+        let syntax = db.parse(*source_id).value;
+        for item in &syntax.items {
+            let ItemSyntax::Directive(directive) = item else {
+                continue;
+            };
+            let Some((selector, library)) = parse_link_system_library_directive(&directive.expr)? else {
+                continue;
+            };
+            if target_selector_matches(selector, target) && seen.insert(library.clone()) {
+                libraries.push(library);
+            }
+        }
+    }
+    Ok(libraries)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetSelector {
+    All,
+    Linux,
+    X86_64,
+    Aarch64,
+    LinuxX86_64,
+    LinuxAarch64,
+}
+
+fn parse_link_system_library_directive(
+    expr: &ExprSyntax,
+) -> Result<Option<(TargetSelector, String)>, NativeBuildError> {
+    let ExprSyntax::Call(callee, args) = expr else {
+        return Ok(None);
+    };
+    let ExprSyntax::Builtin(name) = callee.as_ref() else {
+        return Ok(None);
+    };
+    if name.name != "linkSystemLibrary" {
+        return Ok(None);
+    }
+    match args.as_slice() {
+        [selector, ExprSyntax::String(library, _)] => Ok(Some((
+            parse_target_selector_expr(selector)?,
+            library.clone(),
+        ))),
+        _ => Err(NativeBuildError::Config(
+            "@linkSystemLibrary expects `(.target, \"name\")`".to_string(),
+        )),
+    }
+}
+
+fn parse_target_selector_expr(expr: &ExprSyntax) -> Result<TargetSelector, NativeBuildError> {
+    let ExprSyntax::InferredMember(member) = expr else {
+        return Err(NativeBuildError::Config(
+            "@linkSystemLibrary target selector must be an inferred member like `.linux`"
+                .to_string(),
+        ));
+    };
+    match member.name.as_str() {
+        "all" => Ok(TargetSelector::All),
+        "linux" => Ok(TargetSelector::Linux),
+        "x86_64" => Ok(TargetSelector::X86_64),
+        "aarch64" => Ok(TargetSelector::Aarch64),
+        "linux_x86_64" => Ok(TargetSelector::LinuxX86_64),
+        "linux_aarch64" => Ok(TargetSelector::LinuxAarch64),
+        other => Err(NativeBuildError::Config(format!(
+            "unknown @linkSystemLibrary target selector `.{other}`"
+        ))),
+    }
+}
+
+fn target_selector_matches(selector: TargetSelector, target: Target) -> bool {
+    match selector {
+        TargetSelector::All => true,
+        TargetSelector::Linux => matches!(target.os, TargetOs::Linux),
+        TargetSelector::X86_64 => matches!(target.arch, TargetArch::X86_64),
+        TargetSelector::Aarch64 => matches!(target.arch, TargetArch::Aarch64),
+        TargetSelector::LinuxX86_64 => target == Target::LINUX_X86_64,
+        TargetSelector::LinuxAarch64 => target == Target::LINUX_AARCH64,
+    }
+}
+
+fn linker_accepts_clang_target_flag(linker: &Path) -> bool {
+    linker
+        .file_name()
+        .and_then(|value| value.to_str())
+        .is_some_and(|name| name.contains("clang"))
+}
+
+pub(crate) fn module_uses_alloc_runtime(module: &MirModule) -> bool {
+    module.functions.iter().any(|function| {
+        function.gc_enabled
+            || function.return_type.uses_gc_managed_refs()
+            || function.locals.iter().any(|local| local.ty.uses_gc_managed_refs())
+            || function
+                .blocks
+                .iter()
+                .any(|block| terminator_uses_alloc_runtime(&block.terminator))
+            || function.blocks.iter().any(|block| {
+                block.statements.iter().any(|statement| match statement {
+                    Statement::Assign { value, .. } | Statement::Eval { value, .. } => {
+                        rvalue_uses_alloc_runtime(value)
+                    }
+                })
+            })
+    })
+}
+
+fn terminator_uses_alloc_runtime(terminator: &ysa_mir::Terminator) -> bool {
+    match terminator {
+        ysa_mir::Terminator::Return { value, .. } => value
+            .as_ref()
+            .is_some_and(operand_uses_alloc_runtime),
+        ysa_mir::Terminator::Goto { .. } => false,
+        ysa_mir::Terminator::Switch { discr, .. } => operand_uses_alloc_runtime(discr),
+    }
+}
+
+fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
+    match value {
+        Rvalue::Use { ty, operand, .. } => {
+            ty.uses_gc_managed_refs() || operand_uses_alloc_runtime(operand)
+        }
+        Rvalue::Binary { ty, lhs, rhs, .. } | Rvalue::Compare { ty, lhs, rhs, .. } => {
+            ty.uses_gc_managed_refs()
+                || operand_uses_alloc_runtime(lhs)
+                || operand_uses_alloc_runtime(rhs)
+        }
+        Rvalue::AggregateStruct { ty, fields, .. } => {
+            ty.uses_gc_managed_refs() || fields.iter().any(operand_uses_alloc_runtime)
+        }
+        Rvalue::Variant { ty, payload, .. } => {
+            ty.uses_gc_managed_refs()
+                || payload
+                    .as_ref()
+                    .is_some_and(|operand| operand_uses_alloc_runtime(operand))
+        }
+        Rvalue::AddressOf { ty, .. } => ty.uses_gc_managed_refs(),
+        Rvalue::Not { operand, .. } => operand_uses_alloc_runtime(operand),
+        Rvalue::GcEnable { .. } => true,
+        Rvalue::Collect { allocator, .. } => matches!(
+            allocator,
+            ysa_sema::AllocatorKind::Gc | ysa_sema::AllocatorKind::Arena
+        ),
+        Rvalue::Realloc {
+            allocator,
+            ty,
+            value,
+            count,
+            ..
+        } => {
+            matches!(
+                allocator,
+                ysa_sema::AllocatorKind::Gc
+                    | ysa_sema::AllocatorKind::Arena
+                    | ysa_sema::AllocatorKind::C
+            ) || ty.uses_gc_managed_refs()
+                || operand_uses_alloc_runtime(value)
+                || operand_uses_alloc_runtime(count)
+        }
+        Rvalue::Free { allocator, value, .. } => {
+            matches!(allocator, ysa_sema::AllocatorKind::Arena)
+                || operand_uses_alloc_runtime(value)
+        }
+        Rvalue::Alloc {
+            allocator,
+            ty,
+            element_ty,
+            count,
+            ..
+        } => {
+            matches!(
+                allocator,
+                ysa_sema::AllocatorKind::Gc | ysa_sema::AllocatorKind::Arena
+            ) || ty.uses_gc_managed_refs()
+                || element_ty.uses_gc_managed_refs()
+                || operand_uses_alloc_runtime(count)
+        }
+        Rvalue::Call { ty, args, .. } => {
+            ty.uses_gc_managed_refs() || args.iter().any(operand_uses_alloc_runtime)
+        }
+        Rvalue::SliceIndex {
+            element_ty,
+            slice,
+            index,
+            ..
+        } => {
+            element_ty.uses_gc_managed_refs()
+                || operand_uses_alloc_runtime(slice)
+                || operand_uses_alloc_runtime(index)
+        }
+    }
+}
+
+fn operand_uses_alloc_runtime(operand: &ysa_mir::Operand) -> bool {
+    match operand {
+        ysa_mir::Operand::Const(_) => false,
+        ysa_mir::Operand::Copy(_) => false,
+    }
+}
+
+fn build_alloc_runtime_staticlib(
+    target: Target,
+    profile: BuildProfile,
+) -> Result<PathBuf, NativeBuildError> {
+    let workspace_root = workspace_root();
+    let mut command = Command::new("cargo");
+    command.current_dir(&workspace_root);
+    command.arg("build");
+    command.arg("-p");
+    command.arg("ysa-alloc-runtime");
+    command.arg("--target");
+    command.arg(target.llvm_triple());
+    if matches!(profile, BuildProfile::Release) {
+        command.arg("--release");
+    }
+    let output = command.output()?;
+    if !output.status.success() {
+        return Err(NativeBuildError::LinkFailed {
+            command: format!(
+                "cargo build -p ysa-alloc-runtime --target {}{}",
+                target.llvm_triple(),
+                if matches!(profile, BuildProfile::Release) {
+                    " --release"
+                } else {
+                    ""
+                }
+            ),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
+    let profile_dir = match profile {
+        BuildProfile::Dev => "debug",
+        BuildProfile::Release => "release",
+    };
+    let archive = workspace_root
+        .join("target")
+        .join(target.llvm_triple())
+        .join(profile_dir)
+        .join("libysa_alloc_runtime.a");
+    if !archive.is_file() {
+        return Err(NativeBuildError::LinkFailed {
+            command: format!(
+                "cargo build -p ysa-alloc-runtime --target {}{}",
+                target.llvm_triple(),
+                if matches!(profile, BuildProfile::Release) {
+                    " --release"
+                } else {
+                    ""
+                }
+            ),
+            stderr: format!(
+                "expected allocator runtime archive `{}` was not produced",
+                archive.display()
+            ),
+        });
+    }
+    Ok(archive)
+}
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf()
 }
 
 fn default_output_path(input_path: &str, target: Target) -> PathBuf {

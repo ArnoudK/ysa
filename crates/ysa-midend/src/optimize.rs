@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use ysa_mir::{
-    BasicBlock, LocalId, MirFunction, MirModule, Operand, Place, Projection, Rvalue, Statement,
-    Terminator,
+    BasicBlock, LocalId, MirFunction, MirModule, Operand, Place, PlaceIndex, Projection, Rvalue,
+    Statement, Terminator,
 };
 
 pub fn optimize(module: MirModule) -> MirModule {
@@ -158,6 +158,15 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut HashSet<LocalId>) {
             }
         }
         Rvalue::AddressOf { place, .. } => collect_place_locals(place, locals),
+        Rvalue::Not { operand, .. } => collect_operand_uses(operand, locals),
+        Rvalue::GcEnable { .. } => {}
+        Rvalue::Alloc { count, .. } => collect_operand_uses(count, locals),
+        Rvalue::Collect { .. } => {}
+        Rvalue::Realloc { value, count, .. } => {
+            collect_operand_uses(value, locals);
+            collect_operand_uses(count, locals);
+        }
+        Rvalue::Free { value, .. } => collect_operand_uses(value, locals),
         Rvalue::SliceIndex { slice, index, .. } => {
             collect_operand_uses(slice, locals);
             collect_operand_uses(index, locals);
@@ -181,7 +190,14 @@ fn collect_place_locals(place: &Place, locals: &mut HashSet<LocalId>) {
 }
 
 fn rvalue_is_pure(value: &Rvalue) -> bool {
-    !matches!(value, Rvalue::Call { .. })
+    !matches!(
+        value,
+        Rvalue::Call { .. }
+            | Rvalue::Alloc { .. }
+            | Rvalue::Collect { .. }
+            | Rvalue::Realloc { .. }
+            | Rvalue::Free { .. }
+    )
 }
 
 fn remap_block(block: BasicBlock, remap: &HashMap<LocalId, LocalId>) -> BasicBlock {
@@ -296,6 +312,47 @@ fn remap_rvalue(value: Rvalue, remap: &HashMap<LocalId, LocalId>) -> Rvalue {
             ty,
             place: remap_place(place, remap),
         },
+        Rvalue::Not { source, operand } => Rvalue::Not {
+            source,
+            operand: remap_operand(operand, remap),
+        },
+        Rvalue::GcEnable { source } => Rvalue::GcEnable { source },
+        Rvalue::Alloc {
+            source,
+            allocator,
+            ty,
+            element_ty,
+            count,
+        } => Rvalue::Alloc {
+            source,
+            allocator,
+            ty,
+            element_ty,
+            count: remap_operand(count, remap),
+        },
+        Rvalue::Collect { source, allocator } => Rvalue::Collect { source, allocator },
+        Rvalue::Realloc {
+            source,
+            allocator,
+            ty,
+            value,
+            count,
+        } => Rvalue::Realloc {
+            source,
+            allocator,
+            ty,
+            value: remap_operand(value, remap),
+            count: remap_operand(count, remap),
+        },
+        Rvalue::Free {
+            source,
+            allocator,
+            value,
+        } => Rvalue::Free {
+            source,
+            allocator,
+            value: remap_operand(value, remap),
+        },
         Rvalue::SliceIndex {
             source,
             element_ty,
@@ -311,11 +368,13 @@ fn remap_rvalue(value: Rvalue, remap: &HashMap<LocalId, LocalId>) -> Rvalue {
             source,
             ty,
             callee,
+            safepoint,
             args,
         } => Rvalue::Call {
             source,
             ty,
             callee,
+            safepoint,
             args: args
                 .into_iter()
                 .map(|arg| remap_operand(arg, remap))
@@ -342,6 +401,16 @@ fn remap_place(place: Place, remap: &HashMap<LocalId, LocalId>) -> Place {
             .map(|projection| match projection {
                 Projection::Deref => Projection::Deref,
                 Projection::Field(index) => Projection::Field(index),
+                Projection::Index(PlaceIndex::Const(index)) => {
+                    Projection::Index(PlaceIndex::Const(index))
+                }
+                Projection::Index(PlaceIndex::Local(local)) => Projection::Index(
+                    PlaceIndex::Local(
+                        *remap
+                            .get(&local)
+                            .unwrap_or_else(|| panic!("missing local remap for `{}`", local.0)),
+                    ),
+                ),
             })
             .collect(),
     }

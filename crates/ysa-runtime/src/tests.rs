@@ -90,6 +90,7 @@ fn run_main_executes_struct_aggregate_and_field_projection() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_name: "vec2.ysa::main".to_string(),
+            gc_enabled: false,
             param_count: 0,
             locals: vec![
                 Local {
@@ -240,6 +241,179 @@ fn run_main_executes_direct_proc_calls() {
     let mir = lower_to_mir(&analysis.module);
 
     assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(5)));
+}
+
+#[test]
+fn run_main_executes_gc_allocations() {
+    let source = r#"
+            main :: proc() i32 {
+                @withGC()
+                single :: @create(.gc_alloc, i32)
+                single^ = 7
+                many :: @alloc(.gc_alloc, i32, 4)
+                head :: many.ptr
+                head^ = 9
+                match many.len {
+                    4 => {
+                        return single^ + head^ + 4
+                    }
+                    _ => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(20)));
+}
+
+#[test]
+fn run_main_gc_collect_reclaims_unreachable_allocations() {
+    let source = r#"
+            main :: proc() usize {
+                @withGC()
+                first := @create(.gc_alloc, i32)
+                second := @create(.gc_alloc, i32)
+                first = second
+                return @collect(.gc_alloc)
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(1)));
+}
+
+#[test]
+fn run_main_gc_collect_preserves_roots_across_calls() {
+    let source = r#"
+            collect_inner :: proc() usize {
+                @withGC()
+                first := @create(.gc_alloc, i32)
+                second := @create(.gc_alloc, i32)
+                first = second
+                return @collect(.gc_alloc)
+            }
+
+            main :: proc() i32 {
+                @withGC()
+                keep := @create(.gc_alloc, i32)
+                keep^ = 41
+                collected : usize = collect_inner()
+                match collected {
+                    1 => {
+                        return keep^ + 1
+                    }
+                    _ => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(42)));
+}
+
+#[test]
+fn run_main_rejects_gc_alloc_before_with_gc() {
+    let source = r#"
+            main :: proc() usize {
+                value := @create(.gc_alloc, i32)
+                @withGC()
+                return @collect(.gc_alloc)
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    let error = run_main(&mir).unwrap_err();
+    assert!(error
+        .render(None)
+        .contains("@create(.gc_alloc, ...) and @alloc(.gc_alloc, ...) require `@withGC()` earlier in the current procedure"));
+}
+
+#[test]
+fn run_main_executes_c_alloc_free() {
+    let source = r#"
+            main :: proc() i32 {
+                single :: @create(.c_alloc, i32)
+                single^ = 11
+                @free(.c_alloc, single)
+                return 11
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(11)));
+}
+
+#[test]
+fn run_main_executes_c_alloc_realloc() {
+    let source = r#"
+            main :: proc() i32 {
+                items := @alloc(.c_alloc, i32, 2)
+                head :: items.ptr
+                head^ = 5
+                items = @realloc(.c_alloc, items, 4)
+                grown_head :: items.ptr
+                return grown_head^ + 4
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(9)));
+}
+
+#[test]
+fn run_main_executes_gc_realloc() {
+    let source = r#"
+            main :: proc() i32 {
+                @withGC()
+                items := @alloc(.gc_alloc, i32, 2)
+                head :: items.ptr
+                head^ = 5
+                items = @realloc(.gc_alloc, items, 4)
+                grown_head :: items.ptr
+                return grown_head^ + 4
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(9)));
+}
+
+#[test]
+fn run_main_reports_use_after_free_for_c_alloc_pointer() {
+    let source = r#"
+            main :: proc() i32 {
+                single :: @create(.c_alloc, i32)
+                single^ = 11
+                @free(.c_alloc, single)
+                return single^
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    let error = run_main(&mir).unwrap_err();
+    assert!(error
+        .render(None)
+        .contains("runtime heap element not found (possibly freed)"));
 }
 
 #[test]

@@ -1,0 +1,13 @@
+main :: proc() i32 {
+    single :: @create(.c_alloc, i32)
+    single^ = 5
+
+    items :: @alloc(.c_alloc, i32, 3)
+    head :: items.ptr
+    head^ = 7
+
+    total :: single^ + head^ + 3
+    @free(.c_alloc, items)
+    @free(.c_alloc, single)
+    return total
+}

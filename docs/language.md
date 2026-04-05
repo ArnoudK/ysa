@@ -11,6 +11,7 @@ The compiler stage plan for that architecture is documented in [compiler-archite
 The container model for modules and `struct` types is documented in [modules-and-containers.md](./modules-and-containers.md).
 The compile-time declaration elaboration model is documented in [elaboration-and-comptime.md](./elaboration-and-comptime.md).
 The design for `type`, type functions, and generated container types is documented in [type-functions-and-generated-types.md](./type-functions-and-generated-types.md).
+The design for pointers, slices, arrays, sentinels, allocation, and GC integration is documented in [memory-and-sequence-types.md](./memory-and-sequence-types.md).
 
 ## Current source model
 
@@ -192,6 +193,86 @@ parent :: @import("../shared/math.ysa")
 
 Bare names are reserved for builtin imports such as `std`.
 
+Heap allocation is intended to stay explicit and allocator-directed:
+
+```ysa
+make :: proc(comptime A: Allocator) {
+    single :: @create(A, i32)
+    many :: @alloc(A, i32, 4)
+}
+```
+
+- allocator policy is intended to be passed as a comptime-known argument
+- `Allocator` is intended to be a builtin comptime type
+- allocator policies are intended to be spelled like `.c_alloc`, `.arena_alloc`, and `.gc_alloc`
+- `@create(A, T)` allocates one zero-initialized `T` and returns `^mut T`
+- `@alloc(A, T, len)` allocates `len` zero-initialized items and returns `[]T`
+- `@realloc(A, items, new_len)` reallocates a slice and returns the replacement `[]T`
+- `@alloc(A, T, 10)` means "allocate a slice of 10 `T` values", not "create a `[10]T` fixed array"
+- only `.gc_alloc` produces GC-managed reference kinds
+- `@collect(.gc_alloc)` is valid; `@collect(.c_alloc)` and `@collect(.arena_alloc)` should be rejected
+- `@realloc(.arena_alloc, ...)` is rejected
+- the leading `.` is intended to line up with future enum-like member resolution, with allocator members initially resolving only in `Allocator`-expected contexts
+
+The current implementation currently exposes:
+
+- `@create(.gc_alloc, T)`
+- `@alloc(.gc_alloc, T, len)`
+- `@collect(.gc_alloc)`
+
+The current native implementation is an exact stop-the-world collector driven by LLVM safepoints and stack maps on Linux `x86_64` and Linux `aarch64`.
+
+Deallocation should also stay explicit and allocator-directed:
+
+- `@free(.c_alloc, value)` should be the per-allocation deallocation builtin
+- `@free(.gc_alloc, value)` should be rejected because GC owns lifetime
+- `@free(.arena_alloc, value)` should be rejected because arena lifetime is bulk-managed rather than per-allocation
+
+Reallocation should also stay explicit and return a replacement value:
+
+- `@realloc(.c_alloc, items, new_len)` returns a replacement slice and frees the old raw allocation
+- `@realloc(.gc_alloc, items, new_len)` returns a replacement slice and leaves the old allocation for GC
+- callers must assign the result back; the old slice value must be treated as invalid after successful reallocation
+
+Generated types can now accept allocator-valued comptime arguments too.
+But container design should not force one allocator for the whole type.
+
+Fields may intentionally erase allocator policy in their declared type:
+
+- `items: []T` can hold storage created with `.c_alloc`, `.arena_alloc`, or `.gc_alloc`
+- the explicit allocator argument on `@realloc(A, ...)` and `@free(A, ...)` is then the authoritative operation policy
+- this lets one container hold multiple fields with different allocation strategies
+
+The intended precise type constructors are:
+
+- `@ptr(T, A)`
+- `@slice(T, A)`
+
+with `^T` and `[]T` acting as erased pointer/slice forms.
+That gives YSA a clean way to support both:
+
+- policy-specific fields when the exact allocator matters,
+- erased fields when a container wants to store values from multiple allocation strategies.
+
+Current limitation:
+
+- methods declared inside a returned anonymous struct are not yet a clean supported pattern
+- today, container operations like `append` should still live as separate procedures or inline code until generated-container methods are implemented cleanly
+
+## Memory And Sequence Types
+
+YSA reserves a family of sequence spellings with distinct meanings:
+
+- `[]T` is a slice: pointer plus runtime length.
+- `[*]T` is a many-pointer: pointer without stored length.
+- `[N]T` is a fixed-length array: inline storage for `N` elements.
+- `[:0]T` is a zero-terminated slice: slice semantics plus sentinel guarantee.
+
+`[]` should always mean slice.
+Future sequence forms should extend this family, not redefine it.
+
+The detailed source-of-truth design is in [memory-and-sequence-types.md](./memory-and-sequence-types.md).
+
 ## Struct Layout
 
 Plain `struct` uses C-style layout by default:
@@ -200,7 +281,8 @@ Plain `struct` uses C-style layout by default:
 - padding is inserted according to field alignment,
 - overall size is rounded up to the struct alignment.
 
-The current implemented default target model is `x86_64`, so pointers, `isize`, and `usize` are 8-byte values with 8-byte alignment.
+The current implemented native targets are Linux `x86_64` and Linux `aarch64`.
+On both of those targets, pointers, `isize`, and `usize` are 8-byte values with 8-byte alignment.
 
 ## Modules And Structs
 

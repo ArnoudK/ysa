@@ -18,7 +18,7 @@ pub(crate) fn validate_native_entry(mir: &MirModule) -> Result<(), NativeBuildEr
     if main.param_count == 1
         && !matches!(
             main.locals.first().map(|local| &local.ty),
-            Some(Type::Slice(element)) if matches!(element.as_ref(), Type::String)
+            Some(Type::Slice { element, .. }) if matches!(element.as_ref(), Type::String)
         )
     {
         return Err(NativeBuildError::Unsupported(

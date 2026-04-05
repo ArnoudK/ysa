@@ -1,0 +1,14 @@
+ArrayList :: comptime proc(T: type, A: Allocator) type {
+    return struct {
+        items : []T,
+        len : usize,
+    }
+}
+
+main :: proc() usize {
+    list : ArrayList(i32, .c_alloc) : ArrayList(i32, .c_alloc).{
+        items: @alloc(.c_alloc, i32, 1),
+        len: 1,
+    }
+    return list.len
+}

@@ -18,6 +18,20 @@ pub enum BinaryOp {
     BitXor,
     BitShl,
     BitShr,
+    BitRotL,
+    BitRotR,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AllocatorKind {
+    C,
+    Arena,
+    Gc,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AbiKind {
+    C,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -331,6 +345,7 @@ pub struct Place {
 pub enum PlaceProjection {
     Deref,
     Field(String),
+    Index(Expr),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -360,10 +375,13 @@ pub enum ExprKind {
     OptionNone,
     OptionSome(Box<Expr>),
     Name(String),
+    InferredMember(String),
     Builtin(String),
     AddressOf(Box<Expr>),
+    Not(Box<Expr>),
     Deref(Box<Expr>),
     Field(Box<Expr>, String),
+    SliceIndex(Box<Expr>, Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),
     Try(Box<Expr>),
     OrElse(Box<Expr>, Box<Expr>),
@@ -378,6 +396,8 @@ pub enum ExprKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
     Type,
+    Allocator,
+    Abi,
     Bool,
     I8,
     I16,
@@ -392,7 +412,11 @@ pub enum Type {
     F32,
     F64,
     String,
-    Slice(Arc<Type>),
+    Slice {
+        element: Arc<Type>,
+        gc_managed: bool,
+        allocator: Option<AllocatorKind>,
+    },
     Option(Arc<Type>),
     ErrorUnion {
         error: Arc<Type>,
@@ -401,6 +425,12 @@ pub enum Type {
     Pointer {
         pointee: Arc<Type>,
         mutable: bool,
+        gc_managed: bool,
+        allocator: Option<AllocatorKind>,
+    },
+    Proc {
+        params: Vec<ProcTypeParam>,
+        return_type: Arc<Type>,
     },
     Aggregate(AggregateType),
     Module(CanonicalPath),
@@ -417,13 +447,26 @@ pub struct AggregateType {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcTypeParam {
+    pub name: String,
+    pub ty: Type,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Int(i64),
     Bool(bool),
     String(String),
+    Allocator(AllocatorKind),
+    Abi(AbiKind),
     OptionNone,
     OptionSome(Box<Value>),
     Builtin(String),
+    ExternProc {
+        abi: AbiKind,
+        symbol: String,
+        ty: Type,
+    },
     Type(Type),
 }
 
@@ -461,6 +504,7 @@ pub struct GeneratedDecl {
     pub decl_id: DeclId,
     pub head: DeclHead,
     pub canonical_path: CanonicalPath,
+    pub syntax: Option<GeneratedDeclSyntax>,
     pub provenance: Provenance,
 }
 
@@ -481,10 +525,12 @@ pub enum RegistrationRequest {
     },
     Const {
         head: ConstHead,
+        syntax: Option<syntax::ConstSyntax>,
         provenance: Provenance,
     },
     Proc {
         head: ProcHead,
+        syntax: Option<syntax::ProcSyntax>,
         provenance: Provenance,
     },
     ContainerMember {
@@ -505,6 +551,12 @@ pub struct ElaboratedModule {
     pub source_heads: Vec<DeclHead>,
     pub generated_decls: Vec<GeneratedDecl>,
     pub generated_containers: Vec<GeneratedContainer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GeneratedDeclSyntax {
+    Const(syntax::ConstSyntax),
+    Proc(syntax::ProcSyntax),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -616,6 +668,8 @@ impl Type {
     pub fn display(&self) -> String {
         match self {
             Type::Type => "type".to_string(),
+            Type::Allocator => "Allocator".to_string(),
+            Type::Abi => "Abi".to_string(),
             Type::Bool => "bool".to_string(),
             Type::I8 => "i8".to_string(),
             Type::I16 => "i16".to_string(),
@@ -630,18 +684,32 @@ impl Type {
             Type::F32 => "f32".to_string(),
             Type::F64 => "f64".to_string(),
             Type::String => "string".to_string(),
-            Type::Slice(element) => format!("[]{}", element.display()),
+            Type::Slice { element, .. } => format!("[]{}", element.display()),
             Type::Option(inner) => format!("?{}", inner.display()),
             Type::ErrorUnion { error, payload } => {
                 format!("{}!{}", error.display(), payload.display())
             }
-            Type::Pointer { pointee, mutable } => {
+            Type::Pointer {
+                pointee, mutable, ..
+            } => {
                 if *mutable {
                     format!("^mut {}", pointee.display())
                 } else {
                     format!("^{}", pointee.display())
                 }
             }
+            Type::Proc {
+                params,
+                return_type,
+            } => format!(
+                "proc({}) {}",
+                params
+                    .iter()
+                    .map(|param| format!("{}: {}", param.name, param.ty.display()))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                return_type.display()
+            ),
             Type::Aggregate(aggregate) => aggregate.name.clone(),
             Type::Module(_) => "module".to_string(),
             Type::ConstInt => "untyped int".to_string(),
@@ -674,6 +742,60 @@ impl AggregateType {
 
     pub fn is_resolved(&self) -> bool {
         self.decl_id != Self::UNRESOLVED_DECL_ID && self.module_key.is_some()
+    }
+}
+
+impl Type {
+    pub fn uses_gc_managed_refs(&self) -> bool {
+        match self {
+            Type::Slice {
+                element,
+                gc_managed,
+                ..
+            } => *gc_managed || element.uses_gc_managed_refs(),
+            Type::Option(inner) => inner.uses_gc_managed_refs(),
+            Type::ErrorUnion { error, payload } => {
+                error.uses_gc_managed_refs() || payload.uses_gc_managed_refs()
+            }
+            Type::Pointer {
+                pointee,
+                gc_managed,
+                ..
+            } => *gc_managed || pointee.uses_gc_managed_refs(),
+            Type::Proc {
+                params,
+                return_type,
+            } => {
+                params.iter().any(|param| param.ty.uses_gc_managed_refs())
+                    || return_type.uses_gc_managed_refs()
+            }
+            _ => false,
+        }
+    }
+
+    pub fn allocator_kind(&self) -> Option<AllocatorKind> {
+        match self {
+            Type::Slice { allocator, .. } | Type::Pointer { allocator, .. } => *allocator,
+            _ => None,
+        }
+    }
+}
+
+impl AllocatorKind {
+    pub fn display(self) -> &'static str {
+        match self {
+            Self::C => ".c_alloc",
+            Self::Arena => ".arena_alloc",
+            Self::Gc => ".gc_alloc",
+        }
+    }
+}
+
+impl AbiKind {
+    pub fn display(self) -> &'static str {
+        match self {
+            Self::C => ".c",
+        }
     }
 }
 

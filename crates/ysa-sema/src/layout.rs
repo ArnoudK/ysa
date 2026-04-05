@@ -106,7 +106,14 @@ pub fn layout_of_type(
     target: TargetLayout,
 ) -> Option<TypeLayout> {
     match ty {
-        Type::Type | Type::Module(_) | Type::ConstInt | Type::Unit | Type::Unknown => None,
+        Type::Type
+        | Type::Allocator
+        | Type::Abi
+        | Type::Proc { .. }
+        | Type::Module(_)
+        | Type::ConstInt
+        | Type::Unit
+        | Type::Unknown => None,
         Type::Bool | Type::I8 | Type::U8 => Some(TypeLayout { size: 1, align: 1 }),
         Type::I16 | Type::U16 => Some(TypeLayout { size: 2, align: 2 }),
         Type::I32 | Type::U32 | Type::F32 => Some(TypeLayout { size: 4, align: 4 }),
@@ -140,7 +147,7 @@ pub fn layout_of_type(
             size: target.pointer_size,
             align: target.pointer_align,
         }),
-        Type::Slice(_) | Type::String => Some(TypeLayout {
+        Type::Slice { .. } | Type::String => Some(TypeLayout {
             size: 16,
             align: target.pointer_align.max(8),
         }),

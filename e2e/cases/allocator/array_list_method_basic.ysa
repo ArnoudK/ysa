@@ -1,0 +1,23 @@
+ArrayList :: comptime proc(T: type) type {
+    return struct {
+        size : usize,
+        items : []T,
+        set_first :: proc(self: ArrayList(T), value: T) void {
+            self.items[0] = value
+        }
+        first :: proc(self: ArrayList(T)) T {
+            return self.items[0]
+        }
+    }
+}
+
+main :: proc() i32 {
+    list : ArrayList(i32) = ArrayList(i32).{
+        size: 0,
+        items: @alloc(.c_alloc, i32, 1),
+    }
+    list.set_first(20)
+    value :: list.first()
+    @free(.c_alloc, list.items)
+    return value
+}

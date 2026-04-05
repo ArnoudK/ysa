@@ -312,6 +312,9 @@ fn collect_import_paths_from_items(
 ) {
     for item in items {
         match item {
+            ysa_syntax::ItemSyntax::Directive(item) => {
+                collect_import_paths_from_expr(&item.expr, current_path, imports);
+            }
             ysa_syntax::ItemSyntax::Proc(proc) => {
                 for statement in &proc.body.statements {
                     collect_import_paths_from_stmt(statement, current_path, imports);
@@ -346,6 +349,7 @@ fn collect_import_paths_from_stmt(
             collect_import_paths_from_expr(&binding.value, current_path, imports);
         }
         ysa_syntax::StmtSyntax::Assign(assign) => {
+            collect_import_paths_from_place(&assign.target, current_path, imports);
             collect_import_paths_from_expr(&assign.value, current_path, imports);
         }
         ysa_syntax::StmtSyntax::Match(match_stmt) => {
@@ -385,6 +389,18 @@ fn collect_import_paths_from_stmt(
     }
 }
 
+fn collect_import_paths_from_place(
+    place: &ysa_syntax::PlaceSyntax,
+    current_path: &str,
+    imports: &mut Vec<String>,
+) {
+    for projection in &place.projections {
+        if let ysa_syntax::PlaceProjectionSyntax::Index(index, _) = projection {
+            collect_import_paths_from_expr(index, current_path, imports);
+        }
+    }
+}
+
 fn collect_import_paths_from_expr(
     expr: &ysa_syntax::ExprSyntax,
     current_path: &str,
@@ -408,6 +424,11 @@ fn collect_import_paths_from_expr(
         ysa_syntax::ExprSyntax::Field(base, _) => {
             collect_import_paths_from_expr(base, current_path, imports);
         }
+        ysa_syntax::ExprSyntax::Type(_) => {}
+        ysa_syntax::ExprSyntax::Index(base, index, _) => {
+            collect_import_paths_from_expr(base, current_path, imports);
+            collect_import_paths_from_expr(index, current_path, imports);
+        }
         ysa_syntax::ExprSyntax::TagValue(callee, value, _) => {
             collect_import_paths_from_expr(callee, current_path, imports);
             if let Some(value) = value {
@@ -420,6 +441,7 @@ fn collect_import_paths_from_expr(
             }
         }
         ysa_syntax::ExprSyntax::AddressOf(inner, _)
+        | ysa_syntax::ExprSyntax::Not(inner, _)
         | ysa_syntax::ExprSyntax::Deref(inner, _)
         | ysa_syntax::ExprSyntax::Try(inner, _)
         | ysa_syntax::ExprSyntax::Neg(inner, _) => {
@@ -438,6 +460,7 @@ fn collect_import_paths_from_expr(
             collect_import_paths_from_expr(rhs, current_path, imports);
         }
         ysa_syntax::ExprSyntax::Name(_)
+        | ysa_syntax::ExprSyntax::InferredMember(_)
         | ysa_syntax::ExprSyntax::Int(_, _)
         | ysa_syntax::ExprSyntax::Bool(_, _)
         | ysa_syntax::ExprSyntax::String(_, _)
@@ -472,6 +495,7 @@ fn collect_proc_syntaxes_from_items<'a>(
 ) {
     for item in items {
         match item {
+            ysa_syntax::ItemSyntax::Directive(_) => {}
             ysa_syntax::ItemSyntax::Proc(proc) => procs.push(proc),
             ysa_syntax::ItemSyntax::Struct(item) => {
                 for member in &item.members {
@@ -875,6 +899,8 @@ fn find_binding_note_in_block(block: &ysa_sema::Block, definition: Span) -> Opti
 fn display_type(ty: &Type) -> String {
     match ty {
         Type::Type => "type".to_string(),
+        Type::Allocator => "Allocator".to_string(),
+        Type::Abi => "Abi".to_string(),
         Type::Bool => "bool".to_string(),
         Type::I8 => "i8".to_string(),
         Type::I16 => "i16".to_string(),
@@ -889,18 +915,32 @@ fn display_type(ty: &Type) -> String {
         Type::F32 => "f32".to_string(),
         Type::F64 => "f64".to_string(),
         Type::String => "string".to_string(),
-        Type::Slice(element) => format!("[]{}", display_type(element)),
+        Type::Slice { element, .. } => format!("[]{}", display_type(element)),
         Type::Option(inner) => format!("?{}", display_type(inner)),
         Type::ErrorUnion { error, payload } => {
             format!("{}!{}", display_type(error), display_type(payload))
         }
-        Type::Pointer { pointee, mutable } => {
+        Type::Pointer {
+            pointee, mutable, ..
+        } => {
             if *mutable {
                 format!("^mut {}", display_type(pointee))
             } else {
                 format!("^{}", display_type(pointee))
             }
         }
+        Type::Proc {
+            params,
+            return_type,
+        } => format!(
+            "proc({}) {}",
+            params
+                .iter()
+                .map(|param| format!("{}: {}", param.name, display_type(&param.ty)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            display_type(return_type)
+        ),
         Type::Aggregate(aggregate) => aggregate.name.clone(),
         Type::Module(_) => "module".to_string(),
         Type::ConstInt => "untyped int".to_string(),

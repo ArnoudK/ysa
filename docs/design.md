@@ -359,7 +359,7 @@ LLVM documents that PlaceSafepoints currently inserts polls at **method entry an
 
 A practical runtime contract:
 
-- Every mutator thread registers itself with the GC runtime.
+- Every mutator thread registers itself with the allocator runtime's GC subsystem.
 - Poll slow path checks a global “GC requested” flag.
 - On GC request, the thread reaches a safepoint, publishes/parks at a rendezvous, and waits.
 

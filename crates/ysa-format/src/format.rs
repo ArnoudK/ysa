@@ -1,9 +1,10 @@
 use ysa_diagnostics::Diagnostic;
 use ysa_syntax::{
-    BinaryOpSyntax, BindingSyntax, BlockSyntax, ConstSyntax, ErrorSyntax, ExprSyntax, FieldSyntax,
-    ForSourceSyntax, ForSyntax, ItemSyntax, MatchPatternSyntax, MatchSyntax, ModuleSyntax,
-    ParamSyntax, PlaceProjectionSyntax, PlaceSyntax, ProcSyntax, StmtSyntax, StructMemberSyntax,
-    StructSyntax, StructValueFieldSyntax, TagSyntax, TypeSyntax, WhileSyntax, parse,
+    BinaryOpSyntax, BindingSyntax, BlockSyntax, ConstSyntax, DirectiveSyntax, ErrorSyntax,
+    ExprSyntax, FieldSyntax, ForSourceSyntax, ForSyntax, ItemSyntax, MatchPatternSyntax,
+    MatchSyntax, ModuleSyntax, ParamSyntax, PlaceProjectionSyntax, PlaceSyntax, ProcSyntax,
+    StmtSyntax, StructMemberSyntax, StructSyntax, StructValueFieldSyntax, TagSyntax, TypeSyntax,
+    WhileSyntax, parse,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +29,7 @@ pub fn format_module(module: &ModuleSyntax) -> String {
             out.push('\n');
         }
         match item {
+            ItemSyntax::Directive(item) => format_directive(&mut out, item),
             ItemSyntax::Struct(item) => format_struct(&mut out, item),
             ItemSyntax::Tag(item) => format_tag(&mut out, item),
             ItemSyntax::Error(item) => format_error(&mut out, item),
@@ -37,6 +39,11 @@ pub fn format_module(module: &ModuleSyntax) -> String {
     }
 
     out
+}
+
+fn format_directive(out: &mut String, item: &DirectiveSyntax) {
+    format_expr(out, &item.expr);
+    out.push('\n');
 }
 
 fn format_struct(out: &mut String, item: &StructSyntax) {
@@ -129,6 +136,7 @@ fn format_struct_member(out: &mut String, member: &StructMemberSyntax, indent: u
         StructMemberSyntax::Item(ItemSyntax::Proc(item)) => {
             format_proc_with_indent(out, item, indent);
         }
+        StructMemberSyntax::Item(ItemSyntax::Directive(_)) => unreachable!(),
     }
 }
 
@@ -363,6 +371,11 @@ fn format_place(out: &mut String, place: &PlaceSyntax) {
                 out.push('.');
                 out.push_str(field);
             }
+            PlaceProjectionSyntax::Index(index, _) => {
+                out.push('[');
+                format_expr(out, index);
+                out.push(']');
+            }
         }
     }
 }
@@ -376,12 +389,10 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             out.push_str(value);
             out.push('"');
         }
-        ExprSyntax::StructType(fields, _) => {
+        ExprSyntax::StructType(members, _) => {
             out.push_str("struct {\n");
-            for field in fields {
-                out.push_str("    ");
-                format_field(out, field);
-                out.push_str(",\n");
+            for member in members {
+                format_struct_member(out, member, 4);
             }
             out.push('}');
         }
@@ -395,13 +406,22 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             }
             out.push('}');
         }
+        ExprSyntax::Type(ty) => format_type(out, ty),
         ExprSyntax::Name(name) => out.push_str(&name.name),
+        ExprSyntax::InferredMember(name) => {
+            out.push('.');
+            out.push_str(&name.name);
+        }
         ExprSyntax::Builtin(name) => {
             out.push('@');
             out.push_str(&name.name);
         }
         ExprSyntax::AddressOf(expr, _) => {
             out.push('^');
+            format_expr(out, expr);
+        }
+        ExprSyntax::Not(expr, _) => {
+            out.push_str("not ");
             format_expr(out, expr);
         }
         ExprSyntax::Deref(expr, _) => {
@@ -412,6 +432,12 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             format_expr(out, base);
             out.push('.');
             out.push_str(&field.name);
+        }
+        ExprSyntax::Index(base, index, _) => {
+            format_expr(out, base);
+            out.push('[');
+            format_expr(out, index);
+            out.push(']');
         }
         ExprSyntax::TagValue(callee, value, _) => {
             format_expr(out, callee);
@@ -482,6 +508,8 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
                 BinaryOpSyntax::BitXor => "bXor",
                 BinaryOpSyntax::BitShl => "bShl",
                 BinaryOpSyntax::BitShr => "bShr",
+                BinaryOpSyntax::BitRotL => "bRotL",
+                BinaryOpSyntax::BitRotR => "bRotR",
             });
             out.push(' ');
             format_expr(out, rhs);
@@ -543,6 +571,27 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
                 out.push_str("mut ");
             }
             format_type(out, pointee);
+        }
+        TypeSyntax::Proc {
+            params,
+            return_type,
+            ..
+        } => {
+            out.push_str("proc(");
+            for (index, param) in params.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&param.name);
+                out.push_str(": ");
+                format_type(out, &param.ty);
+            }
+            out.push(')');
+            out.push(' ');
+            match return_type {
+                Some(ty) => format_type(out, ty),
+                None => out.push_str("void"),
+            }
         }
     }
 }

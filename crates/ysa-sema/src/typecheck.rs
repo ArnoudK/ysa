@@ -9,7 +9,7 @@ use ysa_syntax as syntax;
 use crate::{
     builtins::resolve_import_target,
     comptime::format_comptime_arg_syntax,
-    decls::{collect_const_syntaxes, collect_proc_syntaxes, resolve_type_in_heads},
+    decls::resolve_type_in_heads,
     elaboration::elaborated_containers,
     layout::{
         collect_struct_table_from_heads, elaborated_heads, validate_struct_layouts_from_heads,
@@ -58,7 +58,7 @@ fn classify_runtime_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
         ParamMode::Comptime
     } else {
         match ty {
-            Type::Type => ParamMode::Comptime,
+            Type::Type | Type::Allocator | Type::Abi | Type::Proc { .. } => ParamMode::Comptime,
             _ => ParamMode::Runtime,
         }
     }
@@ -136,13 +136,17 @@ fn lower_type_in_scope(
             &local_module,
             module_registry,
         ),
-        syntax::TypeSyntax::Slice { element, .. } => Type::Slice(Arc::new(lower_type_in_scope(
-            element,
-            container_id,
-            heads,
-            decl_table,
-            module_registry,
-        ))),
+        syntax::TypeSyntax::Slice { element, .. } => Type::Slice {
+            element: Arc::new(lower_type_in_scope(
+                element,
+                container_id,
+                heads,
+                decl_table,
+                module_registry,
+            )),
+            gc_managed: false,
+            allocator: None,
+        },
         syntax::TypeSyntax::Option { inner, .. } => Type::Option(Arc::new(lower_type_in_scope(
             inner,
             container_id,
@@ -177,7 +181,119 @@ fn lower_type_in_scope(
                 module_registry,
             )),
             mutable: *mutable,
+            gc_managed: false,
+            allocator: None,
         },
+        syntax::TypeSyntax::Proc {
+            params,
+            return_type,
+            ..
+        } => Type::Proc {
+            params: params
+                .iter()
+                .map(|param| ProcTypeParam {
+                    name: param.name.clone(),
+                    ty: lower_type_in_scope(
+                        &param.ty,
+                        container_id,
+                        heads,
+                        decl_table,
+                        module_registry,
+                    ),
+                })
+                .collect(),
+            return_type: Arc::new(
+                return_type
+                    .as_ref()
+                    .map(|ty| {
+                        lower_type_in_scope(ty, container_id, heads, decl_table, module_registry)
+                    })
+                    .unwrap_or(Type::Unit),
+            ),
+        },
+    }
+}
+
+fn lower_type_expr_argument(
+    expr: &syntax::ExprSyntax,
+    container_id: ContainerId,
+    heads: &[&DeclHead],
+    decl_table: &DeclTable,
+    module_registry: &ModuleRegistry,
+) -> Option<Type> {
+    let local_module = heads
+        .first()
+        .map(|head| head.canonical_module_key())
+        .unwrap_or_else(|| ModuleKey::Synthetic("<empty>".to_string()));
+    match expr {
+        syntax::ExprSyntax::Name(name) => Some(lower_type_in_scope(
+            &syntax::TypeSyntax::Named {
+                name: name.name.clone(),
+                span: name.span,
+            },
+            container_id,
+            heads,
+            decl_table,
+            module_registry,
+        )),
+        syntax::ExprSyntax::Field(_, _) => expr_type_path_segments(expr).map(|segments| {
+            lower_qualified_type_path(
+                &segments,
+                container_id,
+                decl_table,
+                &local_module,
+                module_registry,
+            )
+        }),
+        syntax::ExprSyntax::Call(callee, args) => match callee.as_ref() {
+            syntax::ExprSyntax::Builtin(builtin) if builtin.name == "This" && args.is_empty() => {
+                let expr = Expr {
+                    expr_id: ExprId(u32::MAX),
+                    span: builtin.span,
+                    kind: ExprKind::Builtin("This".to_string()),
+                    ty: Type::Unknown,
+                    const_value: None,
+                    resolved_to: None,
+                };
+                let (ty, value, _) = evaluate_builtin_call(
+                    &expr,
+                    &[],
+                    &local_module,
+                    container_id,
+                    heads,
+                    module_registry,
+                    &mut Vec::new(),
+                );
+                match value {
+                    Some(Value::Type(ty)) if matches!(ty, Type::Module(_) | Type::Aggregate(_)) => {
+                        Some(ty)
+                    }
+                    _ if ty == Type::Type => None,
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        syntax::ExprSyntax::Type(ty) => Some(lower_type_in_scope(
+            ty,
+            container_id,
+            heads,
+            decl_table,
+            module_registry,
+        )),
+        _ => None,
+    }
+}
+
+fn expr_type_path_segments(expr: &syntax::ExprSyntax) -> Option<Vec<syntax::NameExprSyntax>> {
+    match expr {
+        syntax::ExprSyntax::Name(name) => Some(vec![name.clone()]),
+        syntax::ExprSyntax::Field(base, field) => {
+            let mut segments = expr_type_path_segments(base)?;
+            segments.push(field.clone());
+            Some(segments)
+        }
+        _ => None,
     }
 }
 
@@ -349,7 +465,7 @@ fn resolve_type_aliases(
     visiting: &mut HashSet<DeclId>,
 ) {
     match ty {
-        Type::Slice(element) | Type::Option(element) => {
+        Type::Slice { element, .. } | Type::Option(element) => {
             resolve_type_aliases(
                 Arc::make_mut(element),
                 container_id,
@@ -514,6 +630,303 @@ fn resolve_proc_head_types(
     resolved
 }
 
+fn normalize_proc_body_types(
+    proc: &mut ProcDecl,
+    heads: &[&DeclHead],
+    decl_table: &DeclTable,
+    module_registry: &ModuleRegistry,
+) {
+    for param in &mut proc.params {
+        resolve_type_in_scope(
+            &mut param.binding.ty,
+            proc.container_id,
+            heads,
+            decl_table,
+            module_registry,
+        );
+    }
+    resolve_type_in_scope(
+        &mut proc.return_type,
+        proc.container_id,
+        heads,
+        decl_table,
+        module_registry,
+    );
+    normalize_block_types(&mut proc.body, proc.container_id, heads, decl_table, module_registry);
+}
+
+fn normalize_block_types(
+    block: &mut Block,
+    container_id: ContainerId,
+    heads: &[&DeclHead],
+    decl_table: &DeclTable,
+    module_registry: &ModuleRegistry,
+) {
+    for statement in &mut block.statements {
+        match statement {
+            Stmt::Bind { binding, value, .. } => {
+                resolve_type_in_scope(
+                    &mut binding.ty,
+                    container_id,
+                    heads,
+                    decl_table,
+                    module_registry,
+                );
+                normalize_expr_types(value, container_id, heads, decl_table, module_registry);
+            }
+            Stmt::Assign { target, value, .. } => {
+                resolve_type_in_scope(
+                    &mut target.ty,
+                    container_id,
+                    heads,
+                    decl_table,
+                    module_registry,
+                );
+                normalize_expr_types(value, container_id, heads, decl_table, module_registry);
+            }
+            Stmt::Match { value, arms, .. } => {
+                normalize_expr_types(value, container_id, heads, decl_table, module_registry);
+                for arm in arms {
+                    normalize_block_types(
+                        &mut arm.block,
+                        container_id,
+                        heads,
+                        decl_table,
+                        module_registry,
+                    );
+                }
+            }
+            Stmt::For(for_stmt) => {
+                match &mut for_stmt.source {
+                    ForSource::Slice { value, element_ty } => {
+                        normalize_expr_types(
+                            value,
+                            container_id,
+                            heads,
+                            decl_table,
+                            module_registry,
+                        );
+                        resolve_type_in_scope(
+                            element_ty,
+                            container_id,
+                            heads,
+                            decl_table,
+                            module_registry,
+                        );
+                    }
+                    ForSource::Range { start, end, ty, .. } => {
+                        normalize_expr_types(
+                            start,
+                            container_id,
+                            heads,
+                            decl_table,
+                            module_registry,
+                        );
+                        normalize_expr_types(end, container_id, heads, decl_table, module_registry);
+                        resolve_type_in_scope(ty, container_id, heads, decl_table, module_registry);
+                    }
+                }
+                normalize_block_types(
+                    &mut for_stmt.body,
+                    container_id,
+                    heads,
+                    decl_table,
+                    module_registry,
+                );
+            }
+            Stmt::While(while_stmt) => {
+                normalize_expr_types(
+                    &mut while_stmt.condition,
+                    container_id,
+                    heads,
+                    decl_table,
+                    module_registry,
+                );
+                normalize_block_types(
+                    &mut while_stmt.body,
+                    container_id,
+                    heads,
+                    decl_table,
+                    module_registry,
+                );
+            }
+            Stmt::Give { value, .. } | Stmt::Expr(value) => {
+                normalize_expr_types(value, container_id, heads, decl_table, module_registry);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(value) = value {
+                    normalize_expr_types(value, container_id, heads, decl_table, module_registry);
+                }
+            }
+        }
+    }
+}
+
+fn normalize_expr_types(
+    expr: &mut Expr,
+    container_id: ContainerId,
+    heads: &[&DeclHead],
+    decl_table: &DeclTable,
+    module_registry: &ModuleRegistry,
+) {
+    resolve_type_in_scope(
+        &mut expr.ty,
+        container_id,
+        heads,
+        decl_table,
+        module_registry,
+    );
+    match &mut expr.kind {
+        ExprKind::StructTypeLiteral(fields) => {
+            for field in fields {
+                resolve_type_in_scope(
+                    &mut field.ty,
+                    container_id,
+                    heads,
+                    decl_table,
+                    module_registry,
+                );
+            }
+        }
+        ExprKind::StructValueLiteral(fields) => {
+            for field in fields {
+                normalize_expr_types(
+                    &mut field.value,
+                    container_id,
+                    heads,
+                    decl_table,
+                    module_registry,
+                );
+            }
+        }
+        ExprKind::TagValueLiteral { value, .. } => {
+            if let Some(value) = value {
+                normalize_expr_types(value, container_id, heads, decl_table, module_registry);
+            }
+        }
+        ExprKind::ErrorUnionOk(inner)
+        | ExprKind::ErrorUnionErr(inner)
+        | ExprKind::OptionSome(inner)
+        | ExprKind::AddressOf(inner)
+        | ExprKind::Not(inner)
+        | ExprKind::Deref(inner)
+        | ExprKind::Try(inner) => {
+            normalize_expr_types(inner, container_id, heads, decl_table, module_registry);
+        }
+        ExprKind::Field(base, _) => {
+            normalize_expr_types(base, container_id, heads, decl_table, module_registry);
+        }
+        ExprKind::SliceIndex(base, index) => {
+            normalize_expr_types(base, container_id, heads, decl_table, module_registry);
+            normalize_expr_types(index, container_id, heads, decl_table, module_registry);
+        }
+        ExprKind::Call(callee, args) => {
+            normalize_expr_types(callee, container_id, heads, decl_table, module_registry);
+            for arg in args {
+                normalize_expr_types(arg, container_id, heads, decl_table, module_registry);
+            }
+        }
+        ExprKind::OrElse(lhs, rhs) | ExprKind::Binary(lhs, _, rhs) => {
+            normalize_expr_types(lhs, container_id, heads, decl_table, module_registry);
+            normalize_expr_types(rhs, container_id, heads, decl_table, module_registry);
+        }
+        ExprKind::Catch {
+            expr: inner,
+            binding,
+            block,
+        } => {
+            normalize_expr_types(inner, container_id, heads, decl_table, module_registry);
+            if let Some(binding) = binding {
+                resolve_type_in_scope(
+                    &mut binding.ty,
+                    container_id,
+                    heads,
+                    decl_table,
+                    module_registry,
+                );
+            }
+            normalize_block_types(block, container_id, heads, decl_table, module_registry);
+        }
+        ExprKind::Int(_)
+        | ExprKind::Bool(_)
+        | ExprKind::String(_)
+        | ExprKind::OptionNone
+        | ExprKind::Name(_)
+        | ExprKind::InferredMember(_)
+        | ExprKind::Builtin(_) => {}
+    }
+}
+
+fn collect_proc_syntax_map<'a>(
+    module: &'a syntax::ModuleSyntax,
+    root_path: &CanonicalPath,
+) -> HashMap<CanonicalPath, &'a syntax::ProcSyntax> {
+    let mut map = HashMap::new();
+    collect_proc_syntax_map_from_items(&module.items, root_path, &mut map);
+    map
+}
+
+fn collect_proc_syntax_map_from_items<'a>(
+    items: &'a [syntax::ItemSyntax],
+    parent_path: &CanonicalPath,
+    map: &mut HashMap<CanonicalPath, &'a syntax::ProcSyntax>,
+) {
+    for item in items {
+        match item {
+            syntax::ItemSyntax::Directive(_) => {}
+            syntax::ItemSyntax::Proc(proc) => {
+                map.insert(parent_path.child(&proc.name), proc);
+            }
+            syntax::ItemSyntax::Struct(item) => {
+                let path = parent_path.child(&item.name);
+                for member in &item.members {
+                    if let syntax::StructMemberSyntax::Item(item) = member {
+                        collect_proc_syntax_map_from_items(std::slice::from_ref(item), &path, map);
+                    }
+                }
+            }
+            syntax::ItemSyntax::Tag(_)
+            | syntax::ItemSyntax::Error(_)
+            | syntax::ItemSyntax::Const(_) => {}
+        }
+    }
+}
+
+fn collect_const_syntax_map<'a>(
+    module: &'a syntax::ModuleSyntax,
+    root_path: &CanonicalPath,
+) -> HashMap<CanonicalPath, &'a syntax::ConstSyntax> {
+    let mut map = HashMap::new();
+    collect_const_syntax_map_from_items(&module.items, root_path, &mut map);
+    map
+}
+
+fn collect_const_syntax_map_from_items<'a>(
+    items: &'a [syntax::ItemSyntax],
+    parent_path: &CanonicalPath,
+    map: &mut HashMap<CanonicalPath, &'a syntax::ConstSyntax>,
+) {
+    for item in items {
+        match item {
+            syntax::ItemSyntax::Directive(_) => {}
+            syntax::ItemSyntax::Const(item) => {
+                map.insert(parent_path.child(&item.name), item);
+            }
+            syntax::ItemSyntax::Struct(item) => {
+                let path = parent_path.child(&item.name);
+                for member in &item.members {
+                    if let syntax::StructMemberSyntax::Item(item) = member {
+                        collect_const_syntax_map_from_items(std::slice::from_ref(item), &path, map);
+                    }
+                }
+            }
+            syntax::ItemSyntax::Proc(_)
+            | syntax::ItemSyntax::Tag(_)
+            | syntax::ItemSyntax::Error(_) => {}
+        }
+    }
+}
+
 pub fn typecheck_elaborated_module(
     syntax_module: &syntax::ModuleSyntax,
     elaborated: &ElaboratedModule,
@@ -529,16 +942,38 @@ pub fn typecheck_elaborated_module(
             struct_table.insert(info.clone());
         }
     }
-    let const_syntaxes = collect_const_syntaxes(syntax_module);
-    let proc_syntaxes = collect_proc_syntaxes(syntax_module);
     let mut decls = Vec::with_capacity(heads.len());
-    let mut const_index = 0usize;
-    let mut proc_index = 0usize;
+    let source_const_syntaxes = collect_const_syntax_map(syntax_module, &elaborated.canonical_path);
+    let source_proc_syntaxes = collect_proc_syntax_map(syntax_module, &elaborated.canonical_path);
+    let generated_const_syntaxes = elaborated
+        .generated_decls
+        .iter()
+        .filter_map(|decl| match (&decl.head, &decl.syntax) {
+            (DeclHead::Const(head), Some(GeneratedDeclSyntax::Const(syntax))) => {
+                Some((head.canonical_path.clone(), syntax))
+            }
+            _ => None,
+        })
+        .collect::<HashMap<_, _>>();
+    let generated_proc_syntaxes = elaborated
+        .generated_decls
+        .iter()
+        .filter_map(|decl| match (&decl.head, &decl.syntax) {
+            (DeclHead::Proc(head), Some(GeneratedDeclSyntax::Proc(syntax))) => {
+                Some((head.canonical_path.clone(), syntax))
+            }
+            _ => None,
+        })
+        .collect::<HashMap<_, _>>();
 
     let mut typed_consts = HashMap::new();
     for head in &heads {
         if let DeclHead::Const(const_head) = head {
-            let Some(const_syntax) = const_syntaxes.get(const_index) else {
+            let Some(const_syntax) = source_const_syntaxes
+                .get(&const_head.canonical_path)
+                .copied()
+                .or_else(|| generated_const_syntaxes.get(&const_head.canonical_path).copied())
+            else {
                 typed_consts.insert(
                     const_head.decl_id,
                     ConstDecl {
@@ -561,7 +996,6 @@ pub fn typecheck_elaborated_module(
                 );
                 continue;
             };
-            const_index += 1;
             let ConstAnalysisResult {
                 decl,
                 diagnostics: const_diagnostics,
@@ -625,8 +1059,12 @@ pub fn typecheck_elaborated_module(
                 }
             }
             DeclHead::Proc(head) => {
-                let Some(proc_syntax) = proc_syntaxes.get(proc_index) else {
-                    decls.push(Decl::Proc(ProcDecl {
+                let Some(proc_syntax) = source_proc_syntaxes
+                    .get(&head.canonical_path)
+                    .copied()
+                    .or_else(|| generated_proc_syntaxes.get(&head.canonical_path).copied())
+                else {
+                    let mut proc = ProcDecl {
                         decl_id: head.decl_id,
                         container_id: head.container_id,
                         canonical_path: head.canonical_path.clone(),
@@ -639,12 +1077,18 @@ pub fn typecheck_elaborated_module(
                         body: Block {
                             statements: Vec::new(),
                         },
-                    }));
+                    };
+                    normalize_proc_body_types(
+                        &mut proc,
+                        &head_refs,
+                        &decl_table,
+                        module_registry,
+                    );
+                    decls.push(Decl::Proc(proc));
                     continue;
                 };
-                proc_index += 1;
                 let ProcBodyResult {
-                    proc,
+                    mut proc,
                     diagnostics: body_diagnostics,
                     ..
                 } = analyze_proc_body(
@@ -656,6 +1100,7 @@ pub fn typecheck_elaborated_module(
                     module_registry,
                 );
                 diagnostics.extend(body_diagnostics);
+                normalize_proc_body_types(&mut proc, &head_refs, &decl_table, module_registry);
                 decls.push(Decl::Proc(proc));
             }
         }
@@ -798,6 +1243,16 @@ fn collect_type_references_from_items(
 ) {
     for item in items {
         match item {
+            syntax::ItemSyntax::Directive(item) => {
+                if let Some(reference) = resolve_type_reference_in_expr(
+                    &item.expr,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                ) {
+                    refs.push(reference);
+                }
+            }
             syntax::ItemSyntax::Struct(item) => {
                 let nested_container_id = decl_table
                     .resolve_member(current_container_id, &item.name)
@@ -886,6 +1341,7 @@ fn collect_type_references_from_struct_members(
                     refs.push(reference);
                 }
             }
+            syntax::StructMemberSyntax::Item(syntax::ItemSyntax::Directive(_)) => {}
             syntax::StructMemberSyntax::Item(syntax::ItemSyntax::Struct(item)) => {
                 let nested_container_id = decl_table
                     .resolve_member(current_container_id, &item.name)
@@ -1076,7 +1532,16 @@ impl Analyzer {
                     });
                 }
                 syntax::StmtSyntax::Assign(statement) => {
-                    let target = self.analyze_place(&statement.target, ctx.struct_table, env);
+                    let target = self.analyze_place(
+                        &statement.target,
+                        ctx.struct_table,
+                        ctx.decl_table,
+                        ctx.heads,
+                        ctx.module_registry,
+                        ctx.current_container_id,
+                        ctx.current_proc_decl_id,
+                        env,
+                    );
                     let value = self.analyze_expr(
                         &statement.value,
                         ctx.struct_table,
@@ -1298,7 +1763,7 @@ impl Analyzer {
                             );
                             let value_ty = value.ty.clone();
                             match value_ty {
-                                Type::Slice(element) => {
+                                Type::Slice { element, .. } => {
                                     let element_ty = (*element).clone();
                                     let bindings = match statement.bindings.as_slice() {
                                         [item] => vec![Binding {
@@ -1625,6 +2090,11 @@ impl Analyzer {
         &mut self,
         place: &syntax::PlaceSyntax,
         struct_table: &StructTable,
+        decl_table: &DeclTable,
+        heads: &[&DeclHead],
+        module_registry: &ModuleRegistry,
+        current_container_id: ContainerId,
+        current_proc_decl_id: DeclId,
         env: &ScopeStack,
     ) -> Place {
         let Some(binding) = env.get(&place.root) else {
@@ -1642,6 +2112,18 @@ impl Analyzer {
                         syntax::PlaceProjectionSyntax::Field(field, _) => {
                             PlaceProjection::Field(field.clone())
                         }
+                        syntax::PlaceProjectionSyntax::Index(index, _) => PlaceProjection::Index(
+                            self.analyze_expr(
+                                index,
+                                struct_table,
+                                decl_table,
+                                heads,
+                                module_registry,
+                                current_container_id,
+                                current_proc_decl_id,
+                                env,
+                            ),
+                        ),
                     })
                     .collect(),
                 ty: Type::Unknown,
@@ -1650,36 +2132,84 @@ impl Analyzer {
 
         let mut current = binding.ty.clone();
         let mut can_assign = binding.mutable;
+        let mut analyzed_projections = Vec::with_capacity(place.projections.len());
         for projection in &place.projections {
             match projection {
-                syntax::PlaceProjectionSyntax::Deref(_) => match current.clone() {
-                    Type::Pointer { pointee, mutable } => {
-                        current = pointee.as_ref().clone();
-                        can_assign = mutable;
+                syntax::PlaceProjectionSyntax::Deref(_) => {
+                    match current.clone() {
+                        Type::Pointer {
+                            pointee, mutable, ..
+                        } => {
+                            current = pointee.as_ref().clone();
+                            can_assign = mutable;
+                        }
+                        Type::Option(inner) => {
+                            let message = if matches!(inner.as_ref(), Type::Pointer { .. }) {
+                                "cannot dereference nullable pointer; handle `?T` with `match` first"
+                            } else {
+                                "cannot dereference nullable value; handle `?T` with `match` first"
+                            };
+                            self.diagnostics.push(Diagnostic::error(message, None));
+                            current = Type::Unknown;
+                        }
+                        Type::Unknown => current = Type::Unknown,
+                        other => {
+                            self.diagnostics.push(Diagnostic::error(
+                                format!("cannot dereference non-pointer type `{}`", other.display()),
+                                None,
+                            ));
+                            current = Type::Unknown;
+                        }
                     }
-                    Type::Option(inner) => {
-                        let message = if matches!(inner.as_ref(), Type::Pointer { .. }) {
-                            "cannot dereference nullable pointer; handle `?T` with `match` first"
-                        } else {
-                            "cannot dereference nullable value; handle `?T` with `match` first"
-                        };
-                        self.diagnostics.push(Diagnostic::error(message, None));
-                        current = Type::Unknown;
-                    }
-                    Type::Unknown => current = Type::Unknown,
-                    other => {
-                        self.diagnostics.push(Diagnostic::error(
-                            format!("cannot dereference non-pointer type `{}`", other.display()),
-                            None,
-                        ));
-                        current = Type::Unknown;
-                    }
-                },
+                    analyzed_projections.push(PlaceProjection::Deref);
+                }
                 syntax::PlaceProjectionSyntax::Field(field, _) => {
                     can_assign =
                         can_assign && lookup_field_decl(&current, field, struct_table).is_some();
                     current =
                         lookup_field_type(&current, field, struct_table, &mut self.diagnostics);
+                    analyzed_projections.push(PlaceProjection::Field(field.clone()));
+                }
+                syntax::PlaceProjectionSyntax::Index(index, _) => {
+                    let index = self.analyze_expr(
+                        index,
+                        struct_table,
+                        decl_table,
+                        heads,
+                        module_registry,
+                        current_container_id,
+                        current_proc_decl_id,
+                        env,
+                    );
+                    if !gc_length_argument_valid(&index) {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!(
+                                "slice index must be an integer, found `{}`",
+                                index.ty.display()
+                            ),
+                            Some(index.span),
+                        ));
+                        current = Type::Unknown;
+                    } else {
+                        current = match current.clone() {
+                            Type::Slice { element, .. } => {
+                                can_assign = true;
+                                element.as_ref().clone()
+                            }
+                            Type::Unknown => Type::Unknown,
+                            other => {
+                                self.diagnostics.push(Diagnostic::error(
+                                    format!(
+                                        "cannot index non-slice type `{}` in assignment target",
+                                        other.display()
+                                    ),
+                                    Some(index.span),
+                                ));
+                                Type::Unknown
+                            }
+                        };
+                    }
+                    analyzed_projections.push(PlaceProjection::Index(index));
                 }
             }
         }
@@ -1696,16 +2226,7 @@ impl Analyzer {
 
         Place {
             root: place.root.clone(),
-            projections: place
-                .projections
-                .iter()
-                .map(|projection| match projection {
-                    syntax::PlaceProjectionSyntax::Deref(_) => PlaceProjection::Deref,
-                    syntax::PlaceProjectionSyntax::Field(field, _) => {
-                        PlaceProjection::Field(field.clone())
-                    }
-                })
-                .collect(),
+            projections: analyzed_projections,
             ty: current,
         }
     }
@@ -1747,13 +2268,14 @@ impl Analyzer {
                 const_value: Some(Value::String(value.clone())),
                 resolved_to: None,
             },
-            syntax::ExprSyntax::StructType(fields, span) => Expr {
+            syntax::ExprSyntax::StructType(members, span) => Expr {
                 expr_id,
                 span: *span,
                 kind: ExprKind::StructTypeLiteral(
-                    fields
+                    members
                         .iter()
-                        .map(|field| {
+                        .filter_map(|member| match member {
+                            syntax::StructMemberSyntax::Field(field) => Some({
                             let ty = lower_type_in_scope(
                                 &field.ty,
                                 current_container_id,
@@ -1767,6 +2289,8 @@ impl Analyzer {
                                 mutable: field.mutable,
                                 ty,
                             }
+                            }),
+                            syntax::StructMemberSyntax::Item(_) => None,
                         })
                         .collect(),
                 ),
@@ -1934,6 +2458,40 @@ impl Analyzer {
                     resolved_to: None,
                 }
             }
+            syntax::ExprSyntax::Not(expr, span) => {
+                let inner = self.analyze_expr(
+                    expr,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    current_proc_decl_id,
+                    env,
+                );
+                let (ty, const_value) = match inner.const_value {
+                    Some(Value::Bool(value)) => (Type::Bool, Some(Value::Bool(!value))),
+                    _ if inner.ty == Type::Bool || inner.ty == Type::Unknown => (Type::Bool, None),
+                    _ => {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!(
+                                "logical `not` requires `bool`, got `{}`",
+                                inner.ty.display()
+                            ),
+                            Some(*span),
+                        ));
+                        (Type::Unknown, None)
+                    }
+                };
+                Expr {
+                    expr_id,
+                    span: *span,
+                    kind: ExprKind::Not(Box::new(inner)),
+                    ty,
+                    const_value,
+                    resolved_to: None,
+                }
+            }
             syntax::ExprSyntax::Name(name) => {
                 if name.name == "None"
                     && env.get("None").is_none()
@@ -2001,6 +2559,54 @@ impl Analyzer {
                     resolved_to,
                 }
             }
+            syntax::ExprSyntax::InferredMember(name) => {
+                if let Some(allocator) = allocator_kind_for_member(&name.name) {
+                    Expr {
+                        expr_id,
+                        span: name.span,
+                        kind: ExprKind::InferredMember(name.name.clone()),
+                        ty: Type::Allocator,
+                        const_value: Some(Value::Allocator(allocator)),
+                        resolved_to: None,
+                    }
+                } else if let Some(abi) = abi_kind_for_member(&name.name) {
+                    Expr {
+                        expr_id,
+                        span: name.span,
+                        kind: ExprKind::InferredMember(name.name.clone()),
+                        ty: Type::Abi,
+                        const_value: Some(Value::Abi(abi)),
+                        resolved_to: None,
+                    }
+                } else {
+                    self.diagnostics.push(Diagnostic::error(
+                        format!("unknown inferred member `.{}`", name.name),
+                        Some(name.span),
+                    ));
+                    Expr {
+                        expr_id,
+                        span: name.span,
+                        kind: ExprKind::InferredMember(name.name.clone()),
+                        ty: Type::Unknown,
+                        const_value: None,
+                        resolved_to: None,
+                    }
+                }
+            }
+            syntax::ExprSyntax::Type(ty) => Expr {
+                expr_id,
+                span: syntax_expr_span(&syntax::ExprSyntax::Type(ty.clone())),
+                kind: ExprKind::Builtin("__type_expr".to_string()),
+                ty: Type::Type,
+                const_value: Some(Value::Type(lower_type_in_scope(
+                    ty,
+                    current_container_id,
+                    heads,
+                    decl_table,
+                    module_registry,
+                ))),
+                resolved_to: None,
+            },
             syntax::ExprSyntax::Builtin(name) => Expr {
                 expr_id,
                 span: name.span,
@@ -2042,6 +2648,8 @@ impl Analyzer {
                     ty: Type::Pointer {
                         pointee: Arc::new(inner.ty.clone()),
                         mutable,
+                        gc_managed: false,
+                        allocator: None,
                     },
                     const_value: None,
                     resolved_to: None,
@@ -2167,6 +2775,56 @@ impl Analyzer {
                     ty,
                     const_value,
                     resolved_to,
+                }
+            }
+            syntax::ExprSyntax::Index(base, index, span) => {
+                let base = self.analyze_expr(
+                    base,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    current_proc_decl_id,
+                    env,
+                );
+                let index = self.analyze_expr(
+                    index,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    current_proc_decl_id,
+                    env,
+                );
+                if !gc_length_argument_valid(&index) {
+                    self.diagnostics.push(Diagnostic::error(
+                        format!(
+                            "slice index expects an integer value, got `{}`",
+                            index.ty.display()
+                        ),
+                        Some(index.span),
+                    ));
+                }
+                let ty = match &base.ty {
+                    Type::Slice { element, .. } => element.as_ref().clone(),
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!("cannot index non-slice type `{}`", other.display()),
+                            Some(base.span),
+                        ));
+                        Type::Unknown
+                    }
+                };
+                Expr {
+                    expr_id,
+                    span: *span,
+                    kind: ExprKind::SliceIndex(Box::new(base), Box::new(index)),
+                    ty,
+                    const_value: None,
+                    resolved_to: None,
                 }
             }
             syntax::ExprSyntax::TagValue(callee, value, span) => {
@@ -2374,17 +3032,39 @@ impl Analyzer {
                 );
                 let args = args
                     .iter()
-                    .map(|arg| {
-                        self.analyze_expr(
-                            arg,
-                            struct_table,
-                            decl_table,
-                            heads,
-                            module_registry,
-                            current_container_id,
-                            current_proc_decl_id,
-                            env,
-                        )
+                    .enumerate()
+                    .map(|(index, arg)| {
+                        if ((index == 1
+                                && matches!(
+                                    &callee.kind,
+                                    ExprKind::Builtin(name) if name == "create" || name == "alloc"
+                                ))
+                            || (index == 2
+                                && matches!(
+                                    &callee.kind,
+                                    ExprKind::Builtin(name) if name == "extern"
+                                )))
+                            && let Some(type_expr) = self.analyze_type_argument_expr(
+                                arg,
+                                current_container_id,
+                                heads,
+                                decl_table,
+                                module_registry,
+                            )
+                        {
+                            type_expr
+                        } else {
+                            self.analyze_expr(
+                                arg,
+                                struct_table,
+                                decl_table,
+                                heads,
+                                module_registry,
+                                current_container_id,
+                                current_proc_decl_id,
+                                env,
+                            )
+                        }
                     })
                     .collect::<Vec<_>>();
                 let mut args = args;
@@ -2407,6 +3087,21 @@ impl Analyzer {
                             },
                         );
                         *arg = self.contextualize_expr_type(expr, &param.binding.ty);
+                    }
+                } else if let Some(Type::Proc { params, .. }) = extern_proc_type(&callee) {
+                    for (arg, param) in args.iter_mut().zip(params) {
+                        let expr = std::mem::replace(
+                            arg,
+                            Expr {
+                                expr_id,
+                                span: arg.span,
+                                kind: ExprKind::OptionNone,
+                                ty: Type::Unknown,
+                                const_value: None,
+                                resolved_to: None,
+                            },
+                        );
+                        *arg = self.contextualize_expr_type(expr, &param.ty);
                     }
                 }
                 let (ty, const_value, resolved_to) = evaluate_builtin_call(
@@ -2870,6 +3565,32 @@ impl Analyzer {
         expr
     }
 
+    fn analyze_type_argument_expr(
+        &mut self,
+        expr: &syntax::ExprSyntax,
+        current_container_id: ContainerId,
+        heads: &[&DeclHead],
+        decl_table: &DeclTable,
+        module_registry: &ModuleRegistry,
+    ) -> Option<Expr> {
+        let ty = lower_type_expr_argument(
+            expr,
+            current_container_id,
+            heads,
+            decl_table,
+            module_registry,
+        )?;
+        let expr_id = self.alloc_expr_id();
+        Some(self.finish_expr(Expr {
+            expr_id,
+            span: syntax_expr_span(expr),
+            kind: ExprKind::Builtin("__type_arg".to_string()),
+            ty: Type::Type,
+            const_value: Some(Value::Type(ty)),
+            resolved_to: None,
+        }))
+    }
+
     fn diagnose_runtime_only_value_use(
         &mut self,
         ty: &Type,
@@ -2890,7 +3611,7 @@ impl Analyzer {
 
 fn is_compile_time_only_type(ty: &Type) -> bool {
     match ty {
-        Type::Type | Type::Module(_) => true,
+        Type::Type | Type::Allocator | Type::Abi | Type::Proc { .. } | Type::Module(_) => true,
         Type::Option(inner) => is_compile_time_only_type(inner),
         Type::ErrorUnion { error, payload } => {
             is_compile_time_only_type(error) || is_compile_time_only_type(payload)
@@ -2981,11 +3702,17 @@ fn lookup_field_type(
                 }
             })
             .unwrap_or(Type::Unknown),
-        Type::Slice(element) => match field {
+        Type::Slice {
+            element,
+            gc_managed,
+            allocator,
+        } => match field {
             "len" => Type::U64,
             "ptr" => Type::Pointer {
                 pointee: element.clone(),
-                mutable: false,
+                mutable: true,
+                gc_managed: *gc_managed,
+                allocator: *allocator,
             },
             _ => {
                 diagnostics.push(Diagnostic::error(
@@ -3000,6 +3727,8 @@ fn lookup_field_type(
             "ptr" => Type::Pointer {
                 pointee: Arc::new(Type::U8),
                 mutable: false,
+                gc_managed: false,
+                allocator: None,
             },
             _ => {
                 diagnostics.push(Diagnostic::error(
@@ -3208,6 +3937,8 @@ fn lower_binary_op(op: syntax::BinaryOpSyntax) -> BinaryOp {
         syntax::BinaryOpSyntax::BitXor => BinaryOp::BitXor,
         syntax::BinaryOpSyntax::BitShl => BinaryOp::BitShl,
         syntax::BinaryOpSyntax::BitShr => BinaryOp::BitShr,
+        syntax::BinaryOpSyntax::BitRotL => BinaryOp::BitRotL,
+        syntax::BinaryOpSyntax::BitRotR => BinaryOp::BitRotR,
     }
 }
 
@@ -3331,6 +4062,8 @@ fn eval_const_int_binary(
         BinaryOp::BitXor => Some(lhs ^ rhs),
         BinaryOp::BitShl => u32::try_from(rhs).ok().map(|rhs| lhs.wrapping_shl(rhs)),
         BinaryOp::BitShr => u32::try_from(rhs).ok().map(|rhs| lhs.wrapping_shr(rhs)),
+        BinaryOp::BitRotL => u32::try_from(rhs).ok().map(|rhs| lhs.rotate_left(rhs)),
+        BinaryOp::BitRotR => u32::try_from(rhs).ok().map(|rhs| lhs.rotate_right(rhs)),
     }
     .or_else(|| {
         diagnostics.push(Diagnostic::error(
@@ -3351,7 +4084,13 @@ fn is_wrapping_op(op: BinaryOp) -> bool {
 fn is_bitwise_op(op: BinaryOp) -> bool {
     matches!(
         op,
-        BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::BitShl | BinaryOp::BitShr
+        BinaryOp::BitAnd
+            | BinaryOp::BitOr
+            | BinaryOp::BitXor
+            | BinaryOp::BitShl
+            | BinaryOp::BitShr
+            | BinaryOp::BitRotL
+            | BinaryOp::BitRotR
     )
 }
 
@@ -3386,6 +4125,23 @@ fn types_compatible_with_value(
     }
 
     match (expected, actual, const_value) {
+        (
+            Type::Proc {
+                params: expected_params,
+                return_type: expected_return,
+            },
+            Type::Proc {
+                params: actual_params,
+                return_type: actual_return,
+            },
+            _,
+        ) => {
+            expected_params.len() == actual_params.len()
+                && expected_params.iter().zip(actual_params).all(|(expected, actual)| {
+                    types_compatible_with_value(&expected.ty, &actual.ty, None)
+                })
+                && types_compatible_with_value(expected_return, actual_return, None)
+        }
         (Type::Option(expected_inner), Type::Option(actual_inner), const_value) => {
             match const_value {
                 Some(Value::OptionNone) => true,
@@ -3399,17 +4155,40 @@ fn types_compatible_with_value(
             }
         }
         (
+            Type::Slice {
+                element: expected_element,
+                gc_managed: expected_gc_managed,
+                allocator: expected_allocator,
+            },
+            Type::Slice {
+                element: actual_element,
+                gc_managed: actual_gc_managed,
+                allocator: actual_allocator,
+            },
+            _,
+        ) => {
+            expected_gc_managed == actual_gc_managed
+                && allocator_policies_compatible(*expected_allocator, *actual_allocator)
+                && types_compatible_with_value(expected_element, actual_element, None)
+        }
+        (
             Type::Pointer {
                 pointee: expected_pointee,
                 mutable: expected_mutable,
+                gc_managed: expected_gc_managed,
+                allocator: expected_allocator,
             },
             Type::Pointer {
                 pointee: actual_pointee,
                 mutable: actual_mutable,
+                gc_managed: actual_gc_managed,
+                allocator: actual_allocator,
             },
             _,
         ) => {
             (!*expected_mutable || *actual_mutable)
+                && expected_gc_managed == actual_gc_managed
+                && allocator_policies_compatible(*expected_allocator, *actual_allocator)
                 && types_compatible_with_value(expected_pointee, actual_pointee, None)
         }
         (
@@ -3433,6 +4212,13 @@ fn types_compatible_with_value(
         (target, Type::ConstInt, Some(Value::Int(value))) => can_coerce_const_int(*value, target),
         _ => false,
     }
+}
+
+fn allocator_policies_compatible(
+    expected: Option<AllocatorKind>,
+    actual: Option<AllocatorKind>,
+) -> bool {
+    expected.is_none() || expected == actual
 }
 
 fn nullable_to_nonnullable_message(expected: &Type, actual: &Type, fallback: String) -> String {
@@ -3682,12 +4468,24 @@ pub(crate) fn syntax_expr_span(expr: &syntax::ExprSyntax) -> Span {
         | syntax::ExprSyntax::AddressOf(_, span)
         | syntax::ExprSyntax::Deref(_, span)
         | syntax::ExprSyntax::TagValue(_, _, span)
+        | syntax::ExprSyntax::Index(_, _, span)
+        | syntax::ExprSyntax::Not(_, span)
         | syntax::ExprSyntax::Try(_, span)
         | syntax::ExprSyntax::OrElse(_, _, span)
         | syntax::ExprSyntax::Catch { span, .. }
         | syntax::ExprSyntax::Neg(_, span)
         | syntax::ExprSyntax::Binary(_, _, _, span) => *span,
-        syntax::ExprSyntax::Name(name) => name.span,
+        syntax::ExprSyntax::Type(ty) => match ty {
+            syntax::TypeSyntax::Named { span, .. }
+            | syntax::TypeSyntax::Path { span, .. }
+            | syntax::TypeSyntax::Call { span, .. }
+            | syntax::TypeSyntax::Slice { span, .. }
+            | syntax::TypeSyntax::Option { span, .. }
+            | syntax::TypeSyntax::ErrorUnion { span, .. }
+            | syntax::TypeSyntax::Pointer { span, .. }
+            | syntax::TypeSyntax::Proc { span, .. } => *span,
+        },
+        syntax::ExprSyntax::Name(name) | syntax::ExprSyntax::InferredMember(name) => name.span,
         syntax::ExprSyntax::Builtin(name) => name.span,
         syntax::ExprSyntax::Field(_, field) => field.span,
         syntax::ExprSyntax::Call(callee, args) => args
@@ -3711,6 +4509,7 @@ fn expr_place_is_mutable(expr: &Expr, struct_table: &StructTable, env: &ScopeSta
             expr_place_is_mutable(base, struct_table, env)
                 && lookup_field_decl(&base.ty, field, struct_table).is_some()
         }
+        ExprKind::SliceIndex(base, _) => matches!(base.ty, Type::Slice { .. }) && expr_is_place(base),
         _ => false,
     }
 }
@@ -3720,6 +4519,7 @@ fn expr_is_place(expr: &Expr) -> bool {
         ExprKind::Name(_) => true,
         ExprKind::Deref(base) => matches!(base.ty, Type::Pointer { .. } | Type::Unknown),
         ExprKind::Field(base, _) => expr_is_place(base),
+        ExprKind::SliceIndex(base, _) => expr_is_place(base),
         _ => false,
     }
 }
@@ -3755,6 +4555,8 @@ impl ScopeStack {
 pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
     match ty {
         syntax::TypeSyntax::Named { name, .. } if name == "type" => Type::Type,
+        syntax::TypeSyntax::Named { name, .. } if name == "Allocator" => Type::Allocator,
+        syntax::TypeSyntax::Named { name, .. } if name == "Abi" => Type::Abi,
         syntax::TypeSyntax::Named { name, .. } if name == "bool" => Type::Bool,
         syntax::TypeSyntax::Named { name, .. } if name == "i8" => Type::I8,
         syntax::TypeSyntax::Named { name, .. } if name == "i16" => Type::I16,
@@ -3783,7 +4585,11 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
         syntax::TypeSyntax::Call { .. } => {
             Type::Aggregate(AggregateType::unresolved(format_type_syntax(ty)))
         }
-        syntax::TypeSyntax::Slice { element, .. } => Type::Slice(Arc::new(lower_type(element))),
+        syntax::TypeSyntax::Slice { element, .. } => Type::Slice {
+            element: Arc::new(lower_type(element)),
+            gc_managed: false,
+            allocator: None,
+        },
         syntax::TypeSyntax::Option { inner, .. } => Type::Option(Arc::new(lower_type(inner))),
         syntax::TypeSyntax::ErrorUnion { error, payload, .. } => Type::ErrorUnion {
             error: Arc::new(lower_type(error)),
@@ -3794,6 +4600,27 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
         } => Type::Pointer {
             pointee: Arc::new(lower_type(pointee)),
             mutable: *mutable,
+            gc_managed: false,
+            allocator: None,
+        },
+        syntax::TypeSyntax::Proc {
+            params,
+            return_type,
+            ..
+        } => Type::Proc {
+            params: params
+                .iter()
+                .map(|param| ProcTypeParam {
+                    name: param.name.clone(),
+                    ty: lower_type(&param.ty),
+                })
+                .collect(),
+            return_type: Arc::new(
+                return_type
+                    .as_ref()
+                    .map(|ty| lower_type(ty))
+                    .unwrap_or(Type::Unit),
+            ),
         },
     }
 }
@@ -3836,6 +4663,22 @@ pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
                 format!("^{}", format_type_syntax(pointee))
             }
         }
+        syntax::TypeSyntax::Proc {
+            params,
+            return_type,
+            ..
+        } => format!(
+            "proc({}) {}",
+            params
+                .iter()
+                .map(|param| format!("{}: {}", param.name, format_type_syntax(&param.ty)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            return_type
+                .as_ref()
+                .map(|ty| format_type_syntax(ty))
+                .unwrap_or_else(|| "void".to_string())
+        ),
     }
 }
 
@@ -3881,6 +4724,8 @@ fn resolve_type_reference(
             if !matches!(
                 name.as_str(),
                 "type"
+                    | "Allocator"
+                    | "Abi"
                     | "bool"
                     | "i8"
                     | "i16"
@@ -3916,6 +4761,20 @@ fn resolve_type_reference(
         | syntax::TypeSyntax::Pointer {
             pointee: element, ..
         } => resolve_type_reference(element, struct_table, decl_table, current_container_id),
+        syntax::TypeSyntax::Proc {
+            params,
+            return_type,
+            ..
+        } => params
+            .iter()
+            .find_map(|param| {
+                resolve_type_reference(&param.ty, struct_table, decl_table, current_container_id)
+            })
+            .or_else(|| {
+                return_type.as_ref().and_then(|ty| {
+                    resolve_type_reference(ty, struct_table, decl_table, current_container_id)
+                })
+            }),
         syntax::TypeSyntax::ErrorUnion { error, payload, .. } => {
             resolve_type_reference(error, struct_table, decl_table, current_container_id).or_else(
                 || resolve_type_reference(payload, struct_table, decl_table, current_container_id),
@@ -3932,14 +4791,16 @@ fn resolve_type_reference_in_expr(
     current_container_id: ContainerId,
 ) -> Option<TypeReference> {
     match expr {
-        syntax::ExprSyntax::StructType(fields, _) => {
-            for field in fields {
-                if let Some(reference) = resolve_type_reference(
-                    &field.ty,
-                    struct_table,
-                    decl_table,
-                    current_container_id,
-                ) {
+        syntax::ExprSyntax::StructType(members, _) => {
+            for member in members {
+                if let syntax::StructMemberSyntax::Field(field) = member
+                    && let Some(reference) = resolve_type_reference(
+                        &field.ty,
+                        struct_table,
+                        decl_table,
+                        current_container_id,
+                    )
+                {
                     return Some(reference);
                 }
             }
@@ -3962,6 +4823,9 @@ fn resolve_type_reference_in_expr(
                 }
             }
             None
+        }
+        syntax::ExprSyntax::Type(ty) => {
+            resolve_type_reference(ty, struct_table, decl_table, current_container_id)
         }
         syntax::ExprSyntax::Call(callee, args) => {
             if let Some(reference) = resolve_type_reference_in_expr(
@@ -4030,7 +4894,21 @@ fn resolve_type_reference_in_expr(
         | syntax::ExprSyntax::Field(inner, _) => {
             resolve_type_reference_in_expr(inner, struct_table, decl_table, current_container_id)
         }
+        syntax::ExprSyntax::Index(inner, index, _) => {
+            resolve_type_reference_in_expr(inner, struct_table, decl_table, current_container_id)
+                .or_else(|| {
+                    resolve_type_reference_in_expr(
+                        index,
+                        struct_table,
+                        decl_table,
+                        current_container_id,
+                    )
+                })
+        }
         syntax::ExprSyntax::Neg(inner, _) => {
+            resolve_type_reference_in_expr(inner, struct_table, decl_table, current_container_id)
+        }
+        syntax::ExprSyntax::Not(inner, _) => {
             resolve_type_reference_in_expr(inner, struct_table, decl_table, current_container_id)
         }
         syntax::ExprSyntax::Binary(lhs, _, rhs, _) => {
@@ -4082,6 +4960,7 @@ fn resolve_type_reference_in_expr(
         | syntax::ExprSyntax::Bool(_, _)
         | syntax::ExprSyntax::String(_, _)
         | syntax::ExprSyntax::Name(_)
+        | syntax::ExprSyntax::InferredMember(_)
         | syntax::ExprSyntax::Builtin(_) => None,
     }
 }
@@ -4338,6 +5217,285 @@ fn evaluate_builtin_call(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
     match &callee.kind {
+        ExprKind::Builtin(name) if name == "withGC" => {
+            if !args.is_empty() {
+                diagnostics.push(Diagnostic::error(
+                    "@withGC expects no arguments",
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (Type::Unit, None, None)
+        }
+        ExprKind::Builtin(name) if name == "create" => {
+            let Some(allocator) =
+                builtin_allocator_argument("@create", callee.span, args, 2, diagnostics)
+            else {
+                return (Type::Unknown, None, None);
+            };
+            let Some(type_arg) = args.get(1) else {
+                return (Type::Unknown, None, None);
+            };
+            let Some(Value::Type(element_ty)) = type_arg.const_value.as_ref() else {
+                diagnostics.push(Diagnostic::error(
+                    "@create expects a type as its second argument",
+                    Some(type_arg.span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            if !gc_allocatable_type(element_ty) {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@create cannot allocate compile-time-only `{}`",
+                        element_ty.display()
+                    ),
+                    Some(type_arg.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (
+                Type::Pointer {
+                    pointee: Arc::new(element_ty.clone()),
+                    mutable: true,
+                    gc_managed: matches!(allocator, AllocatorKind::Gc),
+                    allocator: Some(allocator),
+                },
+                None,
+                None,
+            )
+        }
+        ExprKind::Builtin(name) if name == "alloc" => {
+            let Some(allocator) =
+                builtin_allocator_argument("@alloc", callee.span, args, 3, diagnostics)
+            else {
+                return (Type::Unknown, None, None);
+            };
+            let Some(type_arg) = args.get(1) else {
+                return (Type::Unknown, None, None);
+            };
+            let Some(Value::Type(element_ty)) = type_arg.const_value.as_ref() else {
+                diagnostics.push(Diagnostic::error(
+                    "@alloc expects a type as its second argument",
+                    Some(type_arg.span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            if !gc_allocatable_type(element_ty) {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@alloc cannot allocate compile-time-only `{}`",
+                        element_ty.display()
+                    ),
+                    Some(type_arg.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            let Some(length) = args.get(2) else {
+                return (Type::Unknown, None, None);
+            };
+            if !gc_length_argument_valid(length) {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@alloc length expects an integer value, got `{}`",
+                        length.ty.display()
+                    ),
+                    Some(length.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            if matches!(length.const_value, Some(Value::Int(value)) if value < 0) {
+                diagnostics.push(Diagnostic::error(
+                    "@alloc length cannot be negative",
+                    Some(length.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (
+                Type::Slice {
+                    element: Arc::new(element_ty.clone()),
+                    gc_managed: matches!(allocator, AllocatorKind::Gc),
+                    allocator: Some(allocator),
+                },
+                None,
+                None,
+            )
+        }
+        ExprKind::Builtin(name) if name == "collect" => {
+            let Some(allocator) =
+                builtin_allocator_argument("@collect", callee.span, args, 1, diagnostics)
+            else {
+                return (Type::Unknown, None, None);
+            };
+            if !matches!(allocator, AllocatorKind::Gc) {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@collect currently only supports `{}`",
+                        AllocatorKind::Gc.display()
+                    ),
+                    Some(args[0].span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (Type::Usize, None, None)
+        }
+        ExprKind::Builtin(name) if name == "realloc" => {
+            let Some(allocator) =
+                builtin_allocator_argument("@realloc", callee.span, args, 3, diagnostics)
+            else {
+                return (Type::Unknown, None, None);
+            };
+            if matches!(allocator, AllocatorKind::Arena) {
+                diagnostics.push(Diagnostic::error(
+                    "@realloc currently does not support `.arena_alloc`",
+                    Some(args[0].span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            let Some(value) = args.get(1) else {
+                return (Type::Unknown, None, None);
+            };
+            let Type::Slice {
+                element,
+                gc_managed,
+                allocator: value_allocator,
+            } = &value.ty
+            else {
+                diagnostics.push(Diagnostic::error(
+                    "@realloc expects a slice value as its second argument",
+                    Some(value.span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            if let Some(value_allocator) = value_allocator
+                && *value_allocator != allocator
+            {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@realloc({}, ...) does not match value allocated with `{}`",
+                        allocator.display(),
+                        value_allocator.display()
+                    ),
+                    Some(value.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            let Some(length) = args.get(2) else {
+                return (Type::Unknown, None, None);
+            };
+            if !gc_length_argument_valid(length) {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@realloc length expects an integer value, got `{}`",
+                        length.ty.display()
+                    ),
+                    Some(length.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            if matches!(length.const_value, Some(Value::Int(value)) if value < 0) {
+                diagnostics.push(Diagnostic::error(
+                    "@realloc length cannot be negative",
+                    Some(length.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (
+                Type::Slice {
+                    element: element.clone(),
+                    gc_managed: *gc_managed,
+                    allocator: Some(allocator),
+                },
+                None,
+                None,
+            )
+        }
+        ExprKind::Builtin(name) if name == "free" => {
+            let Some(allocator) =
+                builtin_allocator_argument("@free", callee.span, args, 2, diagnostics)
+            else {
+                return (Type::Unknown, None, None);
+            };
+            if !matches!(allocator, AllocatorKind::C) {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@free currently only supports `{}`",
+                        AllocatorKind::C.display()
+                    ),
+                    Some(args[0].span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            let Some(value) = args.get(1) else {
+                return (Type::Unknown, None, None);
+            };
+            if let Some(value_allocator) = value.ty.allocator_kind()
+                && value_allocator != allocator
+            {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@free({}, ...) does not match value allocated with `{}`",
+                        allocator.display(),
+                        value_allocator.display()
+                    ),
+                    Some(value.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            if !matches!(value.ty, Type::Pointer { .. } | Type::Slice { .. }) {
+                diagnostics.push(Diagnostic::error(
+                    "@free expects a pointer or slice value",
+                    Some(value.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (Type::Unit, None, None)
+        }
+        ExprKind::Builtin(name) if name == "extern" => {
+            if args.len() != 3 {
+                diagnostics.push(Diagnostic::error(
+                    "@extern expects 3 arguments",
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            let Some(Value::Abi(abi)) = args[0].const_value.as_ref() else {
+                diagnostics.push(Diagnostic::error(
+                    "@extern expects an `Abi` as its first argument",
+                    Some(args[0].span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            let ExprKind::String(symbol) = &args[1].kind else {
+                diagnostics.push(Diagnostic::error(
+                    "@extern expects a string literal as its second argument",
+                    Some(args[1].span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            let Some(Value::Type(ty)) = args[2].const_value.as_ref() else {
+                diagnostics.push(Diagnostic::error(
+                    "@extern expects a proc type as its third argument",
+                    Some(args[2].span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            let Type::Proc { .. } = ty else {
+                diagnostics.push(Diagnostic::error(
+                    "@extern expects a proc type as its third argument",
+                    Some(args[2].span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            (
+                ty.clone(),
+                Some(Value::ExternProc {
+                    abi: *abi,
+                    symbol: symbol.clone(),
+                    ty: ty.clone(),
+                }),
+                None,
+            )
+        }
         ExprKind::Builtin(name) if name == "This" => {
             if !args.is_empty() {
                 diagnostics.push(Diagnostic::error(
@@ -4412,6 +5570,76 @@ fn evaluate_builtin_call(
     }
 }
 
+fn builtin_allocator_argument(
+    builtin_name: &str,
+    builtin_span: Span,
+    args: &[Expr],
+    expected_len: usize,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<AllocatorKind> {
+    if args.len() != expected_len {
+        diagnostics.push(Diagnostic::error(
+            format!("{builtin_name} expects {expected_len} arguments"),
+            Some(builtin_span),
+        ));
+        return None;
+    }
+    let arg = &args[0];
+    let Some(Value::Allocator(allocator)) = arg.const_value.as_ref() else {
+        diagnostics.push(Diagnostic::error(
+            format!("{builtin_name} expects an `Allocator` as its first argument"),
+            Some(arg.span),
+        ));
+        return None;
+    };
+    Some(*allocator)
+}
+
+fn allocator_kind_for_member(name: &str) -> Option<AllocatorKind> {
+    match name {
+        "c_alloc" => Some(AllocatorKind::C),
+        "arena_alloc" => Some(AllocatorKind::Arena),
+        "gc_alloc" => Some(AllocatorKind::Gc),
+        _ => None,
+    }
+}
+
+fn abi_kind_for_member(name: &str) -> Option<AbiKind> {
+    match name {
+        "c" => Some(AbiKind::C),
+        _ => None,
+    }
+}
+
+fn extern_proc_type(callee: &Expr) -> Option<&Type> {
+    match callee.const_value.as_ref() {
+        Some(Value::ExternProc { ty, .. }) => Some(ty),
+        _ => None,
+    }
+}
+
+fn gc_allocatable_type(ty: &Type) -> bool {
+    !is_compile_time_only_type(ty) && !matches!(ty, Type::Unknown)
+}
+
+fn gc_length_argument_valid(expr: &Expr) -> bool {
+    matches!(
+        expr.ty,
+        Type::I8
+            | Type::I16
+            | Type::I32
+            | Type::I64
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::Isize
+            | Type::Usize
+            | Type::ConstInt
+            | Type::Unknown
+    )
+}
+
 fn resolve_direct_call(
     callee: &Expr,
     args: &[Expr],
@@ -4420,6 +5648,50 @@ fn resolve_direct_call(
     current_module: &ModuleKey,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<(Type, Option<Arc<ResolvedName>>)> {
+    if let Some(Value::ExternProc { ty, .. }) = callee.const_value.as_ref() {
+        let Type::Proc {
+            params,
+            return_type,
+        } = ty
+        else {
+            panic!("extern proc value must carry proc type");
+        };
+        if params.len() != args.len() {
+            diagnostics.push(Diagnostic::error(
+                format!(
+                    "extern proc expects {} arguments but got {}",
+                    params.len(),
+                    args.len()
+                ),
+                Some(callee.span),
+            ));
+            return Some((return_type.as_ref().clone(), None));
+        }
+
+        for (arg, param) in args.iter().zip(params) {
+            if arg.ty != Type::Unknown
+                && !types_compatible_with_value(&param.ty, &arg.ty, arg.const_value.as_ref())
+            {
+                let message = error_union_message(
+                    &param.ty,
+                    &arg.ty,
+                    nullable_to_nonnullable_message(
+                        &param.ty,
+                        &arg.ty,
+                        format!(
+                            "argument for `{}` expects `{}` but got `{}`",
+                            param.name,
+                            param.ty.display(),
+                            arg.ty.display()
+                        ),
+                    ),
+                );
+                diagnostics.push(Diagnostic::error(message, Some(arg.span)));
+            }
+        }
+
+        return Some((return_type.as_ref().clone(), None));
+    }
     let proc = find_called_proc_head(callee, heads, module_registry, current_module)?;
     if proc.params.len() != args.len() {
         diagnostics.push(Diagnostic::error(

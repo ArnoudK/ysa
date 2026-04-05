@@ -1,0 +1,12 @@
+bump :: proc() i32 {
+    @withGC()
+    return 1
+}
+
+main :: proc() i32 {
+    @withGC()
+    single :: @create(.gc_alloc, i32)
+    single^ = 41
+    extra :: bump()
+    return single^ + extra
+}

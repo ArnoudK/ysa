@@ -5,7 +5,10 @@ use std::{
 };
 
 use ysa_db::{Database, SourceId};
-use ysa_syntax::{ExprSyntax, ItemSyntax, ModuleSyntax, StmtSyntax, StructMemberSyntax, parse};
+use ysa_syntax::{
+    ExprSyntax, ItemSyntax, ModuleSyntax, PlaceProjectionSyntax, PlaceSyntax, StmtSyntax,
+    StructMemberSyntax, parse,
+};
 
 pub(crate) fn load_source_graph(
     db: &mut Database,
@@ -39,6 +42,7 @@ fn collect_source_imports(module: &ModuleSyntax) -> Vec<String> {
 
 fn collect_item_imports(item: &ItemSyntax, imports: &mut Vec<String>) {
     match item {
+        ItemSyntax::Directive(item) => collect_expr_imports(&item.expr, imports),
         ItemSyntax::Struct(item) => {
             for member in &item.members {
                 if let StructMemberSyntax::Item(item) = member {
@@ -59,7 +63,10 @@ fn collect_item_imports(item: &ItemSyntax, imports: &mut Vec<String>) {
 fn collect_stmt_imports(statement: &StmtSyntax, imports: &mut Vec<String>) {
     match statement {
         StmtSyntax::Binding(binding) => collect_expr_imports(&binding.value, imports),
-        StmtSyntax::Assign(assign) => collect_expr_imports(&assign.value, imports),
+        StmtSyntax::Assign(assign) => {
+            collect_place_imports(&assign.target, imports);
+            collect_expr_imports(&assign.value, imports);
+        }
         StmtSyntax::Match(match_stmt) => {
             collect_expr_imports(&match_stmt.value, imports);
             for arm in &match_stmt.arms {
@@ -93,6 +100,14 @@ fn collect_stmt_imports(statement: &StmtSyntax, imports: &mut Vec<String>) {
     }
 }
 
+fn collect_place_imports(place: &PlaceSyntax, imports: &mut Vec<String>) {
+    for projection in &place.projections {
+        if let PlaceProjectionSyntax::Index(index, _) = projection {
+            collect_expr_imports(index, imports);
+        }
+    }
+}
+
 fn collect_expr_imports(expr: &ExprSyntax, imports: &mut Vec<String>) {
     match expr {
         ExprSyntax::Call(callee, args) => {
@@ -110,6 +125,11 @@ fn collect_expr_imports(expr: &ExprSyntax, imports: &mut Vec<String>) {
             }
         }
         ExprSyntax::Field(base, _) => collect_expr_imports(base, imports),
+        ExprSyntax::Index(base, index, _) => {
+            collect_expr_imports(base, imports);
+            collect_expr_imports(index, imports);
+        }
+        ExprSyntax::Not(expr, _) => collect_expr_imports(expr, imports),
         ExprSyntax::TagValue(callee, value, _) => {
             collect_expr_imports(callee, imports);
             if let Some(value) = value {

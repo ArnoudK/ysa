@@ -6,6 +6,7 @@ members = [
     "crates/ysa-diagnostics",
     "crates/ysa-driver",
     "crates/ysa-format",
+    "crates/ysa-alloc-runtime",
     "crates/ysa-midend",
     "crates/ysa-mir",
     "crates/ysa-runtime",
@@ -32,6 +33,7 @@ ysa-db = { path = "crates/ysa-db" }
 ysa-diagnostics = { path = "crates/ysa-diagnostics" }
 ysa-driver = { path = "crates/ysa-driver" }
 ysa-format = { path = "crates/ysa-format" }
+ysa-alloc-runtime = { path = "crates/ysa-alloc-runtime" }
 ysa-midend = { path = "crates/ysa-midend" }
 ysa-mir = { path = "crates/ysa-mir" }
 ysa-runtime = { path = "crates/ysa-runtime" }

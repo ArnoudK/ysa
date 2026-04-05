@@ -158,7 +158,7 @@ Host target linking defaults to:
 
 Linux `aarch64` defaults to:
 
-- `clang --target=aarch64-unknown-linux-gnu`
+- `aarch64-linux-gnu-gcc`
 - `qemu-aarch64 -L <sysroot>`
 
 The sysroot path must point at an installed aarch64 Linux sysroot.
@@ -189,9 +189,8 @@ profile = "dev"
 backend = "llvm"
 
 [targets."aarch64-linux".link]
-linker = "clang"
+linker = "aarch64-linux-gnu-gcc"
 sysroot = "/opt/sysroots/aarch64-linux-gnu"
-args = ["-fuse-ld=lld"]
 
 [targets."aarch64-linux".runtime]
 runner = ["qemu-aarch64", "-L", "/opt/sysroots/aarch64-linux-gnu"]
@@ -211,6 +210,24 @@ Canonical names are also strict. Use `x86_64-linux` or `aarch64-linux` for targe
 Only backend `llvm` is implemented today.
 
 If a required sysroot is still missing after toolchain resolution, the driver must fail with a clear error instead of trying to guess a toolchain or silently degrading to another execution path.
+
+## Native GC Contract
+
+The current native GC path is implemented for:
+
+- Linux `x86_64`
+- Linux `aarch64`
+
+For GC-enabled code, the backend/runtime contract is:
+
+- GC-enabled functions use LLVM `statepoint-example`
+- GC-managed references lower to `addrspace(1)`
+- the pass pipeline runs `mem2reg`, `place-safepoints`, and `rewrite-statepoints-for-gc`
+- the runtime parses `.llvm_stackmaps` from the final ELF image
+- collection stops registered mutator threads at safepoints and resolves exact live roots from recorded machine locations
+
+This is an exact safepoint-based collector interface, not a conservative stack scan.
+The current collector is still non-moving and does not yet trace through GC references stored inside heap objects.
 
 ## Test Layers
 

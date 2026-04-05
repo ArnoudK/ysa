@@ -43,6 +43,7 @@ pub fn elaborated_containers(module: &ElaboratedModule) -> Vec<Container> {
 pub fn register_generated_decl(
     module: &mut ElaboratedModule,
     head: DeclHead,
+    syntax: Option<GeneratedDeclSyntax>,
     provenance: Provenance,
 ) {
     let (decl_id, canonical_path) = match &head {
@@ -55,6 +56,7 @@ pub fn register_generated_decl(
         decl_id,
         head,
         canonical_path,
+        syntax,
         provenance,
     });
 
@@ -139,9 +141,13 @@ fn apply_registration_request(
                 return;
             }
             register_generated_container(module, container, provenance.clone());
-            register_generated_decl(module, DeclHead::Struct(head), provenance);
+            register_generated_decl(module, DeclHead::Struct(head), None, provenance);
         }
-        RegistrationRequest::Const { head, provenance } => {
+        RegistrationRequest::Const {
+            head,
+            syntax,
+            provenance,
+        } => {
             if has_canonical_path_conflict(module, &head.canonical_path) {
                 diagnostics.push(Diagnostic::error(
                     format!(
@@ -159,9 +165,18 @@ fn apply_registration_request(
                 ));
                 return;
             }
-            register_generated_decl(module, DeclHead::Const(head), provenance);
+            register_generated_decl(
+                module,
+                DeclHead::Const(head),
+                syntax.map(GeneratedDeclSyntax::Const),
+                provenance,
+            );
         }
-        RegistrationRequest::Proc { head, provenance } => {
+        RegistrationRequest::Proc {
+            head,
+            syntax,
+            provenance,
+        } => {
             if has_canonical_path_conflict(module, &head.canonical_path) {
                 diagnostics.push(Diagnostic::error(
                     format!(
@@ -179,7 +194,12 @@ fn apply_registration_request(
                 ));
                 return;
             }
-            register_generated_decl(module, DeclHead::Proc(head), provenance);
+            register_generated_decl(
+                module,
+                DeclHead::Proc(head),
+                syntax.map(GeneratedDeclSyntax::Proc),
+                provenance,
+            );
         }
         RegistrationRequest::ContainerMember {
             container_id,
