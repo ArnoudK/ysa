@@ -495,6 +495,7 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             format_expr(out, lhs);
             out.push(' ');
             out.push_str(match op {
+                BinaryOpSyntax::Eq => "==",
                 BinaryOpSyntax::Add => "+",
                 BinaryOpSyntax::Sub => "-",
                 BinaryOpSyntax::Mul => "*",
@@ -550,8 +551,32 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
             }
             out.push(')');
         }
+        TypeSyntax::BuiltinCall { builtin, args, .. } => {
+            out.push('@');
+            out.push_str(&builtin.name);
+            out.push('(');
+            for (index, arg) in args.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                format_expr(out, arg);
+            }
+            out.push(')');
+        }
         TypeSyntax::Slice { element, .. } => {
             out.push_str("[]");
+            format_type(out, element);
+        }
+        TypeSyntax::ManyPointer {
+            element,
+            zero_terminated,
+            ..
+        } => {
+            if *zero_terminated {
+                out.push_str("[*:0]");
+            } else {
+                out.push_str("[*]");
+            }
             format_type(out, element);
         }
         TypeSyntax::Option { inner, .. } => {

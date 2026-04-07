@@ -147,6 +147,10 @@ pub fn layout_of_type(
             size: target.pointer_size,
             align: target.pointer_align,
         }),
+        Type::ManyPointer { .. } => Some(TypeLayout {
+            size: target.pointer_size,
+            align: target.pointer_align,
+        }),
         Type::Slice { .. } | Type::String => Some(TypeLayout {
             size: 16,
             align: target.pointer_align.max(8),

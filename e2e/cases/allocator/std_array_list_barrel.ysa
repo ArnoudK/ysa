@@ -1,0 +1,9 @@
+std :: @import("std")
+
+main :: proc() i32 {
+    list : std.ArrayList(.c_alloc, i32) = std.ArrayList(.c_alloc, i32).init()
+    list.append(20)
+    list.append(22)
+    value :: list.at(1)
+    return value
+}

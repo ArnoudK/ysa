@@ -240,6 +240,7 @@ pub enum ExprSyntax {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinaryOpSyntax {
+    Eq,
     Add,
     Sub,
     Mul,
@@ -285,8 +286,21 @@ pub enum TypeSyntax {
         args: Vec<ExprSyntax>,
         span: Span,
     },
+    BuiltinCall {
+        builtin: BuiltinExprSyntax,
+        args: Vec<ExprSyntax>,
+        span: Span,
+    },
     Slice {
         span: Span,
+        allocator: Option<Box<ExprSyntax>>,
+        zero_terminated: bool,
+        element: Box<TypeSyntax>,
+    },
+    ManyPointer {
+        span: Span,
+        allocator: Option<Box<ExprSyntax>>,
+        zero_terminated: bool,
         element: Box<TypeSyntax>,
     },
     Option {
@@ -300,6 +314,7 @@ pub enum TypeSyntax {
     },
     Pointer {
         span: Span,
+        allocator: Option<Box<ExprSyntax>>,
         mutable: bool,
         pointee: Box<TypeSyntax>,
     },
@@ -373,6 +388,7 @@ enum TokenKind {
     Comma,
     Dot,
     Caret,
+    EqualEqual,
     Equal,
     BAnd,
     BOr,
@@ -484,6 +500,14 @@ impl<'a> Lexer<'a> {
                 '-' => tokens.push(self.simple_token(TokenKind::Minus)),
                 '^' => tokens.push(self.simple_token(TokenKind::Caret)),
                 '|' => tokens.push(self.simple_token(TokenKind::Pipe)),
+                '=' if self.peek_next() == Some('=') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::EqualEqual,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '=' if self.peek_next() == Some('>') => {
                     let start = self.pos;
                     self.pos += 2;
@@ -1284,11 +1308,11 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Option<ExprSyntax> {
-        self.parse_bitwise_expr(true)
+        self.parse_compare_expr(true)
     }
 
     fn parse_expr_without_tag_value(&mut self) -> Option<ExprSyntax> {
-        self.parse_bitwise_expr(false)
+        self.parse_compare_expr(false)
     }
 
     fn parse_expr_before_block(&mut self) -> Option<ExprSyntax> {
@@ -1302,6 +1326,17 @@ impl Parser {
         self.index = checkpoint;
         self.diagnostics.truncate(diagnostics_len);
         self.parse_expr_without_tag_value()
+    }
+
+    fn parse_compare_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
+        let mut expr = self.parse_bitwise_expr(allow_tag_value)?;
+        while let Some(op) = self.current_compare_op() {
+            self.bump();
+            let rhs = self.parse_bitwise_expr(allow_tag_value)?;
+            let span = Span::new(syntax_expr_span(&expr).start, syntax_expr_span(&rhs).end);
+            expr = ExprSyntax::Binary(Box::new(expr), op, Box::new(rhs), span);
+        }
+        Some(expr)
     }
 
     fn parse_bitwise_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
@@ -1695,6 +1730,13 @@ impl Parser {
         }
     }
 
+    fn current_compare_op(&self) -> Option<BinaryOpSyntax> {
+        match self.current_kind() {
+            TokenKind::EqualEqual => Some(BinaryOpSyntax::Eq),
+            _ => None,
+        }
+    }
+
     fn current_mul_op(&self) -> Option<BinaryOpSyntax> {
         match self.current_kind() {
             TokenKind::Star => Some(BinaryOpSyntax::Mul),
@@ -1722,12 +1764,57 @@ impl Parser {
         let base = if self.at(&TokenKind::LBracket) {
             let start = self.current_span().start;
             self.bump();
+            let many = if matches!(self.current_kind(), TokenKind::Star) {
+                self.bump();
+                true
+            } else {
+                false
+            };
+            let zero_terminated = if self.at(&TokenKind::Colon) {
+                self.bump();
+                match self.current_kind() {
+                    TokenKind::Int(0) => {
+                        self.bump();
+                        true
+                    }
+                    _ => {
+                        self.error_here("expected `0` in zero-terminated slice type");
+                        false
+                    }
+                }
+            } else {
+                false
+            };
             self.expect(TokenKind::RBracket, "expected `]` in slice type");
+            let allocator = if self.at(&TokenKind::LParen) {
+                self.bump();
+                let allocator = self.parse_expr().map(Box::new).unwrap_or_else(|| {
+                    Box::new(ExprSyntax::Name(NameExprSyntax {
+                        name: "_".to_string(),
+                        span: Span::new(0, 0),
+                    }))
+                });
+                self.expect(TokenKind::RParen, "expected `)` after slice allocator");
+                Some(allocator)
+            } else {
+                None
+            };
             let element = self.parse_type();
             let end = type_span(&element).end;
-            TypeSyntax::Slice {
-                span: Span::new(start, end),
-                element: Box::new(element),
+            if many {
+                TypeSyntax::ManyPointer {
+                    span: Span::new(start, end),
+                    allocator,
+                    zero_terminated,
+                    element: Box::new(element),
+                }
+            } else {
+                TypeSyntax::Slice {
+                    span: Span::new(start, end),
+                    allocator,
+                    zero_terminated,
+                    element: Box::new(element),
+                }
             }
         } else if self.at(&TokenKind::Question) {
             let start = self.current_span().start;
@@ -1747,15 +1834,65 @@ impl Parser {
             } else {
                 false
             };
+            let allocator = if self.at(&TokenKind::LParen) {
+                self.bump();
+                let allocator = self.parse_expr().map(Box::new).unwrap_or_else(|| {
+                    Box::new(ExprSyntax::Name(NameExprSyntax {
+                        name: "_".to_string(),
+                        span: Span::new(0, 0),
+                    }))
+                });
+                self.expect(TokenKind::RParen, "expected `)` after pointer allocator");
+                Some(allocator)
+            } else {
+                None
+            };
             let pointee = self.parse_type();
             let end = type_span(&pointee).end;
             TypeSyntax::Pointer {
                 span: Span::new(start, end),
+                allocator,
                 mutable,
                 pointee: Box::new(pointee),
             }
         } else if self.at(&TokenKind::Proc) {
             self.parse_proc_type()
+        } else if matches!(self.current_kind(), TokenKind::Builtin(_)) {
+            let (name, builtin_span) = self
+                .expect_builtin_with_span("expected builtin type constructor")
+                .unwrap_or_else(|| ("_".to_string(), Span::new(0, 0)));
+            let builtin = BuiltinExprSyntax {
+                name,
+                span: builtin_span,
+            };
+            let start = builtin_span.start;
+            self.expect(
+                TokenKind::LParen,
+                "expected `(` after builtin type constructor",
+            );
+            let mut args = Vec::new();
+            self.skip_newlines();
+            while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
+                args.push(self.parse_expr().unwrap_or_else(|| {
+                    ExprSyntax::Name(NameExprSyntax {
+                        name: "_".to_string(),
+                        span: Span::new(0, 0),
+                    })
+                }));
+                if self.at(&TokenKind::Comma) {
+                    self.bump();
+                    self.skip_newlines();
+                } else {
+                    break;
+                }
+            }
+            let end = self.current_span().end;
+            self.expect(TokenKind::RParen, "expected `)` after builtin type arguments");
+            TypeSyntax::BuiltinCall {
+                builtin,
+                args,
+                span: Span::new(start, end),
+            }
         } else {
             let (name, span) = self
                 .expect_ident_with_span("expected type name")
@@ -1992,6 +2129,21 @@ impl Parser {
         }
     }
 
+    fn expect_builtin_with_span(&mut self, message: &str) -> Option<(String, Span)> {
+        match self.current_kind() {
+            TokenKind::Builtin(name) => {
+                let name = name.clone();
+                let span = self.current_span();
+                self.bump();
+                Some((name, span))
+            }
+            _ => {
+                self.error_here(message);
+                None
+            }
+        }
+    }
+
     fn expect(&mut self, expected: TokenKind, message: &str) {
         if self.at(&expected) {
             self.bump();
@@ -2169,7 +2321,9 @@ fn type_span(ty: &TypeSyntax) -> Span {
         TypeSyntax::Named { span, .. } => *span,
         TypeSyntax::Path { span, .. } => *span,
         TypeSyntax::Call { span, .. } => *span,
+        TypeSyntax::BuiltinCall { span, .. } => *span,
         TypeSyntax::Slice { span, .. } => *span,
+        TypeSyntax::ManyPointer { span, .. } => *span,
         TypeSyntax::Option { span, .. } => *span,
         TypeSyntax::ErrorUnion { span, .. } => *span,
         TypeSyntax::Pointer { span, .. } => *span,
@@ -2418,6 +2572,7 @@ mod tests {
         let source = r#"
             main :: proc() i32 {
                 value : i32 : 1 + 2 * 3
+                same : bool : value == 7
                 mask : i32 : value bAnd 7
                 wrap : i32 : value +% 1
                 return value
@@ -2594,6 +2749,36 @@ mod tests {
         assert_eq!(callee[0].name, "math");
         assert_eq!(callee[1].name, "Pair");
         assert_eq!(args.len(), 1);
+    }
+
+    #[test]
+    fn parses_builtin_allocator_aware_type_constructors() {
+        let source = r#"
+            main :: proc(items: [](.c_alloc)i32, ptr: ^(.gc_alloc)i32, text: [:0]u8, bytes: [*:0](.stack)u8) void {
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
+            panic!("expected proc");
+        };
+        assert!(matches!(
+            proc.params[0].ty,
+            super::TypeSyntax::Slice { allocator: Some(_), zero_terminated: false, .. }
+        ));
+        assert!(matches!(
+            proc.params[1].ty,
+            super::TypeSyntax::Pointer { allocator: Some(_), .. }
+        ));
+        assert!(matches!(
+            proc.params[2].ty,
+            super::TypeSyntax::Slice { allocator: None, zero_terminated: true, .. }
+        ));
+        assert!(matches!(
+            proc.params[3].ty,
+            super::TypeSyntax::ManyPointer { allocator: Some(_), zero_terminated: true, .. }
+        ));
     }
 
     #[test]

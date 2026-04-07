@@ -11,7 +11,7 @@ mod typecheck;
 
 pub use builtins::{
     builtin_module_registry, source_module_decl_table, source_module_info, source_module_members,
-    source_module_members_from_heads,
+    source_module_members_from_heads, standard_library_source_path,
 };
 pub use comptime::{
     ComptimeModuleInput, collect_registration_requests, collect_registration_requests_with_modules,
@@ -157,7 +157,87 @@ pub fn validate_semantic_module(module: &SemanticModule) -> Vec<Diagnostic> {
         }
     }
 
+    for decl in &module.decls {
+        match decl {
+            Decl::Struct(item) => {
+                for field in &item.fields {
+                    if type_contains_allocator(&field.ty, AllocatorKind::Stack) {
+                        diagnostics.push(Diagnostic::error(
+                            format!(
+                                "struct fields cannot use `{}`-allocated reference types because they may escape the current frame",
+                                AllocatorKind::Stack.display()
+                            ),
+                            Some(field.definition_span),
+                        ));
+                    }
+                }
+            }
+            Decl::Proc(proc) => {
+                if type_contains_allocator(&proc.return_type, AllocatorKind::Stack) {
+                    diagnostics.push(Diagnostic::error(
+                        format!(
+                            "procedures cannot return `{}`-allocated reference types",
+                            AllocatorKind::Stack.display()
+                        ),
+                        Some(proc.definition_span),
+                    ));
+                }
+                for param in &proc.params {
+                    if type_contains_allocator(&param.binding.ty, AllocatorKind::Stack) {
+                        diagnostics.push(Diagnostic::error(
+                            format!(
+                                "procedure parameters cannot use `{}`-allocated reference types",
+                                AllocatorKind::Stack.display()
+                            ),
+                            Some(param.binding.definition_span),
+                        ));
+                    }
+                }
+            }
+            Decl::Const(_) => {}
+        }
+    }
+
     diagnostics
+}
+
+fn type_contains_allocator(ty: &Type, allocator: AllocatorKind) -> bool {
+    match ty {
+        Type::Slice {
+            element,
+            allocator: Some(found),
+            ..
+        } => *found == allocator || type_contains_allocator(element, allocator),
+        Type::ManyPointer {
+            element,
+            allocator: Some(found),
+            ..
+        } => *found == allocator || type_contains_allocator(element, allocator),
+        Type::Slice { element, .. } | Type::Option(element) => {
+            type_contains_allocator(element, allocator)
+        }
+        Type::ManyPointer { element, .. } => type_contains_allocator(element, allocator),
+        Type::Pointer {
+            pointee,
+            allocator: Some(found),
+            ..
+        } => *found == allocator || type_contains_allocator(pointee, allocator),
+        Type::Pointer { pointee, .. } => type_contains_allocator(pointee, allocator),
+        Type::ErrorUnion { error, payload } => {
+            type_contains_allocator(error, allocator) || type_contains_allocator(payload, allocator)
+        }
+        Type::Proc {
+            params,
+            return_type,
+            ..
+        } => {
+            params
+                .iter()
+                .any(|param| type_contains_allocator(&param.ty, allocator))
+                || type_contains_allocator(return_type, allocator)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

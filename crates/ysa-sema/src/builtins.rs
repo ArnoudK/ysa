@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    fs,
     path::{Component, Path, PathBuf},
 };
 
@@ -14,7 +15,7 @@ pub(crate) fn resolve_import_target(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<ModuleKey> {
     match target {
-        "std" => Some(ModuleKey::Builtin("builtin:std".to_string())),
+        "std" => Some(ModuleKey::SourcePath(standard_library_source_path())),
         "builtin" => Some(ModuleKey::Builtin("builtin:builtin".to_string())),
         other if other.starts_with('.') && other.ends_with(".ysa") => {
             normalize_import_path(current_module, other).map(ModuleKey::SourcePath)
@@ -27,6 +28,15 @@ pub(crate) fn resolve_import_target(
             None
         }
     }
+}
+
+pub fn standard_library_source_path() -> String {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|path| path.parent())
+        .unwrap_or(manifest_dir);
+    normalize_path(&repo_root.join("std").join("std.ysa"))
 }
 
 fn normalize_import_path(current_module: &ModuleKey, target: &str) -> Option<String> {
@@ -57,36 +67,208 @@ fn normalize_path(path: &Path) -> String {
 }
 
 pub fn builtin_module_registry() -> ModuleRegistry {
+    load_standard_library_registry()
+}
+
+fn load_standard_library_registry() -> ModuleRegistry {
     let mut registry = ModuleRegistry::new();
-
-    let std_root = CanonicalPath::new(ModuleKey::Builtin("builtin:std".to_string()));
-    let std_debug = std_root.child("debug");
-    let std_mem = std_root.child("mem");
-    let std_builtin = std_root.child("builtin");
-
-    registry.insert(
-        std_root.clone(),
-        ModuleInfo {
-            decls: builtin_module_members(&[
-                ("debug", Type::Module(std_debug.clone()), std_debug.clone()),
-                ("mem", Type::Module(std_mem.clone()), std_mem),
-                ("builtin", Type::Module(std_builtin.clone()), std_builtin),
-            ]),
-            structs: StructTable::default(),
-            proc_heads: HashMap::new(),
-        },
-    );
-
-    registry.insert(
-        std_debug.clone(),
-        ModuleInfo {
-            decls: builtin_module_members(&[("print", Type::Unknown, std_debug.child("print"))]),
-            structs: StructTable::default(),
-            proc_heads: HashMap::new(),
-        },
-    );
-
+    let mut visited = HashMap::<String, ()>::new();
+    load_standard_library_module(&standard_library_source_path(), &mut visited, &mut registry);
     registry
+}
+
+fn load_standard_library_module(
+    path: &str,
+    visited: &mut HashMap<String, ()>,
+    registry: &mut ModuleRegistry,
+) {
+    if visited.contains_key(path) {
+        return;
+    }
+    visited.insert(path.to_string(), ());
+
+    let source = fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("failed to read standard library module `{path}`: {error}"));
+    let parsed = ysa_syntax::parse(&source);
+    if !parsed.diagnostics.is_empty() {
+        panic!(
+            "failed to parse standard library module `{path}`: {:?}",
+            parsed.diagnostics
+        );
+    }
+    let module_key = ModuleKey::SourcePath(path.to_string());
+
+    let imports = collect_std_import_module_keys(&parsed.module, &module_key);
+    for import in &imports {
+        let ModuleKey::SourcePath(import_path) = import else {
+            continue;
+        };
+        load_standard_library_module(import_path, visited, registry);
+    }
+
+    let declared = build_declared_module(&parsed.module, module_key.clone());
+    let requests = collect_registration_requests(&parsed.module, &declared);
+    let elaborated = elaborate_declared_module_with_requests(&declared, requests.requests);
+    let typed = typecheck_elaborated_module(&parsed.module, &elaborated.module, registry);
+    let info = source_module_info(&typed.module);
+    registry.insert(CanonicalPath::new(module_key), info);
+}
+
+fn collect_std_import_module_keys(
+    module: &ysa_syntax::ModuleSyntax,
+    current_module: &ModuleKey,
+) -> Vec<ModuleKey> {
+    let mut imports = Vec::new();
+    for item in &module.items {
+        collect_std_imports_from_item(item, current_module, &mut imports);
+    }
+    imports
+}
+
+fn collect_std_imports_from_item(
+    item: &ysa_syntax::ItemSyntax,
+    current_module: &ModuleKey,
+    imports: &mut Vec<ModuleKey>,
+) {
+    match item {
+        ysa_syntax::ItemSyntax::Directive(item) => {
+            collect_std_imports_from_expr(&item.expr, current_module, imports)
+        }
+        ysa_syntax::ItemSyntax::Struct(item) => {
+            for member in &item.members {
+                if let ysa_syntax::StructMemberSyntax::Item(item) = member {
+                    collect_std_imports_from_item(item, current_module, imports);
+                }
+            }
+        }
+        ysa_syntax::ItemSyntax::Const(item) => {
+            collect_std_imports_from_expr(&item.value, current_module, imports)
+        }
+        ysa_syntax::ItemSyntax::Proc(item) => {
+            for statement in &item.body.statements {
+                collect_std_imports_from_stmt(statement, current_module, imports);
+            }
+        }
+        ysa_syntax::ItemSyntax::Tag(_) | ysa_syntax::ItemSyntax::Error(_) => {}
+    }
+}
+
+fn collect_std_imports_from_stmt(
+    statement: &ysa_syntax::StmtSyntax,
+    current_module: &ModuleKey,
+    imports: &mut Vec<ModuleKey>,
+) {
+    match statement {
+        ysa_syntax::StmtSyntax::Binding(binding) => {
+            collect_std_imports_from_expr(&binding.value, current_module, imports)
+        }
+        ysa_syntax::StmtSyntax::Assign(assign) => {
+            collect_std_imports_from_expr(&assign.value, current_module, imports);
+        }
+        ysa_syntax::StmtSyntax::Match(statement) => {
+            collect_std_imports_from_expr(&statement.value, current_module, imports);
+            for arm in &statement.arms {
+                for statement in &arm.block.statements {
+                    collect_std_imports_from_stmt(statement, current_module, imports);
+                }
+            }
+        }
+        ysa_syntax::StmtSyntax::For(statement) => {
+            match &statement.source {
+                ysa_syntax::ForSourceSyntax::Expr(expr) => {
+                    collect_std_imports_from_expr(expr, current_module, imports)
+                }
+                ysa_syntax::ForSourceSyntax::Range { start, end, .. } => {
+                    collect_std_imports_from_expr(start, current_module, imports);
+                    collect_std_imports_from_expr(end, current_module, imports);
+                }
+            }
+            for statement in &statement.body.statements {
+                collect_std_imports_from_stmt(statement, current_module, imports);
+            }
+        }
+        ysa_syntax::StmtSyntax::While(statement) => {
+            collect_std_imports_from_expr(&statement.condition, current_module, imports);
+            for statement in &statement.body.statements {
+                collect_std_imports_from_stmt(statement, current_module, imports);
+            }
+        }
+        ysa_syntax::StmtSyntax::Give(expr)
+        | ysa_syntax::StmtSyntax::Return(Some(expr))
+        | ysa_syntax::StmtSyntax::Expr(expr) => {
+            collect_std_imports_from_expr(expr, current_module, imports)
+        }
+        ysa_syntax::StmtSyntax::Return(None) => {}
+    }
+}
+
+fn collect_std_imports_from_expr(
+    expr: &ysa_syntax::ExprSyntax,
+    current_module: &ModuleKey,
+    imports: &mut Vec<ModuleKey>,
+) {
+    match expr {
+        ysa_syntax::ExprSyntax::Call(callee, args) => {
+            if let ysa_syntax::ExprSyntax::Builtin(name) = callee.as_ref()
+                && name.name == "import"
+                && let Some(ysa_syntax::ExprSyntax::String(target, span)) = args.first()
+            {
+                if let Some(module_key) =
+                    resolve_import_target(current_module, target, *span, &mut Vec::new())
+                {
+                    imports.push(module_key);
+                }
+            }
+            collect_std_imports_from_expr(callee, current_module, imports);
+            for arg in args {
+                collect_std_imports_from_expr(arg, current_module, imports);
+            }
+        }
+        ysa_syntax::ExprSyntax::Field(base, _) => {
+            collect_std_imports_from_expr(base, current_module, imports)
+        }
+        ysa_syntax::ExprSyntax::Index(base, index, _) => {
+            collect_std_imports_from_expr(base, current_module, imports);
+            collect_std_imports_from_expr(index, current_module, imports);
+        }
+        ysa_syntax::ExprSyntax::TagValue(callee, value, _) => {
+            collect_std_imports_from_expr(callee, current_module, imports);
+            if let Some(value) = value {
+                collect_std_imports_from_expr(value, current_module, imports);
+            }
+        }
+        ysa_syntax::ExprSyntax::StructValue(_, fields, _) => {
+            for field in fields {
+                collect_std_imports_from_expr(&field.value, current_module, imports);
+            }
+        }
+        ysa_syntax::ExprSyntax::AddressOf(inner, _)
+        | ysa_syntax::ExprSyntax::Not(inner, _)
+        | ysa_syntax::ExprSyntax::Deref(inner, _)
+        | ysa_syntax::ExprSyntax::Try(inner, _)
+        | ysa_syntax::ExprSyntax::Neg(inner, _) => {
+            collect_std_imports_from_expr(inner, current_module, imports)
+        }
+        ysa_syntax::ExprSyntax::OrElse(lhs, rhs, _)
+        | ysa_syntax::ExprSyntax::Binary(lhs, _, rhs, _) => {
+            collect_std_imports_from_expr(lhs, current_module, imports);
+            collect_std_imports_from_expr(rhs, current_module, imports);
+        }
+        ysa_syntax::ExprSyntax::Catch { expr, block, .. } => {
+            collect_std_imports_from_expr(expr, current_module, imports);
+            for statement in &block.statements {
+                collect_std_imports_from_stmt(statement, current_module, imports);
+            }
+        }
+        ysa_syntax::ExprSyntax::Builtin(_)
+        | ysa_syntax::ExprSyntax::Name(_)
+        | ysa_syntax::ExprSyntax::InferredMember(_)
+        | ysa_syntax::ExprSyntax::Int(_, _)
+        | ysa_syntax::ExprSyntax::Bool(_, _)
+        | ysa_syntax::ExprSyntax::String(_, _)
+        | ysa_syntax::ExprSyntax::StructType(_, _)
+        | ysa_syntax::ExprSyntax::Type(_) => {}
+    }
 }
 
 pub fn source_module_members(module: &SemanticModule) -> DeclTable {
@@ -309,22 +491,4 @@ fn source_module_members_from_decls(
         }
     }
     members
-}
-
-fn builtin_module_members(entries: &[(&str, Type, CanonicalPath)]) -> DeclTable {
-    let mut table = DeclTable::default();
-    table.register_container_parent(ContainerId(0), None);
-    for (index, (name, ty, canonical_path)) in entries.iter().enumerate() {
-        table.insert(DeclInfo {
-            decl_id: DeclId(index as u32),
-            name: (*name).to_string(),
-            owner_container_id: ContainerId(0),
-            container_id: ContainerId(0),
-            definition_span: Span::new(0, 0),
-            canonical_path: canonical_path.clone(),
-            ty: ty.clone(),
-            const_value: None,
-        });
-    }
-    table
 }

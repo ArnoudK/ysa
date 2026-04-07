@@ -22,11 +22,17 @@ pub enum BinaryOp {
     BitRotR,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompareOp {
+    Eq,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AllocatorKind {
     C,
     Arena,
     Gc,
+    Stack,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -391,6 +397,7 @@ pub enum ExprKind {
         block: Block,
     },
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
+    Compare(Box<Expr>, CompareOp, Box<Expr>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -414,6 +421,13 @@ pub enum Type {
     String,
     Slice {
         element: Arc<Type>,
+        zero_terminated: bool,
+        gc_managed: bool,
+        allocator: Option<AllocatorKind>,
+    },
+    ManyPointer {
+        element: Arc<Type>,
+        zero_terminated: bool,
         gc_managed: bool,
         allocator: Option<AllocatorKind>,
     },
@@ -580,8 +594,8 @@ pub struct TypedModule {
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct StructTable {
-    by_name: HashMap<String, DeclId>,
-    infos: HashMap<DeclId, StructInfo>,
+    by_name: HashMap<String, (ModuleKey, DeclId)>,
+    infos: HashMap<(ModuleKey, DeclId), StructInfo>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -684,10 +698,55 @@ impl Type {
             Type::F32 => "f32".to_string(),
             Type::F64 => "f64".to_string(),
             Type::String => "string".to_string(),
-            Type::Slice { element, .. } => format!("[]{}", element.display()),
+            Type::Slice {
+                element,
+                zero_terminated,
+                allocator: Some(allocator),
+                ..
+            } => {
+                let prefix = if *zero_terminated { "[:0]" } else { "[]" };
+                format!("{prefix}({}){}", allocator.display(), element.display())
+            }
+            Type::Slice {
+                element,
+                zero_terminated,
+                ..
+            } => {
+                let prefix = if *zero_terminated { "[:0]" } else { "[]" };
+                format!("{prefix}{}", element.display())
+            }
+            Type::ManyPointer {
+                element,
+                zero_terminated,
+                allocator: Some(allocator),
+                ..
+            } => {
+                let prefix = if *zero_terminated { "[*:0]" } else { "[*]" };
+                format!("{prefix}({}){}", allocator.display(), element.display())
+            }
+            Type::ManyPointer {
+                element,
+                zero_terminated,
+                ..
+            } => {
+                let prefix = if *zero_terminated { "[*:0]" } else { "[*]" };
+                format!("{prefix}{}", element.display())
+            }
             Type::Option(inner) => format!("?{}", inner.display()),
             Type::ErrorUnion { error, payload } => {
                 format!("{}!{}", error.display(), payload.display())
+            }
+            Type::Pointer {
+                pointee,
+                mutable,
+                allocator: Some(allocator),
+                ..
+            } => {
+                if *mutable {
+                    format!("^mut ({}){}", allocator.display(), pointee.display())
+                } else {
+                    format!("^({}){}", allocator.display(), pointee.display())
+                }
             }
             Type::Pointer {
                 pointee, mutable, ..
@@ -775,7 +834,9 @@ impl Type {
 
     pub fn allocator_kind(&self) -> Option<AllocatorKind> {
         match self {
-            Type::Slice { allocator, .. } | Type::Pointer { allocator, .. } => *allocator,
+            Type::Slice { allocator, .. }
+            | Type::ManyPointer { allocator, .. }
+            | Type::Pointer { allocator, .. } => *allocator,
             _ => None,
         }
     }
@@ -787,6 +848,7 @@ impl AllocatorKind {
             Self::C => ".c_alloc",
             Self::Arena => ".arena_alloc",
             Self::Gc => ".gc_alloc",
+            Self::Stack => ".stack",
         }
     }
 }
@@ -802,9 +864,8 @@ impl AbiKind {
 impl PartialEq for AggregateType {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name
-            && (self.module_key == other.module_key
-                && (self.decl_id == other.decl_id
-                    || (self.name.contains('(') && self.module_key.is_some()))
+            && ((self.name.contains('(') && self.module_key.is_some() && other.module_key.is_some())
+                || (self.module_key == other.module_key && self.decl_id == other.decl_id)
                 || !self.is_resolved()
                 || !other.is_resolved())
     }
@@ -814,21 +875,26 @@ impl Eq for AggregateType {}
 
 impl StructTable {
     pub fn insert(&mut self, info: StructInfo) {
-        self.by_name.insert(info.name.clone(), info.decl_id);
-        self.infos.insert(info.decl_id, info);
+        let key = (info.canonical_path.module.clone(), info.decl_id);
+        self.by_name.insert(info.name.clone(), key.clone());
+        self.infos.insert(key, info);
     }
 
     pub fn get(&self, name: &str) -> Option<&StructInfo> {
-        let decl_id = self.by_name.get(name)?;
-        self.infos.get(decl_id)
+        let key = self.by_name.get(name)?;
+        self.infos.get(key)
     }
 
-    pub fn get_by_id(&self, decl_id: DeclId) -> Option<&StructInfo> {
-        self.infos.get(&decl_id)
+    pub fn get_by_id(&self, module_key: &ModuleKey, decl_id: DeclId) -> Option<&StructInfo> {
+        self.infos.get(&(module_key.clone(), decl_id))
     }
 
     pub fn get_aggregate(&self, aggregate: &AggregateType) -> Option<&StructInfo> {
-        self.get_by_id(aggregate.decl_id)
+        aggregate
+            .module_key
+            .as_ref()
+            .and_then(|module_key| self.get_by_id(module_key, aggregate.decl_id))
+            .or_else(|| self.get(&aggregate.name))
     }
 
     pub fn aggregate_type(&self, name: &str) -> Option<AggregateType> {

@@ -597,6 +597,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                             AllocatorKind::C => {
                                 self.declare_libc_calloc()?;
                             }
+                            AllocatorKind::Stack => {}
                         }
                     }
                     if let Rvalue::Realloc { allocator, .. } = value {
@@ -608,7 +609,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                             AllocatorKind::C => {
                                 self.declare_runtime_c_realloc_raw()?;
                             }
-                            AllocatorKind::Arena => {}
+                            AllocatorKind::Arena | AllocatorKind::Stack => {}
                         }
                     }
                     if let Rvalue::Free { allocator, .. } = value
@@ -1658,7 +1659,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             }
             Type::F32 => Ok(self.context.f32_type().into()),
             Type::F64 => Ok(self.context.f64_type().into()),
-            Type::Pointer { gc_managed, .. } => Ok(self
+            Type::Pointer { gc_managed, .. } | Type::ManyPointer { gc_managed, .. } => Ok(self
                 .context
                 .ptr_type(gc_address_space(*gc_managed))
                 .into()),
@@ -1993,7 +1994,7 @@ fn debug_type_for<'ctx>(
             .create_basic_type("f64", 64, DW_ATE_FLOAT, DIFlags::PUBLIC)
             .map_err(|error| BackendError::Llvm(error.to_string()))?
             .as_type()),
-        Type::Pointer { pointee, .. } => {
+        Type::Pointer { pointee, .. } | Type::ManyPointer { element: pointee, .. } => {
             let pointee_ty = debug_type_for(module, pointee)?;
             let type_name = debug_type_name(ty);
             Ok(debug
@@ -2055,6 +2056,7 @@ fn debug_type_for<'ctx>(
         }
         Type::Slice {
             element,
+            zero_terminated: _,
             gc_managed,
             allocator,
         } => {
@@ -2265,6 +2267,14 @@ fn debug_type_name(ty: &Type) -> String {
         Type::Unit => "void".to_string(),
         Type::String => "string".to_string(),
         Type::Slice { element, .. } => format!("[]{}", debug_type_name(element)),
+        Type::ManyPointer {
+            element,
+            zero_terminated,
+            ..
+        } => {
+            let prefix = if *zero_terminated { "[*:0]" } else { "[*]" };
+            format!("{prefix}{}", debug_type_name(element))
+        }
         Type::Option(inner) => format!("?{}", debug_type_name(inner)),
         Type::Pointer {
             pointee, mutable, ..
@@ -2293,10 +2303,16 @@ fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
         Type::Pointer {
             gc_managed: true, ..
         }
+        | Type::ManyPointer {
+            gc_managed: true, ..
+        }
         | Type::Slice {
             gc_managed: true, ..
         } => true,
         Type::Pointer {
+            gc_managed: false, ..
+        }
+        | Type::ManyPointer {
             gc_managed: false, ..
         }
         | Type::Slice {
@@ -2358,6 +2374,7 @@ fn trace_type_identity(ty: &Type) -> String {
         ),
         Type::Slice {
             element,
+            zero_terminated: _,
             gc_managed,
             allocator,
         } => format!(
@@ -3040,6 +3057,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             AllocatorKind::Gc => self.lower_gc_alloc(result_ty, element_ty, count),
             AllocatorKind::C => self.lower_raw_alloc(result_ty, element_ty, count, false),
             AllocatorKind::Arena => self.lower_raw_alloc(result_ty, element_ty, count, true),
+            AllocatorKind::Stack => self.lower_stack_alloc(result_ty, element_ty, count),
         }
     }
 
@@ -3131,9 +3149,9 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 "@realloc requires a slice result type".to_string(),
             ));
         };
-        if matches!(allocator, AllocatorKind::Arena) {
+        if matches!(allocator, AllocatorKind::Arena | AllocatorKind::Stack) {
             return Err(BackendError::InvalidMir(
-                "`@realloc(.arena_alloc, ...)` is not supported".to_string(),
+                format!("`@realloc({}, ...)` is not supported", allocator.display()),
             ));
         }
         let usize_ty = self.module.pointer_sized_int_type();
@@ -3243,7 +3261,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                     })?
                     .into_pointer_value()
             }
-            AllocatorKind::Arena => unreachable!(),
+            AllocatorKind::Arena | AllocatorKind::Stack => unreachable!(),
         };
         let slice_ty = self.module.lower_basic_type(result_ty)?.into_struct_type();
         let mut new_slice = slice_ty.get_undef();
@@ -3451,6 +3469,69 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
         }
     }
 
+    fn lower_stack_alloc(
+        &mut self,
+        result_ty: &Type,
+        element_ty: &Type,
+        count: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let usize_ty = self.module.pointer_sized_int_type();
+        let count_value = self
+            .lower_operand_with_llvm_type(count, usize_ty.into())?
+            .into_int_value();
+        let element_basic_ty = self.module.lower_basic_type(element_ty)?;
+        let element_size_bytes = self
+            .module
+            .target_data
+            .get_store_size(&element_basic_ty.as_any_type_enum());
+        let element_size = usize_ty.const_int(element_size_bytes, false);
+        let element_align = u32::from(
+            self.module
+                .target_data
+                .get_abi_alignment(&element_basic_ty.as_any_type_enum()),
+        );
+        let ptr = self
+            .builder
+            .build_array_alloca(element_basic_ty, count_value, "stack_alloc")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let total_size = self
+            .builder
+            .build_int_mul(count_value, element_size, "stack_alloc_size")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let zero = self.context().i8_type().const_zero();
+        let _ = self
+            .builder
+            .build_memset(ptr, element_align, zero, total_size)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        match result_ty {
+            Type::Pointer { gc_managed: false, .. } => Ok(ptr.into()),
+            Type::Slice { gc_managed: false, .. } => {
+                let slice_ty = self.module.lower_basic_type(result_ty)?.into_struct_type();
+                let mut slice = slice_ty.get_undef();
+                slice = self
+                    .builder
+                    .build_insert_value(slice, count_value, 0, "slice_len")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_struct_value();
+                slice = self
+                    .builder
+                    .build_insert_value(slice, ptr, 1, "slice_ptr")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_struct_value();
+                Ok(slice.into())
+            }
+            Type::Pointer { gc_managed: true, .. } | Type::Slice { gc_managed: true, .. } => {
+                Err(BackendError::InvalidMir(
+                    "stack allocation cannot produce a GC-managed pointer or slice".to_string(),
+                ))
+            }
+            other => Err(BackendError::InvalidMir(format!(
+                "stack allocation requires pointer or slice result, got `{}`",
+                display_type(other)
+            ))),
+        }
+    }
+
     fn lower_binary(
         &mut self,
         ty: &Type,
@@ -3523,11 +3604,13 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             match op {
                 CompareOp::Lt => inkwell::IntPredicate::SLT,
                 CompareOp::Le => inkwell::IntPredicate::SLE,
+                CompareOp::Eq => inkwell::IntPredicate::EQ,
             }
         } else {
             match op {
                 CompareOp::Lt => inkwell::IntPredicate::ULT,
                 CompareOp::Le => inkwell::IntPredicate::ULE,
+                CompareOp::Eq => inkwell::IntPredicate::EQ,
             }
         };
         Ok(self
@@ -3954,6 +4037,38 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
             return Ok(value.into());
         }
+        if matches!(
+            actual_ty,
+            Type::I8
+                | Type::I16
+                | Type::I32
+                | Type::I64
+                | Type::U8
+                | Type::U16
+                | Type::U32
+                | Type::U64
+                | Type::Isize
+                | Type::Usize
+        ) && matches!(
+            expected_ty,
+            Type::I8
+                | Type::I16
+                | Type::I32
+                | Type::I64
+                | Type::U8
+                | Type::U16
+                | Type::U32
+                | Type::U64
+                | Type::Isize
+                | Type::Usize
+        ) {
+            let target_ty = self.module.integer_type_for(expected_ty)?;
+            let value = self
+                .builder
+                .build_int_cast(value.into_int_value(), target_ty, "int_cast")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            return Ok(value.into());
+        }
         Err(BackendError::InvalidMir(format!(
             "LLVM operand coercion from `{}` to `{}` is not implemented",
             display_type(actual_ty),
@@ -4202,6 +4317,7 @@ fn display_type(ty: &Type) -> &'static str {
         Type::F64 => "f64",
         Type::String => "string",
         Type::Slice { .. } => "slice",
+        Type::ManyPointer { .. } => "many-pointer",
         Type::Option(_) => "option",
         Type::ErrorUnion { .. } => "error union",
         Type::Pointer { .. } => "pointer",
@@ -4236,6 +4352,7 @@ fn projected_field_type(ty: &Type, index: u32, mir: &MirModule) -> Result<Type, 
         }
         Type::Slice {
             element,
+            zero_terminated: _,
             gc_managed,
             allocator,
         } => match index {
@@ -5363,6 +5480,7 @@ mod tests {
                     definition_span: None,
                     ty: Type::Slice {
                         element: Arc::new(Type::I32),
+                        zero_terminated: false,
                         gc_managed: false,
                         allocator: None,
                     },

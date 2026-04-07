@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use ysa_diagnostics::Span;
 use ysa_sema::{
-    AggregateKind, AggregateType, AllocatorKind, BinaryOp, Block, Decl, DeclId, Expr, ExprKind,
-    ForSource, MatchPattern, ModuleKey, ParamMode, SemanticModule, Stmt, Type,
+    AggregateKind, AggregateType, AllocatorKind, BinaryOp, Block, CompareOp as SemaCompareOp,
+    Decl, DeclId, Expr, ExprKind, ForSource, MatchPattern, ModuleKey, ParamMode, SemanticModule,
+    Stmt, Type,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,6 +230,7 @@ pub enum Constant {
 pub enum CompareOp {
     Lt,
     Le,
+    Eq,
 }
 
 pub fn lower_to_mir(module: &SemanticModule) -> MirModule {
@@ -295,7 +297,10 @@ fn lower_function_to_mir(
     gc_enabled_procs: &HashMap<String, bool>,
 ) -> MirFunction {
     let mut local_ids = HashMap::new();
-    let gc_enabled = proc_contains_gc_enable(proc);
+    let gc_enabled = gc_enabled_procs
+        .get(&proc.canonical_path.mangle())
+        .copied()
+        .unwrap_or(false);
     let mut lowerer = FunctionLowerer {
         struct_info,
         gc_enabled_procs,
@@ -1494,6 +1499,13 @@ impl FunctionLowerer<'_> {
                 op: *op,
                 rhs: self.lower_expr_operand(rhs, current, local_ids),
             },
+            ExprKind::Compare(lhs, op, rhs) => Rvalue::Compare {
+                source: SourceInfo { span: expr.span },
+                ty: compare_operand_type(lhs, rhs),
+                lhs: self.lower_expr_operand(lhs, current, local_ids),
+                op: lower_compare_op(*op),
+                rhs: self.lower_expr_operand(rhs, current, local_ids),
+            },
             ExprKind::StructTypeLiteral(_) => {
                 unreachable!("compile-time-only struct type literals must not lower into MIR")
             }
@@ -1941,62 +1953,125 @@ impl FunctionLowerer<'_> {
 fn collect_gc_enabled_procs<'a>(
     modules: impl IntoIterator<Item = &'a SemanticModule>,
 ) -> HashMap<String, bool> {
-    let mut procs = HashMap::new();
-    for module in modules {
-        for decl in &module.decls {
-            let ysa_sema::Decl::Proc(proc) = decl else {
+    let procs = modules
+        .into_iter()
+        .flat_map(|module| module.decls.iter())
+        .filter_map(|decl| match decl {
+            ysa_sema::Decl::Proc(proc) if proc_is_runtime_lowerable(proc) => Some(proc),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
+    let mut gc_enabled = procs
+        .iter()
+        .map(|proc| (proc.canonical_path.mangle(), proc_uses_gc_directly(proc)))
+        .collect::<HashMap<_, _>>();
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for proc in &procs {
+            let canonical_name = proc.canonical_path.mangle();
+            if gc_enabled.get(&canonical_name).copied().unwrap_or(false) {
                 continue;
-            };
-            procs.insert(proc.canonical_path.mangle(), proc_contains_gc_enable(proc));
+            }
+            if block_calls_gc_enabled(&proc.body, &gc_enabled) {
+                gc_enabled.insert(canonical_name, true);
+                changed = true;
+            }
         }
     }
-    procs
+
+    gc_enabled
 }
 
-fn proc_contains_gc_enable(proc: &ysa_sema::ProcDecl) -> bool {
-    block_contains_gc_enable(&proc.body)
+fn proc_uses_gc_directly(proc: &ysa_sema::ProcDecl) -> bool {
+    proc.params
+        .iter()
+        .any(|param| param.binding.ty.uses_gc_managed_refs())
+        || proc.return_type.uses_gc_managed_refs()
+        || block_uses_gc_directly(&proc.body)
 }
 
-fn block_contains_gc_enable(block: &Block) -> bool {
-    block.statements.iter().any(stmt_contains_gc_enable)
+fn block_uses_gc_directly(block: &Block) -> bool {
+    block.statements.iter().any(stmt_uses_gc_directly)
 }
 
-fn stmt_contains_gc_enable(statement: &Stmt) -> bool {
+fn stmt_uses_gc_directly(statement: &Stmt) -> bool {
     match statement {
         Stmt::Bind { value, .. } | Stmt::Assign { value, .. } | Stmt::Give { value, .. } => {
-            expr_contains_gc_enable(value)
+            expr_uses_gc_directly(value)
         }
         Stmt::Match { value, arms, .. } => {
-            expr_contains_gc_enable(value)
-                || arms
-                    .iter()
-                    .any(|arm| block_contains_gc_enable(&arm.block))
+            expr_uses_gc_directly(value) || arms.iter().any(|arm| block_uses_gc_directly(&arm.block))
         }
         Stmt::For(statement) => match &statement.source {
             ForSource::Slice { value, .. } => {
-                expr_contains_gc_enable(value) || block_contains_gc_enable(&statement.body)
+                expr_uses_gc_directly(value) || block_uses_gc_directly(&statement.body)
             }
             ForSource::Range { start, end, .. } => {
-                expr_contains_gc_enable(start)
-                    || expr_contains_gc_enable(end)
-                    || block_contains_gc_enable(&statement.body)
+                expr_uses_gc_directly(start)
+                    || expr_uses_gc_directly(end)
+                    || block_uses_gc_directly(&statement.body)
             }
         },
         Stmt::While(statement) => {
-            expr_contains_gc_enable(&statement.condition)
-                || block_contains_gc_enable(&statement.body)
+            expr_uses_gc_directly(&statement.condition)
+                || block_uses_gc_directly(&statement.body)
         }
-        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_contains_gc_enable),
-        Stmt::Expr(expr) => expr_contains_gc_enable(expr),
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_uses_gc_directly),
+        Stmt::Expr(expr) => expr_uses_gc_directly(expr),
     }
 }
 
-fn expr_contains_gc_enable(expr: &Expr) -> bool {
+fn block_calls_gc_enabled(block: &Block, gc_enabled: &HashMap<String, bool>) -> bool {
+    block.statements
+        .iter()
+        .any(|statement| stmt_calls_gc_enabled(statement, gc_enabled))
+}
+
+fn stmt_calls_gc_enabled(statement: &Stmt, gc_enabled: &HashMap<String, bool>) -> bool {
+    match statement {
+        Stmt::Bind { value, .. } | Stmt::Assign { value, .. } | Stmt::Give { value, .. } => {
+            expr_calls_gc_enabled(value, gc_enabled)
+        }
+        Stmt::Match { value, arms, .. } => {
+            expr_calls_gc_enabled(value, gc_enabled)
+                || arms
+                    .iter()
+                    .any(|arm| block_calls_gc_enabled(&arm.block, gc_enabled))
+        }
+        Stmt::For(statement) => match &statement.source {
+            ForSource::Slice { value, .. } => {
+                expr_calls_gc_enabled(value, gc_enabled)
+                    || block_calls_gc_enabled(&statement.body, gc_enabled)
+            }
+            ForSource::Range { start, end, .. } => {
+                expr_calls_gc_enabled(start, gc_enabled)
+                    || expr_calls_gc_enabled(end, gc_enabled)
+                    || block_calls_gc_enabled(&statement.body, gc_enabled)
+            }
+        },
+        Stmt::While(statement) => {
+            expr_calls_gc_enabled(&statement.condition, gc_enabled)
+                || block_calls_gc_enabled(&statement.body, gc_enabled)
+        }
+        Stmt::Return { value, .. } => value
+            .as_ref()
+            .is_some_and(|value| expr_calls_gc_enabled(value, gc_enabled)),
+        Stmt::Expr(expr) => expr_calls_gc_enabled(expr, gc_enabled),
+    }
+}
+
+fn expr_uses_gc_directly(expr: &Expr) -> bool {
+    if expr.ty.uses_gc_managed_refs() {
+        return true;
+    }
     match &expr.kind {
         ExprKind::Call(callee, args) => {
-            matches!(&callee.kind, ExprKind::Builtin(name) if name == "withGC")
-                || expr_contains_gc_enable(callee)
-                || args.iter().any(expr_contains_gc_enable)
+            builtin_call_uses_gc_directly(callee, args)
+                || expr_uses_gc_directly(callee)
+                || args.iter().any(expr_uses_gc_directly)
         }
         ExprKind::AddressOf(inner)
         | ExprKind::Not(inner)
@@ -2004,23 +2079,25 @@ fn expr_contains_gc_enable(expr: &Expr) -> bool {
         | ExprKind::Try(inner)
         | ExprKind::OptionSome(inner)
         | ExprKind::ErrorUnionOk(inner)
-        | ExprKind::ErrorUnionErr(inner) => expr_contains_gc_enable(inner),
-        ExprKind::Field(base, _) => expr_contains_gc_enable(base),
+        | ExprKind::ErrorUnionErr(inner) => expr_uses_gc_directly(inner),
+        ExprKind::Field(base, _) => expr_uses_gc_directly(base),
         ExprKind::SliceIndex(base, index) => {
-            expr_contains_gc_enable(base) || expr_contains_gc_enable(index)
+            expr_uses_gc_directly(base) || expr_uses_gc_directly(index)
         }
-        ExprKind::OrElse(lhs, rhs) | ExprKind::Binary(lhs, _, rhs) => {
-            expr_contains_gc_enable(lhs) || expr_contains_gc_enable(rhs)
+        ExprKind::OrElse(lhs, rhs)
+        | ExprKind::Binary(lhs, _, rhs)
+        | ExprKind::Compare(lhs, _, rhs) => {
+            expr_uses_gc_directly(lhs) || expr_uses_gc_directly(rhs)
         }
         ExprKind::Catch { expr, block, .. } => {
-            expr_contains_gc_enable(expr) || block_contains_gc_enable(block)
+            expr_uses_gc_directly(expr) || block_uses_gc_directly(block)
         }
         ExprKind::StructValueLiteral(fields) => {
-            fields.iter().any(|field| expr_contains_gc_enable(&field.value))
+            fields.iter().any(|field| expr_uses_gc_directly(&field.value))
         }
         ExprKind::TagValueLiteral { value, .. } => value
             .as_ref()
-            .is_some_and(|value| expr_contains_gc_enable(value)),
+            .is_some_and(|value| expr_uses_gc_directly(value)),
         ExprKind::Int(_)
         | ExprKind::Bool(_)
         | ExprKind::String(_)
@@ -2029,6 +2106,71 @@ fn expr_contains_gc_enable(expr: &Expr) -> bool {
         | ExprKind::Name(_)
         | ExprKind::InferredMember(_)
         | ExprKind::Builtin(_) => false,
+    }
+}
+
+fn expr_calls_gc_enabled(expr: &Expr, gc_enabled: &HashMap<String, bool>) -> bool {
+    match &expr.kind {
+        ExprKind::Call(callee, args) => {
+            if let Some(canonical_name) = callee
+                .resolved_to
+                .as_ref()
+                .and_then(|resolved| resolved.canonical_path.as_ref())
+                .map(|path| path.mangle())
+                && gc_enabled.get(&canonical_name).copied().unwrap_or(false)
+            {
+                return true;
+            }
+            expr_calls_gc_enabled(callee, gc_enabled)
+                || args.iter().any(|arg| expr_calls_gc_enabled(arg, gc_enabled))
+        }
+        ExprKind::AddressOf(inner)
+        | ExprKind::Not(inner)
+        | ExprKind::Deref(inner)
+        | ExprKind::Try(inner)
+        | ExprKind::OptionSome(inner)
+        | ExprKind::ErrorUnionOk(inner)
+        | ExprKind::ErrorUnionErr(inner) => expr_calls_gc_enabled(inner, gc_enabled),
+        ExprKind::Field(base, _) => expr_calls_gc_enabled(base, gc_enabled),
+        ExprKind::SliceIndex(base, index) => {
+            expr_calls_gc_enabled(base, gc_enabled) || expr_calls_gc_enabled(index, gc_enabled)
+        }
+        ExprKind::OrElse(lhs, rhs)
+        | ExprKind::Binary(lhs, _, rhs)
+        | ExprKind::Compare(lhs, _, rhs) => {
+            expr_calls_gc_enabled(lhs, gc_enabled) || expr_calls_gc_enabled(rhs, gc_enabled)
+        }
+        ExprKind::Catch { expr, block, .. } => {
+            expr_calls_gc_enabled(expr, gc_enabled) || block_calls_gc_enabled(block, gc_enabled)
+        }
+        ExprKind::StructValueLiteral(fields) => fields
+            .iter()
+            .any(|field| expr_calls_gc_enabled(&field.value, gc_enabled)),
+        ExprKind::TagValueLiteral { value, .. } => value
+            .as_ref()
+            .is_some_and(|value| expr_calls_gc_enabled(value, gc_enabled)),
+        ExprKind::Int(_)
+        | ExprKind::Bool(_)
+        | ExprKind::String(_)
+        | ExprKind::StructTypeLiteral(_)
+        | ExprKind::OptionNone
+        | ExprKind::Name(_)
+        | ExprKind::InferredMember(_)
+        | ExprKind::Builtin(_) => false,
+    }
+}
+
+fn builtin_call_uses_gc_directly(callee: &Expr, args: &[Expr]) -> bool {
+    let ExprKind::Builtin(name) = &callee.kind else {
+        return false;
+    };
+    match name.as_str() {
+        "withGC" => true,
+        "create" | "alloc" | "collect" | "realloc" => args
+            .first()
+            .and_then(|allocator| allocator.const_value.as_ref())
+            .is_some_and(|value| matches!(value, ysa_sema::Value::Allocator(AllocatorKind::Gc))),
+        _ => false,
     }
 }
 
@@ -2418,6 +2560,37 @@ mod tests {
         let mir = lower_to_mir(&analysis.module);
         let block = &mir.functions[1].blocks[0];
 
+        let Some(Statement::Assign { value, .. }) = block
+            .statements
+            .iter()
+            .find(|statement| matches!(statement, Statement::Assign { .. }))
+        else {
+            panic!("expected call assignment");
+        };
+        let Rvalue::Call { safepoint, .. } = value else {
+            panic!("expected call rvalue");
+        };
+        assert!(*safepoint);
+    }
+
+    #[test]
+    fn infers_gc_enabled_callees_from_gc_alloc_without_with_gc() {
+        let source = r#"
+            make_value :: proc() ^mut i32 {
+                value := @create(.gc_alloc, i32)
+                return value
+            }
+
+            main :: proc() ^mut i32 {
+                return make_value()
+            }
+        "#;
+        let parsed = parse(source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module);
+
+        assert!(mir.functions[0].gc_enabled);
+        let block = &mir.functions[1].blocks[0];
         let Some(Statement::Assign { value, .. }) = block
             .statements
             .iter()
@@ -2850,7 +3023,7 @@ mod tests {
             ArrayList :: comptime proc(T: type) type {
                 return struct {
                     size : usize,
-                    items : []T,
+                    items : [](.c_alloc)T,
                     set_first :: proc(self: ArrayList(T), value: T) void {
                         self.items[0] = value
                     }
@@ -3043,6 +3216,25 @@ fn lower_simple_operand(
         ExprKind::Binary(_, _, _) => {
             panic!("TODO: MIR binary operands must lower through Rvalue::Binary")
         }
+        ExprKind::Compare(_, _, _) => {
+            panic!("TODO: MIR compare operands must lower through Rvalue::Compare")
+        }
+    }
+}
+
+fn lower_compare_op(op: SemaCompareOp) -> CompareOp {
+    match op {
+        SemaCompareOp::Eq => CompareOp::Eq,
+    }
+}
+
+fn compare_operand_type(lhs: &Expr, rhs: &Expr) -> Type {
+    if lhs.ty == Type::ConstInt && rhs.ty == Type::ConstInt {
+        Type::ConstInt
+    } else if lhs.ty == Type::ConstInt {
+        rhs.ty.clone()
+    } else {
+        lhs.ty.clone()
     }
 }
 
@@ -3118,6 +3310,7 @@ fn current_field_type(
             }),
         Type::Slice {
             element,
+            zero_terminated: _,
             gc_managed,
             allocator,
         } => match field {

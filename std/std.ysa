@@ -1,0 +1,33 @@
+debug :: @import("./debug.ysa")
+
+ArrayList :: comptime proc(A: Allocator, T: type) type {
+    return struct {
+        size : u64,
+        items : [](A)T,
+
+        init :: proc() ArrayList(A, T) {
+            return ArrayList(A, T).{
+                size: 0,
+                items: @alloc(A, T, 1),
+            }
+        }
+
+        append :: proc(self: ^mut ArrayList(A, T), value: T) void {
+            need_realloc :: self^.size == self^.items.len
+            match need_realloc {
+                false => {}
+                true => {
+                    new_len :: self^.items.len * 2 + 1
+                    self^.items = @realloc(A, self^.items, new_len)
+                }
+            }
+
+            self^.items[self^.size] = value
+            self^.size = self^.size + 1
+        }
+
+        at :: proc(self: ArrayList(A, T), index: u64) T {
+            return self.items[index]
+        }
+    }
+}

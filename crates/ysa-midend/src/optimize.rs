@@ -187,6 +187,11 @@ fn collect_operand_uses(operand: &Operand, locals: &mut HashSet<LocalId>) {
 
 fn collect_place_locals(place: &Place, locals: &mut HashSet<LocalId>) {
     locals.insert(place.local);
+    for projection in &place.projections {
+        if let Projection::Index(PlaceIndex::Local(local)) = projection {
+            locals.insert(*local);
+        }
+    }
 }
 
 fn rvalue_is_pure(value: &Rvalue) -> bool {

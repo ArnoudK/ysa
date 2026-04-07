@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, fs, sync::Arc};
 
 use salsa::Setter;
 use ysa_diagnostics::{Diagnostic, SourceFile, Span};
@@ -9,7 +9,7 @@ use ysa_sema::{
     ModuleRegistry, ProcBodyResult, RequestCollectionResult, SemanticModule, StructTable, Type,
     TypeReference, TypedModule, Value, analyze_proc_body, build_declared_module,
     builtin_module_registry, collect_registration_requests_with_modules, collect_struct_table,
-    collect_struct_table_from_heads, collect_type_references,
+    collect_struct_table_from_heads, collect_type_references, standard_library_source_path,
     elaborate_declared_module_with_requests, elaborated_heads, source_module_decl_table,
     source_module_info, typecheck_elaborated_module, validate_semantic_module,
 };
@@ -411,10 +411,12 @@ fn collect_import_paths_from_expr(
             if let ysa_syntax::ExprSyntax::Builtin(builtin) = callee.as_ref()
                 && builtin.name == "import"
                 && let [ysa_syntax::ExprSyntax::String(path, _)] = args.as_slice()
-                && path.starts_with('.')
-                && path.ends_with(".ysa")
             {
-                imports.push(normalize_relative_import_path(current_path, path));
+                if path == "std" {
+                    imports.push(standard_library_source_path());
+                } else if path.starts_with('.') && path.ends_with(".ysa") {
+                    imports.push(normalize_relative_import_path(current_path, path));
+                }
             }
             collect_import_paths_from_expr(callee, current_path, imports);
             for arg in args {
@@ -559,6 +561,7 @@ impl Database {
 
     pub fn from_source(path: impl Into<String>, text: impl Into<String>) -> (Self, SourceId) {
         let mut db = Self::new();
+        db.load_standard_library_sources();
         let source_id = db.insert_source(path, text);
         (db, source_id)
     }
@@ -678,6 +681,25 @@ impl Database {
     ) -> Option<Value> {
         let source = self.lookup_source(source_id);
         (*comptime_value_query(self, source, proc_index, expr_id)).clone()
+    }
+
+    fn load_standard_library_sources(&mut self) {
+        let std_path = standard_library_source_path();
+        self.load_source_tree_from_disk(&std_path);
+    }
+
+    fn load_source_tree_from_disk(&mut self, path: &str) {
+        if self.source_id_for_path(path).is_some() {
+            return;
+        }
+        let text = fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("failed to read source `{path}`: {error}"));
+        let source_id = self.insert_source(path.to_string(), text.clone());
+        for import in collect_import_paths(self, self.lookup_source(source_id)) {
+            if self.source_id_for_path(&import).is_none() {
+                self.load_source_tree_from_disk(&import);
+            }
+        }
     }
 
     pub fn definition_at(
@@ -916,6 +938,14 @@ fn display_type(ty: &Type) -> String {
         Type::F64 => "f64".to_string(),
         Type::String => "string".to_string(),
         Type::Slice { element, .. } => format!("[]{}", display_type(element)),
+        Type::ManyPointer {
+            element,
+            zero_terminated,
+            ..
+        } => {
+            let prefix = if *zero_terminated { "[*:0]" } else { "[*]" };
+            format!("{prefix}{}", display_type(element))
+        }
         Type::Option(inner) => format!("?{}", display_type(inner)),
         Type::ErrorUnion { error, payload } => {
             format!("{}!{}", display_type(error), display_type(payload))
@@ -952,7 +982,7 @@ fn display_type(ty: &Type) -> String {
 #[cfg(test)]
 mod tests {
     use ysa_diagnostics::Span;
-    use ysa_sema::{CanonicalPath, Decl, ModuleKey, Type, Value};
+    use ysa_sema::{CanonicalPath, Decl, ModuleKey, Type, Value, standard_library_source_path};
 
     use super::{Database, DefinitionLocation, HoverInfo};
 
@@ -1321,8 +1351,8 @@ mod tests {
         assert_eq!(binding.name, "std");
         assert_eq!(
             value.ty,
-            Type::Module(CanonicalPath::new(ModuleKey::Builtin(
-                "builtin:std".to_string()
+            Type::Module(CanonicalPath::new(ModuleKey::SourcePath(
+                standard_library_source_path()
             )))
         );
     }

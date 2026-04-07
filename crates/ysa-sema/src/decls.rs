@@ -72,7 +72,17 @@ pub fn collect_decl_table<'a>(heads: impl IntoIterator<Item = &'a DeclHead>) -> 
                     container_id: item.container_id,
                     definition_span: item.definition_span,
                     canonical_path: item.canonical_path.clone(),
-                    ty: Type::Unknown,
+                    ty: Type::Proc {
+                        params: item
+                            .params
+                            .iter()
+                            .map(|param| ProcTypeParam {
+                                name: param.binding.name.clone(),
+                                ty: param.binding.ty.clone(),
+                            })
+                            .collect(),
+                        return_type: Arc::new(item.return_type.clone()),
+                    },
                     const_value: None,
                 });
             }
@@ -514,7 +524,9 @@ fn normalize_decl_head(head: &mut DeclHead, resolver: &AggregateResolver) {
 
 fn normalize_type(ty: &mut Type, container_id: ContainerId, resolver: &AggregateResolver) {
     match ty {
-        Type::Slice { element, .. } | Type::Option(element) => {
+        Type::Slice { element, .. }
+        | Type::ManyPointer { element, .. }
+        | Type::Option(element) => {
             normalize_type(Arc::make_mut(element), container_id, resolver);
         }
         Type::ErrorUnion { error, payload } => {

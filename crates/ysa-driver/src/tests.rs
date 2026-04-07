@@ -243,6 +243,49 @@ fn namespaced_target_config_merges_with_cli_and_build_defaults() {
 }
 
 #[test]
+fn compiles_imported_std_array_list_gc_init_only() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-array-list-gc-init-only");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc() i32 {
+                    list : std.ArrayList(.gc_alloc, i32) = std.ArrayList(.gc_alloc, i32).init()
+                    return 0
+                }
+            "#,
+    )
+    .unwrap();
+
+    let output = crate::build::compile_path(source_path.to_str().unwrap()).unwrap();
+    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+}
+
+#[test]
+fn compiles_imported_std_array_list_gc_type_only() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-array-list-gc-type-only");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc(list: std.ArrayList(.gc_alloc, i32)) i32 {
+                    return 0
+                }
+            "#,
+    )
+    .unwrap();
+
+    let output = crate::build::compile_path(source_path.to_str().unwrap()).unwrap();
+    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+}
+
+#[test]
 fn namespaced_llvm_config_merges_with_cli() {
     let project = ProjectTargetConfig {
         llvm: ProjectLlvmConfig {

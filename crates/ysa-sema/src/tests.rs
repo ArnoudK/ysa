@@ -9,6 +9,7 @@ use super::{
     build_declared_module, builtin_module_registry, collect_decl_heads, collect_decl_table,
     collect_registration_requests, collect_struct_table, collect_type_references,
     default_target_layout, elaborate_declared_module_with_requests, layout_of_type,
+    standard_library_source_path,
     typecheck_elaborated_module, validate_struct_layouts_from_heads,
 };
 
@@ -740,8 +741,8 @@ fn resolves_builtin_imports_to_canonical_module_paths() {
     };
     assert_eq!(
         value.ty,
-        Type::Module(CanonicalPath::new(ModuleKey::Builtin(
-            "builtin:std".to_string()
+        Type::Module(CanonicalPath::new(ModuleKey::SourcePath(
+            standard_library_source_path()
         )))
     );
 }
@@ -790,6 +791,44 @@ fn resolves_allocator_builtins() {
         value.ty,
         Type::Slice {
             element: Arc::new(Type::I32),
+            zero_terminated: false,
+            gc_managed: true,
+            allocator: Some(AllocatorKind::Gc),
+        }
+    );
+}
+
+#[test]
+fn lowers_many_pointer_types() {
+    let source = r#"
+            main :: proc(bytes: [*:0](.c_alloc)u8, nodes: [*](.gc_alloc)i32) void {
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+
+    let Decl::Proc(proc) = &analyzed.module.decls[0] else {
+        panic!("expected proc");
+    };
+    assert_eq!(
+        proc.params[0].binding.ty,
+        Type::ManyPointer {
+            element: Arc::new(Type::U8),
+            zero_terminated: true,
+            gc_managed: false,
+            allocator: Some(AllocatorKind::C),
+        }
+    );
+    assert_eq!(
+        proc.params[1].binding.ty,
+        Type::ManyPointer {
+            element: Arc::new(Type::I32),
+            zero_terminated: false,
             gc_managed: true,
             allocator: Some(AllocatorKind::Gc),
         }
@@ -867,6 +906,41 @@ fn rejects_realloc_for_arena_slices() {
             .iter()
             .any(|message| message.contains("@realloc currently does not support `.arena_alloc`")),
         "{messages:?}"
+    );
+}
+
+#[test]
+fn rejects_stack_allocator_in_struct_fields_and_proc_signatures() {
+    let source = r#"
+            Holder :: struct {
+                items: [](.stack)i32,
+            }
+
+            take :: proc(items: [](.stack)i32) void {
+            }
+
+            give :: proc() [](.stack)i32 {
+                items := @alloc(.stack, i32, 2)
+                return items
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    let messages: Vec<&str> = analyzed
+        .diagnostics
+        .iter()
+        .map(|diag| diag.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            "struct fields cannot use `.stack`-allocated reference types because they may escape the current frame",
+            "procedure parameters cannot use `.stack`-allocated reference types",
+        ]
     );
 }
 
@@ -1545,6 +1619,7 @@ fn nested_structs_and_builtin_views_have_layouts() {
     let slice = layout_of_type(
         &Type::Slice {
             element: Arc::new(Type::I32),
+            zero_terminated: false,
             gc_managed: false,
             allocator: None,
         },

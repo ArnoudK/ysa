@@ -322,22 +322,24 @@ fn run_main_gc_collect_preserves_roots_across_calls() {
 }
 
 #[test]
-fn run_main_rejects_gc_alloc_before_with_gc() {
+fn run_main_infers_gc_enabled_for_nested_gc_helpers() {
     let source = r#"
-            main :: proc() usize {
+            make_value :: proc() ^mut i32 {
                 value := @create(.gc_alloc, i32)
-                @withGC()
-                return @collect(.gc_alloc)
+                value^ = 41
+                return value
+            }
+
+            main :: proc() i32 {
+                value := make_value()
+                return value^ + 1
             }
         "#;
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
     let mir = lower_to_mir(&analysis.module);
 
-    let error = run_main(&mir).unwrap_err();
-    assert!(error
-        .render(None)
-        .contains("@create(.gc_alloc, ...) and @alloc(.gc_alloc, ...) require `@withGC()` earlier in the current procedure"));
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(42)));
 }
 
 #[test]

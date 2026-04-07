@@ -110,17 +110,19 @@ For byte-oriented text, `[:0]u8` is the natural building block.
 
 ## `string`
 
-`string` should remain a distinct builtin type.
+`string` remains a distinct builtin view type.
 
-It is not just syntax sugar for `[]u8`.
-The language should be free to define stronger guarantees for `string`, such as:
+It is not syntax sugar for `[]u8` or `[:0]u8`.
+Owned strings should live in `std`, so allocator policy stays explicit there.
 
-- text-oriented semantics,
-- UTF-8 requirement,
-- immutability expectations,
-- specialized literals and formatting behavior.
+That gives a clear split:
 
-Internally, `string` may eventually use the same general machinery as `[:0]u8` or `[]u8`, but surface semantics should stay explicit.
+- builtin `string`: immutable text view,
+- `[:0]u8`: explicit zero-terminated byte slice,
+- `std.String(A)`: owned allocator-aware string storage built in normal YSA code.
+
+No implicit coercions should be added between these forms.
+Conversions should stay explicit and live in named functions.
 
 ## Pointer family
 
@@ -147,18 +149,22 @@ To support containers whose fields may use different allocation strategies, YSA 
 - precise reference types, which carry allocator policy in the type,
 - erased reference types, which keep only the shape.
 
-The intended precise builtin type constructors are:
+The intended precise surface spellings are:
 
-- `@ptr(T, A)`
-- `@slice(T, A)`
+- `^(A)T`
+- `[] (A)T`
+- `[:0](A)T`
+- `[*](A)T`
+- `[*:0](A)T`
 
-where `A` is a comptime `Allocator` value such as `.c_alloc`, `.arena_alloc`, or `.gc_alloc`.
+written without the space after `[]` in real code:
 
-Examples:
-
-- `@ptr(i32, .c_alloc)`
-- `@ptr(Node, .gc_alloc)`
-- `@slice(u8, .arena_alloc)`
+- `^(.c_alloc)i32`
+- `^(.gc_alloc)Node`
+- `[](.arena_alloc)u8`
+- `[:0](.c_alloc)u8`
+- `[*](.c_alloc)u8`
+- `[*:0](.c_alloc)u8`
 
 These are the compiler-visible reference kinds.
 They should be the precise types produced by allocation builtins and carried through semantic analysis, MIR, and LLVM lowering.
@@ -173,14 +179,14 @@ They preserve shape and mutability but do not commit to one allocator policy.
 
 That means:
 
-- `@ptr(T, A)` may coerce to `^T`
-- `@slice(T, A)` may coerce to `[]T`
-- the reverse should not be implicit
+- precise types and erased types are distinct
+- no implicit conversion should be assumed by default
+- APIs that want a precise allocator-aware reference type should say so directly
 
 This gives a clean model:
 
 - allocator-sensitive code can stay precise,
-- generic containers can erase allocator policy where appropriate,
+- generic containers can choose whether to erase allocator policy,
 - the compiler still has one principled representation underneath.
 
 ## Allocation model
@@ -194,6 +200,7 @@ Initial allocator policies:
 - `.c_alloc`
 - `.arena_alloc`
 - `.gc_alloc`
+- `.stack`
 
 The intended builtin surface is:
 
@@ -218,6 +225,21 @@ items :: @alloc(.gc_alloc, i32, 10)
 ```
 
 This produces a slice value of type `[]i32` with length `10`.
+
+Current allocator policy behavior:
+
+- `.c_alloc` uses libc-style heap allocation
+- `.arena_alloc` uses the runtime arena allocator
+- `.gc_alloc` uses the GC-managed allocation path
+- `.stack` allocates in the current procedure frame
+
+Current `.stack` restriction:
+
+- `.stack` reference types are rejected in struct fields
+- `.stack` reference types are rejected in procedure parameters
+- `.stack` reference types are rejected in procedure return positions
+
+This keeps `.stack` local to one procedure frame until the language grows a stronger escape analysis model.
 It does not produce a fixed-length array type like `[10]i32`.
 
 Allocator policy determines the resulting precise reference kind:

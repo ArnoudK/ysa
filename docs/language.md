@@ -202,22 +202,33 @@ make :: proc(comptime A: Allocator) {
 }
 ```
 
-- allocator policy is intended to be passed as a comptime-known argument
-- `Allocator` is intended to be a builtin comptime type
-- allocator policies are intended to be spelled like `.c_alloc`, `.arena_alloc`, and `.gc_alloc`
-- `@create(A, T)` allocates one zero-initialized `T` and returns `^mut T`
-- `@alloc(A, T, len)` allocates `len` zero-initialized items and returns `[]T`
-- `@realloc(A, items, new_len)` reallocates a slice and returns the replacement `[]T`
+- allocator policy is passed as a comptime-known argument
+- `Allocator` is a builtin comptime type
+- allocator policies are currently `.c_alloc`, `.arena_alloc`, `.gc_alloc`, and `.stack`
+- `@create(A, T)` allocates one zero-initialized `T`
+- `@alloc(A, T, len)` allocates `len` zero-initialized items
+- `@realloc(A, items, new_len)` reallocates a slice and returns the replacement slice
 - `@alloc(A, T, 10)` means "allocate a slice of 10 `T` values", not "create a `[10]T` fixed array"
-- only `.gc_alloc` produces GC-managed reference kinds
-- `@collect(.gc_alloc)` is valid; `@collect(.c_alloc)` and `@collect(.arena_alloc)` should be rejected
-- `@realloc(.arena_alloc, ...)` is rejected
+- `.gc_alloc` produces GC-managed reference kinds
+- `.c_alloc`, `.arena_alloc`, and `.stack` produce raw reference kinds
+- `@collect(.gc_alloc)` is valid
+- `@realloc(.arena_alloc, ...)` and `@realloc(.stack, ...)` are rejected
+- `@free(.c_alloc, value)` is valid
+- `.stack` is currently local-only: it is rejected in struct fields, procedure parameters, and procedure return types
 - the leading `.` is intended to line up with future enum-like member resolution, with allocator members initially resolving only in `Allocator`-expected contexts
 
-The current implementation currently exposes:
+Precise allocator-aware reference types use bracketed surface syntax:
 
-- `@create(.gc_alloc, T)`
-- `@alloc(.gc_alloc, T, len)`
+```ysa
+heap_items : [](.c_alloc)i32 : @alloc(.c_alloc, i32, 4)
+managed    : [](.gc_alloc)i32 : @alloc(.gc_alloc, i32, 4)
+local_ptr  : ^(.stack)i32 : @create(.stack, i32)
+ztext      : [:0]u8
+cbytes     : [*:0](.c_alloc)u8
+```
+
+Owned strings should live in `std`, not as magical builtin owning objects.
+Builtin `string` remains the view type, and explicit zero-terminated byte slices use `[:0]u8`.
 - `@collect(.gc_alloc)`
 
 The current native implementation is an exact stop-the-world collector driven by LLVM safepoints and stack maps on Linux `x86_64` and Linux `aarch64`.

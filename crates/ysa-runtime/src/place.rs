@@ -466,6 +466,7 @@ pub(crate) fn place_target_type(
                     },
                     Type::Slice {
                         element,
+                        zero_terminated: _,
                         gc_managed,
                         allocator,
                     } => match index {

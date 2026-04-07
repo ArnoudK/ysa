@@ -17,6 +17,7 @@ use crate::{
 pub(crate) struct RuntimeState {
     heap: RuntimeHeap,
     frames: Vec<HashMap<LocalId, RuntimeValue>>,
+    frame_allocations: Vec<Vec<RuntimeAllocationId>>,
     gc_enabled_frames: Vec<bool>,
 }
 
@@ -91,7 +92,8 @@ fn execute_function(
         locals.insert(LocalId(index as u32), value);
     }
     state.frames.push(locals.clone());
-    state.gc_enabled_frames.push(false);
+    state.frame_allocations.push(Vec::new());
+    state.gc_enabled_frames.push(function.gc_enabled);
     let mut current = BasicBlockId(0);
 
     let result = loop {
@@ -169,6 +171,11 @@ fn execute_function(
         }
     };
     state.frames.pop();
+    if let Some(allocations) = state.frame_allocations.pop() {
+        for allocation in allocations {
+            state.heap.allocations.remove(&allocation);
+        }
+    }
     state.gc_enabled_frames.pop();
     result
 }
@@ -469,23 +476,31 @@ fn eval_compare(
     lhs: RuntimeValue,
     rhs: RuntimeValue,
 ) -> Result<RuntimeValue, RuntimeError> {
-    let (lhs, rhs) = match (lhs, rhs) {
-        (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => (lhs, rhs),
-        _ => {
-            return Err(RuntimeError::message(
-                "runtime comparisons currently require integer operands",
-                module.source_path.clone(),
-                Some(span),
-            ));
-        }
-    };
-
-    let result = match ty {
-        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Isize | Type::ConstInt => match op {
+    let result = match (ty, lhs, rhs) {
+        (Type::Bool, RuntimeValue::Bool(lhs), RuntimeValue::Bool(rhs)) => match op {
+            CompareOp::Eq => lhs == rhs,
+            other => {
+                return Err(RuntimeError::message(
+                    format!("runtime boolean comparison `{other:?}` is not implemented"),
+                    module.source_path.clone(),
+                    Some(span),
+                ));
+            }
+        },
+        (
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Isize | Type::ConstInt,
+            RuntimeValue::Int(lhs),
+            RuntimeValue::Int(rhs),
+        ) => match op {
             CompareOp::Lt => lhs < rhs,
             CompareOp::Le => lhs <= rhs,
+            CompareOp::Eq => lhs == rhs,
         },
-        Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::Usize => {
+        (
+            Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::Usize,
+            RuntimeValue::Int(lhs),
+            RuntimeValue::Int(rhs),
+        ) => {
             let lhs = u64::try_from(lhs).map_err(|_| {
                 RuntimeError::message(
                     "runtime unsigned comparison received a negative value",
@@ -503,6 +518,7 @@ fn eval_compare(
             match op {
                 CompareOp::Lt => lhs < rhs,
                 CompareOp::Le => lhs <= rhs,
+                CompareOp::Eq => lhs == rhs,
             }
         }
         _ => {
@@ -610,7 +626,7 @@ fn eval_alloc(
     })?;
     if matches!(allocator, AllocatorKind::Gc) && !state.current_frame_gc_enabled() {
         return Err(RuntimeError::message(
-            "@create(.gc_alloc, ...) and @alloc(.gc_alloc, ...) require `@withGC()` earlier in the current procedure",
+            "@create(.gc_alloc, ...) and @alloc(.gc_alloc, ...) require a GC-enabled procedure",
             module.source_path.clone(),
             Some(span),
         ));
@@ -620,6 +636,13 @@ fn eval_alloc(
         elements.push(default_runtime_value_for_type(module, element_ty)?);
     }
     let allocation = state.heap.allocate(allocator, elements);
+    if matches!(allocator, AllocatorKind::Stack) {
+        state
+            .frame_allocations
+            .last_mut()
+            .expect("runtime stack allocation requires an active frame")
+            .push(allocation);
+    }
     match result_ty {
         Type::Pointer { .. } => Ok(RuntimeValue::Pointer(RuntimePointer::Heap {
             allocation,
@@ -659,7 +682,7 @@ fn eval_collect(
     }
     if !state.current_frame_gc_enabled() {
         return Err(RuntimeError::message(
-            "@collect(.gc_alloc) requires `@withGC()` earlier in the current procedure",
+            "@collect(.gc_alloc) requires a GC-enabled procedure",
             module.source_path.clone(),
             Some(span),
         ));
@@ -684,9 +707,12 @@ fn eval_realloc(
     count: RuntimeValue,
     state: &mut RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
-    if matches!(allocator, AllocatorKind::Arena) {
+    if matches!(allocator, AllocatorKind::Arena | AllocatorKind::Stack) {
         return Err(RuntimeError::message(
-            "@realloc currently does not support `.arena_alloc`",
+            format!(
+                "@realloc currently does not support `{}`",
+                allocator.display()
+            ),
             module.source_path.clone(),
             Some(span),
         ));
@@ -707,7 +733,7 @@ fn eval_realloc(
     })?;
     if matches!(allocator, AllocatorKind::Gc) && !state.current_frame_gc_enabled() {
         return Err(RuntimeError::message(
-            "@realloc(.gc_alloc, ...) requires `@withGC()` earlier in the current procedure",
+            "@realloc(.gc_alloc, ...) requires a GC-enabled procedure",
             module.source_path.clone(),
             Some(span),
         ));
@@ -963,6 +989,7 @@ pub(crate) fn display_type(ty: &Type) -> &'static str {
         Type::F64 => "f64",
         Type::String => "string",
         Type::Slice { .. } => "slice",
+        Type::ManyPointer { .. } => "many-pointer",
         Type::Option(_) => "option",
         Type::ErrorUnion { .. } => "error union",
         Type::Pointer { .. } => "pointer",
@@ -1112,7 +1139,9 @@ fn default_runtime_value_for_type(
             allocation: None,
             len: 0,
         })),
-        Type::Pointer { .. } => Ok(RuntimeValue::Pointer(RuntimePointer::Dangling)),
+        Type::Pointer { .. } | Type::ManyPointer { .. } => {
+            Ok(RuntimeValue::Pointer(RuntimePointer::Dangling))
+        }
         Type::Aggregate(aggregate) => {
             let shape = aggregate_shape(module, &aggregate).ok_or_else(|| {
                 RuntimeError::message(

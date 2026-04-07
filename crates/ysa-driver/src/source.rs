@@ -5,6 +5,7 @@ use std::{
 };
 
 use ysa_db::{Database, SourceId};
+use ysa_sema::standard_library_source_path;
 use ysa_syntax::{
     ExprSyntax, ItemSyntax, ModuleSyntax, PlaceProjectionSyntax, PlaceSyntax, StmtSyntax,
     StructMemberSyntax, parse,
@@ -114,10 +115,12 @@ fn collect_expr_imports(expr: &ExprSyntax, imports: &mut Vec<String>) {
             if let ExprSyntax::Builtin(name) = callee.as_ref()
                 && name.name == "import"
                 && let Some(ExprSyntax::String(target, _)) = args.first()
-                && target.starts_with('.')
-                && target.ends_with(".ysa")
             {
-                imports.push(target.clone());
+                if target == "std" {
+                    imports.push(standard_library_source_path());
+                } else if target.starts_with('.') && target.ends_with(".ysa") {
+                    imports.push(target.clone());
+                }
             }
             collect_expr_imports(callee, imports);
             for arg in args {
