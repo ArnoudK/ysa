@@ -7,12 +7,15 @@ use std::{
 };
 
 use ysa_backend_llvm::{
-    CodegenOptions, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel, Target, TargetArch,
-    TargetOs, emit_object,
+    emit_object, CodegenOptions, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel,
 };
 use ysa_db::Database;
+use ysa_diagnostics::Diagnostic;
 use ysa_mir::{MirModule, Rvalue, Statement};
-use ysa_syntax::{ExprSyntax, ItemSyntax};
+use ysa_sema::{
+    collect_link_directives_with_modules, ComptimeModuleInput, LinkDirective, LinkDirectiveKind,
+};
+use ysa_target::{Target, TargetArch, TargetOs};
 
 use crate::{
     config::{
@@ -22,9 +25,9 @@ use crate::{
     entry::{build_entry_shim, validate_native_entry},
     source::{load_source_graph, normalize_path},
     types::{
-        AARCH64_SYSROOT_ENV, BackendKind, BuildProfile, CompileOutput, NativeBuildArtifact,
-        NativeBuildDefaults, NativeBuildError, NativeBuildOptions, NativeRunner, NativeToolchain,
-        NativeToolchainOptions,
+        BackendKind, BuildProfile, CompileOutput, NativeBuildArtifact, NativeBuildDefaults,
+        NativeBuildError, NativeBuildOptions, NativeRunner, NativeToolchain,
+        NativeToolchainOptions, AARCH64_SYSROOT_ENV,
     },
 };
 
@@ -140,7 +143,10 @@ pub fn build_native_executable(
     }
 
     validate_native_entry(&output.mir)?;
-    let system_libraries = collect_system_libraries(&output.db, &output.source_ids, options.target)?;
+    let link_directives = collect_link_directives(&output.db, &output.source_ids, options.target)
+        .map_err(NativeBuildError::Diagnostics)?;
+    let system_libraries =
+        collect_native_system_libraries(&link_directives).map_err(NativeBuildError::Diagnostics)?;
 
     let executable_path = options
         .output_path
@@ -168,7 +174,10 @@ pub fn build_native_executable(
         .iter()
         .any(|source_id| module_uses_alloc_runtime(&output.db.mir(*source_id).value))
     {
-        Some(build_alloc_runtime_staticlib(options.target, options.profile)?)
+        Some(build_alloc_runtime_staticlib(
+            options.target,
+            options.profile,
+        )?)
     } else {
         None
     };
@@ -497,91 +506,70 @@ fn link_native_executable(
     })
 }
 
-fn collect_system_libraries(
+fn collect_link_directives(
     db: &Database,
     source_ids: &[ysa_db::SourceId],
     target: Target,
-) -> Result<Vec<String>, NativeBuildError> {
+) -> Result<Vec<LinkDirective>, Vec<Diagnostic>> {
+    let mut modules = source_ids
+        .iter()
+        .map(|source_id| {
+            (
+                db.parse(*source_id).value,
+                db.declared_module(*source_id).value,
+            )
+        })
+        .collect::<Vec<_>>();
+    let Some((current, imported_storage)) = modules.split_first_mut() else {
+        return Ok(Vec::new());
+    };
+    let current = ComptimeModuleInput {
+        module: &current.0,
+        declared: &current.1,
+    };
+    let imported = imported_storage
+        .iter()
+        .map(|entry| ComptimeModuleInput {
+            module: &entry.0,
+            declared: &entry.1,
+        })
+        .collect::<Vec<_>>();
+    let result = collect_link_directives_with_modules(current, &imported, target);
+    if result.diagnostics.is_empty() {
+        Ok(result.directives)
+    } else {
+        Err(result.diagnostics)
+    }
+}
+
+fn collect_native_system_libraries(
+    directives: &[LinkDirective],
+) -> Result<Vec<String>, Vec<Diagnostic>> {
     let mut libraries = Vec::new();
     let mut seen = HashSet::new();
-    for source_id in source_ids {
-        let syntax = db.parse(*source_id).value;
-        for item in &syntax.items {
-            let ItemSyntax::Directive(directive) = item else {
-                continue;
-            };
-            let Some((selector, library)) = parse_link_system_library_directive(&directive.expr)? else {
-                continue;
-            };
-            if target_selector_matches(selector, target) && seen.insert(library.clone()) {
-                libraries.push(library);
+    let mut diagnostics = Vec::new();
+
+    for directive in directives {
+        match directive.kind {
+            LinkDirectiveKind::SystemLibrary => {
+                if seen.insert(directive.name.clone()) {
+                    libraries.push(directive.name.clone());
+                }
             }
+            LinkDirectiveKind::JsModule => diagnostics.push(Diagnostic::error(
+                format!(
+                    "native builds do not support JavaScript module link requirements; `{}` requires a JavaScript module dependency",
+                    directive.name
+                ),
+                Some(directive.span),
+            )),
         }
     }
-    Ok(libraries)
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TargetSelector {
-    All,
-    Linux,
-    X86_64,
-    Aarch64,
-    LinuxX86_64,
-    LinuxAarch64,
-}
-
-fn parse_link_system_library_directive(
-    expr: &ExprSyntax,
-) -> Result<Option<(TargetSelector, String)>, NativeBuildError> {
-    let ExprSyntax::Call(callee, args) = expr else {
-        return Ok(None);
-    };
-    let ExprSyntax::Builtin(name) = callee.as_ref() else {
-        return Ok(None);
-    };
-    if name.name != "linkSystemLibrary" {
-        return Ok(None);
-    }
-    match args.as_slice() {
-        [selector, ExprSyntax::String(library, _)] => Ok(Some((
-            parse_target_selector_expr(selector)?,
-            library.clone(),
-        ))),
-        _ => Err(NativeBuildError::Config(
-            "@linkSystemLibrary expects `(.target, \"name\")`".to_string(),
-        )),
-    }
-}
-
-fn parse_target_selector_expr(expr: &ExprSyntax) -> Result<TargetSelector, NativeBuildError> {
-    let ExprSyntax::InferredMember(member) = expr else {
-        return Err(NativeBuildError::Config(
-            "@linkSystemLibrary target selector must be an inferred member like `.linux`"
-                .to_string(),
-        ));
-    };
-    match member.name.as_str() {
-        "all" => Ok(TargetSelector::All),
-        "linux" => Ok(TargetSelector::Linux),
-        "x86_64" => Ok(TargetSelector::X86_64),
-        "aarch64" => Ok(TargetSelector::Aarch64),
-        "linux_x86_64" => Ok(TargetSelector::LinuxX86_64),
-        "linux_aarch64" => Ok(TargetSelector::LinuxAarch64),
-        other => Err(NativeBuildError::Config(format!(
-            "unknown @linkSystemLibrary target selector `.{other}`"
-        ))),
-    }
-}
-
-fn target_selector_matches(selector: TargetSelector, target: Target) -> bool {
-    match selector {
-        TargetSelector::All => true,
-        TargetSelector::Linux => matches!(target.os, TargetOs::Linux),
-        TargetSelector::X86_64 => matches!(target.arch, TargetArch::X86_64),
-        TargetSelector::Aarch64 => matches!(target.arch, TargetArch::Aarch64),
-        TargetSelector::LinuxX86_64 => target == Target::LINUX_X86_64,
-        TargetSelector::LinuxAarch64 => target == Target::LINUX_AARCH64,
+    if diagnostics.is_empty() {
+        Ok(libraries)
+    } else {
+        Err(diagnostics)
     }
 }
 
@@ -596,7 +584,10 @@ pub(crate) fn module_uses_alloc_runtime(module: &MirModule) -> bool {
     module.functions.iter().any(|function| {
         function.gc_enabled
             || function.return_type.uses_gc_managed_refs()
-            || function.locals.iter().any(|local| local.ty.uses_gc_managed_refs())
+            || function
+                .locals
+                .iter()
+                .any(|local| local.ty.uses_gc_managed_refs())
             || function
                 .blocks
                 .iter()
@@ -613,9 +604,9 @@ pub(crate) fn module_uses_alloc_runtime(module: &MirModule) -> bool {
 
 fn terminator_uses_alloc_runtime(terminator: &ysa_mir::Terminator) -> bool {
     match terminator {
-        ysa_mir::Terminator::Return { value, .. } => value
-            .as_ref()
-            .is_some_and(operand_uses_alloc_runtime),
+        ysa_mir::Terminator::Return { value, .. } => {
+            value.as_ref().is_some_and(operand_uses_alloc_runtime)
+        }
         ysa_mir::Terminator::Goto { .. } => false,
         ysa_mir::Terminator::Switch { discr, .. } => operand_uses_alloc_runtime(discr),
     }
@@ -663,9 +654,10 @@ fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
                 || operand_uses_alloc_runtime(value)
                 || operand_uses_alloc_runtime(count)
         }
-        Rvalue::Free { allocator, value, .. } => {
-            matches!(allocator, ysa_sema::AllocatorKind::Arena)
-                || operand_uses_alloc_runtime(value)
+        Rvalue::Free {
+            allocator, value, ..
+        } => {
+            matches!(allocator, ysa_sema::AllocatorKind::Arena) || operand_uses_alloc_runtime(value)
         }
         Rvalue::Alloc {
             allocator,

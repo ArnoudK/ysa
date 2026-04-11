@@ -1,6 +1,7 @@
 use std::{fs, path::PathBuf, process::Command};
 
-use ysa_backend_llvm::{BackendError, BackendFailure, LlvmCodeModel, LlvmRelocationModel, Target};
+use ysa_backend_llvm::{BackendError, BackendFailure, LlvmCodeModel, LlvmRelocationModel};
+use ysa_target::Target;
 
 use crate::{
     build::{
@@ -393,7 +394,7 @@ fn rejects_single_argument_link_system_library_directive() {
     fs::write(
         &source_path,
         r#"
-            @linkSystemLibrary("m")
+            @link("m")
 
             main :: proc() i32 {
                 return 0
@@ -406,10 +407,116 @@ fn rejects_single_argument_link_system_library_directive() {
         source_path.to_str().unwrap(),
         &NativeBuildOptions::default(),
     ) {
-        Err(NativeBuildError::Config(message)) => {
-            assert!(message.contains("@linkSystemLibrary expects `(.target, \"name\")`"));
+        Err(NativeBuildError::Diagnostics(diagnostics)) => {
+            let rendered = format!("{diagnostics:?}");
+            assert!(rendered.contains("@link expects a comptime `Link` or `LinkSet` result"));
         }
         other => panic!("expected config error, got {other:?}"),
+    }
+}
+
+#[test]
+fn rejects_removed_link_system_library_directive() {
+    let temp_dir = unique_temp_dir("ysa-driver-link-directive-removed-test");
+    let source_path = temp_dir.join("main.ysa");
+    fs::create_dir_all(&temp_dir).unwrap();
+    fs::write(
+        &source_path,
+        r#"
+            @linkSystemLibrary(.linux, "m")
+
+            main :: proc() i32 {
+                return 0
+            }
+        "#,
+    )
+    .unwrap();
+
+    match build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions::default(),
+    ) {
+        Err(NativeBuildError::Diagnostics(diagnostics)) => {
+            let rendered = format!("{diagnostics:?}");
+            assert!(rendered.contains("`@linkSystemLibrary` was removed"));
+        }
+        other => panic!("expected directive removal diagnostic, got {other:?}"),
+    }
+}
+
+#[test]
+fn skips_inactive_target_conditioned_link_requirements() {
+    let temp_dir = unique_temp_dir("ysa-driver-link-directive-condition-test");
+    let source_path = temp_dir.join("main.ysa");
+    fs::create_dir_all(&temp_dir).unwrap();
+    fs::write(
+        &source_path,
+        r#"
+            link_for_target :: comptime proc() LinkSet {
+                match @target().os {
+                    .none => {
+                        return @linkSet(@systemLibrary("definitely_missing_library_name"))
+                    }
+                    _ => {
+                        return @linkSet()
+                    }
+                }
+            }
+
+            @link(link_for_target())
+
+            main :: proc() i32 {
+                return 0
+            }
+        "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions::default(),
+    )
+    .unwrap();
+    assert!(artifact.executable_path.is_file());
+}
+
+#[test]
+fn rejects_non_native_module_link_requirement_for_native_builds() {
+    let temp_dir = unique_temp_dir("ysa-driver-link-directive-module-test");
+    let source_path = temp_dir.join("main.ysa");
+    fs::create_dir_all(&temp_dir).unwrap();
+    fs::write(
+        &source_path,
+        r#"
+            link_for_target :: comptime proc() Link {
+                match @target().kind {
+                    .native => {
+                        return @jsModule("fs")
+                    }
+                    _ => {
+                        return @systemLibrary("m")
+                    }
+                }
+            }
+
+            @link(link_for_target())
+
+            main :: proc() i32 {
+                return 0
+            }
+        "#,
+    )
+    .unwrap();
+
+    match build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions::default(),
+    ) {
+        Err(NativeBuildError::Diagnostics(diagnostics)) => {
+            let rendered = format!("{diagnostics:?}");
+            assert!(rendered.contains("native builds do not support JavaScript module link requirements"));
+        }
+        other => panic!("expected native build diagnostic, got {other:?}"),
     }
 }
 

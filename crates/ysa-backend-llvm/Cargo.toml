@@ -11,6 +11,7 @@ llvm-sys.workspace = true
 ysa-diagnostics.workspace = true
 ysa-mir.workspace = true
 ysa-sema.workspace = true
+ysa-target.workspace = true
 
 [dev-dependencies]
 ysa-syntax.workspace = true

@@ -34,6 +34,7 @@ use ysa_mir::{
     Projection, Rvalue, SourceInfo, Statement, Terminator,
 };
 use ysa_sema::{AggregateType, AllocatorKind, BinaryOp, DeclId, ModuleKey, Type};
+pub use ysa_target::{Target, TargetArch, TargetKind, TargetOs};
 
 const DW_ATE_ADDRESS: u32 = 1;
 const DW_ATE_BOOLEAN: u32 = 2;
@@ -59,67 +60,6 @@ impl From<BackendError> for BackendFailure {
         Self {
             error,
             llvm_ir: None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TargetArch {
-    X86_64,
-    Aarch64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TargetOs {
-    Linux,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Target {
-    pub arch: TargetArch,
-    pub os: TargetOs,
-}
-
-impl Target {
-    pub const LINUX_X86_64: Self = Self {
-        arch: TargetArch::X86_64,
-        os: TargetOs::Linux,
-    };
-
-    pub const LINUX_AARCH64: Self = Self {
-        arch: TargetArch::Aarch64,
-        os: TargetOs::Linux,
-    };
-
-    pub fn llvm_triple(self) -> &'static str {
-        match self {
-            Self::LINUX_X86_64 => "x86_64-unknown-linux-gnu",
-            Self::LINUX_AARCH64 => "aarch64-unknown-linux-gnu",
-        }
-    }
-
-    pub fn object_extension(self) -> &'static str {
-        match self.os {
-            TargetOs::Linux => "o",
-        }
-    }
-
-    pub fn executable_extension(self) -> &'static str {
-        match self.os {
-            TargetOs::Linux => "",
-        }
-    }
-
-    pub fn pointer_size(self) -> u64 {
-        match self.arch {
-            TargetArch::X86_64 | TargetArch::Aarch64 => 8,
-        }
-    }
-
-    pub fn qemu_binary(self) -> Option<&'static str> {
-        match self {
-            Self::LINUX_X86_64 => None,
-            Self::LINUX_AARCH64 => Some("qemu-aarch64"),
         }
     }
 }
@@ -1700,7 +1640,16 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                     ))
                 }),
             Type::Unit => Ok(self.context.struct_type(&[], false).into()),
-            Type::Type | Type::Allocator | Type::Abi | Type::Proc { .. } => Err(BackendError::Unsupported(
+            Type::Type
+            | Type::Allocator
+            | Type::Abi
+            | Type::Target
+            | Type::TargetKind
+            | Type::TargetArch
+            | Type::TargetOs
+            | Type::Link
+            | Type::LinkSet
+            | Type::Proc { .. } => Err(BackendError::Unsupported(
                 "cannot lower compile-time-only values to LLVM".to_string(),
             )),
             Type::Module(_) => Err(BackendError::Unsupported(
@@ -2086,6 +2035,12 @@ fn debug_type_for<'ctx>(
         Type::Type
         | Type::Allocator
         | Type::Abi
+        | Type::Target
+        | Type::TargetKind
+        | Type::TargetArch
+        | Type::TargetOs
+        | Type::Link
+        | Type::LinkSet
         | Type::Proc { .. }
         | Type::Module(_)
         | Type::Unknown => Err(BackendError::Unsupported(format!(
@@ -2292,6 +2247,12 @@ fn debug_type_name(ty: &Type) -> String {
         Type::Type => "type".to_string(),
         Type::Allocator => "Allocator".to_string(),
         Type::Abi => "Abi".to_string(),
+        Type::Target => "Target".to_string(),
+        Type::TargetKind => "TargetKind".to_string(),
+        Type::TargetArch => "TargetArch".to_string(),
+        Type::TargetOs => "TargetOs".to_string(),
+        Type::Link => "Link".to_string(),
+        Type::LinkSet => "LinkSet".to_string(),
         Type::Proc { .. } => "proc".to_string(),
         Type::Module(name) => format!("module({name:?})"),
         Type::Unknown => "unknown".to_string(),
@@ -2337,6 +2298,12 @@ fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
         | Type::Type
         | Type::Allocator
         | Type::Abi
+        | Type::Target
+        | Type::TargetKind
+        | Type::TargetArch
+        | Type::TargetOs
+        | Type::Link
+        | Type::LinkSet
         | Type::Proc { .. }
         | Type::Module(_)
         | Type::Unknown => false,
@@ -4302,6 +4269,12 @@ fn display_type(ty: &Type) -> &'static str {
         Type::Type => "type",
         Type::Allocator => "Allocator",
         Type::Abi => "Abi",
+        Type::Target => "Target",
+        Type::TargetKind => "TargetKind",
+        Type::TargetArch => "TargetArch",
+        Type::TargetOs => "TargetOs",
+        Type::Link => "Link",
+        Type::LinkSet => "LinkSet",
         Type::Bool => "bool",
         Type::I8 => "i8",
         Type::I16 => "i16",

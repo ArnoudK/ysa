@@ -3,7 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ysa_backend_llvm::{LlvmCodeModel, LlvmRelocationModel, Target};
+use ysa_backend_llvm::{LlvmCodeModel, LlvmRelocationModel};
+use ysa_target::Target;
 
 use crate::types::{
     NativeBuildError, NativeLlvmOptions, NativeToolchainOptions, PROJECT_CONFIG_FILE,
@@ -63,6 +64,7 @@ pub(crate) fn target_config_key(target: Target) -> &'static str {
     match target {
         Target::LINUX_X86_64 => "x86_64-linux",
         Target::LINUX_AARCH64 => "aarch64-linux",
+        _ => panic!("target `{target:?}` does not have a native project config key"),
     }
 }
 

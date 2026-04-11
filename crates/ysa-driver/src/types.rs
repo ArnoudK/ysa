@@ -2,13 +2,14 @@ use std::{collections::HashMap, io, path::PathBuf, sync::Arc};
 
 use serde::Deserialize;
 use ysa_backend_llvm::{
-    BackendError, BackendFailure, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel, Target,
+    BackendError, BackendFailure, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel,
 };
 use ysa_db::{Database, SourceId};
 use ysa_diagnostics::{Diagnostic, SourceFile};
 use ysa_mir::MirModule;
 use ysa_sema::TypedModule;
 use ysa_syntax::ModuleSyntax;
+use ysa_target::Target;
 
 pub const AARCH64_SYSROOT_ENV: &str = "YSA_AARCH64_LINUX_SYSROOT";
 pub const PROJECT_CONFIG_FILE: &str = "ysa.toml";

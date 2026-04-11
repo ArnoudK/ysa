@@ -159,7 +159,7 @@ struct SafepointContext {
 }
 
 thread_local! {
-    static REGISTERED_THREAD_ID: Cell<Option<usize>> = const { Cell::new(None) };
+    static REGISTERED_THREAD_ID: Cell<Option<usize>> = Cell::new(None);
 }
 
 #[cfg(target_arch = "x86_64")]

@@ -6,12 +6,12 @@ use std::{
 };
 
 use serde::Deserialize;
-use ysa_backend_llvm::Target;
 use ysa_diagnostics::Severity;
 use ysa_driver::{
     BuildProfile, NativeBuildOptions, NativeToolchainOptions, build_native_executable,
     compile_path, host_target, parse_target_name,
 };
+use ysa_target::Target;
 
 fn main() -> ExitCode {
     match run() {
@@ -455,6 +455,7 @@ fn format_target(target: Target) -> &'static str {
     match target {
         Target::LINUX_X86_64 => "x86_64-linux",
         Target::LINUX_AARCH64 => "aarch64-linux",
+        _ => panic!("target `{target:?}` does not have a native xtask label"),
     }
 }
 

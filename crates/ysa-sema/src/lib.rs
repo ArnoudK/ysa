@@ -14,7 +14,8 @@ pub use builtins::{
     source_module_members_from_heads, standard_library_source_path,
 };
 pub use comptime::{
-    ComptimeModuleInput, collect_registration_requests, collect_registration_requests_with_modules,
+    ComptimeModuleInput, collect_link_directives_with_modules, collect_registration_requests,
+    collect_registration_requests_with_modules,
 };
 pub use decls::{collect_containers, collect_decl_heads, collect_decl_table, normalize_decl_heads};
 pub use elaboration::{
@@ -201,7 +202,7 @@ pub fn validate_semantic_module(module: &SemanticModule) -> Vec<Diagnostic> {
     diagnostics
 }
 
-fn type_contains_allocator(ty: &Type, allocator: AllocatorKind) -> bool {
+pub(crate) fn type_contains_allocator(ty: &Type, allocator: AllocatorKind) -> bool {
     match ty {
         Type::Slice {
             element,

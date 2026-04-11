@@ -159,6 +159,67 @@ fn extern_builtin_produces_typed_extern_proc_value() {
 }
 
 #[test]
+fn target_and_link_builtins_typecheck_inside_comptime_proc_matches() {
+    let source = r#"
+            select_link :: comptime proc() Link {
+                match @target().kind {
+                    .native => {
+                        return @systemLibrary("m")
+                    }
+                    .javascript => {
+                        return @jsModule("fs")
+                    }
+                }
+            }
+
+            main :: proc() i32 {
+                return 0
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Proc(proc) = &analyzed.module.decls[0] else {
+        panic!("expected comptime proc");
+    };
+    assert!(proc.comptime);
+    assert_eq!(proc.return_type, Type::Link);
+
+    let Stmt::Match { value, arms, .. } = &proc.body.statements[0] else {
+        panic!("expected match statement");
+    };
+    assert_eq!(value.ty, Type::TargetKind);
+    assert_eq!(arms.len(), 2);
+
+    let Stmt::Return {
+        value: Some(native_expr),
+        ..
+    } = &arms[0].block.statements[0]
+    else {
+        panic!("expected native return");
+    };
+    assert_eq!(native_expr.ty, Type::Link);
+
+    let Stmt::Return {
+        value: Some(js_expr),
+        ..
+    } = &arms[1].block.statements[0]
+    else {
+        panic!("expected javascript return");
+    };
+    assert_eq!(js_expr.ty, Type::Link);
+}
+
+#[test]
 fn resolves_container_const_values() {
     let source = r#"
             Bar :: struct {

@@ -974,6 +974,12 @@ pub(crate) fn display_type(ty: &Type) -> &'static str {
         Type::Type => "type",
         Type::Allocator => "Allocator",
         Type::Abi => "Abi",
+        Type::Target => "Target",
+        Type::TargetKind => "TargetKind",
+        Type::TargetArch => "TargetArch",
+        Type::TargetOs => "TargetOs",
+        Type::Link => "Link",
+        Type::LinkSet => "LinkSet",
         Type::Bool => "bool",
         Type::I8 => "i8",
         Type::I16 => "i16",
@@ -1166,6 +1172,12 @@ fn default_runtime_value_for_type(
         Type::Type
         | Type::Allocator
         | Type::Abi
+        | Type::Target
+        | Type::TargetKind
+        | Type::TargetArch
+        | Type::TargetOs
+        | Type::Link
+        | Type::LinkSet
         | Type::Proc { .. }
         | Type::Module(_)
         | Type::Unknown

@@ -109,6 +109,12 @@ pub fn layout_of_type(
         Type::Type
         | Type::Allocator
         | Type::Abi
+        | Type::Target
+        | Type::TargetKind
+        | Type::TargetArch
+        | Type::TargetOs
+        | Type::Link
+        | Type::LinkSet
         | Type::Proc { .. }
         | Type::Module(_)
         | Type::ConstInt

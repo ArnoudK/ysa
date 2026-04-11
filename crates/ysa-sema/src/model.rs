@@ -41,6 +41,25 @@ pub enum AbiKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TargetKindValue {
+    Native,
+    JavaScript,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TargetArchValue {
+    None,
+    X86_64,
+    Aarch64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TargetOsValue {
+    None,
+    Linux,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ModuleId(pub u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -405,6 +424,12 @@ pub enum Type {
     Type,
     Allocator,
     Abi,
+    Target,
+    TargetKind,
+    TargetArch,
+    TargetOs,
+    Link,
+    LinkSet,
     Bool,
     I8,
     I16,
@@ -473,6 +498,9 @@ pub enum Value {
     String(String),
     Allocator(AllocatorKind),
     Abi(AbiKind),
+    TargetKind(TargetKindValue),
+    TargetArch(TargetArchValue),
+    TargetOs(TargetOsValue),
     OptionNone,
     OptionSome(Box<Value>),
     Builtin(String),
@@ -482,6 +510,19 @@ pub enum Value {
         ty: Type,
     },
     Type(Type),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkDirectiveKind {
+    SystemLibrary,
+    JsModule,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkDirective {
+    pub span: Span,
+    pub kind: LinkDirectiveKind,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -587,6 +628,12 @@ pub struct RequestCollectionResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkCollectionResult {
+    pub directives: Vec<LinkDirective>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypedModule {
     pub module: SemanticModule,
     pub diagnostics: Vec<Diagnostic>,
@@ -684,6 +731,12 @@ impl Type {
             Type::Type => "type".to_string(),
             Type::Allocator => "Allocator".to_string(),
             Type::Abi => "Abi".to_string(),
+            Type::Target => "Target".to_string(),
+            Type::TargetKind => "TargetKind".to_string(),
+            Type::TargetArch => "TargetArch".to_string(),
+            Type::TargetOs => "TargetOs".to_string(),
+            Type::Link => "Link".to_string(),
+            Type::LinkSet => "LinkSet".to_string(),
             Type::Bool => "bool".to_string(),
             Type::I8 => "i8".to_string(),
             Type::I16 => "i16".to_string(),
@@ -857,6 +910,34 @@ impl AbiKind {
     pub fn display(self) -> &'static str {
         match self {
             Self::C => ".c",
+        }
+    }
+}
+
+impl TargetKindValue {
+    pub fn display(self) -> &'static str {
+        match self {
+            Self::Native => ".native",
+            Self::JavaScript => ".javascript",
+        }
+    }
+}
+
+impl TargetArchValue {
+    pub fn display(self) -> &'static str {
+        match self {
+            Self::None => ".none",
+            Self::X86_64 => ".x86_64",
+            Self::Aarch64 => ".aarch64",
+        }
+    }
+}
+
+impl TargetOsValue {
+    pub fn display(self) -> &'static str {
+        match self {
+            Self::None => ".none",
+            Self::Linux => ".linux",
         }
     }
 }

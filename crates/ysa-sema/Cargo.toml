@@ -8,6 +8,7 @@ authors.workspace = true
 [dependencies]
 ysa-diagnostics.workspace = true
 ysa-syntax.workspace = true
+ysa-target.workspace = true
 
 [lib]
 path = "src/lib.rs"

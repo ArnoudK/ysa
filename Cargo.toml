@@ -12,6 +12,7 @@ members = [
     "crates/ysa-runtime",
     "crates/ysa-sema",
     "crates/ysa-syntax",
+    "crates/ysa-target",
     "xtask",
 ]
 resolver = "2"
@@ -39,3 +40,4 @@ ysa-mir = { path = "crates/ysa-mir" }
 ysa-runtime = { path = "crates/ysa-runtime" }
 ysa-sema = { path = "crates/ysa-sema" }
 ysa-syntax = { path = "crates/ysa-syntax" }
+ysa-target = { path = "crates/ysa-target" }

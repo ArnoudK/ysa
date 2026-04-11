@@ -8,9 +8,9 @@ authors.workspace = true
 [dependencies]
 serde.workspace = true
 toml.workspace = true
-ysa-backend-llvm.workspace = true
 ysa-diagnostics.workspace = true
 ysa-driver.workspace = true
+ysa-target.workspace = true
 
 [[bin]]
 name = "xtask"
