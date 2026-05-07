@@ -4,6 +4,7 @@ use super::*;
 pub(crate) fn syntax_expr_span(expr: &syntax::ExprSyntax) -> Span {
     match expr {
         syntax::ExprSyntax::Int(_, span)
+        | syntax::ExprSyntax::Float(_, span)
         | syntax::ExprSyntax::Bool(_, span)
         | syntax::ExprSyntax::String(_, span)
         | syntax::ExprSyntax::StructType(_, span)

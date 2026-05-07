@@ -383,6 +383,7 @@ fn format_place(out: &mut String, place: &PlaceSyntax) {
 fn format_expr(out: &mut String, expr: &ExprSyntax) {
     match expr {
         ExprSyntax::Int(value, _) => out.push_str(&value.to_string()),
+        ExprSyntax::Float(bits, _) => out.push_str(&f64::from_bits(*bits).to_string()),
         ExprSyntax::Bool(value, _) => out.push_str(if *value { "true" } else { "false" }),
         ExprSyntax::String(value, _) => {
             out.push('"');
@@ -496,6 +497,10 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             out.push(' ');
             out.push_str(match op {
                 BinaryOpSyntax::Eq => "==",
+                BinaryOpSyntax::Lt => "<",
+                BinaryOpSyntax::Le => "<=",
+                BinaryOpSyntax::Gt => ">",
+                BinaryOpSyntax::Ge => ">=",
                 BinaryOpSyntax::Add => "+",
                 BinaryOpSyntax::Sub => "-",
                 BinaryOpSyntax::Mul => "*",
@@ -563,19 +568,47 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
             }
             out.push(')');
         }
-        TypeSyntax::Slice { element, .. } => {
-            out.push_str("[]");
+        TypeSyntax::Slice {
+            element,
+            allocator,
+            zero_terminated,
+            mutable,
+            ..
+        } => {
+            if *zero_terminated {
+                out.push_str("[:0]");
+            } else {
+                out.push_str("[]");
+            }
+            if let Some(allocator) = allocator {
+                out.push('(');
+                format_expr(out, allocator);
+                out.push(')');
+            }
+            if *mutable {
+                out.push_str("mut ");
+            }
             format_type(out, element);
         }
         TypeSyntax::ManyPointer {
             element,
+            allocator,
             zero_terminated,
+            mutable,
             ..
         } => {
             if *zero_terminated {
                 out.push_str("[*:0]");
             } else {
                 out.push_str("[*]");
+            }
+            if let Some(allocator) = allocator {
+                out.push('(');
+                format_expr(out, allocator);
+                out.push(')');
+            }
+            if *mutable {
+                out.push_str("mut ");
             }
             format_type(out, element);
         }

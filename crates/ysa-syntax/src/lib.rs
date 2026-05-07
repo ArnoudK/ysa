@@ -211,6 +211,7 @@ pub struct StructValueFieldSyntax {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprSyntax {
     Int(i64, Span),
+    Float(u64, Span),
     Bool(bool, Span),
     String(String, Span),
     StructType(Vec<StructMemberSyntax>, Span),
@@ -241,6 +242,10 @@ pub enum ExprSyntax {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinaryOpSyntax {
     Eq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
     Add,
     Sub,
     Mul,
@@ -295,12 +300,14 @@ pub enum TypeSyntax {
         span: Span,
         allocator: Option<Box<ExprSyntax>>,
         zero_terminated: bool,
+        mutable: bool,
         element: Box<TypeSyntax>,
     },
     ManyPointer {
         span: Span,
         allocator: Option<Box<ExprSyntax>>,
         zero_terminated: bool,
+        mutable: bool,
         element: Box<TypeSyntax>,
     },
     Option {
@@ -362,6 +369,7 @@ enum TokenKind {
     Builtin(String),
     String(String),
     Int(i64),
+    Float(u64),
     LParen,
     RParen,
     LBrace,
@@ -388,6 +396,10 @@ enum TokenKind {
     Comma,
     Dot,
     Caret,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
     EqualEqual,
     Equal,
     BAnd,
@@ -448,6 +460,24 @@ impl<'a> Lexer<'a> {
                 '?' => tokens.push(self.simple_token(TokenKind::Question)),
                 '!' => tokens.push(self.simple_token(TokenKind::Bang)),
                 ',' => tokens.push(self.simple_token(TokenKind::Comma)),
+                '<' if self.peek_next() == Some('=') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::LessEqual,
+                        span: Span::new(start, self.pos),
+                    });
+                }
+                '<' => tokens.push(self.simple_token(TokenKind::Less)),
+                '>' if self.peek_next() == Some('=') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::GreaterEqual,
+                        span: Span::new(start, self.pos),
+                    });
+                }
+                '>' => tokens.push(self.simple_token(TokenKind::Greater)),
                 '+' if self.peek_next() == Some('%') => {
                     let start = self.pos;
                     self.pos += 2;
@@ -565,6 +595,19 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         while matches!(self.peek(), Some(ch) if ch.is_ascii_digit()) {
             self.pos += 1;
+        }
+        if self.peek() == Some('.')
+            && self.peek_next().is_some_and(|next| next.is_ascii_digit())
+        {
+            self.pos += 1;
+            while matches!(self.peek(), Some(ch) if ch.is_ascii_digit()) {
+                self.pos += 1;
+            }
+            let value = self.input[start..self.pos].parse::<f64>().unwrap_or_default();
+            return Token {
+                kind: TokenKind::Float(value.to_bits()),
+                span: Span::new(start, self.pos),
+            };
         }
         let value = self.input[start..self.pos].parse().unwrap_or_default();
         Token {
@@ -1416,6 +1459,12 @@ impl Parser {
                 self.bump();
                 ExprSyntax::Int(value, span)
             }
+            TokenKind::Float(bits) => {
+                let bits = *bits;
+                let span = self.current_span();
+                self.bump();
+                ExprSyntax::Float(bits, span)
+            }
             TokenKind::True => {
                 let span = self.current_span();
                 self.bump();
@@ -1733,6 +1782,10 @@ impl Parser {
     fn current_compare_op(&self) -> Option<BinaryOpSyntax> {
         match self.current_kind() {
             TokenKind::EqualEqual => Some(BinaryOpSyntax::Eq),
+            TokenKind::Less => Some(BinaryOpSyntax::Lt),
+            TokenKind::LessEqual => Some(BinaryOpSyntax::Le),
+            TokenKind::Greater => Some(BinaryOpSyntax::Gt),
+            TokenKind::GreaterEqual => Some(BinaryOpSyntax::Ge),
             _ => None,
         }
     }
@@ -1799,6 +1852,12 @@ impl Parser {
             } else {
                 None
             };
+            let mutable = if self.at(&TokenKind::Mut) {
+                self.bump();
+                true
+            } else {
+                false
+            };
             let element = self.parse_type();
             let end = type_span(&element).end;
             if many {
@@ -1806,6 +1865,7 @@ impl Parser {
                     span: Span::new(start, end),
                     allocator,
                     zero_terminated,
+                    mutable,
                     element: Box::new(element),
                 }
             } else {
@@ -1813,6 +1873,7 @@ impl Parser {
                     span: Span::new(start, end),
                     allocator,
                     zero_terminated,
+                    mutable,
                     element: Box::new(element),
                 }
             }
@@ -2334,6 +2395,7 @@ fn type_span(ty: &TypeSyntax) -> Span {
 fn syntax_expr_span(expr: &ExprSyntax) -> Span {
     match expr {
         ExprSyntax::Int(_, span)
+        | ExprSyntax::Float(_, span)
         | ExprSyntax::Bool(_, span)
         | ExprSyntax::String(_, span)
         | ExprSyntax::StructType(_, span)
@@ -2754,7 +2816,7 @@ mod tests {
     #[test]
     fn parses_builtin_allocator_aware_type_constructors() {
         let source = r#"
-            main :: proc(items: [](.c_alloc)i32, ptr: ^(.gc_alloc)i32, text: [:0]u8, bytes: [*:0](.stack)u8) void {
+            main :: proc(items: [](.c_alloc)mut i32, ptr: ^(.gc_alloc)i32, text: [:0]u8, bytes: [*:0](.stack)mut u8) void {
             }
         "#;
 
@@ -2765,7 +2827,7 @@ mod tests {
         };
         assert!(matches!(
             proc.params[0].ty,
-            super::TypeSyntax::Slice { allocator: Some(_), zero_terminated: false, .. }
+            super::TypeSyntax::Slice { allocator: Some(_), zero_terminated: false, mutable: true, .. }
         ));
         assert!(matches!(
             proc.params[1].ty,
@@ -2777,7 +2839,7 @@ mod tests {
         ));
         assert!(matches!(
             proc.params[3].ty,
-            super::TypeSyntax::ManyPointer { allocator: Some(_), zero_terminated: true, .. }
+            super::TypeSyntax::ManyPointer { allocator: Some(_), zero_terminated: true, mutable: true, .. }
         ));
     }
 
@@ -3299,6 +3361,32 @@ mod tests {
         let source = "main :: proc() { value := not false bRotL 1 }";
         let parsed = parse(source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    }
+
+    #[test]
+    fn parses_float_literals_and_ordered_comparisons() {
+        let source = r#"
+            main :: proc() {
+                edge : bool = 1 < 2
+                value : f32 = 0.5
+            }
+        "#;
+        let parsed = parse(source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let ItemSyntax::Proc(proc) = &parsed.module.items[0] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::Binding(first) = &proc.body.statements[0] else {
+            panic!("expected first binding");
+        };
+        assert!(matches!(
+            first.value,
+            super::ExprSyntax::Binary(_, super::BinaryOpSyntax::Lt, _, _)
+        ));
+        let super::StmtSyntax::Binding(second) = &proc.body.statements[1] else {
+            panic!("expected second binding");
+        };
+        assert!(matches!(second.value, super::ExprSyntax::Float(_, _)));
     }
 
     #[test]

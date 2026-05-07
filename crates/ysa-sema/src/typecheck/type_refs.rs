@@ -286,6 +286,7 @@ pub(crate) fn resolve_type_reference_in_expr(
                 })
         }
         syntax::ExprSyntax::Int(_, _)
+        | syntax::ExprSyntax::Float(_, _)
         | syntax::ExprSyntax::Bool(_, _)
         | syntax::ExprSyntax::String(_, _)
         | syntax::ExprSyntax::Name(_)

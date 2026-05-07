@@ -122,11 +122,13 @@ enum ComptimeTypeIr {
         element: Box<ComptimeTypeIr>,
         allocator: Option<ComptimeExprIr>,
         zero_terminated: bool,
+        mutable: bool,
     },
     ManyPointer {
         element: Box<ComptimeTypeIr>,
         allocator: Option<ComptimeExprIr>,
         zero_terminated: bool,
+        mutable: bool,
     },
     Option(Box<ComptimeTypeIr>),
     ErrorUnion(Box<ComptimeTypeIr>, Box<ComptimeTypeIr>),
@@ -815,6 +817,7 @@ fn lower_comptime_stmt(statement: &syntax::StmtSyntax) -> Option<ComptimeStmtIr>
 fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeExprIr> {
     match expr {
         syntax::ExprSyntax::Int(value, _) => Some(ComptimeExprIr::Int(*value)),
+        syntax::ExprSyntax::Float(_, _) => None,
         syntax::ExprSyntax::Bool(value, _) => Some(ComptimeExprIr::Bool(*value)),
         syntax::ExprSyntax::String(value, _) => Some(ComptimeExprIr::String(value.clone())),
         syntax::ExprSyntax::Name(name) => Some(ComptimeExprIr::Name(name.name.clone())),
@@ -925,6 +928,7 @@ fn lower_comptime_type(ty: &syntax::TypeSyntax) -> Option<ComptimeTypeIr> {
             element,
             allocator,
             zero_terminated,
+            mutable,
             ..
         } => Some(ComptimeTypeIr::Slice {
             element: Box::new(lower_comptime_type(element)?),
@@ -933,11 +937,13 @@ fn lower_comptime_type(ty: &syntax::TypeSyntax) -> Option<ComptimeTypeIr> {
                 None => None,
             },
             zero_terminated: *zero_terminated,
+            mutable: *mutable,
         }),
         syntax::TypeSyntax::ManyPointer {
             element,
             allocator,
             zero_terminated,
+            mutable,
             ..
         } => Some(ComptimeTypeIr::ManyPointer {
             element: Box::new(lower_comptime_type(element)?),
@@ -946,6 +952,7 @@ fn lower_comptime_type(ty: &syntax::TypeSyntax) -> Option<ComptimeTypeIr> {
                 None => None,
             },
             zero_terminated: *zero_terminated,
+            mutable: *mutable,
         }),
         syntax::TypeSyntax::Option { inner, .. } => Some(ComptimeTypeIr::Option(Box::new(
             lower_comptime_type(inner)?,
@@ -1161,6 +1168,7 @@ fn instantiate_type_syntax(ty: &syntax::TypeSyntax, frame: &ComptimeFrame) -> sy
             span,
             allocator,
             zero_terminated,
+            mutable,
             element,
         } => syntax::TypeSyntax::Slice {
             span: *span,
@@ -1168,12 +1176,14 @@ fn instantiate_type_syntax(ty: &syntax::TypeSyntax, frame: &ComptimeFrame) -> sy
                 .as_ref()
                 .map(|expr| Box::new(instantiate_expr_syntax(expr, frame))),
             zero_terminated: *zero_terminated,
+            mutable: *mutable,
             element: Box::new(instantiate_type_syntax(element, frame)),
         },
         syntax::TypeSyntax::ManyPointer {
             span,
             allocator,
             zero_terminated,
+            mutable,
             element,
         } => syntax::TypeSyntax::ManyPointer {
             span: *span,
@@ -1181,6 +1191,7 @@ fn instantiate_type_syntax(ty: &syntax::TypeSyntax, frame: &ComptimeFrame) -> sy
                 .as_ref()
                 .map(|expr| Box::new(instantiate_expr_syntax(expr, frame))),
             zero_terminated: *zero_terminated,
+            mutable: *mutable,
             element: Box::new(instantiate_type_syntax(element, frame)),
         },
         syntax::TypeSyntax::Option { span, inner } => syntax::TypeSyntax::Option {
@@ -1241,6 +1252,7 @@ fn instantiate_expr_syntax(expr: &syntax::ExprSyntax, frame: &ComptimeFrame) -> 
             .and_then(comptime_value_to_expr_syntax)
             .unwrap_or_else(|| syntax::ExprSyntax::Name(name.clone())),
         syntax::ExprSyntax::Int(_, _)
+        | syntax::ExprSyntax::Float(_, _)
         | syntax::ExprSyntax::Bool(_, _)
         | syntax::ExprSyntax::String(_, _)
         | syntax::ExprSyntax::InferredMember(_)
@@ -1406,6 +1418,10 @@ fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
             name: "Allocator".to_string(),
             span,
         }),
+        Type::Gc => Some(syntax::TypeSyntax::Named {
+            name: "GC".to_string(),
+            span,
+        }),
         Type::Abi => Some(syntax::TypeSyntax::Named {
             name: "Abi".to_string(),
             span,
@@ -1494,6 +1510,7 @@ fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
             element,
             allocator: Some(allocator),
             zero_terminated,
+            mutable,
             ..
         } => Some(syntax::TypeSyntax::Slice {
             span,
@@ -1504,12 +1521,14 @@ fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
                 },
             ))),
             zero_terminated: *zero_terminated,
+            mutable: *mutable,
             element: Box::new(type_syntax_from_semantic_type(element)?),
         }),
         Type::ManyPointer {
             element,
             allocator: Some(allocator),
             zero_terminated,
+            mutable,
             ..
         } => Some(syntax::TypeSyntax::ManyPointer {
             span,
@@ -1520,26 +1539,31 @@ fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
                 },
             ))),
             zero_terminated: *zero_terminated,
+            mutable: *mutable,
             element: Box::new(type_syntax_from_semantic_type(element)?),
         }),
         Type::ManyPointer {
             element,
             zero_terminated,
+            mutable,
             ..
         } => Some(syntax::TypeSyntax::ManyPointer {
             span,
             allocator: None,
             zero_terminated: *zero_terminated,
+            mutable: *mutable,
             element: Box::new(type_syntax_from_semantic_type(element)?),
         }),
         Type::Slice {
             element,
             zero_terminated,
+            mutable,
             ..
         } => Some(syntax::TypeSyntax::Slice {
             span,
             allocator: None,
             zero_terminated: *zero_terminated,
+            mutable: *mutable,
             element: Box::new(type_syntax_from_semantic_type(element)?),
         }),
         Type::Option(inner) => Some(syntax::TypeSyntax::Option {
@@ -1600,7 +1624,7 @@ fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
             name: aggregate.name.clone(),
             span,
         }),
-        Type::Module(_) | Type::ConstInt | Type::Unit | Type::Unknown => None,
+        Type::Module(_) | Type::ConstInt | Type::ConstFloat | Type::Unit | Type::Unknown => None,
     }
 }
 
@@ -2213,6 +2237,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 element,
                 allocator,
                 zero_terminated,
+                mutable,
             } => {
                 let allocator = allocator
                     .as_ref()
@@ -2224,6 +2249,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 Some(Type::Slice {
                     element: Arc::new(self.lower_type_in_frame(element, frame, effects)?),
                     zero_terminated: *zero_terminated,
+                    mutable: *mutable,
                     gc_managed: matches!(allocator, Some(AllocatorKind::Gc)),
                     allocator,
                 })
@@ -2232,6 +2258,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 element,
                 allocator,
                 zero_terminated,
+                mutable,
             } => {
                 let allocator = allocator
                     .as_ref()
@@ -2243,6 +2270,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 Some(Type::ManyPointer {
                     element: Arc::new(self.lower_type_in_frame(element, frame, effects)?),
                     zero_terminated: *zero_terminated,
+                    mutable: *mutable,
                     gc_managed: matches!(allocator, Some(AllocatorKind::Gc)),
                     allocator,
                 })
@@ -2534,6 +2562,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 Some(Type::Slice {
                     element: Arc::new(element),
                     zero_terminated: false,
+                    mutable: true,
                     gc_managed: matches!(allocator, AllocatorKind::Gc),
                     allocator: Some(allocator),
                 })
@@ -2606,8 +2635,10 @@ fn display_comptime_value(value: &ComptimeValue) -> String {
 fn comptime_value_from_semantic_value(value: &Value) -> Option<ComptimeValue> {
     match value {
         Value::Int(value) => Some(ComptimeValue::Int(*value)),
+        Value::Float(_) => None,
         Value::Bool(value) => Some(ComptimeValue::Bool(*value)),
         Value::String(value) => Some(ComptimeValue::String(value.clone())),
+        Value::Struct(_) => None,
         Value::Allocator(value) => Some(ComptimeValue::Allocator(*value)),
         Value::TargetKind(value) => Some(ComptimeValue::TargetKind(*value)),
         Value::TargetArch(value) => Some(ComptimeValue::TargetArch(*value)),
@@ -2693,6 +2724,7 @@ fn call_provenance(call: &ComptimeCall<'_>) -> Provenance {
 pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
     match expr {
         syntax::ExprSyntax::Int(value, _) => value.to_string(),
+        syntax::ExprSyntax::Float(bits, _) => f64::from_bits(*bits).to_string(),
         syntax::ExprSyntax::Bool(value, _) => value.to_string(),
         syntax::ExprSyntax::String(value, _) => format!("{value:?}"),
         syntax::ExprSyntax::Type(ty) => format_type_syntax(ty),
@@ -2742,6 +2774,10 @@ pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
             format_comptime_arg_syntax(lhs),
             match op {
                 syntax::BinaryOpSyntax::Eq => "==",
+                syntax::BinaryOpSyntax::Lt => "<",
+                syntax::BinaryOpSyntax::Le => "<=",
+                syntax::BinaryOpSyntax::Gt => ">",
+                syntax::BinaryOpSyntax::Ge => ">=",
                 syntax::BinaryOpSyntax::Add => "+",
                 syntax::BinaryOpSyntax::Sub => "-",
                 syntax::BinaryOpSyntax::Mul => "*",
@@ -2844,6 +2880,7 @@ fn builtin_named_comptime_value(name: &str) -> Option<ComptimeValue> {
     Some(ComptimeValue::Type(match name {
         "type" => Type::Type,
         "Allocator" => Type::Allocator,
+        "GC" => Type::Gc,
         "Abi" => Type::Abi,
         "Target" => Type::Target,
         "TargetKind" => Type::TargetKind,
@@ -2876,7 +2913,6 @@ fn comptime_proc_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
     } else {
         match ty {
             Type::Type
-            | Type::Allocator
             | Type::Abi
             | Type::Target
             | Type::TargetKind
@@ -3149,6 +3185,7 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 self.collect_expr(rhs, container_id);
             }
             syntax::ExprSyntax::Int(_, _)
+            | syntax::ExprSyntax::Float(_, _)
             | syntax::ExprSyntax::Bool(_, _)
             | syntax::ExprSyntax::String(_, _)
             | syntax::ExprSyntax::Name(_)

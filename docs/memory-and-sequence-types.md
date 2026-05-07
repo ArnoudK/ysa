@@ -27,9 +27,10 @@ If a case is ambiguous, the design should reject it rather than guess.
 
 YSA should reserve a small family of bracketed sequence spellings.
 
-### `[]T`
+### `[]T` And `[]mut T`
 
-`[]T` is a slice.
+`[]T` is a readonly slice view.
+`[]mut T` is a writable slice view.
 
 It stores:
 
@@ -38,6 +39,7 @@ It stores:
 
 This is the default variable-length sequence view.
 If code needs a counted sequence, it should use `[]T`.
+If code needs to write elements through the view, it should use `[]mut T`.
 
 Current intended field model:
 
@@ -46,10 +48,13 @@ Current intended field model:
 
 The slice length is part of the value.
 The pointer may be dangling when the length is zero, but reading elements through it is invalid.
+Element assignment through `items[index]` requires a writable slice view.
+Reassigning the slice binding itself is a separate binding property.
 
-### `[*]T`
+### `[*]T` And `[*]mut T`
 
-`[*]T` is a many-pointer.
+`[*]T` is a readonly many-pointer.
+`[*]mut T` is a writable many-pointer.
 
 It stores:
 
@@ -152,18 +157,24 @@ To support containers whose fields may use different allocation strategies, YSA 
 The intended precise surface spellings are:
 
 - `^(A)T`
-- `[] (A)T`
+- `[](A)T`
+- `[](A)mut T`
 - `[:0](A)T`
+- `[:0](A)mut T`
 - `[*](A)T`
+- `[*](A)mut T`
 - `[*:0](A)T`
+- `[*:0](A)mut T`
 
 written without the space after `[]` in real code:
 
 - `^(.c_alloc)i32`
 - `^(.gc_alloc)Node`
 - `[](.arena_alloc)u8`
+- `[](.arena_alloc)mut u8`
 - `[:0](.c_alloc)u8`
 - `[*](.c_alloc)u8`
+- `[*](.c_alloc)mut u8`
 - `[*:0](.c_alloc)u8`
 
 These are the compiler-visible reference kinds.
@@ -173,6 +184,7 @@ The ergonomic surface spellings:
 
 - `^T`
 - `[]T`
+- `[]mut T`
 
 should be treated as erased reference types.
 They preserve shape and mutability but do not commit to one allocator policy.
@@ -224,7 +236,7 @@ value :: @create(.gc_alloc, i32)
 items :: @alloc(.gc_alloc, i32, 10)
 ```
 
-This produces a slice value of type `[]i32` with length `10`.
+This produces a writable slice value of type `[](.gc_alloc)mut i32` with length `10`.
 
 Current allocator policy behavior:
 
@@ -654,14 +666,23 @@ Mutability should stay rooted in the existing language rule:
 
 - mutation requires a mutable path to the target value.
 
-For sequence types, that implies:
+For sequence types, that means:
 
-- `[]T` can expose `.ptr`,
-- the pointer returned by `.ptr` should allow element mutation when the sequence is mutable,
-- readonly sequence views may need their own type later if we want that distinction.
+- `[]T` is a readonly slice view,
+- `[]mut T` is a writable slice view,
+- `[](A)T` is a precise readonly slice view,
+- `[](A)mut T` is a precise writable slice view,
+- `[*]T` and `[*](A)T` are readonly many-pointers,
+- `[*]mut T` and `[*](A)mut T` are writable many-pointers.
 
-For now, the important rule is consistency.
-If `@alloc(.gc_alloc, T, len)` returns writable storage, the resulting slice view must not accidentally turn that into a readonly pointer.
+The `.ptr` field preserves view mutability:
+
+- `([]T).ptr` has type `^T`,
+- `([]mut T).ptr` has type `^mut T`.
+
+`@alloc(A, T, len)` returns writable storage because the allocation creates new
+owned elements. Code may explicitly pass that value to APIs expecting a readonly
+erased view when mutation is not needed.
 
 ## Representation summary
 

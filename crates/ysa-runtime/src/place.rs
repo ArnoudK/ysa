@@ -469,11 +469,12 @@ pub(crate) fn place_target_type(
                         zero_terminated: _,
                         gc_managed,
                         allocator,
+                        mutable,
                     } => match index {
                         0 => Type::U64,
                         1 => Type::Pointer {
                             pointee: element.clone(),
-                            mutable: true,
+                            mutable: *mutable,
                             gc_managed: *gc_managed,
                             allocator: *allocator,
                         },
@@ -556,8 +557,12 @@ pub(crate) fn coerce_runtime_value(
                     )
                 })
             }),
+        (RuntimeValue::F32(value), Type::F32) => Ok(RuntimeValue::F32(value)),
+        (RuntimeValue::F64(value), Type::F64) => Ok(RuntimeValue::F64(value)),
         (value @ RuntimeValue::Bool(_), Type::Bool)
         | (value @ RuntimeValue::String(_), Type::String)
+        | (value @ RuntimeValue::Allocator(_), Type::Allocator)
+        | (value @ RuntimeValue::Gc, Type::Gc)
         | (value @ RuntimeValue::Struct(_), Type::Aggregate(_))
         | (value @ RuntimeValue::Slice(_), Type::Slice { .. })
         | (value @ RuntimeValue::Pointer(_), Type::Pointer { .. })

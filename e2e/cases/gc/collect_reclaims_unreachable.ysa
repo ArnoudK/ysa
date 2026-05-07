@@ -1,7 +1,9 @@
 main :: proc() usize {
     @withGC()
-    first := @create(.gc_alloc, i32)
-    second := @create(.gc_alloc, i32)
+    gc :: @createGC()
+    alloc :: gc.allocator()
+    first := alloc.create(i32)
+    second := alloc.create(i32)
     first = second
-    return @collect(.gc_alloc)
+    return gc.collect()
 }

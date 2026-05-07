@@ -203,14 +203,7 @@ fn source_module_info_query(db: &dyn Db, source: SourceProgram) -> Arc<ysa_sema:
 #[salsa::tracked]
 fn imported_module_registry_query(db: &dyn Db, source: SourceProgram) -> Arc<ModuleRegistry> {
     let mut registry = builtin_module_registry();
-    for import_path in collect_import_paths(db, source) {
-        let Some(import_source) = db
-            .all_sources()
-            .into_iter()
-            .find(|candidate| candidate.path(db) == import_path)
-        else {
-            continue;
-        };
+    for import_source in imported_source_programs_recursive(db, source) {
         let module_path = declared_module_query(db, import_source)
             .canonical_path
             .clone();
@@ -232,7 +225,7 @@ fn type_references_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<TypeRefe
 #[salsa::tracked]
 fn mir_query(db: &dyn Db, source: SourceProgram) -> Arc<MirModule> {
     let typed = typed_module_query(db, source);
-    let imported_modules = imported_source_programs(db, source)
+    let imported_modules = imported_source_programs_recursive(db, source)
         .into_iter()
         .map(|import_source| typed_module_query(db, import_source))
         .collect::<Vec<_>>();
@@ -464,6 +457,7 @@ fn collect_import_paths_from_expr(
         ysa_syntax::ExprSyntax::Name(_)
         | ysa_syntax::ExprSyntax::InferredMember(_)
         | ysa_syntax::ExprSyntax::Int(_, _)
+        | ysa_syntax::ExprSyntax::Float(_, _)
         | ysa_syntax::ExprSyntax::Bool(_, _)
         | ysa_syntax::ExprSyntax::String(_, _)
         | ysa_syntax::ExprSyntax::StructType(_, _) => {}
@@ -922,6 +916,7 @@ fn display_type(ty: &Type) -> String {
     match ty {
         Type::Type => "type".to_string(),
         Type::Allocator => "Allocator".to_string(),
+        Type::Gc => "GC".to_string(),
         Type::Abi => "Abi".to_string(),
         Type::Target => "Target".to_string(),
         Type::TargetKind => "TargetKind".to_string(),
@@ -980,6 +975,7 @@ fn display_type(ty: &Type) -> String {
         Type::Aggregate(aggregate) => aggregate.name.clone(),
         Type::Module(_) => "module".to_string(),
         Type::ConstInt => "untyped int".to_string(),
+        Type::ConstFloat => "untyped float".to_string(),
         Type::Unit => "unit".to_string(),
         Type::Unknown => "_".to_string(),
     }

@@ -12,6 +12,7 @@ The container model for modules and `struct` types is documented in [modules-and
 The compile-time declaration elaboration model is documented in [elaboration-and-comptime.md](./elaboration-and-comptime.md).
 The design for `type`, type functions, and generated container types is documented in [type-functions-and-generated-types.md](./type-functions-and-generated-types.md).
 The design for pointers, slices, arrays, sentinels, allocation, and GC integration is documented in [memory-and-sequence-types.md](./memory-and-sequence-types.md).
+The cleanup direction for ambiguous or under-specified language rules is documented in [language-redesign.md](./language-redesign.md).
 
 ## Current source model
 
@@ -20,11 +21,18 @@ The scaffold supports:
 - name-first declarations,
 - `::` for non-reassignable bindings and item definitions,
 - `:=` for reassignable bindings with inferred type,
-- `: Type : value` for explicit non-reassignable typed bindings,
-- `: mut Type : value` for explicit mutable typed bindings,
+- `: Type : value` for explicit non-reassignable nonmut typed bindings,
+- `: Type = value` for explicit reassignable nonmut typed bindings,
+- `: mut Type = value` for explicit mutable typed bindings,
 - `struct` items,
+- `error` items,
 - `proc` items,
 - `match` for branch control,
+- `while`,
+- `for` ranges,
+- option values with `?T`,
+- error unions with `E!T`,
+- `try`, `catch`, and `orelse`,
 - field access with `.` and field assignment,
 - typed struct value literals with `Type.{ ... }`,
 - builtins that always start with `@`,
@@ -33,10 +41,13 @@ The scaffold supports:
 - newline-delimited statements,
 - `bool`, sized integers, pointer types, slice types, and `string`.
 
-The intended next step is to add:
-- richer match patterns,
-- call lowering through MIR,
-- fuller control-flow constructs on the same CFG foundation.
+The intended next step is to tighten the language rules that are already taking
+shape:
+
+- one place-expression model for assignments, address-taking, fields, and indexes,
+- exhaustive matching for closed domains,
+- explicit failure handling for options and error unions,
+- compiler-known effects for allocation, collection, FFI, comptime, and failure.
 
 ## Declaration shape
 
@@ -45,8 +56,9 @@ The language is intentionally name-first.
 ```ysa
 value :: 1
 counter := 1
-typed_value : isize : 1
-point : mut Vec2 : input
+typed_value : isize = 1
+constant_value : isize : 1
+point : mut Vec2 = input
 self_ty :: @Self
 
 main :: proc(
@@ -78,9 +90,16 @@ translate :: proc(
 
 ## Mutability rule
 
-Bindings are immutable by default.
+Bindings are non-reassignable and nonmut by default.
 
-That rule currently applies to nested access as well:
+YSA distinguishes reassignability, binding mutability, and pointer referent
+mutability.
+Reassignability controls whether a binding can receive a new whole value.
+Binding mutability controls writes to owned value fields.
+Pointer referent mutability controls writes through a pointer.
+Slice view mutability controls writes through slice indexes.
+
+The binding rule applies to nested value access:
 
 ```ysa
 point :: value
@@ -90,7 +109,7 @@ point.x = 1 ; rejected
 Mutation must start from a mutable root binding:
 
 ```ysa
-point : mut Vec2 : value
+point : mut Vec2 = value
 point.x = 1 ; allowed by the semantic model
 ```
 
@@ -100,7 +119,40 @@ If inference is incomplete or you want to be explicit without allowing reassignm
 value : isize : 1
 ```
 
+If you want a typed binding that can be reassigned but cannot be mutated through,
+use:
+
+```ysa
+value : isize = 1
+value = 2
+```
+
 This is intentionally encoded in type checking already, so later MIR and borrow or alias rules do not need to rediscover it from syntax.
+
+Pointer writes are checked through the pointer type:
+
+```ysa
+readonly : ^i32
+writable : ^mut i32
+```
+
+Writing through `readonly` is rejected even if the binding itself is mutable.
+Writing through `writable` still requires the expression being assigned through
+to be a valid place.
+
+Slice element writes are checked through the slice view type:
+
+```ysa
+readonly_items : []i32 = @alloc(.c_alloc, i32, 4)
+writable_items : []mut i32 = @alloc(.c_alloc, i32, 4)
+
+readonly_items[0] = 1 ; rejected
+writable_items[0] = 1 ; allowed
+```
+
+All assignment targets should be checked through one place-expression model.
+That model covers local bindings, fields, dereferences, and indexes. Temporaries
+and call results are not valid assignment targets.
 
 ## Trailing commas
 
@@ -127,6 +179,17 @@ The current formatter command is:
 ysa fmt <file.ysa>
 ```
 
+## Control Flow
+
+YSA uses statement-level control flow today:
+
+- `match`,
+- `while`,
+- `for` ranges.
+
+`if` remains a good future addition for simple boolean branching, but `match`
+already covers the current implemented branch model.
+
 ## Match
 
 `match` is currently a statement-level branch control form.
@@ -136,6 +199,9 @@ The supported pattern set today is:
 - `true` / `false`
 - integer literals
 - string literals
+- option and error-union variants such as `.some`, `.none`, `.ok`, and `.err`
+- tag variants such as `.name`
+- payload capture with `|name|`
 - `_`
 
 Arms currently use explicit blocks:
@@ -151,14 +217,65 @@ match value {
 }
 ```
 
-For now, a `match` must include `_` unless it is exhaustive for `bool`.
+For now, a `match` must include `_` unless it is exhaustive for the matched
+closed domain. Closed domains include `bool`, options, error unions, and
+payloadless tags.
+
+Payload capture is explicit:
+
+```ysa
+match result {
+    .ok |value| => {
+        return value
+    }
+    .err |err| => {
+        return 0
+    }
+}
+```
+
+The compiler should not infer a payload binding from a bare variant pattern.
+
+## Options And Error Unions
+
+Failure is represented with values, not exceptions.
+
+```ysa
+maybe : ?i32 = Some(7)
+value := maybe orelse 2
+```
+
+`?T` is an optional value. Code must handle the missing case with `orelse`,
+`match`, propagation, or by returning an optional result itself.
+
+```ysa
+MyError :: error {
+    not_found,
+}
+
+parse :: proc(flag: bool) MyError!i32 {
+    match flag {
+        true => {
+            return 7
+        }
+        false => {
+            return MyError.not_found
+        }
+    }
+}
+```
+
+`E!T` is an error union. Code must handle or propagate the error side with
+`try`, `catch`, `match`, or by returning a compatible error union.
+
+Unhandled option and error-union values are type errors.
 
 ## Struct Values
 
 Runtime struct values use a typed literal form distinct from anonymous `struct { ... }` type expressions:
 
 ```ysa
-point : Vec2 : Vec2.{
+point : Vec2 = Vec2.{
     x: 1,
     y: 2,
 }
@@ -220,11 +337,11 @@ make :: proc(comptime A: Allocator) {
 Precise allocator-aware reference types use bracketed surface syntax:
 
 ```ysa
-heap_items : [](.c_alloc)i32 : @alloc(.c_alloc, i32, 4)
-managed    : [](.gc_alloc)i32 : @alloc(.gc_alloc, i32, 4)
-local_ptr  : ^(.stack)i32 : @create(.stack, i32)
+heap_items : [](.c_alloc)mut i32 = @alloc(.c_alloc, i32, 4)
+managed    : [](.gc_alloc)mut i32 = @alloc(.gc_alloc, i32, 4)
+local_ptr  : ^(.stack)i32 = @create(.stack, i32)
 ztext      : [:0]u8
-cbytes     : [*:0](.c_alloc)u8
+cbytes     : [*:0](.c_alloc)mut u8
 ```
 
 Owned strings should live in `std`, not as magical builtin owning objects.

@@ -14,10 +14,10 @@ ArrayList :: comptime proc(T: type) type {
 main :: proc() i32 {
     list : ArrayList(i32) = ArrayList(i32).{
         size: 0,
-        items: @alloc(.c_alloc, i32, 1),
+        items: @alloc(.c_alloc, .c_alloc, i32, 1),
     }
     list.set_first(20)
     value :: list.first()
-    @free(.c_alloc, list.items)
+    @free(.c_alloc, .c_alloc, list.items)
     return value
 }

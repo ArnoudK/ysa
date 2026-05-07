@@ -22,6 +22,14 @@ impl Analyzer {
                 const_value: Some(Value::Int(*value)),
                 resolved_to: None,
             },
+            syntax::ExprSyntax::Float(bits, span) => Expr {
+                expr_id,
+                span: *span,
+                kind: ExprKind::Float(*bits),
+                ty: Type::ConstFloat,
+                const_value: Some(Value::Float(*bits)),
+                resolved_to: None,
+            },
             syntax::ExprSyntax::Bool(value, span) => Expr {
                 expr_id,
                 span: *span,
@@ -186,12 +194,23 @@ impl Analyzer {
                         }
                     }
                 }
+                let const_value = analyzed_fields
+                    .iter()
+                    .map(|field| {
+                        field
+                            .value
+                            .const_value
+                            .clone()
+                            .map(|value| (field.name.clone(), value))
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .map(Value::Struct);
                 Expr {
                     expr_id,
                     span: *span,
                     kind: ExprKind::StructValueLiteral(analyzed_fields),
                     ty: struct_ty,
-                    const_value: None,
+                    const_value,
                     resolved_to: None,
                 }
             }
@@ -852,7 +871,7 @@ impl Analyzer {
                     .iter()
                     .enumerate()
                     .map(|(index, arg)| {
-                        if ((index == 1
+                        if ((index == 2
                             && matches!(
                                 &callee.kind,
                                 ExprKind::Builtin(name) if name == "create" || name == "alloc"
@@ -1191,7 +1210,23 @@ impl Analyzer {
                     current_proc_decl_id,
                     env,
                 );
-                if let Some(op) = lower_compare_op(*op) {
+                if matches!(
+                    op,
+                    syntax::BinaryOpSyntax::Eq
+                        | syntax::BinaryOpSyntax::Lt
+                        | syntax::BinaryOpSyntax::Le
+                        | syntax::BinaryOpSyntax::Gt
+                        | syntax::BinaryOpSyntax::Ge
+                ) {
+                    let (lhs, rhs, op) = match *op {
+                        syntax::BinaryOpSyntax::Gt => (rhs, lhs, CompareOp::Lt),
+                        syntax::BinaryOpSyntax::Ge => (rhs, lhs, CompareOp::Le),
+                        other => (
+                            lhs,
+                            rhs,
+                            lower_compare_op(other).expect("normalized compare op"),
+                        ),
+                    };
                     let (ty, const_value) =
                         analyze_compare_expr(&lhs, op, &rhs, *span, &mut self.diagnostics);
                     Expr {

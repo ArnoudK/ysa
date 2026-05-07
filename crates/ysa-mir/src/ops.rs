@@ -8,6 +8,12 @@ pub struct SourceInfo {
     pub span: Span,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallAbi {
+    Ysa,
+    NativeC,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Statement {
     Assign {
@@ -107,33 +113,41 @@ pub enum Rvalue {
     GcEnable {
         source: SourceInfo,
     },
+    InitGc {
+        source: SourceInfo,
+    },
+    GcAllocator {
+        source: SourceInfo,
+        gc: Operand,
+    },
     Alloc {
         source: SourceInfo,
-        allocator: AllocatorKind,
+        allocator_value: Operand,
         ty: Type,
         element_ty: Type,
         count: Operand,
     },
     Collect {
         source: SourceInfo,
-        allocator: AllocatorKind,
+        gc: Operand,
     },
     Realloc {
         source: SourceInfo,
-        allocator: AllocatorKind,
+        allocator_value: Operand,
         ty: Type,
         value: Operand,
         count: Operand,
     },
     Free {
         source: SourceInfo,
-        allocator: AllocatorKind,
+        allocator_value: Operand,
         value: Operand,
     },
     Call {
         source: SourceInfo,
         ty: Type,
         callee: String,
+        abi: CallAbi,
         safepoint: bool,
         args: Vec<Operand>,
     },
@@ -148,8 +162,11 @@ pub enum Operand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Constant {
     Int(i64),
+    F32(u32),
+    F64(u64),
     Bool(bool),
     String(String),
+    Allocator(AllocatorKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

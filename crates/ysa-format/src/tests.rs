@@ -107,8 +107,8 @@ debug::std.debug
 #[test]
 fn formats_slice_and_pointer_types() {
     let source = r#"
-main::proc(input:[]i64,ptr:^f32,)string{
-view:[]u8:input
+main::proc(input:[]mut i64,ptr:^f32,)string{
+view:[](.c_alloc)mut u8:input
 head:^i32:ptr
 return "ok"
 }
@@ -116,7 +116,7 @@ return "ok"
     let formatted = format_source(source).unwrap();
     assert_eq!(
         formatted,
-        "main :: proc(\n    input: []i64,\n    ptr: ^f32,\n) string {\n    view : []u8 : input\n    head : ^i32 : ptr\n    return \"ok\"\n}\n"
+        "main :: proc(\n    input: []mut i64,\n    ptr: ^f32,\n) string {\n    view : [](.c_alloc)mut u8 : input\n    head : ^i32 : ptr\n    return \"ok\"\n}\n"
     );
 }
 

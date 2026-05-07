@@ -5,7 +5,7 @@ bump :: proc() i32 {
 
 main :: proc() i32 {
     @withGC()
-    single :: @create(.gc_alloc, i32)
+    single :: @createGC().allocator().create(i32)
     single^ = 41
     extra :: bump()
     return single^ + extra

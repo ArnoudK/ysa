@@ -140,6 +140,7 @@ fn keeps_calls_assigned_to_dead_locals() {
                             },
                             ty: Type::I32,
                             callee: "demo.ysa::callee".to_string(),
+                            abi: ysa_mir::CallAbi::Ysa,
                             safepoint: false,
                             args: Vec::new(),
                         },
@@ -197,7 +198,9 @@ fn keeps_dead_gc_alloc_assignments() {
                         source: ysa_mir::SourceInfo {
                             span: Span::new(0, 0),
                         },
-                        allocator: ysa_sema::AllocatorKind::Gc,
+                        allocator_value: Operand::Const(Constant::Allocator(
+                            ysa_sema::AllocatorKind::Gc,
+                        )),
                         ty: Type::Pointer {
                             pointee: Type::I32.into(),
                             mutable: true,
@@ -249,6 +252,7 @@ fn keeps_locals_used_only_in_index_projections() {
                     ty: Type::Slice {
                         element: Type::I32.into(),
                         zero_terminated: false,
+                        mutable: true,
                         gc_managed: false,
                         allocator: None,
                     },

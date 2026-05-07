@@ -298,40 +298,60 @@ fn eval_rvalue(
             }
             Ok(RuntimeValue::Unit)
         }
+        Rvalue::InitGc { .. } => {
+            if let Some(enabled) = state.gc_enabled_frames.last_mut() {
+                *enabled = true;
+            }
+            Ok(RuntimeValue::Gc)
+        }
+        Rvalue::GcAllocator { gc, .. } => {
+            let gc = eval_operand(gc, locals, &state.heap)?;
+            match gc {
+                RuntimeValue::Gc => Ok(RuntimeValue::Allocator(AllocatorKind::Gc)),
+                _ => Err(RuntimeError::message(
+                    "runtime `GC.allocator()` requires a GC value",
+                    module.source_path.clone(),
+                    None,
+                )),
+            }
+        }
         Rvalue::Alloc {
             source,
-            allocator,
+            allocator_value,
             ty,
             element_ty,
             count,
         } => {
+            let allocator_value = eval_operand(allocator_value, locals, &state.heap)?;
             let count = eval_operand(count, locals, &state.heap)?;
             eval_alloc(
                 module,
                 source.span,
-                *allocator,
+                allocator_value,
                 runtime_effective_type(ty, expected_ty),
                 element_ty,
                 count,
                 state,
             )
         }
-        Rvalue::Collect { source, allocator } => {
-            eval_collect(module, source.span, *allocator, state)
+        Rvalue::Collect { source, gc } => {
+            let gc = eval_operand(gc, locals, &state.heap)?;
+            eval_collect(module, source.span, gc, state)
         }
         Rvalue::Realloc {
             source,
-            allocator,
+            allocator_value,
             ty,
             value,
             count,
         } => {
+            let allocator_value = eval_operand(allocator_value, locals, &state.heap)?;
             let value = eval_operand(value, locals, &state.heap)?;
             let count = eval_operand(count, locals, &state.heap)?;
             eval_realloc(
                 module,
                 source.span,
-                *allocator,
+                allocator_value,
                 runtime_effective_type(ty, expected_ty),
                 value,
                 count,
@@ -340,11 +360,12 @@ fn eval_rvalue(
         }
         Rvalue::Free {
             source,
-            allocator,
+            allocator_value,
             value,
         } => {
+            let allocator_value = eval_operand(allocator_value, locals, &state.heap)?;
             let value = eval_operand(value, locals, &state.heap)?;
-            eval_free(module, source.span, *allocator, value, state)
+            eval_free(module, source.span, allocator_value, value, state)
         }
         Rvalue::Call {
             source,
@@ -453,8 +474,11 @@ pub(crate) fn eval_operand(
 ) -> Result<RuntimeValue, RuntimeError> {
     match operand {
         Operand::Const(Constant::Int(value)) => Ok(RuntimeValue::Int(*value)),
+        Operand::Const(Constant::F32(value)) => Ok(RuntimeValue::F32(*value)),
+        Operand::Const(Constant::F64(value)) => Ok(RuntimeValue::F64(*value)),
         Operand::Const(Constant::Bool(value)) => Ok(RuntimeValue::Bool(*value)),
         Operand::Const(Constant::String(value)) => Ok(RuntimeValue::String(value.clone())),
+        Operand::Const(Constant::Allocator(value)) => Ok(RuntimeValue::Allocator(*value)),
         Operand::Copy(place) => eval_place(place, locals, heap),
     }
 }
@@ -462,8 +486,11 @@ pub(crate) fn eval_operand(
 fn runtime_value_matches_constant(value: &RuntimeValue, constant: &Constant) -> bool {
     match (value, constant) {
         (RuntimeValue::Int(lhs), Constant::Int(rhs)) => *lhs == *rhs,
+        (RuntimeValue::F32(lhs), Constant::F32(rhs)) => *lhs == *rhs,
+        (RuntimeValue::F64(lhs), Constant::F64(rhs)) => *lhs == *rhs,
         (RuntimeValue::Bool(lhs), Constant::Bool(rhs)) => *lhs == *rhs,
         (RuntimeValue::String(lhs), Constant::String(rhs)) => lhs == rhs,
+        (RuntimeValue::Allocator(lhs), Constant::Allocator(rhs)) => lhs == rhs,
         _ => false,
     }
 }
@@ -515,6 +542,24 @@ fn eval_compare(
                     Some(span),
                 )
             })?;
+            match op {
+                CompareOp::Lt => lhs < rhs,
+                CompareOp::Le => lhs <= rhs,
+                CompareOp::Eq => lhs == rhs,
+            }
+        }
+        (Type::F32, RuntimeValue::F32(lhs), RuntimeValue::F32(rhs)) => {
+            let lhs = f32::from_bits(lhs);
+            let rhs = f32::from_bits(rhs);
+            match op {
+                CompareOp::Lt => lhs < rhs,
+                CompareOp::Le => lhs <= rhs,
+                CompareOp::Eq => lhs == rhs,
+            }
+        }
+        (Type::F64, RuntimeValue::F64(lhs), RuntimeValue::F64(rhs)) => {
+            let lhs = f64::from_bits(lhs);
+            let rhs = f64::from_bits(rhs);
             match op {
                 CompareOp::Lt => lhs < rhs,
                 CompareOp::Le => lhs <= rhs,
@@ -604,12 +649,14 @@ fn eval_slice_index(
 fn eval_alloc(
     module: &MirModule,
     span: Span,
-    allocator: AllocatorKind,
+    allocator_value: RuntimeValue,
     result_ty: &Type,
     element_ty: &Type,
     count: RuntimeValue,
     state: &mut RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
+    let allocator = require_allocator_value(module, span, allocator_value)?;
+    require_allocator_result_type(module, span, allocator, result_ty)?;
     let RuntimeValue::Int(count) = count else {
         return Err(RuntimeError::message(
             "runtime allocation requires an integer count",
@@ -667,15 +714,12 @@ fn eval_alloc(
 fn eval_collect(
     module: &MirModule,
     span: Span,
-    allocator: AllocatorKind,
+    gc: RuntimeValue,
     state: &mut RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
-    if !matches!(allocator, AllocatorKind::Gc) {
+    if !matches!(gc, RuntimeValue::Gc) {
         return Err(RuntimeError::message(
-            format!(
-                "@collect currently only supports `{}`",
-                AllocatorKind::Gc.display()
-            ),
+            "@collect expects a GC value",
             module.source_path.clone(),
             Some(span),
         ));
@@ -701,12 +745,14 @@ fn eval_collect(
 fn eval_realloc(
     module: &MirModule,
     span: Span,
-    allocator: AllocatorKind,
+    allocator_value: RuntimeValue,
     result_ty: &Type,
     value: RuntimeValue,
     count: RuntimeValue,
     state: &mut RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
+    let allocator = require_allocator_value(module, span, allocator_value)?;
+    require_allocator_result_type(module, span, allocator, result_ty)?;
     if matches!(allocator, AllocatorKind::Arena | AllocatorKind::Stack) {
         return Err(RuntimeError::message(
             format!(
@@ -788,10 +834,11 @@ fn eval_realloc(
 fn eval_free(
     module: &MirModule,
     span: Span,
-    allocator: AllocatorKind,
+    allocator_value: RuntimeValue,
     value: RuntimeValue,
     state: &mut RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
+    let allocator = require_allocator_value(module, span, allocator_value)?;
     if !matches!(allocator, AllocatorKind::C) {
         return Err(RuntimeError::message(
             format!(
@@ -827,6 +874,45 @@ fn eval_free(
     };
     state.heap.free_c_allocation(allocation, module.source_path.clone(), span)?;
     Ok(RuntimeValue::Unit)
+}
+
+fn require_allocator_value(
+    module: &MirModule,
+    span: Span,
+    allocator_value: RuntimeValue,
+) -> Result<AllocatorKind, RuntimeError> {
+    let RuntimeValue::Allocator(actual) = allocator_value else {
+        return Err(RuntimeError::message(
+            "runtime allocation requires an allocator value",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    Ok(actual)
+}
+
+fn require_allocator_result_type(
+    module: &MirModule,
+    span: Span,
+    allocator: AllocatorKind,
+    result_ty: &Type,
+) -> Result<(), RuntimeError> {
+    let result_gc_managed = match result_ty {
+        Type::Pointer { gc_managed, .. } | Type::Slice { gc_managed, .. } => *gc_managed,
+        _ => return Ok(()),
+    };
+    if result_gc_managed != matches!(allocator, AllocatorKind::Gc) {
+        return Err(RuntimeError::message(
+            format!(
+                "allocator `{}` cannot produce result type `{}`",
+                allocator.display(),
+                display_type(result_ty)
+            ),
+            module.source_path.clone(),
+            Some(span),
+        ));
+    }
+    Ok(())
 }
 
 impl RuntimeHeap {
@@ -917,7 +1003,11 @@ impl RuntimeHeap {
     ) {
         match value {
             RuntimeValue::Int(_)
+            | RuntimeValue::F32(_)
+            | RuntimeValue::F64(_)
             | RuntimeValue::Bool(_)
+            | RuntimeValue::Allocator(_)
+            | RuntimeValue::Gc
             | RuntimeValue::String(_)
             | RuntimeValue::Unit => {}
             RuntimeValue::Struct(fields) => {
@@ -973,6 +1063,7 @@ pub(crate) fn display_type(ty: &Type) -> &'static str {
     match ty {
         Type::Type => "type",
         Type::Allocator => "Allocator",
+        Type::Gc => "GC",
         Type::Abi => "Abi",
         Type::Target => "Target",
         Type::TargetKind => "TargetKind",
@@ -1003,6 +1094,7 @@ pub(crate) fn display_type(ty: &Type) -> &'static str {
         Type::Aggregate(_) => "struct",
         Type::Module(_) => "module",
         Type::ConstInt => "untyped int",
+        Type::ConstFloat => "untyped float",
         Type::Unit => "unit",
         Type::Unknown => "_",
     }
@@ -1129,6 +1221,8 @@ fn default_runtime_value_for_type(
 ) -> Result<RuntimeValue, RuntimeError> {
     match ty {
         Type::Bool => Ok(RuntimeValue::Bool(false)),
+        Type::F32 => Ok(RuntimeValue::F32(0.0f32.to_bits())),
+        Type::F64 => Ok(RuntimeValue::F64(0.0f64.to_bits())),
         Type::I8
         | Type::I16
         | Type::I32
@@ -1141,6 +1235,8 @@ fn default_runtime_value_for_type(
         | Type::Usize
         | Type::ConstInt => Ok(RuntimeValue::Int(0)),
         Type::String => Ok(RuntimeValue::String(String::new())),
+        Type::Allocator => Ok(RuntimeValue::Allocator(AllocatorKind::C)),
+        Type::Gc => Ok(RuntimeValue::Gc),
         Type::Slice { .. } => Ok(RuntimeValue::Slice(RuntimeSlice {
             allocation: None,
             len: 0,
@@ -1170,7 +1266,6 @@ fn default_runtime_value_for_type(
         ])),
         Type::Unit => Ok(RuntimeValue::Unit),
         Type::Type
-        | Type::Allocator
         | Type::Abi
         | Type::Target
         | Type::TargetKind
@@ -1181,8 +1276,7 @@ fn default_runtime_value_for_type(
         | Type::Proc { .. }
         | Type::Module(_)
         | Type::Unknown
-        | Type::F32
-        | Type::F64 => {
+        | Type::ConstFloat => {
             Err(RuntimeError::message(
                 format!(
                     "runtime default value for `{}` is not implemented",

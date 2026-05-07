@@ -20,15 +20,40 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Unit, None, None)
         }
+        ExprKind::Builtin(name) if name == "createGC" => {
+            if !args.is_empty() {
+                diagnostics.push(Diagnostic::error(
+                    "@createGC expects no arguments",
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (Type::Gc, None, None)
+        }
+        ExprKind::Builtin(name) if name == "allocator" => {
+            if args.len() != 1 {
+                diagnostics.push(Diagnostic::error(
+                    "@allocator expects 1 argument",
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            if args[0].ty != Type::Gc {
+                diagnostics.push(Diagnostic::error(
+                    "@allocator expects a `GC` argument",
+                    Some(args[0].span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (Type::Allocator, Some(Value::Allocator(AllocatorKind::Gc)), None)
+        }
         ExprKind::Builtin(name) if name == "create" => {
-            let Some(allocator) =
+            let Some(allocator_value) =
                 builtin_allocator_argument("@create", callee.span, args, 2, diagnostics)
             else {
                 return (Type::Unknown, None, None);
             };
-            let Some(type_arg) = args.get(1) else {
-                return (Type::Unknown, None, None);
-            };
+            let type_arg = &args[1];
             let Some(Value::Type(element_ty)) = type_arg.const_value.as_ref() else {
                 diagnostics.push(Diagnostic::error(
                     "@create expects a type as its second argument",
@@ -50,22 +75,20 @@ pub(crate) fn evaluate_builtin_call(
                 Type::Pointer {
                     pointee: Arc::new(element_ty.clone()),
                     mutable: true,
-                    gc_managed: matches!(allocator, AllocatorKind::Gc),
-                    allocator: Some(allocator),
+                    gc_managed: matches!(allocator_value.const_value, Some(Value::Allocator(AllocatorKind::Gc))),
+                    allocator: allocator_kind_from_value(allocator_value),
                 },
                 None,
                 None,
             )
         }
         ExprKind::Builtin(name) if name == "alloc" => {
-            let Some(allocator) =
+            let Some(allocator_value) =
                 builtin_allocator_argument("@alloc", callee.span, args, 3, diagnostics)
             else {
                 return (Type::Unknown, None, None);
             };
-            let Some(type_arg) = args.get(1) else {
-                return (Type::Unknown, None, None);
-            };
+            let type_arg = &args[1];
             let Some(Value::Type(element_ty)) = type_arg.const_value.as_ref() else {
                 diagnostics.push(Diagnostic::error(
                     "@alloc expects a type as its second argument",
@@ -83,9 +106,7 @@ pub(crate) fn evaluate_builtin_call(
                 ));
                 return (Type::Unknown, None, None);
             }
-            let Some(length) = args.get(2) else {
-                return (Type::Unknown, None, None);
-            };
+            let length = &args[2];
             if !gc_length_argument_valid(length) {
                 diagnostics.push(Diagnostic::error(
                     format!(
@@ -107,25 +128,25 @@ pub(crate) fn evaluate_builtin_call(
                 Type::Slice {
                     element: Arc::new(element_ty.clone()),
                     zero_terminated: false,
-                    gc_managed: matches!(allocator, AllocatorKind::Gc),
-                    allocator: Some(allocator),
+                    mutable: true,
+                    gc_managed: matches!(allocator_value.const_value, Some(Value::Allocator(AllocatorKind::Gc))),
+                    allocator: allocator_kind_from_value(allocator_value),
                 },
                 None,
                 None,
             )
         }
         ExprKind::Builtin(name) if name == "collect" => {
-            let Some(allocator) =
-                builtin_allocator_argument("@collect", callee.span, args, 1, diagnostics)
-            else {
-                return (Type::Unknown, None, None);
-            };
-            if !matches!(allocator, AllocatorKind::Gc) {
+            if args.len() != 1 {
                 diagnostics.push(Diagnostic::error(
-                    format!(
-                        "@collect currently only supports `{}`",
-                        AllocatorKind::Gc.display()
-                    ),
+                    "@collect expects 1 argument",
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            if args[0].ty != Type::Gc {
+                diagnostics.push(Diagnostic::error(
+                    "@collect expects a `GC` argument",
                     Some(args[0].span),
                 ));
                 return (Type::Unknown, None, None);
@@ -133,27 +154,27 @@ pub(crate) fn evaluate_builtin_call(
             (Type::Usize, None, None)
         }
         ExprKind::Builtin(name) if name == "realloc" => {
-            let Some(allocator) =
+            let Some(allocator_value) =
                 builtin_allocator_argument("@realloc", callee.span, args, 3, diagnostics)
             else {
                 return (Type::Unknown, None, None);
             };
-            if matches!(allocator, AllocatorKind::Arena | AllocatorKind::Stack) {
+            let allocator = allocator_kind_from_value(allocator_value);
+            if matches!(allocator, Some(AllocatorKind::Arena | AllocatorKind::Stack)) {
                 diagnostics.push(Diagnostic::error(
                     format!(
                         "@realloc currently does not support `{}`",
-                        allocator.display()
+                        allocator.expect("allocator kind checked above").display()
                     ),
                     Some(args[0].span),
                 ));
                 return (Type::Unknown, None, None);
             }
-            let Some(value) = args.get(1) else {
-                return (Type::Unknown, None, None);
-            };
+            let value = &args[1];
             let Type::Slice {
                 element,
                 zero_terminated,
+                mutable,
                 gc_managed,
                 allocator: value_allocator,
             } = &value.ty
@@ -164,7 +185,7 @@ pub(crate) fn evaluate_builtin_call(
                 ));
                 return (Type::Unknown, None, None);
             };
-            if let Some(value_allocator) = value_allocator
+            if let (Some(value_allocator), Some(allocator)) = (value_allocator, allocator)
                 && *value_allocator != allocator
             {
                 diagnostics.push(Diagnostic::error(
@@ -177,9 +198,7 @@ pub(crate) fn evaluate_builtin_call(
                 ));
                 return (Type::Unknown, None, None);
             }
-            let Some(length) = args.get(2) else {
-                return (Type::Unknown, None, None);
-            };
+            let length = &args[2];
             if !gc_length_argument_valid(length) {
                 diagnostics.push(Diagnostic::error(
                     format!(
@@ -201,20 +220,22 @@ pub(crate) fn evaluate_builtin_call(
                 Type::Slice {
                     element: element.clone(),
                     zero_terminated: *zero_terminated,
+                    mutable: *mutable,
                     gc_managed: *gc_managed,
-                    allocator: Some(allocator),
+                    allocator,
                 },
                 None,
                 None,
             )
         }
         ExprKind::Builtin(name) if name == "free" => {
-            let Some(allocator) =
+            let Some(allocator_value) =
                 builtin_allocator_argument("@free", callee.span, args, 2, diagnostics)
             else {
                 return (Type::Unknown, None, None);
             };
-            if !matches!(allocator, AllocatorKind::C) {
+            let allocator = allocator_kind_from_value(allocator_value);
+            if matches!(allocator, Some(kind) if !matches!(kind, AllocatorKind::C)) {
                 diagnostics.push(Diagnostic::error(
                     format!(
                         "@free currently only supports `{}`",
@@ -224,10 +245,8 @@ pub(crate) fn evaluate_builtin_call(
                 ));
                 return (Type::Unknown, None, None);
             }
-            let Some(value) = args.get(1) else {
-                return (Type::Unknown, None, None);
-            };
-            if let Some(value_allocator) = value.ty.allocator_kind()
+            let value = &args[1];
+            if let (Some(value_allocator), Some(allocator)) = (value.ty.allocator_kind(), allocator)
                 && value_allocator != allocator
             {
                 diagnostics.push(Diagnostic::error(
@@ -428,30 +447,50 @@ pub(crate) fn evaluate_builtin_call(
     }
 }
 
-pub(crate) fn builtin_allocator_argument(
+pub(crate) fn builtin_allocator_argument<'a>(
     builtin_name: &str,
     builtin_span: Span,
-    args: &[Expr],
-    expected_len: usize,
+    args: &'a [Expr],
+    explicit_len: usize,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Option<AllocatorKind> {
-    if args.len() != expected_len {
+) -> Option<&'a Expr> {
+    if args.len() != explicit_len {
         diagnostics.push(Diagnostic::error(
-            format!("{builtin_name} expects {expected_len} arguments"),
+            format!("{builtin_name} expects {explicit_len} arguments"),
             Some(builtin_span),
         ));
         return None;
     }
-    let arg = &args[0];
-    let Some(Value::Allocator(allocator)) = arg.const_value.as_ref() else {
+    let allocator_value = &args[0];
+    if allocator_value.ty != Type::Allocator {
         diagnostics.push(Diagnostic::error(
             format!("{builtin_name} expects an `Allocator` as its first argument"),
-            Some(arg.span),
+            Some(allocator_value.span),
         ));
         return None;
-    };
-    Some(*allocator)
+    }
+    Some(allocator_value)
 }
+
+pub(crate) fn builtin_method_name_for_receiver(ty: &Type, name: &str) -> Option<&'static str> {
+    match (ty, name) {
+        (Type::Allocator, "create") => Some("create"),
+        (Type::Allocator, "alloc") => Some("alloc"),
+        (Type::Allocator, "realloc") => Some("realloc"),
+        (Type::Allocator, "free") => Some("free"),
+        (Type::Gc, "allocator") => Some("allocator"),
+        (Type::Gc, "collect") => Some("collect"),
+        _ => None,
+    }
+}
+
+fn allocator_kind_from_value(expr: &Expr) -> Option<AllocatorKind> {
+    match expr.const_value.as_ref() {
+        Some(Value::Allocator(allocator)) => Some(*allocator),
+        _ => None,
+    }
+}
+
 
 pub(crate) fn allocator_kind_for_member(name: &str) -> Option<AllocatorKind> {
     match name {
@@ -518,6 +557,7 @@ pub(crate) fn gc_length_argument_valid(expr: &Expr) -> bool {
             | Type::Isize
             | Type::Usize
             | Type::ConstInt
+            | Type::ConstFloat
             | Type::Unknown
     )
 }

@@ -3,15 +3,17 @@ use std::sync::Arc;
 use ysa_syntax::parse;
 
 use super::{
-    AbiKind, AllocatorKind, CanonicalPath, Container, ContainerId, ContainerKind, Decl, DeclHead,
-    ForSource, MatchPattern, ModuleKey, ParamMode, ProcHead, Provenance, RegistrationRequest,
-    Stmt, Type, Value, analyze, analyze_proc_body, analyze_with_module_key,
+    classify_native_c_aggregate_fields_pass_mode, AbiKind, AllocatorKind, CanonicalPath,
+    Container, ContainerId, ContainerKind, Decl, DeclHead, ForSource, MatchPattern, ModuleKey,
+    NativeCAggregatePassMode, NativeCAbiRegisterKind, ParamMode, ProcHead, Provenance,
+    RegistrationRequest, Stmt, Type, Value, analyze, analyze_proc_body, analyze_with_module_key,
     build_declared_module, builtin_module_registry, collect_decl_heads, collect_decl_table,
     collect_registration_requests, collect_struct_table, collect_type_references,
     default_target_layout, elaborate_declared_module_with_requests, layout_of_type,
     standard_library_source_path,
     typecheck_elaborated_module, validate_struct_layouts_from_heads,
 };
+use ysa_target::Target;
 
 fn aggregate(name: &str) -> Type {
     Type::Aggregate(super::AggregateType::unresolved(name.to_string()))
@@ -813,8 +815,10 @@ fn resolves_allocator_builtins() {
     let source = r#"
             main :: proc() {
                 @withGC()
-                single :: @create(.gc_alloc, i32)
-                many :: @alloc(.gc_alloc, i32, 4)
+                gc :: @createGC()
+                alloc :: gc.allocator()
+                single :: alloc.create(i32)
+                many :: alloc.alloc(i32, 4)
                 head :: many.ptr
             }
         "#;
@@ -834,6 +838,14 @@ fn resolves_allocator_builtins() {
         panic!("expected proc");
     };
     let Stmt::Bind { value, .. } = &proc.body.statements[1] else {
+        panic!("expected allocator binding");
+    };
+    assert_eq!(value.ty, Type::Gc);
+    let Stmt::Bind { value, .. } = &proc.body.statements[2] else {
+        panic!("expected allocator binding");
+    };
+    assert_eq!(value.ty, Type::Allocator);
+    let Stmt::Bind { value, .. } = &proc.body.statements[3] else {
         panic!("expected single allocation binding");
     };
     assert_eq!(
@@ -845,6 +857,56 @@ fn resolves_allocator_builtins() {
             allocator: Some(AllocatorKind::Gc),
         }
     );
+    let Stmt::Bind { value, .. } = &proc.body.statements[4] else {
+        panic!("expected slice allocation binding");
+    };
+    assert_eq!(
+        value.ty,
+        Type::Slice {
+            element: Arc::new(Type::I32),
+            zero_terminated: false,
+            mutable: true,
+            gc_managed: true,
+            allocator: Some(AllocatorKind::Gc),
+        }
+    );
+}
+
+#[test]
+fn resolves_allocator_methods_on_allocator_values() {
+    let source = r#"
+            std :: @import("std")
+
+            main :: proc() {
+                c_alloc :: std.mem.c_allocator
+                single :: c_alloc.create(i32)
+                many :: c_alloc.alloc(i32, 4)
+                head :: many.ptr
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+
+    let Decl::Proc(proc) = &analyzed.module.decls[1] else {
+        panic!("expected proc");
+    };
+    let Stmt::Bind { value, .. } = &proc.body.statements[1] else {
+        panic!("expected single allocation binding");
+    };
+    assert_eq!(
+        value.ty,
+        Type::Pointer {
+            pointee: Arc::new(Type::I32),
+            mutable: true,
+            gc_managed: false,
+            allocator: Some(AllocatorKind::C),
+        }
+    );
     let Stmt::Bind { value, .. } = &proc.body.statements[2] else {
         panic!("expected slice allocation binding");
     };
@@ -853,9 +915,38 @@ fn resolves_allocator_builtins() {
         Type::Slice {
             element: Arc::new(Type::I32),
             zero_terminated: false,
-            gc_managed: true,
-            allocator: Some(AllocatorKind::Gc),
+            mutable: true,
+            gc_managed: false,
+            allocator: Some(AllocatorKind::C),
         }
+    );
+}
+
+#[test]
+fn rejects_free_when_allocator_value_does_not_match_allocated_value() {
+    let source = r#"
+            std :: @import("std")
+
+            main :: proc() i32 {
+                gc :: @createGC()
+                managed :: gc.allocator().alloc(i32, 1)
+                std.mem.c_allocator.free(managed)
+                return 0
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("does not match value allocated with `.gc_alloc`")),
+        "{:?}",
+        analyzed.diagnostics
     );
 }
 
@@ -881,6 +972,7 @@ fn lowers_many_pointer_types() {
         Type::ManyPointer {
             element: Arc::new(Type::U8),
             zero_terminated: true,
+            mutable: false,
             gc_managed: false,
             allocator: Some(AllocatorKind::C),
         }
@@ -890,6 +982,7 @@ fn lowers_many_pointer_types() {
         Type::ManyPointer {
             element: Arc::new(Type::I32),
             zero_terminated: false,
+            mutable: false,
             gc_managed: true,
             allocator: Some(AllocatorKind::Gc),
         }
@@ -900,10 +993,10 @@ fn lowers_many_pointer_types() {
 fn accepts_free_for_c_alloc_values() {
     let source = r#"
             main :: proc() {
-                single :: @create(.c_alloc, i32)
-                items :: @alloc(.c_alloc, i32, 4)
-                @free(.c_alloc, single)
-                @free(.c_alloc, items)
+                single :: .c_alloc.create(i32)
+                items :: .c_alloc.alloc(i32, 4)
+                .c_alloc.free(single)
+                .c_alloc.free(items)
             }
         "#;
 
@@ -924,10 +1017,12 @@ fn accepts_realloc_for_c_and_gc_slices() {
     let source = r#"
             main :: proc() {
                 @withGC()
-                raw := @alloc(.c_alloc, i32, 2)
-                managed := @alloc(.gc_alloc, i32, 2)
-                raw = @realloc(.c_alloc, raw, 4)
-                managed = @realloc(.gc_alloc, managed, 4)
+                gc :: @createGC()
+                raw := .c_alloc.alloc(i32, 2)
+                managed_alloc :: gc.allocator()
+                managed := managed_alloc.alloc(i32, 2)
+                raw = .c_alloc.realloc(raw, 4)
+                managed = managed_alloc.realloc(managed, 4)
             }
         "#;
 
@@ -947,8 +1042,8 @@ fn accepts_realloc_for_c_and_gc_slices() {
 fn rejects_realloc_for_arena_slices() {
     let source = r#"
             main :: proc() {
-                items := @alloc(.arena_alloc, i32, 2)
-                items = @realloc(.arena_alloc, items, 4)
+                items := .arena_alloc.alloc(i32, 2)
+                items = .arena_alloc.realloc(items, 4)
             }
         "#;
 
@@ -981,7 +1076,7 @@ fn rejects_stack_allocator_in_struct_fields_and_proc_signatures() {
             }
 
             give :: proc() [](.stack)i32 {
-                items := @alloc(.stack, i32, 2)
+                items := .stack.alloc(i32, 2)
                 return items
             }
         "#;
@@ -1010,12 +1105,13 @@ fn rejects_free_for_non_c_alloc_values() {
     let source = r#"
             main :: proc() {
                 @withGC()
-                raw :: @create(.c_alloc, i32)
-                arena :: @create(.arena_alloc, i32)
-                managed :: @create(.gc_alloc, i32)
-                @free(.arena_alloc, raw)
-                @free(.gc_alloc, managed)
-                @free(.c_alloc, arena)
+                gc :: @createGC()
+                raw :: .c_alloc.create(i32)
+                arena :: .arena_alloc.create(i32)
+                managed :: gc.allocator().create(i32)
+                .arena_alloc.free(raw)
+                gc.allocator().free(managed)
+                .c_alloc.free(arena)
             }
         "#;
 
@@ -1681,6 +1777,7 @@ fn nested_structs_and_builtin_views_have_layouts() {
         &Type::Slice {
             element: Arc::new(Type::I32),
             zero_terminated: false,
+            mutable: false,
             gc_managed: false,
             allocator: None,
         },
@@ -1697,6 +1794,40 @@ fn nested_structs_and_builtin_views_have_layouts() {
     assert_eq!(slice.align, 8);
     assert_eq!(string.size, 16);
     assert_eq!(string.align, 8);
+}
+
+#[test]
+fn structs_are_c_abi_compatible_by_default_for_plain_fields() {
+    let source = r#"
+            Color :: struct {
+                r : u8,
+                g : u8,
+                b : u8,
+                a : u8,
+            }
+        "#;
+
+    let parsed = parse(source);
+    let table = collect_struct_table(&parsed.module);
+    let color_ty = Type::Aggregate(table.aggregate_type("Color").expect("Color aggregate type"));
+    let color = layout_of_type(&color_ty, &table, default_target_layout()).expect("Color layout");
+    let info = table.get_aggregate(match &color_ty {
+        Type::Aggregate(aggregate) => aggregate,
+        _ => panic!("expected aggregate type"),
+    })
+    .expect("Color info");
+
+    assert_eq!(color.size, 4);
+    assert_eq!(color.align, 1);
+    assert_eq!(info.layout.fields.len(), 4);
+    assert_eq!(info.layout.fields[0].name, "r");
+    assert_eq!(info.layout.fields[0].offset, 0);
+    assert_eq!(info.layout.fields[1].name, "g");
+    assert_eq!(info.layout.fields[1].offset, 1);
+    assert_eq!(info.layout.fields[2].name, "b");
+    assert_eq!(info.layout.fields[2].offset, 2);
+    assert_eq!(info.layout.fields[3].name, "a");
+    assert_eq!(info.layout.fields[3].offset, 3);
 }
 
 #[test]
@@ -2622,7 +2753,7 @@ fn generated_struct_methods_resolve_receiver_and_binding_types() {
             main :: proc() i32 {
                 list : ArrayList(i32) = ArrayList(i32).{
                     size: 0,
-                    items: @alloc(.c_alloc, i32, 1),
+                    items: @alloc(.c_alloc, .c_alloc, i32, 1),
                 }
                 list.append(.c_alloc, 20)
                 return list.items.ptr^
@@ -2717,7 +2848,7 @@ fn slice_index_expressions_use_element_type() {
 #[test]
 fn slice_index_assignment_targets_use_element_type() {
     let source = r#"
-            main :: proc(items: []i32) void {
+            main :: proc(items: []mut i32) void {
                 items[0] = 7
             }
         "#;
@@ -2804,4 +2935,101 @@ fn analyzes_logical_not_and_rotate_operators() {
     };
     assert!(matches!(value.kind, super::ExprKind::Not(_)));
     assert_eq!(value.ty, Type::Bool);
+}
+
+#[test]
+fn classifies_supported_native_c_aggregate_shapes() {
+    assert_eq!(
+        classify_native_c_aggregate_fields_pass_mode("Color", &[Type::U8, Type::U8, Type::U8, Type::U8], Target::LINUX_X86_64)
+            .unwrap(),
+        NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Integer { size: 4 })
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_pass_mode(
+            "Pair",
+            &[
+                Type::Pointer {
+                    pointee: Arc::new(Type::U8),
+                    mutable: false,
+                    gc_managed: false,
+                    allocator: None,
+                },
+                Type::Usize,
+            ],
+            Target::LINUX_X86_64
+        )
+        .unwrap(),
+        NativeCAggregatePassMode::Split(vec![
+            NativeCAbiRegisterKind::Integer { size: 8 },
+            NativeCAbiRegisterKind::Integer { size: 8 },
+        ])
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_pass_mode("Vector2", &[Type::F32, Type::F32], Target::LINUX_X86_64)
+            .unwrap(),
+        NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Vector2F32)
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_pass_mode(
+            "Rectangle",
+            &[Type::F32, Type::F32, Type::F32, Type::F32],
+            Target::LINUX_X86_64
+        )
+        .unwrap(),
+        NativeCAggregatePassMode::Split(vec![
+            NativeCAbiRegisterKind::Vector2F32,
+            NativeCAbiRegisterKind::Vector2F32,
+        ])
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_pass_mode("Flags", &[Type::Bool, Type::I32], Target::LINUX_X86_64)
+            .unwrap(),
+        NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Integer { size: 8 })
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_pass_mode("Mixed", &[Type::F32, Type::I32], Target::LINUX_X86_64)
+            .unwrap(),
+        NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Integer { size: 8 })
+    );
+}
+
+#[test]
+fn mutable_slice_views_allow_index_assignment() {
+    let source = r#"
+            main :: proc(items: []mut i32) i32 {
+                items[0] = 7
+                return items[0]
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+}
+
+#[test]
+fn readonly_slice_views_reject_index_assignment() {
+    let source = r#"
+            main :: proc(items: []i32) i32 {
+                items[0] = 7
+                return items[0]
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("place is not mutable")),
+        "{:?}",
+        analyzed.diagnostics
+    );
 }

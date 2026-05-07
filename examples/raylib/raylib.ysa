@@ -1,0 +1,152 @@
+@link(@systemLibrary("raylib"))
+
+Color :: struct {
+    r : u8,
+    g : u8,
+    b : u8,
+    a : u8,
+}
+
+Vector2 :: struct {
+    x : f32,
+    y : f32,
+}
+
+Rectangle :: struct {
+    x : f32,
+    y : f32,
+    width : f32,
+    height : f32,
+}
+
+InitWindowRaw :: @extern(.c, "InitWindow", proc(width: i32, height: i32, title: ^u8) void)
+CloseWindowRaw :: @extern(.c, "CloseWindow", proc() void)
+WindowShouldCloseRaw :: @extern(.c, "WindowShouldClose", proc() bool)
+SetTargetFPSRaw :: @extern(.c, "SetTargetFPS", proc(fps: i32) void)
+BeginDrawingRaw :: @extern(.c, "BeginDrawing", proc() void)
+EndDrawingRaw :: @extern(.c, "EndDrawing", proc() void)
+ClearBackgroundRaw :: @extern(.c, "ClearBackground", proc(color: Color) void)
+DrawRectangleRaw :: @extern(.c, "DrawRectangle", proc(posX: i32, posY: i32, width: i32, height: i32, color: Color) void)
+DrawRectangleVRaw :: @extern(.c, "DrawRectangleV", proc(position: Vector2, size: Vector2, color: Color) void)
+DrawRectangleRecRaw :: @extern(.c, "DrawRectangleRec", proc(rec: Rectangle, color: Color) void)
+DrawRectangleLinesRaw :: @extern(.c, "DrawRectangleLines", proc(posX: i32, posY: i32, width: i32, height: i32, color: Color) void)
+DrawRectangleLinesExRaw :: @extern(.c, "DrawRectangleLinesEx", proc(rec: Rectangle, lineThick: f32, color: Color) void)
+DrawTextRaw :: @extern(.c, "DrawText", proc(text: ^u8, posX: i32, posY: i32, fontSize: i32, color: Color) void)
+GetColorRaw :: @extern(.c, "GetColor", proc(hexValue: u32) Color)
+GetFrameTimeRaw :: @extern(.c, "GetFrameTime", proc() f32)
+IsKeyDownRaw :: @extern(.c, "IsKeyDown", proc(key: i32) bool)
+CheckCollisionRecsRaw :: @extern(.c, "CheckCollisionRecs", proc(left: Rectangle, right: Rectangle) bool)
+GetCollisionRecRaw :: @extern(.c, "GetCollisionRec", proc(left: Rectangle, right: Rectangle) Rectangle)
+
+rgba :: proc(r: u8, g: u8, b: u8, a: u8) Color {
+    return Color.{
+        r: r,
+        g: g,
+        b: b,
+        a: a,
+    }
+}
+
+vec2 :: proc(x: f32, y: f32) Vector2 {
+    return Vector2.{
+        x: x,
+        y: y,
+    }
+}
+
+rect :: proc(x: f32, y: f32, width: f32, height: f32) Rectangle {
+    return Rectangle.{
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+    }
+}
+
+color_from_hex :: proc(hex_value: u32) Color {
+    return GetColorRaw(hex_value)
+}
+
+key_right :: proc() i32 {
+    return 262
+}
+
+key_left :: proc() i32 {
+    return 263
+}
+
+key_down :: proc() i32 {
+    return 264
+}
+
+key_up :: proc() i32 {
+    return 265
+}
+
+init_window :: proc(width: i32, height: i32, title: string) void {
+    InitWindowRaw(width, height, title.ptr)
+}
+
+close_window :: proc() void {
+    CloseWindowRaw()
+}
+
+window_should_close :: proc() bool {
+    return WindowShouldCloseRaw()
+}
+
+set_target_fps :: proc(fps: i32) void {
+    SetTargetFPSRaw(fps)
+}
+
+begin_drawing :: proc() void {
+    BeginDrawingRaw()
+}
+
+end_drawing :: proc() void {
+    EndDrawingRaw()
+}
+
+clear_background :: proc(color: Color) void {
+    ClearBackgroundRaw(color)
+}
+
+draw_rectangle :: proc(x: i32, y: i32, width: i32, height: i32, color: Color) void {
+    DrawRectangleRaw(x, y, width, height, color)
+}
+
+draw_rectangle_v :: proc(position: Vector2, size: Vector2, color: Color) void {
+    DrawRectangleVRaw(position, size, color)
+}
+
+draw_rectangle_rec :: proc(rec: Rectangle, color: Color) void {
+    DrawRectangleRecRaw(rec, color)
+}
+
+draw_rectangle_lines :: proc(x: i32, y: i32, width: i32, height: i32, color: Color) void {
+    DrawRectangleLinesRaw(x, y, width, height, color)
+}
+
+draw_rectangle_lines_ex :: proc(rec: Rectangle, line_thick: f32, color: Color) void {
+    DrawRectangleLinesExRaw(rec, line_thick, color)
+}
+
+draw_text :: proc(text: string, x: i32, y: i32, font_size: i32, color: Color) void {
+    DrawTextRaw(text.ptr, x, y, font_size, color)
+}
+
+get_frame_time :: proc() f32 {
+    return GetFrameTimeRaw()
+}
+
+is_key_down :: proc(key: i32) bool {
+    return IsKeyDownRaw(key)
+}
+
+check_collision_recs :: proc(left: Rectangle, right: Rectangle) bool {
+    return CheckCollisionRecsRaw(left, right)
+}
+
+get_collision_rec :: proc(left: Rectangle, right: Rectangle) Rectangle {
+    return GetCollisionRecRaw(left, right)
+}

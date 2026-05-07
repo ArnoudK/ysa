@@ -34,6 +34,28 @@ pub(super) fn collect_gc_enabled_procs<'a>(
     gc_enabled
 }
 
+pub(super) fn collect_proc_param_types<'a>(
+    modules: impl IntoIterator<Item = &'a SemanticModule>,
+) -> HashMap<String, Vec<Type>> {
+    modules
+        .into_iter()
+        .flat_map(|module| module.decls.iter())
+        .filter_map(|decl| match decl {
+            ysa_sema::Decl::Proc(proc) if proc_is_runtime_lowerable(proc) => Some(proc),
+            _ => None,
+        })
+        .map(|proc| {
+            (
+                proc.canonical_path.mangle(),
+                proc.params
+                    .iter()
+                    .map(|param| param.binding.ty.clone())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 pub(super) fn proc_uses_gc_directly(proc: &ysa_sema::ProcDecl) -> bool {
     proc.params
         .iter()
@@ -148,6 +170,7 @@ pub(super) fn expr_uses_gc_directly(expr: &Expr) -> bool {
             .as_ref()
             .is_some_and(|value| expr_uses_gc_directly(value)),
         ExprKind::Int(_)
+        | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::String(_)
         | ExprKind::StructTypeLiteral(_)
@@ -199,6 +222,7 @@ pub(super) fn expr_calls_gc_enabled(expr: &Expr, gc_enabled: &HashMap<String, bo
             .as_ref()
             .is_some_and(|value| expr_calls_gc_enabled(value, gc_enabled)),
         ExprKind::Int(_)
+        | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::String(_)
         | ExprKind::StructTypeLiteral(_)
@@ -215,7 +239,9 @@ pub(super) fn builtin_call_uses_gc_directly(callee: &Expr, args: &[Expr]) -> boo
     };
     match name.as_str() {
         "withGC" => true,
-        "create" | "alloc" | "collect" | "realloc" => args
+        "createGC" => true,
+        "allocator" | "collect" => true,
+        "create" | "alloc" | "realloc" => args
             .first()
             .and_then(|allocator| allocator.const_value.as_ref())
             .is_some_and(|value| matches!(value, ysa_sema::Value::Allocator(AllocatorKind::Gc))),
@@ -265,6 +291,8 @@ pub(super) fn value_source_span(value: &Rvalue) -> Span {
         | Rvalue::AddressOf { source, .. }
         | Rvalue::Not { source, .. }
         | Rvalue::GcEnable { source }
+        | Rvalue::InitGc { source }
+        | Rvalue::GcAllocator { source, .. }
         | Rvalue::Alloc { source, .. }
         | Rvalue::Collect { source, .. }
         | Rvalue::Realloc { source, .. }
@@ -281,13 +309,6 @@ pub(super) fn builtin_element_type_at(args: &[Expr], index: usize, builtin_name:
     }
 }
 
-pub(super) fn builtin_allocator_kind(args: &[Expr], builtin_name: &str) -> AllocatorKind {
-    match args.first().and_then(|arg| arg.const_value.as_ref()) {
-        Some(ysa_sema::Value::Allocator(allocator)) => *allocator,
-        _ => panic!("builtin `@{builtin_name}` missing allocator argument during MIR lowering"),
-    }
-}
-
 pub(super) fn exhaustive_bool_switch_default(arms: &[(Constant, BasicBlockId)]) -> Option<BasicBlockId> {
     let mut true_target = None;
     let mut false_target = None;
@@ -295,7 +316,13 @@ pub(super) fn exhaustive_bool_switch_default(arms: &[(Constant, BasicBlockId)]) 
         match constant {
             Constant::Bool(true) => true_target = Some(*target),
             Constant::Bool(false) => false_target = Some(*target),
-            Constant::Int(_) | Constant::String(_) => return None,
+            Constant::Int(_)
+            | Constant::F32(_)
+            | Constant::F64(_)
+            | Constant::String(_)
+            | Constant::Allocator(_) => {
+                return None
+            }
         }
     }
     true_target
@@ -307,6 +334,7 @@ pub(super) fn expr_can_lower_to_operand(expr: &Expr) -> bool {
     matches!(
         expr.kind,
         ExprKind::Int(_)
+            | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::String(_)
             | ExprKind::Name(_)
@@ -515,6 +543,7 @@ mod tests {
         };
         let Rvalue::Call {
             callee,
+            abi,
             safepoint,
             args,
             ..
@@ -523,6 +552,7 @@ mod tests {
             panic!("expected call rvalue");
         };
         assert_eq!(callee, "<memory>::add_one");
+        assert_eq!(*abi, crate::CallAbi::Ysa);
         assert!(!safepoint);
         assert_eq!(args, &vec![Operand::Const(super::Constant::Int(4))]);
     }
@@ -547,6 +577,7 @@ mod tests {
         };
         let Rvalue::Call {
             callee,
+            abi,
             safepoint,
             args,
             ..
@@ -555,6 +586,7 @@ mod tests {
             panic!("expected call rvalue");
         };
         assert_eq!(callee, "abs");
+        assert_eq!(*abi, crate::CallAbi::NativeC);
         assert!(!safepoint);
         assert_eq!(args, &vec![Operand::Const(super::Constant::Int(-7))]);
     }
@@ -626,7 +658,7 @@ mod tests {
     fn infers_gc_enabled_callees_from_gc_alloc_without_with_gc() {
         let source = r#"
             make_value :: proc() ^mut i32 {
-                value := @create(.gc_alloc, i32)
+                value := @createGC().allocator().create(i32)
                 return value
             }
 
@@ -1072,9 +1104,9 @@ mod tests {
             ArrayList :: comptime proc(T: type) type {
                 return struct {
                     size : usize,
-                    items : [](.c_alloc)T,
-                    set_first :: proc(self: ArrayList(T), value: T) void {
-                        self.items[0] = value
+                    items : [](.c_alloc)mut T,
+                    set_first :: proc(self: ^mut ArrayList(T), value: T) void {
+                        self^.items[0] = value
                     }
                     first :: proc(self: ArrayList(T)) T {
                         return self.items[0]
@@ -1082,12 +1114,7 @@ mod tests {
                 }
             }
 
-            main :: proc() i32 {
-                list : ArrayList(i32) = ArrayList(i32).{
-                    size: 0,
-                    items: @alloc(.c_alloc, i32, 1),
-                }
-                list.set_first(20)
+            main :: proc(list: ArrayList(i32)) i32 {
                 return list.first()
             }
         "#;
@@ -1127,7 +1154,7 @@ mod tests {
     #[test]
     fn lowers_slice_index_assignment_targets_to_index_projections() {
         let source = r#"
-            main :: proc(items: []i32) void {
+            main :: proc(items: []mut i32) void {
                 items[0] = 7
             }
         "#;
@@ -1150,7 +1177,7 @@ mod tests {
     #[test]
     fn lowers_address_of_slice_index_places_to_index_projections() {
         let source = r#"
-            main :: proc(items: []i32) ^mut i32 {
+            main :: proc(items: []mut i32) ^mut i32 {
                 return ^items[0]
             }
         "#;
@@ -1192,18 +1219,24 @@ mod tests {
     }
 }
 
-pub(super) fn lower_simple_operand(
+pub(super) fn lower_simple_operand_with_hint(
     expr: &Expr,
+    expected_ty: Option<&Type>,
     struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
     local_ids: &HashMap<String, LocalId>,
     locals: &[Local],
 ) -> Operand {
-    if let Some(constant) = constant_from_expr(expr) {
+    if let Some(constant) = constant_from_expr_with_hint(expr, expected_ty) {
         return Operand::Const(constant);
     }
 
     match &expr.kind {
         ExprKind::Int(value) => Operand::Const(Constant::Int(*value)),
+        ExprKind::Float(bits) => match contextual_operand_type(expr, expected_ty) {
+            Type::F32 => Operand::Const(Constant::F32((f64::from_bits(*bits) as f32).to_bits())),
+            Type::F64 => Operand::Const(Constant::F64(*bits)),
+            _ => panic!("TODO: MIR float literal must be contextualized before lowering"),
+        },
         ExprKind::Bool(value) => Operand::Const(Constant::Bool(*value)),
         ExprKind::String(value) => Operand::Const(Constant::String(value.clone())),
         ExprKind::StructTypeLiteral(_) => {
@@ -1271,8 +1304,18 @@ pub(super) fn lower_simple_operand(
     }
 }
 
+pub(super) fn contextual_operand_type(expr: &Expr, expected_ty: Option<&Type>) -> Type {
+    match (&expr.ty, expected_ty) {
+        (Type::ConstFloat, Some(Type::F32)) => Type::F32,
+        (Type::ConstFloat, Some(Type::F64)) => Type::F64,
+        _ => expr.ty.clone(),
+    }
+}
+
 pub(super) fn lower_compare_op(op: SemaCompareOp) -> CompareOp {
     match op {
+        SemaCompareOp::Lt => CompareOp::Lt,
+        SemaCompareOp::Le => CompareOp::Le,
         SemaCompareOp::Eq => CompareOp::Eq,
     }
 }
@@ -1280,7 +1323,9 @@ pub(super) fn lower_compare_op(op: SemaCompareOp) -> CompareOp {
 pub(super) fn compare_operand_type(lhs: &Expr, rhs: &Expr) -> Type {
     if lhs.ty == Type::ConstInt && rhs.ty == Type::ConstInt {
         Type::ConstInt
-    } else if lhs.ty == Type::ConstInt {
+    } else if lhs.ty == Type::ConstFloat && rhs.ty == Type::ConstFloat {
+        Type::F64
+    } else if lhs.ty == Type::ConstInt || lhs.ty == Type::ConstFloat {
         rhs.ty.clone()
     } else {
         lhs.ty.clone()
@@ -1288,11 +1333,27 @@ pub(super) fn compare_operand_type(lhs: &Expr, rhs: &Expr) -> Type {
 }
 
 pub(super) fn constant_from_expr(expr: &Expr) -> Option<Constant> {
+    constant_from_expr_with_hint(expr, None)
+}
+
+pub(super) fn constant_from_expr_with_hint(
+    expr: &Expr,
+    expected_ty: Option<&Type>,
+) -> Option<Constant> {
     if matches!(
         expr.resolved_to.as_ref().map(|resolved| &resolved.kind),
         Some(ysa_sema::ResolvedKind::Local)
     ) {
         return None;
+    }
+
+    if let Some(ysa_sema::Value::Float(bits)) = &expr.const_value {
+        let ty = contextual_operand_type(expr, expected_ty);
+        return match ty {
+            Type::F32 => Some(Constant::F32((f64::from_bits(*bits) as f32).to_bits())),
+            Type::F64 => Some(Constant::F64(*bits)),
+            _ => None,
+        };
     }
 
     expr.const_value.as_ref().and_then(constant_from_sema_value)
@@ -1303,9 +1364,11 @@ pub(super) fn constant_from_sema_value(value: &ysa_sema::Value) -> Option<Consta
         ysa_sema::Value::Int(value) => Some(Constant::Int(*value)),
         ysa_sema::Value::Bool(value) => Some(Constant::Bool(*value)),
         ysa_sema::Value::String(value) => Some(Constant::String(value.clone())),
+        ysa_sema::Value::Allocator(value) => Some(Constant::Allocator(*value)),
+        ysa_sema::Value::Float(_) => None,
+        ysa_sema::Value::Struct(_) => None,
         ysa_sema::Value::OptionNone
         | ysa_sema::Value::OptionSome(_)
-        | ysa_sema::Value::Allocator(_)
         | ysa_sema::Value::Abi(_)
         | ysa_sema::Value::TargetKind(_)
         | ysa_sema::Value::TargetArch(_)
@@ -1365,11 +1428,12 @@ pub(super) fn current_field_type(
             zero_terminated: _,
             gc_managed,
             allocator,
+            mutable,
         } => match field {
             "len" => Type::U64,
             "ptr" => Type::Pointer {
                 pointee: element.clone(),
-                mutable: true,
+                mutable: *mutable,
                 gc_managed: *gc_managed,
                 allocator: *allocator,
             },
@@ -1468,7 +1532,7 @@ pub(super) fn proc_is_runtime_lowerable(proc: &ysa_sema::ProcDecl) -> bool {
 }
 
 pub(super) fn is_compile_time_only_type(ty: &Type) -> bool {
-    matches!(ty, Type::Type | Type::Allocator | Type::Module(_))
+    matches!(ty, Type::Type | Type::Module(_))
 }
 
 pub(super) fn is_mir_lowerable_type(ty: &Type) -> bool {

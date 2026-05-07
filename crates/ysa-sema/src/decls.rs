@@ -164,7 +164,7 @@ fn classify_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
         ParamMode::Comptime
     } else {
         match ty {
-            Type::Type | Type::Allocator | Type::Abi | Type::Proc { .. } => ParamMode::Comptime,
+            Type::Type | Type::Abi | Type::Proc { .. } => ParamMode::Comptime,
             _ => ParamMode::Runtime,
         }
     }

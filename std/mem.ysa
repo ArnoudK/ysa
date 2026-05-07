@@ -1,0 +1,4 @@
+Allocator :: Allocator
+GC :: GC
+
+c_allocator :: .c_alloc

@@ -158,8 +158,14 @@ struct SafepointContext {
     return_address: usize,
 }
 
+#[derive(Clone, Copy)]
+struct RegisteredThread {
+    runtime: *mut c_void,
+    thread_id: usize,
+}
+
 thread_local! {
-    static REGISTERED_THREAD_ID: Cell<Option<usize>> = Cell::new(None);
+    static REGISTERED_THREAD: Cell<Option<RegisteredThread>> = const { Cell::new(None) };
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -350,13 +356,16 @@ ysa_gc_safepoint_poll:
 "#
 );
 
-fn runtime() -> &'static GcRuntime {
-    static RUNTIME: OnceLock<GcRuntime> = OnceLock::new();
-    RUNTIME.get_or_init(GcRuntime::default)
+fn runtime_from_handle(handle: *mut c_void) -> &'static GcRuntime {
+    let runtime = handle.cast::<GcRuntime>().cast_const();
+    // SAFETY: native entry creates a boxed runtime handle and keeps it alive until after
+    // generated code unregisters the current thread and destroys the runtime.
+    unsafe { runtime.as_ref() }
+        .unwrap_or_else(|| panic!("ysa GC runtime received a null allocator handle"))
 }
 
-fn executable_image() -> Option<&'static ExecutableImage> {
-    let loaded = runtime()
+fn executable_image(runtime: &GcRuntime) -> Option<&ExecutableImage> {
+    let loaded = runtime
         .executable
         .get_or_init(|| match load_current_process_executable() {
             Ok(image) => image,
@@ -365,64 +374,81 @@ fn executable_image() -> Option<&'static ExecutableImage> {
     loaded.as_ref()
 }
 
-fn stack_maps() -> Option<&'static StackMapSection> {
-    executable_image().and_then(|image| image.stack_maps.as_ref())
+fn stack_maps(runtime: &GcRuntime) -> Option<&StackMapSection> {
+    executable_image(runtime).and_then(|image| image.stack_maps.as_ref())
 }
 
-fn with_allocations<R>(f: impl FnOnce(&HashMap<usize, AllocationRecord>) -> R) -> R {
-    let guard = match runtime().allocations.lock() {
+fn with_allocations<R>(runtime: &GcRuntime, f: impl FnOnce(&HashMap<usize, AllocationRecord>) -> R) -> R {
+    let guard = match runtime.allocations.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     f(&guard)
 }
 
-fn with_allocations_mut<R>(f: impl FnOnce(&mut HashMap<usize, AllocationRecord>) -> R) -> R {
-    let mut guard = match runtime().allocations.lock() {
+fn with_allocations_mut<R>(
+    runtime: &GcRuntime,
+    f: impl FnOnce(&mut HashMap<usize, AllocationRecord>) -> R,
+) -> R {
+    let mut guard = match runtime.allocations.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     f(&mut guard)
 }
 
-fn with_threads<R>(f: impl FnOnce(&HashMap<usize, ThreadRecord>) -> R) -> R {
-    let guard = match runtime().threads.lock() {
+fn with_threads<R>(runtime: &GcRuntime, f: impl FnOnce(&HashMap<usize, ThreadRecord>) -> R) -> R {
+    let guard = match runtime.threads.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     f(&guard)
 }
 
-fn with_threads_mut<R>(f: impl FnOnce(&mut HashMap<usize, ThreadRecord>) -> R) -> R {
-    let mut guard = match runtime().threads.lock() {
+fn with_threads_mut<R>(
+    runtime: &GcRuntime,
+    f: impl FnOnce(&mut HashMap<usize, ThreadRecord>) -> R,
+) -> R {
+    let mut guard = match runtime.threads.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     f(&mut guard)
+}
+
+fn current_thread() -> Option<RegisteredThread> {
+    REGISTERED_THREAD.with(Cell::get)
+}
+
+fn set_current_thread(thread: Option<RegisteredThread>) {
+    REGISTERED_THREAD.with(|slot| slot.set(thread));
 }
 
 fn current_thread_id() -> Option<usize> {
-    REGISTERED_THREAD_ID.with(Cell::get)
+    current_thread().map(|thread| thread.thread_id)
 }
 
-fn set_current_thread_id(thread_id: Option<usize>) {
-    REGISTERED_THREAD_ID.with(|slot| slot.set(thread_id));
+fn current_thread_runtime() -> &'static GcRuntime {
+    let Some(thread) = current_thread() else {
+        panic!("ysa GC runtime requires the current thread to be registered")
+    };
+    runtime_from_handle(thread.runtime)
 }
 
-fn registered_thread_count() -> usize {
-    with_threads(HashMap::len)
+fn registered_thread_count(runtime: &GcRuntime) -> usize {
+    with_threads(runtime, HashMap::len)
 }
 
-fn current_safepoint_epoch() -> usize {
-    let guard = match runtime().safepoint.lock() {
+fn current_safepoint_epoch(runtime: &GcRuntime) -> usize {
+    let guard = match runtime.safepoint.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     guard.requested_epoch
 }
 
-fn request_safepoint() -> usize {
-    let mut state = match runtime().safepoint.lock() {
+fn request_safepoint(runtime: &GcRuntime) -> usize {
+    let mut state = match runtime.safepoint.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
@@ -431,18 +457,23 @@ fn request_safepoint() -> usize {
     }
     state.collector_active = true;
     state.requested_epoch = state.requested_epoch.saturating_add(1);
-    runtime().safepoint_cv.notify_all();
+    runtime.safepoint_cv.notify_all();
     state.requested_epoch
 }
 
-fn await_all_threads_parked(epoch: usize, requesting_thread: usize, context: SafepointContext) {
-    let thread_count = registered_thread_count();
+fn await_all_threads_parked(
+    runtime: &GcRuntime,
+    epoch: usize,
+    requesting_thread: usize,
+    context: SafepointContext,
+) {
+    let thread_count = registered_thread_count(runtime);
     if thread_count == 0 {
         return;
     }
 
     let mut parked_self = false;
-    with_threads_mut(|threads| {
+    with_threads_mut(runtime, |threads| {
         let Some(record) = threads.get_mut(&requesting_thread) else {
             panic!("ysa GC runtime collect requested by an unregistered thread");
         };
@@ -456,25 +487,25 @@ fn await_all_threads_parked(epoch: usize, requesting_thread: usize, context: Saf
         }
     });
 
-    let mut state = match runtime().safepoint.lock() {
+    let mut state = match runtime.safepoint.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     if parked_self {
         state.parked_threads = state.parked_threads.saturating_add(1);
     }
-    runtime().safepoint_cv.notify_all();
+    runtime.safepoint_cv.notify_all();
 
     while state.parked_threads < thread_count {
-        state = match runtime().safepoint_cv.wait(state) {
+        state = match runtime.safepoint_cv.wait(state) {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
     }
 }
 
-fn release_safepoint(epoch: usize) {
-    with_threads_mut(|threads| {
+fn release_safepoint(runtime: &GcRuntime, epoch: usize) {
+    with_threads_mut(runtime, |threads| {
         for record in threads.values_mut() {
             if record.local_epoch == epoch {
                 record.parked = false;
@@ -482,22 +513,22 @@ fn release_safepoint(epoch: usize) {
             }
         }
     });
-    let mut state = match runtime().safepoint.lock() {
+    let mut state = match runtime.safepoint.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     state.parked_threads = 0;
     state.collector_active = false;
-    runtime().safepoint_cv.notify_all();
+    runtime.safepoint_cv.notify_all();
 }
 
-fn collect_roots() -> usize {
-    let Some(stack_maps) = stack_maps() else {
+fn collect_roots(runtime: &GcRuntime) -> usize {
+    let Some(stack_maps) = stack_maps(runtime) else {
         panic!("native GC collection requires LLVM stack maps to be present");
     };
 
     let mut roots = Vec::new();
-    with_threads(|threads| {
+    with_threads(runtime, |threads| {
         for record in threads.values() {
             if !record.parked {
                 continue;
@@ -509,7 +540,7 @@ fn collect_roots() -> usize {
         }
     });
     let mut mark_state = CollectorMarkState {
-        allocations: with_allocations(Clone::clone),
+        allocations: with_allocations(runtime, Clone::clone),
         marked: HashSet::new(),
         worklist: Vec::new(),
     };
@@ -517,7 +548,7 @@ fn collect_roots() -> usize {
         mark_edge(&mut mark_state, root);
     }
     trace_marked_allocations(&mut mark_state);
-    sweep_unreachable_allocations(&mark_state.marked)
+    sweep_unreachable_allocations(runtime, &mark_state.marked)
 }
 
 fn trace_marked_allocations(mark_state: &mut CollectorMarkState) {
@@ -540,9 +571,9 @@ fn trace_marked_allocations(mark_state: &mut CollectorMarkState) {
     }
 }
 
-fn sweep_unreachable_allocations(marked: &HashSet<usize>) -> usize {
+fn sweep_unreachable_allocations(runtime: &GcRuntime, marked: &HashSet<usize>) -> usize {
     let mut reclaimed = 0usize;
-    with_allocations_mut(|allocations| {
+    with_allocations_mut(runtime, |allocations| {
         allocations.retain(|allocation_id, allocation| {
             if marked.contains(allocation_id) {
                 true
@@ -1043,61 +1074,82 @@ fn align_up(value: usize, alignment: usize) -> Result<usize, String> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ysa_gc_runtime_init() {
-    let _ = runtime();
-    let _ = stack_maps();
+pub extern "C" fn ysa_gc_runtime_create() -> *mut c_void {
+    let runtime = Box::new(GcRuntime::default());
+    let _ = stack_maps(runtime.as_ref());
+    Box::into_raw(runtime).cast()
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ysa_gc_register_current_thread() {
-    ysa_gc_runtime_init();
-    if current_thread_id().is_some() {
+pub extern "C" fn ysa_gc_runtime_destroy(runtime: *mut c_void) {
+    if runtime.is_null() {
         return;
     }
-    let thread_id = runtime().next_thread_id.fetch_add(1, Ordering::Relaxed);
-    with_threads_mut(|threads| {
-        threads.insert(thread_id, ThreadRecord::default());
-    });
-    set_current_thread_id(Some(thread_id));
+    // SAFETY: the handle was produced by `Box::into_raw` in `ysa_gc_runtime_create` and is
+    // destroyed only after generated code unregisters the current thread and stops using it.
+    unsafe {
+        drop(Box::from_raw(runtime.cast::<GcRuntime>()));
+    }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ysa_gc_unregister_current_thread() {
-    let Some(thread_id) = current_thread_id() else {
+pub extern "C" fn ysa_gc_register_current_thread(runtime: *mut c_void) {
+    let runtime = runtime_from_handle(runtime);
+    if current_thread().is_some() {
+        return;
+    }
+    let thread_id = runtime.next_thread_id.fetch_add(1, Ordering::Relaxed);
+    with_threads_mut(runtime, |threads| {
+        threads.insert(thread_id, ThreadRecord::default());
+    });
+    set_current_thread(Some(RegisteredThread {
+        runtime: runtime as *const GcRuntime as *mut c_void,
+        thread_id,
+    }));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ysa_gc_unregister_current_thread(runtime: *mut c_void) {
+    let runtime = runtime_from_handle(runtime);
+    let Some(thread) = current_thread() else {
         return;
     };
+    if !std::ptr::eq(thread.runtime.cast_const(), runtime as *const GcRuntime as *const c_void) {
+        panic!("ysa GC runtime thread unregister used the wrong allocator handle");
+    }
 
     let mut removed = None;
-    with_threads_mut(|threads| {
-        removed = threads.remove(&thread_id);
+    with_threads_mut(runtime, |threads| {
+        removed = threads.remove(&thread.thread_id);
     });
     let Some(record) = removed else {
-        set_current_thread_id(None);
+        set_current_thread(None);
         return;
     };
 
     if record.parked {
-        let mut state = match runtime().safepoint.lock() {
+        let mut state = match runtime.safepoint.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         if state.parked_threads > 0 {
             state.parked_threads -= 1;
         }
-        runtime().safepoint_cv.notify_all();
+        runtime.safepoint_cv.notify_all();
     }
 
-    set_current_thread_id(None);
+    set_current_thread(None);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ysa_gc_alloc_raw(
+    runtime: *mut c_void,
     size: usize,
     align: usize,
     trace: Option<TraceFn>,
     element_count: usize,
 ) -> *mut c_void {
-    ysa_gc_runtime_init();
+    let runtime = runtime_from_handle(runtime);
     let align = align.max(1).next_power_of_two();
     let Ok(layout) = Layout::from_size_align(size.max(1), align) else {
         return std::ptr::null_mut();
@@ -1108,10 +1160,10 @@ pub extern "C" fn ysa_gc_alloc_raw(
     if raw.is_null() {
         return std::ptr::null_mut();
     }
-    let id = runtime()
+    let id = runtime
         .next_allocation_id
         .fetch_add(1, Ordering::Relaxed);
-    with_allocations_mut(|allocations| {
+    with_allocations_mut(runtime, |allocations| {
         allocations.insert(
             id,
             AllocationRecord {
@@ -1128,6 +1180,7 @@ pub extern "C" fn ysa_gc_alloc_raw(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ysa_gc_realloc_raw(
+    runtime: *mut c_void,
     old_ptr: *mut c_void,
     old_size: usize,
     new_size: usize,
@@ -1135,7 +1188,7 @@ pub extern "C" fn ysa_gc_realloc_raw(
     trace: Option<TraceFn>,
     element_count: usize,
 ) -> *mut c_void {
-    let new_ptr = ysa_gc_alloc_raw(new_size, align, trace, element_count);
+    let new_ptr = ysa_gc_alloc_raw(runtime, new_size, align, trace, element_count);
     if new_ptr.is_null() {
         return std::ptr::null_mut();
     }
@@ -1217,27 +1270,28 @@ pub extern "C" fn ysa_gc_collect() -> usize {
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[unsafe(no_mangle)]
 pub extern "C" fn ysa_gc_safepoint_poll() {
-    let _ = current_safepoint_epoch();
+    let _ = current_safepoint_epoch(current_thread_runtime());
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn ysa_gc_collect_impl(context: *const SafepointContext) -> usize {
-    ysa_gc_runtime_init();
+    let runtime = current_thread_runtime();
     let Some(thread_id) = current_thread_id() else {
         panic!("ysa GC runtime collect requires the current thread to be registered");
     };
     let context = unsafe { context.as_ref() }
         .copied()
         .unwrap_or_else(|| panic!("ysa GC runtime collect received a null safepoint context"));
-    let epoch = request_safepoint();
-    await_all_threads_parked(epoch, thread_id, context);
-    let reclaimed = collect_roots();
-    release_safepoint(epoch);
+    let epoch = request_safepoint(runtime);
+    await_all_threads_parked(runtime, epoch, thread_id, context);
+    let reclaimed = collect_roots(runtime);
+    release_safepoint(runtime, epoch);
     reclaimed
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn ysa_gc_safepoint_poll_impl(context: *const SafepointContext) {
+    let runtime = current_thread_runtime();
     let Some(thread_id) = current_thread_id() else {
         panic!("ysa GC safepoint poll reached on an unregistered thread");
     };
@@ -1245,9 +1299,9 @@ extern "C" fn ysa_gc_safepoint_poll_impl(context: *const SafepointContext) {
         .copied()
         .unwrap_or_else(|| panic!("ysa GC poll received a null safepoint context"));
 
-    let requested_epoch = current_safepoint_epoch();
+    let requested_epoch = current_safepoint_epoch(runtime);
     let mut should_park = false;
-    with_threads_mut(|threads| {
+    with_threads_mut(runtime, |threads| {
         let Some(record) = threads.get_mut(&thread_id) else {
             panic!("ysa GC runtime poll observed a missing registered thread");
         };
@@ -1265,15 +1319,15 @@ extern "C" fn ysa_gc_safepoint_poll_impl(context: *const SafepointContext) {
         return;
     }
 
-    let mut state = match runtime().safepoint.lock() {
+    let mut state = match runtime.safepoint.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     state.parked_threads = state.parked_threads.saturating_add(1);
-    runtime().safepoint_cv.notify_all();
+    runtime.safepoint_cv.notify_all();
 
     while state.collector_active && state.requested_epoch == requested_epoch {
-        state = match runtime().safepoint_cv.wait(state) {
+        state = match runtime.safepoint_cv.wait(state) {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
@@ -1281,27 +1335,27 @@ extern "C" fn ysa_gc_safepoint_poll_impl(context: *const SafepointContext) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ysa_gc_allocation_count() -> usize {
-    ysa_gc_runtime_init();
-    with_allocations(HashMap::len)
+pub extern "C" fn ysa_gc_allocation_count(runtime: *mut c_void) -> usize {
+    with_allocations(runtime_from_handle(runtime), HashMap::len)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ysa_gc_total_allocation_bytes() -> usize {
-    ysa_gc_runtime_init();
-    with_allocations(|allocations| allocations.values().map(|allocation| allocation.size).sum())
+pub extern "C" fn ysa_gc_total_allocation_bytes(runtime: *mut c_void) -> usize {
+    with_allocations(runtime_from_handle(runtime), |allocations| {
+        allocations.values().map(|allocation| allocation.size).sum()
+    })
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ysa_gc_registered_alignment_sum() -> usize {
-    ysa_gc_runtime_init();
-    with_allocations(|allocations| allocations.values().map(|allocation| allocation.align).sum())
+pub extern "C" fn ysa_gc_registered_alignment_sum(runtime: *mut c_void) -> usize {
+    with_allocations(runtime_from_handle(runtime), |allocations| {
+        allocations.values().map(|allocation| allocation.align).sum()
+    })
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ysa_gc_registered_pointer_xor() -> usize {
-    ysa_gc_runtime_init();
-    with_allocations(|allocations| {
+pub extern "C" fn ysa_gc_registered_pointer_xor(runtime: *mut c_void) -> usize {
+    with_allocations(runtime_from_handle(runtime), |allocations| {
         allocations
             .values()
             .fold(0usize, |acc, allocation| acc ^ allocation.base)
@@ -1309,15 +1363,13 @@ pub extern "C" fn ysa_gc_registered_pointer_xor() -> usize {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ysa_gc_stackmap_record_count() -> usize {
-    ysa_gc_runtime_init();
-    stack_maps().map_or(0, |section| section.records.len())
+pub extern "C" fn ysa_gc_stackmap_record_count(runtime: *mut c_void) -> usize {
+    stack_maps(runtime_from_handle(runtime)).map_or(0, |section| section.records.len())
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ysa_gc_stackmap_function_count() -> usize {
-    ysa_gc_runtime_init();
-    stack_maps().map_or(0, |section| section.functions.len())
+pub extern "C" fn ysa_gc_stackmap_function_count(runtime: *mut c_void) -> usize {
+    stack_maps(runtime_from_handle(runtime)).map_or(0, |section| section.functions.len())
 }
 
 #[cfg(test)]
@@ -1334,7 +1386,7 @@ mod tests {
         align_up, await_all_threads_parked, current_safepoint_epoch, parse_stack_map_section,
         registered_thread_count, release_safepoint, request_safepoint, ysa_gc_alloc_raw,
         ysa_gc_allocation_count, ysa_gc_mark_edge, ysa_gc_register_current_thread,
-        ysa_gc_registered_alignment_sum, ysa_gc_runtime_init,
+        ysa_gc_registered_alignment_sum, ysa_gc_runtime_create, ysa_gc_runtime_destroy,
         ysa_gc_safepoint_poll_impl,
         ysa_gc_stackmap_function_count, ysa_gc_stackmap_record_count,
         ysa_gc_total_allocation_bytes, ysa_gc_unregister_current_thread,
@@ -1346,22 +1398,31 @@ mod tests {
         LOCK.get_or_init(|| Mutex::new(()))
     }
 
+    fn create_runtime() -> *mut c_void {
+        ysa_gc_runtime_create()
+    }
+
+    fn destroy_runtime(runtime: *mut c_void) {
+        ysa_gc_runtime_destroy(runtime);
+    }
+
     #[test]
     fn allocates_and_tracks_metadata() {
         let _guard = match test_lock().lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        ysa_gc_runtime_init();
-        let before = ysa_gc_allocation_count();
-        let bytes_before = ysa_gc_total_allocation_bytes();
-        let align_before = ysa_gc_registered_alignment_sum();
+        let runtime = create_runtime();
+        let before = ysa_gc_allocation_count(runtime);
+        let bytes_before = ysa_gc_total_allocation_bytes(runtime);
+        let align_before = ysa_gc_registered_alignment_sum(runtime);
 
-        let ptr = ysa_gc_alloc_raw(16, 8, None, 1);
+        let ptr = ysa_gc_alloc_raw(runtime, 16, 8, None, 1);
         assert!(!ptr.is_null());
-        assert_eq!(ysa_gc_allocation_count(), before + 1);
-        assert_eq!(ysa_gc_total_allocation_bytes(), bytes_before + 16);
-        assert_eq!(ysa_gc_registered_alignment_sum(), align_before + 8);
+        assert_eq!(ysa_gc_allocation_count(runtime), before + 1);
+        assert_eq!(ysa_gc_total_allocation_bytes(runtime), bytes_before + 16);
+        assert_eq!(ysa_gc_registered_alignment_sum(runtime), align_before + 8);
+        destroy_runtime(runtime);
     }
 
     #[test]
@@ -1370,12 +1431,13 @@ mod tests {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        ysa_gc_runtime_init();
-        let before = ysa_gc_allocation_count();
+        let runtime = create_runtime();
+        let before = ysa_gc_allocation_count(runtime);
+        let runtime_addr = runtime as usize;
         let threads = (0..4)
             .map(|_| {
-                thread::spawn(|| {
-                    let ptr = ysa_gc_alloc_raw(8, 8, None, 1);
+                thread::spawn(move || {
+                    let ptr = ysa_gc_alloc_raw(runtime_addr as *mut c_void, 8, 8, None, 1);
                     assert!(!ptr.is_null());
                 })
             })
@@ -1383,7 +1445,8 @@ mod tests {
         for thread in threads {
             thread.join().unwrap();
         }
-        assert_eq!(ysa_gc_allocation_count(), before + 4);
+        assert_eq!(ysa_gc_allocation_count(runtime), before + 4);
+        destroy_runtime(runtime);
     }
 
     #[test]
@@ -1392,15 +1455,17 @@ mod tests {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        ysa_gc_runtime_init();
-        let before = registered_thread_count();
+        let runtime = create_runtime();
+        let runtime_ref = super::runtime_from_handle(runtime);
+        let before = registered_thread_count(runtime_ref);
 
-        ysa_gc_register_current_thread();
-        assert_eq!(registered_thread_count(), before + 1);
-        ysa_gc_register_current_thread();
-        assert_eq!(registered_thread_count(), before + 1);
-        ysa_gc_unregister_current_thread();
-        assert_eq!(registered_thread_count(), before);
+        ysa_gc_register_current_thread(runtime);
+        assert_eq!(registered_thread_count(runtime_ref), before + 1);
+        ysa_gc_register_current_thread(runtime);
+        assert_eq!(registered_thread_count(runtime_ref), before + 1);
+        ysa_gc_unregister_current_thread(runtime);
+        assert_eq!(registered_thread_count(runtime_ref), before);
+        destroy_runtime(runtime);
     }
 
     #[test]
@@ -1409,15 +1474,22 @@ mod tests {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        ysa_gc_runtime_init();
-        ysa_gc_register_current_thread();
-        let before_epoch = current_safepoint_epoch();
-        let epoch = request_safepoint();
-        await_all_threads_parked(epoch, super::current_thread_id().unwrap(), SafepointContext::default());
-        release_safepoint(epoch);
-        assert_eq!(current_safepoint_epoch(), before_epoch + 1);
+        let runtime = create_runtime();
+        let runtime_ref = super::runtime_from_handle(runtime);
+        ysa_gc_register_current_thread(runtime);
+        let before_epoch = current_safepoint_epoch(runtime_ref);
+        let epoch = request_safepoint(runtime_ref);
+        await_all_threads_parked(
+            runtime_ref,
+            epoch,
+            super::current_thread_id().unwrap(),
+            SafepointContext::default(),
+        );
+        release_safepoint(runtime_ref, epoch);
+        assert_eq!(current_safepoint_epoch(runtime_ref), before_epoch + 1);
 
-        ysa_gc_unregister_current_thread();
+        ysa_gc_unregister_current_thread(runtime);
+        destroy_runtime(runtime);
     }
 
     #[test]
@@ -1426,30 +1498,38 @@ mod tests {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        ysa_gc_runtime_init();
-        ysa_gc_register_current_thread();
+        let runtime = create_runtime();
+        let runtime_ref = super::runtime_from_handle(runtime);
+        ysa_gc_register_current_thread(runtime);
 
         let worker_registered = Arc::new(Barrier::new(2));
         let poll_requested = Arc::new(AtomicBool::new(false));
         let worker_registered_worker = Arc::clone(&worker_registered);
         let poll_requested_worker = Arc::clone(&poll_requested);
+        let runtime_addr = runtime as usize;
         let handle = thread::spawn(move || {
-            ysa_gc_register_current_thread();
+            ysa_gc_register_current_thread(runtime_addr as *mut c_void);
             worker_registered_worker.wait();
             while !poll_requested_worker.load(Ordering::SeqCst) {
                 thread::yield_now();
             }
             ysa_gc_safepoint_poll_impl(&SafepointContext::default());
-            ysa_gc_unregister_current_thread();
+            ysa_gc_unregister_current_thread(runtime_addr as *mut c_void);
         });
 
         worker_registered.wait();
-        let epoch = request_safepoint();
+        let epoch = request_safepoint(runtime_ref);
         poll_requested.store(true, Ordering::SeqCst);
-        await_all_threads_parked(epoch, super::current_thread_id().unwrap(), SafepointContext::default());
-        release_safepoint(epoch);
+        await_all_threads_parked(
+            runtime_ref,
+            epoch,
+            super::current_thread_id().unwrap(),
+            SafepointContext::default(),
+        );
+        release_safepoint(runtime_ref, epoch);
         handle.join().unwrap();
-        ysa_gc_unregister_current_thread();
+        ysa_gc_unregister_current_thread(runtime);
+        destroy_runtime(runtime);
     }
 
     #[test]
@@ -1518,9 +1598,10 @@ mod tests {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        ysa_gc_runtime_init();
-        let _ = ysa_gc_stackmap_function_count();
-        let _ = ysa_gc_stackmap_record_count();
+        let runtime = create_runtime();
+        let _ = ysa_gc_stackmap_function_count(runtime);
+        let _ = ysa_gc_stackmap_record_count(runtime);
+        destroy_runtime(runtime);
     }
 
     unsafe extern "C" fn trace_single_edge(
@@ -1542,11 +1623,12 @@ mod tests {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        ysa_gc_runtime_init();
+        let runtime = create_runtime();
 
-        let child = ysa_gc_alloc_raw(8, 8, None, 1);
+        let child = ysa_gc_alloc_raw(runtime, 8, 8, None, 1);
         assert!(!child.is_null());
         let parent = ysa_gc_alloc_raw(
+            runtime,
             std::mem::size_of::<*mut c_void>(),
             std::mem::align_of::<*mut c_void>(),
             Some(trace_single_edge),
@@ -1559,7 +1641,7 @@ mod tests {
         }
 
         let mut mark_state = super::CollectorMarkState {
-            allocations: super::with_allocations(Clone::clone),
+            allocations: super::with_allocations(super::runtime_from_handle(runtime), Clone::clone),
             marked: HashSet::new(),
             worklist: Vec::new(),
         };
@@ -1567,5 +1649,6 @@ mod tests {
         super::trace_marked_allocations(&mut mark_state);
 
         assert_eq!(mark_state.marked.len(), 2);
+        destroy_runtime(runtime);
     }
 }

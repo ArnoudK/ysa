@@ -5,6 +5,7 @@ mod builtins;
 mod comptime;
 mod decls;
 mod elaboration;
+mod native_c_abi;
 mod layout;
 mod model;
 mod typecheck;
@@ -21,6 +22,11 @@ pub use decls::{collect_containers, collect_decl_heads, collect_decl_table, norm
 pub use elaboration::{
     elaborate_declared_module_with_requests, elaborated_containers, register_generated_container,
     register_generated_decl,
+};
+pub use native_c_abi::{
+    classify_native_c_aggregate_fields_pass_mode, classify_native_c_aggregate_pass_mode,
+    validate_native_c_extern_proc_signature, validate_native_c_extern_type_support,
+    NativeCAggregatePassMode, NativeCAbiRegisterKind,
 };
 pub use layout::{
     collect_struct_table, collect_struct_table_from_heads, default_target_layout, elaborated_heads,

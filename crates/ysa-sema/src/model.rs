@@ -24,6 +24,8 @@ pub enum BinaryOp {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompareOp {
+    Lt,
+    Le,
     Eq,
 }
 
@@ -386,6 +388,7 @@ pub struct Expr {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprKind {
     Int(i64),
+    Float(u64),
     Bool(bool),
     String(String),
     StructTypeLiteral(Vec<FieldDecl>),
@@ -423,6 +426,7 @@ pub enum ExprKind {
 pub enum Type {
     Type,
     Allocator,
+    Gc,
     Abi,
     Target,
     TargetKind,
@@ -447,12 +451,14 @@ pub enum Type {
     Slice {
         element: Arc<Type>,
         zero_terminated: bool,
+        mutable: bool,
         gc_managed: bool,
         allocator: Option<AllocatorKind>,
     },
     ManyPointer {
         element: Arc<Type>,
         zero_terminated: bool,
+        mutable: bool,
         gc_managed: bool,
         allocator: Option<AllocatorKind>,
     },
@@ -474,6 +480,7 @@ pub enum Type {
     Aggregate(AggregateType),
     Module(CanonicalPath),
     ConstInt,
+    ConstFloat,
     Unit,
     Unknown,
 }
@@ -494,8 +501,10 @@ pub struct ProcTypeParam {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Int(i64),
+    Float(u64),
     Bool(bool),
     String(String),
+    Struct(Vec<(String, Value)>),
     Allocator(AllocatorKind),
     Abi(AbiKind),
     TargetKind(TargetKindValue),
@@ -730,6 +739,7 @@ impl Type {
         match self {
             Type::Type => "type".to_string(),
             Type::Allocator => "Allocator".to_string(),
+            Type::Gc => "GC".to_string(),
             Type::Abi => "Abi".to_string(),
             Type::Target => "Target".to_string(),
             Type::TargetKind => "TargetKind".to_string(),
@@ -754,36 +764,44 @@ impl Type {
             Type::Slice {
                 element,
                 zero_terminated,
+                mutable,
                 allocator: Some(allocator),
                 ..
             } => {
                 let prefix = if *zero_terminated { "[:0]" } else { "[]" };
-                format!("{prefix}({}){}", allocator.display(), element.display())
+                let mutability = if *mutable { "mut " } else { "" };
+                format!("{prefix}({}){mutability}{}", allocator.display(), element.display())
             }
             Type::Slice {
                 element,
                 zero_terminated,
+                mutable,
                 ..
             } => {
                 let prefix = if *zero_terminated { "[:0]" } else { "[]" };
-                format!("{prefix}{}", element.display())
+                let mutability = if *mutable { "mut " } else { "" };
+                format!("{prefix}{mutability}{}", element.display())
             }
             Type::ManyPointer {
                 element,
                 zero_terminated,
+                mutable,
                 allocator: Some(allocator),
                 ..
             } => {
                 let prefix = if *zero_terminated { "[*:0]" } else { "[*]" };
-                format!("{prefix}({}){}", allocator.display(), element.display())
+                let mutability = if *mutable { "mut " } else { "" };
+                format!("{prefix}({}){mutability}{}", allocator.display(), element.display())
             }
             Type::ManyPointer {
                 element,
                 zero_terminated,
+                mutable,
                 ..
             } => {
                 let prefix = if *zero_terminated { "[*:0]" } else { "[*]" };
-                format!("{prefix}{}", element.display())
+                let mutability = if *mutable { "mut " } else { "" };
+                format!("{prefix}{mutability}{}", element.display())
             }
             Type::Option(inner) => format!("?{}", inner.display()),
             Type::ErrorUnion { error, payload } => {
@@ -825,6 +843,7 @@ impl Type {
             Type::Aggregate(aggregate) => aggregate.name.clone(),
             Type::Module(_) => "module".to_string(),
             Type::ConstInt => "untyped int".to_string(),
+            Type::ConstFloat => "untyped float".to_string(),
             Type::Unit => "void".to_string(),
             Type::Unknown => "_".to_string(),
         }

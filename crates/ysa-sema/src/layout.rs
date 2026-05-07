@@ -107,7 +107,6 @@ pub fn layout_of_type(
 ) -> Option<TypeLayout> {
     match ty {
         Type::Type
-        | Type::Allocator
         | Type::Abi
         | Type::Target
         | Type::TargetKind
@@ -118,6 +117,7 @@ pub fn layout_of_type(
         | Type::Proc { .. }
         | Type::Module(_)
         | Type::ConstInt
+        | Type::ConstFloat
         | Type::Unit
         | Type::Unknown => None,
         Type::Bool | Type::I8 | Type::U8 => Some(TypeLayout { size: 1, align: 1 }),
@@ -158,6 +158,10 @@ pub fn layout_of_type(
             align: target.pointer_align,
         }),
         Type::Slice { .. } | Type::String => Some(TypeLayout {
+            size: 16,
+            align: target.pointer_align.max(8),
+        }),
+        Type::Allocator | Type::Gc => Some(TypeLayout {
             size: 16,
             align: target.pointer_align.max(8),
         }),

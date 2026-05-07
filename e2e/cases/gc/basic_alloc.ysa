@@ -1,8 +1,10 @@
 main :: proc() i32 {
     @withGC()
-    single :: @create(.gc_alloc, i32)
+    gc :: @createGC()
+    alloc :: gc.allocator()
+    single :: alloc.create(i32)
     single^ = 7
-    many :: @alloc(.gc_alloc, i32, 4)
+    many :: alloc.alloc(i32, 4)
     head :: many.ptr
     head^ = 9
     match many.len {

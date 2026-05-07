@@ -110,8 +110,10 @@ impl Analyzer {
                         current = Type::Unknown;
                     } else {
                         current = match current.clone() {
-                            Type::Slice { element, .. } => {
-                                can_assign = true;
+                            Type::Slice {
+                                element, mutable, ..
+                            } => {
+                                can_assign = mutable;
                                 element.as_ref().clone()
                             }
                             Type::Unknown => Type::Unknown,

@@ -76,7 +76,6 @@ fn classify_runtime_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
     } else {
         match ty {
             Type::Type
-            | Type::Allocator
             | Type::Abi
             | Type::Target
             | Type::TargetKind
@@ -174,6 +173,7 @@ fn lower_type_in_scope(
             element,
             allocator,
             zero_terminated,
+            mutable,
             ..
         } => Type::Slice {
             element: Arc::new(lower_type_in_scope(
@@ -184,20 +184,30 @@ fn lower_type_in_scope(
                 module_registry,
             )),
             zero_terminated: *zero_terminated,
+            mutable: *mutable,
             gc_managed: allocator
                 .as_ref()
                 .and_then(|expr| {
-                    allocator_kind_from_type_expr_in_scope(Some(expr), container_id, decl_table)
+                    allocator_kind_from_type_expr_in_scope(
+                        Some(expr),
+                        container_id,
+                        decl_table,
+                    )
                 })
                 .is_some_and(|allocator| matches!(allocator, AllocatorKind::Gc)),
             allocator: allocator.as_ref().and_then(|expr| {
-                allocator_kind_from_type_expr_in_scope(Some(expr), container_id, decl_table)
+                allocator_kind_from_type_expr_in_scope(
+                    Some(expr),
+                    container_id,
+                    decl_table,
+                )
             }),
         },
         syntax::TypeSyntax::ManyPointer {
             element,
             allocator,
             zero_terminated,
+            mutable,
             ..
         } => Type::ManyPointer {
             element: Arc::new(lower_type_in_scope(
@@ -208,14 +218,23 @@ fn lower_type_in_scope(
                 module_registry,
             )),
             zero_terminated: *zero_terminated,
+            mutable: *mutable,
             gc_managed: allocator
                 .as_ref()
                 .and_then(|expr| {
-                    allocator_kind_from_type_expr_in_scope(Some(expr), container_id, decl_table)
+                    allocator_kind_from_type_expr_in_scope(
+                        Some(expr),
+                        container_id,
+                        decl_table,
+                    )
                 })
                 .is_some_and(|allocator| matches!(allocator, AllocatorKind::Gc)),
             allocator: allocator.as_ref().and_then(|expr| {
-                allocator_kind_from_type_expr_in_scope(Some(expr), container_id, decl_table)
+                allocator_kind_from_type_expr_in_scope(
+                    Some(expr),
+                    container_id,
+                    decl_table,
+                )
             }),
         },
         syntax::TypeSyntax::Option { inner, .. } => Type::Option(Arc::new(lower_type_in_scope(
@@ -258,11 +277,19 @@ fn lower_type_in_scope(
             gc_managed: allocator
                 .as_ref()
                 .and_then(|expr| {
-                    allocator_kind_from_type_expr_in_scope(Some(expr), container_id, decl_table)
+                    allocator_kind_from_type_expr_in_scope(
+                        Some(expr),
+                        container_id,
+                        decl_table,
+                    )
                 })
                 .is_some_and(|allocator| matches!(allocator, AllocatorKind::Gc)),
             allocator: allocator.as_ref().and_then(|expr| {
-                allocator_kind_from_type_expr_in_scope(Some(expr), container_id, decl_table)
+                allocator_kind_from_type_expr_in_scope(
+                    Some(expr),
+                    container_id,
+                    decl_table,
+                )
             }),
         },
         syntax::TypeSyntax::Proc {
@@ -1035,6 +1062,7 @@ fn normalize_expr_types(
             normalize_block_types(block, container_id, heads, decl_table, module_registry);
         }
         ExprKind::Int(_)
+        | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::String(_)
         | ExprKind::OptionNone
@@ -1372,7 +1400,7 @@ fn analyze_const_decl(
 ) -> ConstAnalysisResult {
     let mut analyzer = Analyzer::default();
     let mut env = ScopeStack::new();
-    let value = analyzer.analyze_expr(
+    let mut value = analyzer.analyze_expr(
         &item.value,
         struct_table,
         decl_table,
@@ -1382,6 +1410,25 @@ fn analyze_const_decl(
         head.decl_id,
         &mut env,
     );
+    if value.const_value.is_none() {
+        if let Some(mut ty) = lower_type_expr_argument(
+            &item.value,
+            head.container_id,
+            heads,
+            decl_table,
+            module_registry,
+        ) {
+            resolve_type_in_scope(
+                &mut ty,
+                head.container_id,
+                heads,
+                decl_table,
+                module_registry,
+            );
+            value.ty = Type::Type;
+            value.const_value = Some(Value::Type(ty));
+        }
+    }
     if value.const_value.is_none() && value.ty != Type::Unknown {
         analyzer.diagnostics.push(Diagnostic::error(
             format!("`{}` must be initialized with a comptime value", head.name),
@@ -1396,7 +1443,10 @@ fn analyze_const_decl(
             name: head.name.clone(),
             definition_span: head.definition_span,
             note: head.note.clone(),
-            ty: value.ty.clone(),
+            ty: match value.ty {
+                Type::ConstFloat => Type::F64,
+                _ => value.ty.clone(),
+            },
             value,
         },
         diagnostics: analyzer.diagnostics,
@@ -1656,13 +1706,20 @@ impl Analyzer {
         decl_table: &DeclTable,
         module_registry: &ModuleRegistry,
     ) -> Option<Expr> {
-        let ty = lower_type_expr_argument(
+        let mut ty = lower_type_expr_argument(
             expr,
             current_container_id,
             heads,
             decl_table,
             module_registry,
         )?;
+        resolve_type_in_scope(
+            &mut ty,
+            current_container_id,
+            heads,
+            decl_table,
+            module_registry,
+        );
         let expr_id = self.alloc_expr_id();
         Some(self.finish_expr(Expr {
             expr_id,

@@ -1,0 +1,327 @@
+use ysa_target::Target;
+
+use crate::{AggregateType, ProcTypeParam, Type};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeCAbiRegisterKind {
+    Integer {
+        size: u64,
+    },
+    Float32,
+    Float64,
+    Vector2F32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeCAggregatePassMode {
+    Direct(NativeCAbiRegisterKind),
+    Split(Vec<NativeCAbiRegisterKind>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RegisterClass {
+    Integer,
+    Sse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScalarPieceKind {
+    Integer,
+    Float32,
+    Float64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScalarPiece {
+    offset: u64,
+    size: u64,
+    kind: ScalarPieceKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Layout {
+    size: u64,
+    align: u64,
+}
+
+pub fn classify_native_c_aggregate_pass_mode<'a, F>(
+    aggregate: &AggregateType,
+    target: Target,
+    lookup_fields: F,
+) -> Result<NativeCAggregatePassMode, String>
+where
+    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+{
+    let mut pieces = Vec::new();
+    let layout = aggregate_layout(
+        &Type::Aggregate(aggregate.clone()),
+        0,
+        target,
+        lookup_fields,
+        &mut pieces,
+    )
+    .map_err(|message| format!("extern C aggregate ABI for `{}` {message}", aggregate.name))?;
+    classify_sysv_x86_64_aggregate(aggregate.name.as_str(), layout, &pieces, target)
+}
+
+pub fn classify_native_c_aggregate_fields_pass_mode(
+    aggregate_name: &str,
+    field_types: &[Type],
+    target: Target,
+) -> Result<NativeCAggregatePassMode, String> {
+    let mut pieces = Vec::new();
+    let layout = fields_layout(field_types, 0, target, |_aggregate| None, &mut pieces)
+        .map_err(|message| format!("extern C aggregate ABI for `{aggregate_name}` {message}"))?;
+    classify_sysv_x86_64_aggregate(aggregate_name, layout, &pieces, target)
+}
+
+pub fn validate_native_c_extern_proc_signature<'a, F>(
+    ty: &Type,
+    target: Target,
+    lookup_fields: F,
+) -> Result<(), String>
+where
+    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+{
+    let Type::Proc {
+        params,
+        return_type,
+    } = ty
+    else {
+        return Err("extern proc value must carry proc type".to_string());
+    };
+
+    for ProcTypeParam { ty, .. } in params {
+        validate_native_c_extern_type_support(ty, target, lookup_fields)?;
+    }
+    validate_native_c_extern_type_support(return_type, target, lookup_fields)
+}
+
+pub fn validate_native_c_extern_type_support<'a, F>(
+    ty: &Type,
+    target: Target,
+    lookup_fields: F,
+) -> Result<(), String>
+where
+    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+{
+    match ty {
+        Type::Unit
+        | Type::Bool
+        | Type::I8
+        | Type::I16
+        | Type::I32
+        | Type::I64
+        | Type::U8
+        | Type::U16
+        | Type::U32
+        | Type::U64
+        | Type::Isize
+        | Type::Usize
+        | Type::F32
+        | Type::F64 => Ok(()),
+        Type::Pointer { .. } | Type::ManyPointer { .. } => Ok(()),
+        Type::Aggregate(aggregate) => {
+            classify_native_c_aggregate_pass_mode(aggregate, target, lookup_fields).map(|_| ())
+        }
+        other => Err(format!(
+            "extern C type `{}` is not supported yet",
+            other.display()
+        )),
+    }
+}
+
+fn classify_sysv_x86_64_aggregate(
+    aggregate_name: &str,
+    layout: Layout,
+    pieces: &[ScalarPiece],
+    target: Target,
+) -> Result<NativeCAggregatePassMode, String> {
+    if target != Target::LINUX_X86_64 {
+        return Err(format!(
+            "for `{aggregate_name}` is not supported yet on target `{}`; aggregate extern C ABI beyond plain scalars is currently implemented only for Linux x86_64",
+            target.llvm_triple()
+        ));
+    }
+
+    if layout.size == 0 {
+        return Err(format!(
+            "for `{aggregate_name}` is not supported yet because empty extern C aggregates are not supported"
+        ));
+    }
+
+    if layout.size > 16 {
+        return Err(format!(
+            "for `{aggregate_name}` is not supported yet; only aggregates up to 16 bytes are currently supported"
+        ));
+    }
+
+    let eightbyte_count = layout.size.div_ceil(8);
+    let mut regs = Vec::with_capacity(eightbyte_count as usize);
+    for index in 0..eightbyte_count {
+        let start = index * 8;
+        let size = (layout.size - start).min(8);
+        let chunk_pieces = pieces
+            .iter()
+            .copied()
+            .filter(|piece| piece.offset >= start && piece.offset + piece.size <= start + 8)
+            .collect::<Vec<_>>();
+        let Some(reg) = classify_eightbyte(size, start, &chunk_pieces) else {
+            return Err(format!(
+                "for `{aggregate_name}` is not supported yet; unsupported x86_64 register classification in byte range {}..{}",
+                start,
+                start + size
+            ));
+        };
+        regs.push(reg);
+    }
+
+    Ok(if regs.len() == 1 {
+        NativeCAggregatePassMode::Direct(regs[0])
+    } else {
+        NativeCAggregatePassMode::Split(regs)
+    })
+}
+
+fn classify_eightbyte(
+    size: u64,
+    base_offset: u64,
+    pieces: &[ScalarPiece],
+) -> Option<NativeCAbiRegisterKind> {
+    let class = pieces.iter().fold(None, |class, piece| {
+        let piece_class = match piece.kind {
+            ScalarPieceKind::Integer => RegisterClass::Integer,
+            ScalarPieceKind::Float32 | ScalarPieceKind::Float64 => RegisterClass::Sse,
+        };
+        Some(match (class, piece_class) {
+            (None, next) => next,
+            (Some(RegisterClass::Integer), _) | (_, RegisterClass::Integer) => RegisterClass::Integer,
+            (Some(RegisterClass::Sse), RegisterClass::Sse) => RegisterClass::Sse,
+        })
+    })?;
+
+    match class {
+        RegisterClass::Integer => Some(NativeCAbiRegisterKind::Integer { size }),
+        RegisterClass::Sse => classify_sse_eightbyte(base_offset, pieces),
+    }
+}
+
+fn classify_sse_eightbyte(
+    base_offset: u64,
+    pieces: &[ScalarPiece],
+) -> Option<NativeCAbiRegisterKind> {
+    let mut rel = pieces
+        .iter()
+        .map(|piece| (piece.offset - base_offset, piece.kind))
+        .collect::<Vec<_>>();
+    rel.sort_unstable_by_key(|(offset, _)| *offset);
+    match rel.as_slice() {
+        [(0, ScalarPieceKind::Float32)] => Some(NativeCAbiRegisterKind::Float32),
+        [(0, ScalarPieceKind::Float64)] => Some(NativeCAbiRegisterKind::Float64),
+        [(0, ScalarPieceKind::Float32), (4, ScalarPieceKind::Float32)] => {
+            Some(NativeCAbiRegisterKind::Vector2F32)
+        }
+        _ => None,
+    }
+}
+
+fn aggregate_layout<'a, F>(
+    ty: &Type,
+    base_offset: u64,
+    target: Target,
+    lookup_fields: F,
+    pieces: &mut Vec<ScalarPiece>,
+) -> Result<Layout, String>
+where
+    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+{
+    match ty {
+        Type::Bool => {
+            pieces.push(ScalarPiece {
+                offset: base_offset,
+                size: 1,
+                kind: ScalarPieceKind::Integer,
+            });
+            Ok(Layout { size: 1, align: 1 })
+        }
+        Type::I8 | Type::U8 => scalar_layout(base_offset, 1, 1, ScalarPieceKind::Integer, pieces),
+        Type::I16 | Type::U16 => scalar_layout(base_offset, 2, 2, ScalarPieceKind::Integer, pieces),
+        Type::I32 | Type::U32 => scalar_layout(base_offset, 4, 4, ScalarPieceKind::Integer, pieces),
+        Type::I64 | Type::U64 => scalar_layout(base_offset, 8, 8, ScalarPieceKind::Integer, pieces),
+        Type::Isize | Type::Usize | Type::Pointer { .. } | Type::ManyPointer { .. } => {
+            let size = target.pointer_size();
+            scalar_layout(base_offset, size, size, ScalarPieceKind::Integer, pieces)
+        }
+        Type::F32 => scalar_layout(base_offset, 4, 4, ScalarPieceKind::Float32, pieces),
+        Type::F64 => scalar_layout(base_offset, 8, 8, ScalarPieceKind::Float64, pieces),
+        Type::Aggregate(aggregate) => {
+            let fields = lookup_fields(aggregate).ok_or_else(|| {
+                format!("for `{}` is missing aggregate field types", aggregate.name)
+            })?;
+            fields_layout(fields, base_offset, target, lookup_fields, pieces)
+        }
+        other => Err(format!(
+            "for type `{}` is not supported yet",
+            other.display()
+        )),
+    }
+}
+
+fn fields_layout<'a, F>(
+    field_types: &[Type],
+    base_offset: u64,
+    target: Target,
+    lookup_fields: F,
+    pieces: &mut Vec<ScalarPiece>,
+) -> Result<Layout, String>
+where
+    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+{
+    let mut offset = 0u64;
+    let mut max_align = 1u64;
+
+    for field_ty in field_types {
+        let mut field_pieces = Vec::new();
+        let field_layout = aggregate_layout(field_ty, 0, target, lookup_fields, &mut field_pieces)?;
+        offset = align_to(offset, field_layout.align);
+        for mut piece in field_pieces {
+            piece.offset += base_offset + offset;
+            pieces.push(piece);
+        }
+        offset += field_layout.size;
+        max_align = max_align.max(field_layout.align);
+    }
+
+    Ok(Layout {
+        size: align_to(offset, max_align),
+        align: max_align,
+    })
+}
+
+fn scalar_layout(
+    base_offset: u64,
+    size: u64,
+    align: u64,
+    kind: ScalarPieceKind,
+    pieces: &mut Vec<ScalarPiece>,
+) -> Result<Layout, String> {
+    pieces.push(ScalarPiece {
+        offset: base_offset,
+        size,
+        kind,
+    });
+    Ok(Layout { size, align })
+}
+
+fn align_to(offset: u64, align: u64) -> u64 {
+    if align <= 1 {
+        offset
+    } else {
+        let rem = offset % align;
+        if rem == 0 {
+            offset
+        } else {
+            offset + (align - rem)
+        }
+    }
+}

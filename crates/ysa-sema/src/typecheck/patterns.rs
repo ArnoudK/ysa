@@ -57,11 +57,12 @@ pub(crate) fn lookup_field_type(
             zero_terminated: _,
             gc_managed,
             allocator,
+            mutable,
         } => match field {
             "len" => Type::U64,
             "ptr" => Type::Pointer {
                 pointee: element.clone(),
-                mutable: true,
+                mutable: *mutable,
                 gc_managed: *gc_managed,
                 allocator: *allocator,
             },

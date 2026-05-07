@@ -1,6 +1,7 @@
 main :: proc() i32 {
     @withGC()
-    items :: @alloc(.gc_alloc, i32, 10)
+    gc :: @createGC()
+    items :: gc.allocator().alloc(i32, 10)
     first :: items.ptr
     first^ = 4
     match items.len {

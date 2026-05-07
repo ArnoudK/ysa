@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use ysa_diagnostics::{SourceFile, Span};
 use ysa_mir::{
@@ -248,9 +248,11 @@ fn run_main_executes_gc_allocations() {
     let source = r#"
             main :: proc() i32 {
                 @withGC()
-                single :: @create(.gc_alloc, i32)
+                gc :: @createGC()
+                alloc :: gc.allocator()
+                single :: alloc.create(i32)
                 single^ = 7
-                many :: @alloc(.gc_alloc, i32, 4)
+                many :: alloc.alloc(i32, 4)
                 head :: many.ptr
                 head^ = 9
                 match many.len {
@@ -271,14 +273,90 @@ fn run_main_executes_gc_allocations() {
 }
 
 #[test]
+fn run_main_executes_allocator_methods_on_values() {
+    let source = r#"
+            std :: @import("std")
+
+            main :: proc() i32 {
+                c_alloc :: std.mem.c_allocator
+                raw :: c_alloc.alloc(i32, 2)
+                raw[0] = 3
+                single :: c_alloc.create(i32)
+                single^ = 7
+
+                return single^ + raw[0]
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(10)));
+}
+
+#[test]
+fn run_main_reports_allocator_kind_mismatch_for_runtime_allocator_value() {
+    let module = MirModule {
+        source_path: Some("allocator-mismatch.ysa".to_string()),
+        line_starts: vec![0],
+        structs: HashMap::new(),
+        functions: vec![MirFunction {
+            name: "main".to_string(),
+            canonical_name: "allocator-mismatch.ysa::main".to_string(),
+            gc_enabled: false,
+            param_count: 0,
+            locals: vec![],
+            blocks: vec![BasicBlock {
+                id: BasicBlockId(0),
+                statements: vec![Statement::Eval {
+                    source: SourceInfo {
+                        span: Span::new(0, 0),
+                    },
+                    value: Rvalue::Alloc {
+                        source: SourceInfo {
+                            span: Span::new(0, 0),
+                        },
+                        allocator_value: Operand::Const(Constant::Allocator(ysa_sema::AllocatorKind::C)),
+                        ty: Type::Pointer {
+                            pointee: Arc::new(Type::I32),
+                            mutable: true,
+                            gc_managed: true,
+                            allocator: Some(ysa_sema::AllocatorKind::Gc),
+                        },
+                        element_ty: Type::I32,
+                        count: Operand::Const(Constant::Int(1)),
+                    },
+                }],
+                terminator: Terminator::Return {
+                    source: None,
+                    value: Some(Operand::Const(Constant::Int(0))),
+                },
+            }],
+            return_type: Type::I32,
+        }],
+    };
+
+    let error = run_main(&module).unwrap_err();
+    assert!(
+        error
+            .render(None)
+            .contains("allocator `.c_alloc` cannot produce result type `pointer`"),
+        "{}",
+        error.render(None)
+    );
+}
+
+#[test]
 fn run_main_gc_collect_reclaims_unreachable_allocations() {
     let source = r#"
             main :: proc() usize {
                 @withGC()
-                first := @create(.gc_alloc, i32)
-                second := @create(.gc_alloc, i32)
+                gc :: @createGC()
+                alloc :: gc.allocator()
+                first := alloc.create(i32)
+                second := alloc.create(i32)
                 first = second
-                return @collect(.gc_alloc)
+                return gc.collect()
             }
         "#;
     let parsed = parse(source);
@@ -293,15 +371,18 @@ fn run_main_gc_collect_preserves_roots_across_calls() {
     let source = r#"
             collect_inner :: proc() usize {
                 @withGC()
-                first := @create(.gc_alloc, i32)
-                second := @create(.gc_alloc, i32)
+                gc :: @createGC()
+                alloc :: gc.allocator()
+                first := alloc.create(i32)
+                second := alloc.create(i32)
                 first = second
-                return @collect(.gc_alloc)
+                return gc.collect()
             }
 
             main :: proc() i32 {
                 @withGC()
-                keep := @create(.gc_alloc, i32)
+                gc :: @createGC()
+                keep := gc.allocator().create(i32)
                 keep^ = 41
                 collected : usize = collect_inner()
                 match collected {
@@ -325,7 +406,8 @@ fn run_main_gc_collect_preserves_roots_across_calls() {
 fn run_main_infers_gc_enabled_for_nested_gc_helpers() {
     let source = r#"
             make_value :: proc() ^mut i32 {
-                value := @create(.gc_alloc, i32)
+                gc :: @createGC()
+                value := gc.allocator().create(i32)
                 value^ = 41
                 return value
             }
@@ -345,10 +427,13 @@ fn run_main_infers_gc_enabled_for_nested_gc_helpers() {
 #[test]
 fn run_main_executes_c_alloc_free() {
     let source = r#"
+            std :: @import("std")
+
             main :: proc() i32 {
-                single :: @create(.c_alloc, i32)
+                c_alloc :: std.mem.c_allocator
+                single :: c_alloc.create(i32)
                 single^ = 11
-                @free(.c_alloc, single)
+                c_alloc.free(single)
                 return 11
             }
         "#;
@@ -362,11 +447,14 @@ fn run_main_executes_c_alloc_free() {
 #[test]
 fn run_main_executes_c_alloc_realloc() {
     let source = r#"
+            std :: @import("std")
+
             main :: proc() i32 {
-                items := @alloc(.c_alloc, i32, 2)
+                c_alloc :: std.mem.c_allocator
+                items := c_alloc.alloc(i32, 2)
                 head :: items.ptr
                 head^ = 5
-                items = @realloc(.c_alloc, items, 4)
+                items = c_alloc.realloc(items, 4)
                 grown_head :: items.ptr
                 return grown_head^ + 4
             }
@@ -383,10 +471,12 @@ fn run_main_executes_gc_realloc() {
     let source = r#"
             main :: proc() i32 {
                 @withGC()
-                items := @alloc(.gc_alloc, i32, 2)
+                gc :: @createGC()
+                alloc :: gc.allocator()
+                items := alloc.alloc(i32, 2)
                 head :: items.ptr
                 head^ = 5
-                items = @realloc(.gc_alloc, items, 4)
+                items = alloc.realloc(items, 4)
                 grown_head :: items.ptr
                 return grown_head^ + 4
             }
@@ -401,10 +491,13 @@ fn run_main_executes_gc_realloc() {
 #[test]
 fn run_main_reports_use_after_free_for_c_alloc_pointer() {
     let source = r#"
+            std :: @import("std")
+
             main :: proc() i32 {
-                single :: @create(.c_alloc, i32)
+                c_alloc :: std.mem.c_allocator
+                single :: c_alloc.create(i32)
                 single^ = 11
-                @free(.c_alloc, single)
+                c_alloc.free(single)
                 return single^
             }
         "#;

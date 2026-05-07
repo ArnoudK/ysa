@@ -4,7 +4,6 @@ use super::*;
 pub(crate) fn is_compile_time_only_type(ty: &Type) -> bool {
     match ty {
         Type::Type
-        | Type::Allocator
         | Type::Abi
         | Type::Target
         | Type::TargetKind
@@ -71,7 +70,11 @@ pub(crate) fn current_proc_is_runtime_lowerable(
 
 pub(crate) fn lower_binary_op(op: syntax::BinaryOpSyntax) -> Option<BinaryOp> {
     Some(match op {
-        syntax::BinaryOpSyntax::Eq => return None,
+        syntax::BinaryOpSyntax::Eq
+        | syntax::BinaryOpSyntax::Lt
+        | syntax::BinaryOpSyntax::Le
+        | syntax::BinaryOpSyntax::Gt
+        | syntax::BinaryOpSyntax::Ge => return None,
         syntax::BinaryOpSyntax::Add => BinaryOp::Add,
         syntax::BinaryOpSyntax::Sub => BinaryOp::Sub,
         syntax::BinaryOpSyntax::Mul => BinaryOp::Mul,
@@ -92,6 +95,8 @@ pub(crate) fn lower_binary_op(op: syntax::BinaryOpSyntax) -> Option<BinaryOp> {
 
 pub(crate) fn lower_compare_op(op: syntax::BinaryOpSyntax) -> Option<CompareOp> {
     match op {
+        syntax::BinaryOpSyntax::Lt => Some(CompareOp::Lt),
+        syntax::BinaryOpSyntax::Le => Some(CompareOp::Le),
         syntax::BinaryOpSyntax::Eq => Some(CompareOp::Eq),
         _ => None,
     }
@@ -132,12 +137,32 @@ pub(crate) fn analyze_compare_expr(
     let const_value = match (&lhs.const_value, &rhs.const_value, &common_ty) {
         (Some(Value::Int(left)), Some(Value::Int(right)), ty) if is_integer_like(ty) => {
             Some(Value::Bool(match op {
+                CompareOp::Lt => left < right,
+                CompareOp::Le => left <= right,
+                CompareOp::Eq => left == right,
+            }))
+        }
+        (Some(Value::Float(left)), Some(Value::Float(right)), ty)
+            if matches!(ty, Type::F32 | Type::F64 | Type::ConstFloat) =>
+        {
+            let left = f64::from_bits(*left);
+            let right = f64::from_bits(*right);
+            Some(Value::Bool(match op {
+                CompareOp::Lt => left < right,
+                CompareOp::Le => left <= right,
                 CompareOp::Eq => left == right,
             }))
         }
         (Some(Value::Bool(left)), Some(Value::Bool(right)), Type::Bool) => {
             Some(Value::Bool(match op {
                 CompareOp::Eq => left == right,
+                CompareOp::Lt | CompareOp::Le => {
+                    diagnostics.push(Diagnostic::error(
+                        "ordered comparison operators require numeric operands",
+                        Some(span),
+                    ));
+                    return (Type::Bool, None);
+                }
             }))
         }
         _ => None,
@@ -156,14 +181,17 @@ pub(crate) fn resolve_binary_type(
     if lhs.ty == Type::ConstInt && rhs.ty == Type::ConstInt {
         return Some(Type::ConstInt);
     }
+    if lhs.ty == Type::ConstFloat && rhs.ty == Type::ConstFloat {
+        return Some(Type::F64);
+    }
 
-    let result_ty = if lhs.ty == Type::ConstInt {
+    let result_ty = if lhs.ty == Type::ConstInt || lhs.ty == Type::ConstFloat {
         rhs.ty.clone()
     } else {
         lhs.ty.clone()
     };
 
-    if matches!(result_ty, Type::Unknown | Type::ConstInt) {
+    if matches!(result_ty, Type::Unknown | Type::ConstInt | Type::ConstFloat) {
         diagnostics.push(Diagnostic::error(
             "operator operands could not be typed",
             Some(span),
@@ -212,14 +240,17 @@ pub(crate) fn resolve_compare_type(
 ) -> Option<Type> {
     let result_ty = if lhs.ty == Type::ConstInt && rhs.ty == Type::ConstInt {
         Type::ConstInt
-    } else if lhs.ty == Type::ConstInt {
+    } else if lhs.ty == Type::ConstFloat && rhs.ty == Type::ConstFloat {
+        Type::F64
+    } else if lhs.ty == Type::ConstInt || lhs.ty == Type::ConstFloat {
         rhs.ty.clone()
     } else {
         lhs.ty.clone()
     };
 
-    if matches!(result_ty, Type::Unknown | Type::ConstInt)
+    if matches!(result_ty, Type::Unknown | Type::ConstInt | Type::ConstFloat)
         && !(lhs.ty == Type::ConstInt && rhs.ty == Type::ConstInt)
+        && !(lhs.ty == Type::ConstFloat && rhs.ty == Type::ConstFloat)
     {
         diagnostics.push(Diagnostic::error(
             "comparison operands could not be typed",
@@ -242,9 +273,9 @@ pub(crate) fn resolve_compare_type(
         return None;
     }
 
-    if !(is_integer_like(&result_ty) || result_ty == Type::Bool) {
+    if !(is_numeric_like(&result_ty) || result_ty == Type::Bool) {
         diagnostics.push(Diagnostic::error(
-            "comparison operators currently require integer or bool operands",
+            "comparison operators currently require numeric or bool operands",
             Some(span),
         ));
         return None;
@@ -344,7 +375,7 @@ pub(crate) fn is_integer_like(ty: &Type) -> bool {
 }
 
 pub(crate) fn is_numeric_like(ty: &Type) -> bool {
-    is_integer_like(ty) || matches!(ty, Type::F32 | Type::F64)
+    is_integer_like(ty) || matches!(ty, Type::ConstFloat | Type::F32 | Type::F64)
 }
 
 pub(crate) fn types_compatible_with_value(
@@ -393,18 +424,21 @@ pub(crate) fn types_compatible_with_value(
             Type::Slice {
                 element: expected_element,
                 zero_terminated: expected_zero_terminated,
+                mutable: expected_mutable,
                 gc_managed: expected_gc_managed,
                 allocator: expected_allocator,
             },
             Type::Slice {
                 element: actual_element,
                 zero_terminated: actual_zero_terminated,
+                mutable: actual_mutable,
                 gc_managed: actual_gc_managed,
                 allocator: actual_allocator,
             },
             _,
         ) => {
             expected_zero_terminated == actual_zero_terminated
+                && (!*expected_mutable || *actual_mutable)
                 && expected_gc_managed == actual_gc_managed
                 && allocator_policies_compatible(*expected_allocator, *actual_allocator)
                 && types_compatible_with_value(expected_element, actual_element, None)
@@ -413,18 +447,21 @@ pub(crate) fn types_compatible_with_value(
             Type::ManyPointer {
                 element: expected_element,
                 zero_terminated: expected_zero_terminated,
+                mutable: expected_mutable,
                 gc_managed: expected_gc_managed,
                 allocator: expected_allocator,
             },
             Type::ManyPointer {
                 element: actual_element,
                 zero_terminated: actual_zero_terminated,
+                mutable: actual_mutable,
                 gc_managed: actual_gc_managed,
                 allocator: actual_allocator,
             },
             _,
         ) => {
             expected_zero_terminated == actual_zero_terminated
+                && (!*expected_mutable || *actual_mutable)
                 && expected_gc_managed == actual_gc_managed
                 && allocator_policies_compatible(*expected_allocator, *actual_allocator)
                 && types_compatible_with_value(expected_element, actual_element, None)
@@ -468,6 +505,9 @@ pub(crate) fn types_compatible_with_value(
                 || types_compatible_with_value(error, actual, const_value)
         }
         (target, Type::ConstInt, Some(Value::Int(value))) => can_coerce_const_int(*value, target),
+        (target, Type::ConstFloat, Some(Value::Float(value))) => {
+            can_coerce_const_float(*value, target)
+        }
         _ => false,
     }
 }
@@ -576,6 +616,15 @@ pub(crate) fn can_coerce_const_int(value: i64, target: &Type) -> bool {
     }
 }
 
+pub(crate) fn can_coerce_const_float(value: u64, target: &Type) -> bool {
+    let value = f64::from_bits(value);
+    match target {
+        Type::F32 => (value as f32).is_finite(),
+        Type::F64 => value.is_finite(),
+        _ => false,
+    }
+}
+
 pub(crate) fn resolve_for_range_type(
     start: &Expr,
     end: &Expr,
@@ -635,6 +684,7 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
     match ty {
         syntax::TypeSyntax::Named { name, .. } if name == "type" => Type::Type,
         syntax::TypeSyntax::Named { name, .. } if name == "Allocator" => Type::Allocator,
+        syntax::TypeSyntax::Named { name, .. } if name == "GC" => Type::Gc,
         syntax::TypeSyntax::Named { name, .. } if name == "Abi" => Type::Abi,
         syntax::TypeSyntax::Named { name, .. } if name == "Target" => Type::Target,
         syntax::TypeSyntax::Named { name, .. } if name == "TargetKind" => Type::TargetKind,
@@ -677,10 +727,12 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
             element,
             allocator,
             zero_terminated,
+            mutable,
             ..
         } => Type::Slice {
             element: Arc::new(lower_type(element)),
             zero_terminated: *zero_terminated,
+            mutable: *mutable,
             gc_managed: allocator
                 .as_deref()
                 .and_then(|expr| allocator_kind_from_type_expr(&Some(expr.clone())))
@@ -693,10 +745,12 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
             element,
             allocator,
             zero_terminated,
+            mutable,
             ..
         } => Type::ManyPointer {
             element: Arc::new(lower_type(element)),
             zero_terminated: *zero_terminated,
+            mutable: *mutable,
             gc_managed: allocator
                 .as_deref()
                 .and_then(|expr| allocator_kind_from_type_expr(&Some(expr.clone())))
@@ -780,34 +834,38 @@ pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
             element,
             allocator,
             zero_terminated,
+            mutable,
             ..
         } => {
             let prefix = if *zero_terminated { "[:0]" } else { "[]" };
+            let mutability = if *mutable { "mut " } else { "" };
             if let Some(allocator) = allocator {
                 format!(
-                    "{prefix}({}){}",
+                    "{prefix}({}){mutability}{}",
                     format_comptime_arg_syntax(allocator),
                     format_type_syntax(element)
                 )
             } else {
-                format!("{prefix}{}", format_type_syntax(element))
+                format!("{prefix}{mutability}{}", format_type_syntax(element))
             }
         }
         syntax::TypeSyntax::ManyPointer {
             element,
             allocator,
             zero_terminated,
+            mutable,
             ..
         } => {
             let prefix = if *zero_terminated { "[*:0]" } else { "[*]" };
+            let mutability = if *mutable { "mut " } else { "" };
             if let Some(allocator) = allocator {
                 format!(
-                    "{prefix}({}){}",
+                    "{prefix}({}){mutability}{}",
                     format_comptime_arg_syntax(allocator),
                     format_type_syntax(element)
                 )
             } else {
-                format!("{prefix}{}", format_type_syntax(element))
+                format!("{prefix}{mutability}{}", format_type_syntax(element))
             }
         }
         syntax::TypeSyntax::Option { inner, .. } => format!("?{}", format_type_syntax(inner)),

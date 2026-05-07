@@ -1,5 +1,5 @@
 main :: proc() i32 {
-    items :: @alloc(.stack, i32, 2)
+    items :: @alloc(.stack, .stack, i32, 2)
     items[0] = 20
     items[1] = 22
     return items[0] + items[1]

@@ -21,7 +21,7 @@ pub struct CompileOutput {
     pub source: SourceFile,
     pub syntax: Arc<ModuleSyntax>,
     pub typed: Arc<TypedModule>,
-    pub mir: Arc<MirModule>,
+    pub mir: Option<Arc<MirModule>>,
     pub diagnostics: Vec<Diagnostic>,
 }
 

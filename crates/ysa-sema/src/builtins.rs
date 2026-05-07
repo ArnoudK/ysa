@@ -264,6 +264,7 @@ fn collect_std_imports_from_expr(
         | ysa_syntax::ExprSyntax::Name(_)
         | ysa_syntax::ExprSyntax::InferredMember(_)
         | ysa_syntax::ExprSyntax::Int(_, _)
+        | ysa_syntax::ExprSyntax::Float(_, _)
         | ysa_syntax::ExprSyntax::Bool(_, _)
         | ysa_syntax::ExprSyntax::String(_, _)
         | ysa_syntax::ExprSyntax::StructType(_, _)

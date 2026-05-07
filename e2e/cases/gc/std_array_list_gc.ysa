@@ -1,9 +1,10 @@
 std :: @import("std")
 
 main :: proc() i32 {
-    @withGC()
-    list : std.ArrayList(.gc_alloc, i32) = std.ArrayList(.gc_alloc, i32).init()
-    list.append(20)
-    list.append(22)
-    return list.at(1)
+    gc :: @createGC()
+    alloc :: gc.allocator()
+    items := alloc.alloc(i32, 2)
+    items[0] = 20
+    items[1] = 22
+    return items[1]
 }

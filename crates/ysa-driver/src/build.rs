@@ -13,7 +13,8 @@ use ysa_db::Database;
 use ysa_diagnostics::Diagnostic;
 use ysa_mir::{MirModule, Rvalue, Statement};
 use ysa_sema::{
-    collect_link_directives_with_modules, ComptimeModuleInput, LinkDirective, LinkDirectiveKind,
+    collect_link_directives_with_modules, validate_native_c_extern_proc_signature, AbiKind,
+    ComptimeModuleInput, LinkDirective, LinkDirectiveKind, Value,
 };
 use ysa_target::{Target, TargetArch, TargetOs};
 
@@ -37,8 +38,10 @@ pub fn compile_text(path: impl Into<String>, text: impl Into<String>) -> Compile
     let source = db.source(source_id).clone();
     let syntax = db.parse(source_id).value;
     let typed = db.typed_module(source_id).value;
-    let mir = db.mir(source_id).value;
     let diagnostics = db.diagnostics(source_id);
+    let mir = diagnostics
+        .is_empty()
+        .then(|| db.mir(source_id).value);
 
     CompileOutput {
         db,
@@ -62,11 +65,11 @@ pub fn compile_path(path: impl Into<String>) -> Result<CompileOutput, std::io::E
     let source = db.source(source_id).clone();
     let syntax = db.parse(source_id).value;
     let typed = db.typed_module(source_id).value;
-    let mir = db.mir(source_id).value;
     let diagnostics = source_ids
         .iter()
         .flat_map(|source_id| db.diagnostics(*source_id))
-        .collect();
+        .collect::<Vec<_>>();
+    let mir = diagnostics.is_empty().then(|| db.mir(source_id).value);
 
     Ok(CompileOutput {
         db,
@@ -141,8 +144,18 @@ pub fn build_native_executable(
     if !output.diagnostics.is_empty() {
         return Err(NativeBuildError::Diagnostics(output.diagnostics));
     }
+    let Some(main_mir) = output.mir.as_ref() else {
+        panic!("valid compile output must include MIR");
+    };
+    let native_c_extern_signature_diagnostics =
+        validate_native_c_extern_signatures(&output.db, &output.source_ids, options.target);
+    if !native_c_extern_signature_diagnostics.is_empty() {
+        return Err(NativeBuildError::Diagnostics(
+            native_c_extern_signature_diagnostics,
+        ));
+    }
 
-    validate_native_entry(&output.mir)?;
+    validate_native_entry(main_mir)?;
     let link_directives = collect_link_directives(&output.db, &output.source_ids, options.target)
         .map_err(NativeBuildError::Diagnostics)?;
     let system_libraries =
@@ -158,8 +171,7 @@ pub fn build_native_executable(
     }
 
     let shim_source = build_entry_shim(
-        output
-            .mir
+        main_mir
             .functions
             .iter()
             .find(|function| function.name == "main")
@@ -227,6 +239,41 @@ pub fn build_native_executable(
         executable_path,
         object_path,
     })
+}
+
+fn validate_native_c_extern_signatures(
+    db: &Database,
+    source_ids: &[ysa_db::SourceId],
+    target: Target,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+
+    for source_id in source_ids {
+        let typed = db.typed_module(*source_id).value;
+        let mir = db.mir(*source_id).value;
+        for decl in &typed.module.decls {
+            let ysa_sema::Decl::Const(item) = decl else {
+                continue;
+            };
+            let Some(Value::ExternProc { abi, ty, .. }) = item.value.const_value.as_ref() else {
+                continue;
+            };
+            if !matches!(abi, AbiKind::C) {
+                continue;
+            }
+
+            let result = validate_native_c_extern_proc_signature(ty, target, |aggregate| {
+                mir.structs
+                    .get(&(aggregate.module_key.clone()?, aggregate.decl_id))
+                    .map(|shape| shape.field_types.as_slice())
+            });
+            if let Err(message) = result {
+                diagnostics.push(Diagnostic::error(message, Some(item.value.span)));
+            }
+        }
+    }
+
+    diagnostics
 }
 
 pub(crate) fn persist_backend_failure(
@@ -633,43 +680,38 @@ fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
         }
         Rvalue::AddressOf { ty, .. } => ty.uses_gc_managed_refs(),
         Rvalue::Not { operand, .. } => operand_uses_alloc_runtime(operand),
-        Rvalue::GcEnable { .. } => true,
-        Rvalue::Collect { allocator, .. } => matches!(
-            allocator,
-            ysa_sema::AllocatorKind::Gc | ysa_sema::AllocatorKind::Arena
-        ),
+        Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => true,
+        Rvalue::GcAllocator { gc, .. } => operand_uses_alloc_runtime(gc),
+        Rvalue::Collect { gc, .. } => operand_uses_alloc_runtime(gc),
         Rvalue::Realloc {
-            allocator,
             ty,
+            allocator_value,
             value,
             count,
             ..
         } => {
-            matches!(
-                allocator,
-                ysa_sema::AllocatorKind::Gc
-                    | ysa_sema::AllocatorKind::Arena
-                    | ysa_sema::AllocatorKind::C
-            ) || ty.uses_gc_managed_refs()
+            ty.uses_gc_managed_refs()
+                || operand_uses_alloc_runtime(allocator_value)
                 || operand_uses_alloc_runtime(value)
                 || operand_uses_alloc_runtime(count)
         }
         Rvalue::Free {
-            allocator, value, ..
+            allocator_value,
+            value,
+            ..
         } => {
-            matches!(allocator, ysa_sema::AllocatorKind::Arena) || operand_uses_alloc_runtime(value)
+            operand_uses_alloc_runtime(allocator_value)
+                || operand_uses_alloc_runtime(value)
         }
         Rvalue::Alloc {
-            allocator,
+            allocator_value,
             ty,
             element_ty,
             count,
             ..
         } => {
-            matches!(
-                allocator,
-                ysa_sema::AllocatorKind::Gc | ysa_sema::AllocatorKind::Arena
-            ) || ty.uses_gc_managed_refs()
+            ty.uses_gc_managed_refs()
+                || operand_uses_alloc_runtime(allocator_value)
                 || element_ty.uses_gc_managed_refs()
                 || operand_uses_alloc_runtime(count)
         }

@@ -27,6 +27,8 @@ pub fn lower_to_mir_with_imports<'a>(
     let gc_enabled_procs = collect_gc_enabled_procs(
         std::iter::once(module).chain(imported_modules.iter().copied()),
     );
+    let proc_param_types =
+        collect_proc_param_types(std::iter::once(module).chain(imported_modules.iter().copied()));
     MirModule {
         source_path: match &module.module_key {
             ysa_sema::ModuleKey::SourcePath(path) => Some(path.clone()),
@@ -43,7 +45,14 @@ pub fn lower_to_mir_with_imports<'a>(
                 Decl::Const(_) => None,
                 Decl::Struct(_) => None,
             })
-            .map(|proc| lower_function_to_mir(proc, &struct_info, &gc_enabled_procs))
+            .map(|proc| {
+                lower_function_to_mir(
+                    proc,
+                    &struct_info,
+                    &gc_enabled_procs,
+                    &proc_param_types,
+                )
+            })
             .collect(),
     }
 }
@@ -66,6 +75,7 @@ struct StructLoweringInfo {
 struct FunctionLowerer<'a> {
     struct_info: &'a HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
     gc_enabled_procs: &'a HashMap<String, bool>,
+    proc_param_types: &'a HashMap<String, Vec<Type>>,
     return_type: Type,
     locals: Vec<Local>,
     blocks: Vec<BasicBlockDraft>,
@@ -75,6 +85,7 @@ fn lower_function_to_mir(
     proc: &ysa_sema::ProcDecl,
     struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
     gc_enabled_procs: &HashMap<String, bool>,
+    proc_param_types: &HashMap<String, Vec<Type>>,
 ) -> MirFunction {
     let mut local_ids = HashMap::new();
     let gc_enabled = gc_enabled_procs
@@ -84,6 +95,7 @@ fn lower_function_to_mir(
     let mut lowerer = FunctionLowerer {
         struct_info,
         gc_enabled_procs,
+        proc_param_types,
         return_type: proc.return_type.clone(),
         locals: proc
             .params
@@ -189,7 +201,7 @@ impl FunctionLowerer<'_> {
                     mutable: binding.mutable,
                 });
                 local_ids.insert(binding.name.clone(), local_id);
-                let value = self.lower_rvalue(value, &mut current, local_ids);
+                let value = self.lower_rvalue_as(value, Some(&binding.ty), &mut current, local_ids);
                 self.push_statement(
                     current,
                     Statement::Assign {
@@ -211,7 +223,7 @@ impl FunctionLowerer<'_> {
                 if !is_mir_lowerable_type(&target.ty) || !is_mir_lowerable_type(&value.ty) {
                     return current;
                 }
-                let value = self.lower_rvalue(value, &mut current, local_ids);
+                let value = self.lower_rvalue_as(value, Some(&target.ty), &mut current, local_ids);
                 let target = self.lower_place(target, &mut current, local_ids);
                 self.push_statement(
                     current,
@@ -255,7 +267,8 @@ impl FunctionLowerer<'_> {
                 let Some((target_local, join_block)) = give_target else {
                     return current;
                 };
-                let value = self.lower_rvalue(value, &mut current, local_ids);
+                let target_ty = self.locals[target_local.0 as usize].ty.clone();
+                let value = self.lower_rvalue_as(value, Some(&target_ty), &mut current, local_ids);
                 self.push_statement(
                     current,
                     Statement::Assign {
@@ -273,10 +286,18 @@ impl FunctionLowerer<'_> {
                 current
             }
             Stmt::Return { span, value } => {
+                let return_type = self.return_type.clone();
                 let value = value
                     .as_ref()
                     .filter(|expr| is_mir_lowerable_type(&expr.ty))
-                    .map(|expr| self.lower_value_operand(expr, &mut current, local_ids));
+                    .map(|expr| {
+                        self.lower_value_operand_as(
+                            expr,
+                            Some(&return_type),
+                            &mut current,
+                            local_ids,
+                        )
+                    });
                 self.set_terminator(
                     current,
                     Terminator::Return {
@@ -1178,11 +1199,27 @@ impl FunctionLowerer<'_> {
         current: &mut BasicBlockId,
         local_ids: &HashMap<String, LocalId>,
     ) -> Operand {
+        self.lower_value_operand_as(expr, None, current, local_ids)
+    }
+
+    fn lower_value_operand_as(
+        &mut self,
+        expr: &Expr,
+        expected_ty: Option<&Type>,
+        current: &mut BasicBlockId,
+        local_ids: &HashMap<String, LocalId>,
+    ) -> Operand {
         if expr_can_lower_to_operand(expr) {
-            return lower_simple_operand(expr, self.struct_info, local_ids, &self.locals);
+            return lower_simple_operand_with_hint(
+                expr,
+                expected_ty,
+                self.struct_info,
+                local_ids,
+                &self.locals,
+            );
         }
 
-        self.lower_expr_operand(expr, current, local_ids)
+        self.lower_expr_operand_as(expr, expected_ty, current, local_ids)
     }
 
     fn lower_expr_operand(
@@ -1191,8 +1228,24 @@ impl FunctionLowerer<'_> {
         current: &mut BasicBlockId,
         local_ids: &HashMap<String, LocalId>,
     ) -> Operand {
+        self.lower_expr_operand_as(expr, None, current, local_ids)
+    }
+
+    fn lower_expr_operand_as(
+        &mut self,
+        expr: &Expr,
+        expected_ty: Option<&Type>,
+        current: &mut BasicBlockId,
+        local_ids: &HashMap<String, LocalId>,
+    ) -> Operand {
         if expr_can_lower_to_operand(expr) {
-            return lower_simple_operand(expr, self.struct_info, local_ids, &self.locals);
+            return lower_simple_operand_with_hint(
+                expr,
+                expected_ty,
+                self.struct_info,
+                local_ids,
+                &self.locals,
+            );
         }
         match &expr.kind {
             ExprKind::Try(inner) => {
@@ -1236,10 +1289,10 @@ impl FunctionLowerer<'_> {
         self.locals.push(Local {
             name: format!("tmp{}", local_id.0),
             definition_span: None,
-            ty: expr.ty.clone(),
+            ty: contextual_operand_type(expr, expected_ty),
             mutable: false,
         });
-        let value = self.lower_rvalue(expr, current, local_ids);
+        let value = self.lower_rvalue_as(expr, expected_ty, current, local_ids);
         self.push_statement(
             *current,
             Statement::Assign {
@@ -1271,21 +1324,34 @@ impl FunctionLowerer<'_> {
         current: &mut BasicBlockId,
         local_ids: &HashMap<String, LocalId>,
     ) -> Rvalue {
+        self.lower_rvalue_as(expr, None, current, local_ids)
+    }
+
+    fn lower_rvalue_as(
+        &mut self,
+        expr: &Expr,
+        expected_ty: Option<&Type>,
+        current: &mut BasicBlockId,
+        local_ids: &HashMap<String, LocalId>,
+    ) -> Rvalue {
         match &expr.kind {
             ExprKind::Binary(lhs, op, rhs) => Rvalue::Binary {
                 source: SourceInfo { span: expr.span },
                 ty: expr.ty.clone(),
-                lhs: self.lower_expr_operand(lhs, current, local_ids),
+                lhs: self.lower_expr_operand_as(lhs, Some(&expr.ty), current, local_ids),
                 op: *op,
-                rhs: self.lower_expr_operand(rhs, current, local_ids),
+                rhs: self.lower_expr_operand_as(rhs, Some(&expr.ty), current, local_ids),
             },
-            ExprKind::Compare(lhs, op, rhs) => Rvalue::Compare {
-                source: SourceInfo { span: expr.span },
-                ty: compare_operand_type(lhs, rhs),
-                lhs: self.lower_expr_operand(lhs, current, local_ids),
-                op: lower_compare_op(*op),
-                rhs: self.lower_expr_operand(rhs, current, local_ids),
-            },
+            ExprKind::Compare(lhs, op, rhs) => {
+                let operand_ty = compare_operand_type(lhs, rhs);
+                Rvalue::Compare {
+                    source: SourceInfo { span: expr.span },
+                    ty: operand_ty.clone(),
+                    lhs: self.lower_expr_operand_as(lhs, Some(&operand_ty), current, local_ids),
+                    op: lower_compare_op(*op),
+                    rhs: self.lower_expr_operand_as(rhs, Some(&operand_ty), current, local_ids),
+                }
+            }
             ExprKind::StructTypeLiteral(_) => {
                 unreachable!("compile-time-only struct type literals must not lower into MIR")
             }
@@ -1301,12 +1367,24 @@ impl FunctionLowerer<'_> {
                             .iter()
                             .find(|field| field.name == *field_name)
                             .unwrap_or_else(|| {
+                                let available_fields = fields
+                                    .iter()
+                                    .map(|field| field.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
                                 panic!(
-                                    "TODO: MIR missing struct value field `{}.{field_name}`",
-                                    aggregate.name
+                                    "TODO: MIR missing struct value field `{}.{field_name}`; available fields: [{}]",
+                                    aggregate.name, available_fields
                                 )
                             });
-                        self.lower_expr_operand(&field.value, current, local_ids)
+                        let field_ty =
+                            current_field_type(&expr.ty, field_name, self.struct_info);
+                        self.lower_expr_operand_as(
+                            &field.value,
+                            Some(&field_ty),
+                            current,
+                            local_ids,
+                        )
                     })
                     .collect();
                 Rvalue::AggregateStruct {
@@ -1329,7 +1407,10 @@ impl FunctionLowerer<'_> {
                 ),
                 payload: value
                     .as_ref()
-                    .map(|value| self.lower_expr_operand(value, current, local_ids)),
+                    .map(|value| {
+                        let payload_ty = current_field_type(&expr.ty, variant_name, self.struct_info);
+                        self.lower_expr_operand_as(value, Some(&payload_ty), current, local_ids)
+                    }),
             },
             ExprKind::OptionNone => Rvalue::Variant {
                 source: SourceInfo { span: expr.span },
@@ -1341,19 +1422,43 @@ impl FunctionLowerer<'_> {
                 source: SourceInfo { span: expr.span },
                 ty: expr.ty.clone(),
                 variant_index: 1,
-                payload: Some(self.lower_expr_operand(inner, current, local_ids)),
+                payload: match &expr.ty {
+                    Type::Option(payload_ty) => Some(self.lower_expr_operand_as(
+                        inner,
+                        Some(payload_ty),
+                        current,
+                        local_ids,
+                    )),
+                    _ => panic!("TODO: MIR option payload lowering requires option type"),
+                },
             },
             ExprKind::ErrorUnionErr(inner) => Rvalue::Variant {
                 source: SourceInfo { span: expr.span },
                 ty: expr.ty.clone(),
                 variant_index: 0,
-                payload: Some(self.lower_expr_operand(inner, current, local_ids)),
+                payload: match &expr.ty {
+                    Type::ErrorUnion { error, .. } => Some(self.lower_expr_operand_as(
+                        inner,
+                        Some(error),
+                        current,
+                        local_ids,
+                    )),
+                    _ => panic!("TODO: MIR error payload lowering requires error union type"),
+                },
             },
             ExprKind::ErrorUnionOk(inner) => Rvalue::Variant {
                 source: SourceInfo { span: expr.span },
                 ty: expr.ty.clone(),
                 variant_index: 1,
-                payload: Some(self.lower_expr_operand(inner, current, local_ids)),
+                payload: match &expr.ty {
+                    Type::ErrorUnion { payload, .. } => Some(self.lower_expr_operand_as(
+                        inner,
+                        Some(payload),
+                        current,
+                        local_ids,
+                    )),
+                    _ => panic!("TODO: MIR ok payload lowering requires error union type"),
+                },
             },
             ExprKind::AddressOf(inner) => Rvalue::AddressOf {
                 source: SourceInfo { span: expr.span },
@@ -1377,12 +1482,28 @@ impl FunctionLowerer<'_> {
                     source: SourceInfo { span: expr.span },
                 }
             }
+            ExprKind::Call(callee, _args)
+                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "createGC") =>
+            {
+                Rvalue::InitGc {
+                    source: SourceInfo { span: expr.span },
+                }
+            }
+            ExprKind::Call(callee, args)
+                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "allocator") =>
+            {
+                Rvalue::GcAllocator {
+                    source: SourceInfo { span: expr.span },
+                    gc: self.lower_expr_operand(&args[0], current, local_ids),
+                }
+            }
             ExprKind::Call(callee, args)
                 if matches!(&callee.kind, ExprKind::Builtin(name) if name == "create") =>
             {
+                let allocator_value = self.lower_expr_operand(&args[0], current, local_ids);
                 Rvalue::Alloc {
                     source: SourceInfo { span: expr.span },
-                    allocator: builtin_allocator_kind(args, "create"),
+                    allocator_value,
                     ty: expr.ty.clone(),
                     element_ty: builtin_element_type_at(args, 1, "create"),
                     count: Operand::Const(Constant::Int(1)),
@@ -1391,9 +1512,10 @@ impl FunctionLowerer<'_> {
             ExprKind::Call(callee, args)
                 if matches!(&callee.kind, ExprKind::Builtin(name) if name == "alloc") =>
             {
+                let allocator_value = self.lower_expr_operand(&args[0], current, local_ids);
                 Rvalue::Alloc {
                     source: SourceInfo { span: expr.span },
-                    allocator: builtin_allocator_kind(args, "alloc"),
+                    allocator_value,
                     ty: expr.ty.clone(),
                     element_ty: builtin_element_type_at(args, 1, "alloc"),
                     count: self.lower_expr_operand(&args[2], current, local_ids),
@@ -1404,15 +1526,16 @@ impl FunctionLowerer<'_> {
             {
                 Rvalue::Collect {
                     source: SourceInfo { span: expr.span },
-                    allocator: builtin_allocator_kind(args, "collect"),
+                    gc: self.lower_expr_operand(&args[0], current, local_ids),
                 }
             }
             ExprKind::Call(callee, args)
                 if matches!(&callee.kind, ExprKind::Builtin(name) if name == "realloc") =>
             {
+                let allocator_value = self.lower_expr_operand(&args[0], current, local_ids);
                 Rvalue::Realloc {
                     source: SourceInfo { span: expr.span },
-                    allocator: builtin_allocator_kind(args, "realloc"),
+                    allocator_value,
                     ty: expr.ty.clone(),
                     value: self.lower_expr_operand(&args[1], current, local_ids),
                     count: self.lower_expr_operand(&args[2], current, local_ids),
@@ -1423,22 +1546,22 @@ impl FunctionLowerer<'_> {
             {
                 Rvalue::Free {
                     source: SourceInfo { span: expr.span },
-                    allocator: builtin_allocator_kind(args, "free"),
+                    allocator_value: self.lower_expr_operand(&args[0], current, local_ids),
                     value: self.lower_expr_operand(&args[1], current, local_ids),
                 }
             }
             ExprKind::Call(callee, args) => {
+                let resolved_canonical_name = callee
+                    .resolved_to
+                    .as_ref()
+                    .and_then(|resolved| resolved.canonical_path.as_ref())
+                    .map(|path| path.mangle());
                 let (callee_name, safepoint) = if let Some(ysa_sema::Value::ExternProc {
                     symbol, ..
                 }) = callee.const_value.as_ref()
                 {
                     (symbol.clone(), false)
-                } else if let Some(canonical_name) = callee
-                    .resolved_to
-                    .as_ref()
-                    .and_then(|resolved| resolved.canonical_path.as_ref())
-                    .map(|path| path.mangle())
-                {
+                } else if let Some(canonical_name) = resolved_canonical_name.clone() {
                     let safepoint = self
                         .gc_enabled_procs
                         .get(&canonical_name)
@@ -1454,17 +1577,58 @@ impl FunctionLowerer<'_> {
                     source: SourceInfo { span: expr.span },
                     ty: expr.ty.clone(),
                     callee: callee_name,
+                    abi: if matches!(
+                        callee.const_value.as_ref(),
+                        Some(ysa_sema::Value::ExternProc { .. })
+                    ) {
+                        crate::CallAbi::NativeC
+                    } else {
+                        crate::CallAbi::Ysa
+                    },
                     safepoint,
-                    args: args
-                        .iter()
-                        .map(|arg| self.lower_expr_operand(arg, current, local_ids))
-                        .collect(),
+                    args: match &callee.ty {
+                        Type::Proc { params, .. } => args
+                            .iter()
+                            .zip(params.iter())
+                            .map(|(arg, param)| {
+                                self.lower_expr_operand_as(
+                                    arg,
+                                    Some(&param.ty),
+                                    current,
+                                    local_ids,
+                                )
+                            })
+                            .collect(),
+                        _ => {
+                            let param_types = resolved_canonical_name
+                                .as_ref()
+                                .and_then(|name| self.proc_param_types.get(name));
+                            match param_types {
+                                Some(param_types) => args
+                                    .iter()
+                                    .zip(param_types.iter())
+                                    .map(|(arg, param_ty)| {
+                                        self.lower_expr_operand_as(
+                                            arg,
+                                            Some(param_ty),
+                                            current,
+                                            local_ids,
+                                        )
+                                    })
+                                    .collect(),
+                                None => args
+                                    .iter()
+                                    .map(|arg| self.lower_expr_operand(arg, current, local_ids))
+                                    .collect(),
+                            }
+                        }
+                    },
                 }
             }
             _ => Rvalue::Use {
                 source: SourceInfo { span: expr.span },
-                ty: expr.ty.clone(),
-                operand: self.lower_expr_operand(expr, current, local_ids),
+                ty: contextual_operand_type(expr, expected_ty),
+                operand: self.lower_expr_operand_as(expr, expected_ty, current, local_ids),
             },
         }
     }
@@ -1707,7 +1871,8 @@ impl FunctionLowerer<'_> {
         self.set_terminator(some_block, Terminator::Goto { target: join_block });
 
         let mut none_current = none_block;
-        let fallback_value = self.lower_rvalue(fallback, &mut none_current, local_ids);
+        let fallback_value =
+            self.lower_rvalue_as(fallback, Some(&payload_ty), &mut none_current, local_ids);
         self.push_statement(
             none_current,
             Statement::Assign {

@@ -8,7 +8,7 @@ ArrayList :: comptime proc(T: type) type {
 main :: proc() i32 {
     list : ArrayList(i32) = ArrayList(i32).{
         size: 0,
-        items: @alloc(.c_alloc, i32, 1),
+        items: @alloc(.c_alloc, .c_alloc, i32, 1),
     }
     first_items :: list.items.ptr
     first_items^ = 20
@@ -16,18 +16,18 @@ main :: proc() i32 {
 
     match list.items.len {
         1 => {
-            list.items = @realloc(.c_alloc, list.items, list.items.len + 1)
+            list.items = @realloc(.c_alloc, .c_alloc, list.items, list.items.len + 1)
         }
         _ => {}
     }
     match list.items.len {
         2 => {
             value :: list.items.ptr^
-            @free(.c_alloc, list.items)
+            @free(.c_alloc, .c_alloc, list.items)
             return value
         }
         _ => {
-            @free(.c_alloc, list.items)
+            @free(.c_alloc, .c_alloc, list.items)
             return 0
         }
     }

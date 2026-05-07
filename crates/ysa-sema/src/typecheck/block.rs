@@ -36,7 +36,10 @@ impl Analyzer {
                         })
                         .unwrap_or(Type::Unknown);
                     let binding_type = if explicit_type == Type::Unknown {
-                        value.ty.clone()
+                        match value.ty {
+                            Type::ConstFloat => Type::F64,
+                            _ => value.ty.clone(),
+                        }
                     } else {
                         explicit_type
                     };

@@ -26,6 +26,58 @@ impl Analyzer {
             current_proc_decl_id,
             env,
         );
+        if let Some(builtin_name) = builtin_method_name_for_receiver(&base.ty, &member_name.name) {
+            let mut analyzed_args = Vec::with_capacity(arg_syntaxes.len() + 1);
+            analyzed_args.push(base.clone());
+            for (index, arg_syntax) in arg_syntaxes.iter().enumerate() {
+                let arg = if matches!(builtin_name, "create" | "alloc") && index == 0 {
+                    self.analyze_type_argument_expr(
+                        arg_syntax,
+                        current_container_id,
+                        heads,
+                        decl_table,
+                        module_registry,
+                    )?
+                } else {
+                    self.analyze_expr(
+                        arg_syntax,
+                        struct_table,
+                        decl_table,
+                        heads,
+                        module_registry,
+                        current_container_id,
+                        current_proc_decl_id,
+                        env,
+                    )
+                };
+                analyzed_args.push(arg);
+            }
+            let callee = Expr {
+                expr_id,
+                span: member_name.span,
+                kind: ExprKind::Builtin(builtin_name.to_string()),
+                ty: Type::Unknown,
+                const_value: Some(Value::Builtin(builtin_name.to_string())),
+                resolved_to: None,
+            };
+            let (ty, const_value, resolved_to) = evaluate_builtin_call(
+                &callee,
+                &analyzed_args,
+                &current_module_key(heads),
+                current_container_id,
+                heads,
+                module_registry,
+                &mut self.diagnostics,
+            );
+            return Some(Expr {
+                expr_id,
+                span: member_name.span,
+                kind: ExprKind::Call(Box::new(callee), analyzed_args),
+                ty,
+                const_value,
+                resolved_to,
+            });
+        }
         let (proc, resolved_to) = find_method_proc_head(
             &base,
             &member_name.name,
@@ -138,7 +190,9 @@ impl Analyzer {
             current_proc_decl_id,
             env,
         );
-        let base = if can_resolve_container_member(&analyzed_base) {
+        let base = if can_resolve_container_member(&analyzed_base)
+            || matches!(analyzed_base.ty, Type::Aggregate(_))
+        {
             analyzed_base
         } else {
             self.analyze_type_argument_expr(

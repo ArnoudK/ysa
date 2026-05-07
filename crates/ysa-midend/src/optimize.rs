@@ -159,14 +159,35 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut HashSet<LocalId>) {
         }
         Rvalue::AddressOf { place, .. } => collect_place_locals(place, locals),
         Rvalue::Not { operand, .. } => collect_operand_uses(operand, locals),
-        Rvalue::GcEnable { .. } => {}
-        Rvalue::Alloc { count, .. } => collect_operand_uses(count, locals),
-        Rvalue::Collect { .. } => {}
-        Rvalue::Realloc { value, count, .. } => {
+        Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
+        Rvalue::GcAllocator { gc, .. } => collect_operand_uses(gc, locals),
+        Rvalue::Alloc {
+            allocator_value,
+            count,
+            ..
+        } => {
+            collect_operand_uses(allocator_value, locals);
+            collect_operand_uses(count, locals)
+        }
+        Rvalue::Collect { gc, .. } => collect_operand_uses(gc, locals),
+        Rvalue::Realloc {
+            allocator_value,
+            value,
+            count,
+            ..
+        } => {
+            collect_operand_uses(allocator_value, locals);
             collect_operand_uses(value, locals);
             collect_operand_uses(count, locals);
         }
-        Rvalue::Free { value, .. } => collect_operand_uses(value, locals),
+        Rvalue::Free {
+            allocator_value,
+            value,
+            ..
+        } => {
+            collect_operand_uses(allocator_value, locals);
+            collect_operand_uses(value, locals)
+        }
         Rvalue::SliceIndex { slice, index, .. } => {
             collect_operand_uses(slice, locals);
             collect_operand_uses(index, locals);
@@ -322,40 +343,48 @@ fn remap_rvalue(value: Rvalue, remap: &HashMap<LocalId, LocalId>) -> Rvalue {
             operand: remap_operand(operand, remap),
         },
         Rvalue::GcEnable { source } => Rvalue::GcEnable { source },
+        Rvalue::InitGc { source } => Rvalue::InitGc { source },
+        Rvalue::GcAllocator { source, gc } => Rvalue::GcAllocator {
+            source,
+            gc: remap_operand(gc, remap),
+        },
         Rvalue::Alloc {
             source,
-            allocator,
+            allocator_value,
             ty,
             element_ty,
             count,
         } => Rvalue::Alloc {
             source,
-            allocator,
+            allocator_value: remap_operand(allocator_value, remap),
             ty,
             element_ty,
             count: remap_operand(count, remap),
         },
-        Rvalue::Collect { source, allocator } => Rvalue::Collect { source, allocator },
+        Rvalue::Collect { source, gc } => Rvalue::Collect {
+            source,
+            gc: remap_operand(gc, remap),
+        },
         Rvalue::Realloc {
             source,
-            allocator,
+            allocator_value,
             ty,
             value,
             count,
         } => Rvalue::Realloc {
             source,
-            allocator,
+            allocator_value: remap_operand(allocator_value, remap),
             ty,
             value: remap_operand(value, remap),
             count: remap_operand(count, remap),
         },
         Rvalue::Free {
             source,
-            allocator,
+            allocator_value,
             value,
         } => Rvalue::Free {
             source,
-            allocator,
+            allocator_value: remap_operand(allocator_value, remap),
             value: remap_operand(value, remap),
         },
         Rvalue::SliceIndex {
@@ -373,12 +402,14 @@ fn remap_rvalue(value: Rvalue, remap: &HashMap<LocalId, LocalId>) -> Rvalue {
             source,
             ty,
             callee,
+            abi,
             safepoint,
             args,
         } => Rvalue::Call {
             source,
             ty,
             callee,
+            abi,
             safepoint,
             args: args
                 .into_iter()

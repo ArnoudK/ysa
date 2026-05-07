@@ -1,5 +1,6 @@
 use ysa_diagnostics::{SourceFile, Span};
 use ysa_mir::{LocalId, Projection};
+use ysa_sema::AllocatorKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeConfig {
@@ -82,8 +83,12 @@ impl RuntimeError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeValue {
     Int(i64),
+    F32(u32),
+    F64(u64),
     Bool(bool),
     String(String),
+    Allocator(AllocatorKind),
+    Gc,
     Struct(Vec<RuntimeValue>),
     Option(Option<Box<RuntimeValue>>),
     Slice(RuntimeSlice),

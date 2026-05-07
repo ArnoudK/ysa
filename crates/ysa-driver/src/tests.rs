@@ -20,6 +20,26 @@ use ysa_mir::{BasicBlock, BasicBlockId, MirFunction, MirModule, Rvalue, SourceIn
 use ysa_diagnostics::Span;
 use ysa_sema::Type;
 
+fn has_pkg_config_library(name: &str) -> bool {
+    Command::new("pkg-config")
+        .args(["--exists", name])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn compile_c_object(source_path: &std::path::Path, object_path: &std::path::Path) {
+    let status = Command::new("clang")
+        .args([
+            "-c",
+            source_path.to_str().unwrap(),
+            "-o",
+            object_path.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "failed to compile {:?}", source_path);
+}
+
 #[test]
 fn host_toolchain_defaults_to_direct_runner() {
     let toolchain =
@@ -254,7 +274,7 @@ fn compiles_imported_std_array_list_gc_init_only() {
                 std :: @import("std")
 
                 main :: proc() i32 {
-                    list : std.ArrayList(.gc_alloc, i32) = std.ArrayList(.gc_alloc, i32).init()
+                    gc :: @createGC()
                     return 0
                 }
             "#,
@@ -275,7 +295,7 @@ fn compiles_imported_std_array_list_gc_type_only() {
         r#"
                 std :: @import("std")
 
-                main :: proc(list: std.ArrayList(.gc_alloc, i32)) i32 {
+                main :: proc(list: std.alloc.ArrayList(i32)) i32 {
                     return 0
                 }
             "#,
@@ -1092,6 +1112,787 @@ fn builds_and_runs_a_native_host_executable_with_empty_tag_variant() {
         .unwrap();
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_float_literals_and_ordered_comparisons() {
+    let temp_dir = unique_temp_dir("ysa-driver-float-ops-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                main :: proc() i32 {
+                    a : f32 = 1.5
+                    b : f32 = 2.0
+                    sum : f32 = a + b
+                    less : bool = sum < 4.0
+                    equal : bool = sum == 3.5
+                    ok : bool = not false
+
+                    match less {
+                        true => {
+                            match equal {
+                                true => {
+                                    match ok {
+                                        true => {
+                                            return 0
+                                        }
+                                        false => {
+                                            return 3
+                                        }
+                                    }
+                                }
+                                false => {
+                                    return 2
+                                }
+                            }
+                        }
+                        false => {
+                            return 1
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_float_proc_params_and_returns() {
+    let temp_dir = unique_temp_dir("ysa-driver-float-proc-signature-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                scale :: proc(value: f32, factor: f32) f32 {
+                    return value * factor
+                }
+
+                bias :: proc(value: f32) f32 {
+                    return value + 1.5
+                }
+
+                main :: proc() i32 {
+                    scaled : f32 = scale(2.0, 3.0)
+                    shifted : f32 = bias(scaled)
+
+                    match shifted == 7.5 {
+                        true => {
+                            return 0
+                        }
+                        false => {
+                            return 1
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_nested_float_struct_updates() {
+    let temp_dir = unique_temp_dir("ysa-driver-nested-float-struct-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                Vector2 :: struct {
+                    x : f32,
+                    y : f32,
+                }
+
+                Transform :: struct {
+                    position : Vector2,
+                    velocity : Vector2,
+                }
+
+                step :: proc(state: Transform, dt: f32) Transform {
+                    return Transform.{
+                        position: Vector2.{
+                            x: state.position.x + state.velocity.x * dt,
+                            y: state.position.y + state.velocity.y * dt,
+                        },
+                        velocity: state.velocity,
+                    }
+                }
+
+                main :: proc() i32 {
+                    state : Transform = Transform.{
+                        position: Vector2.{ x: 1.0, y: 2.0 },
+                        velocity: Vector2.{ x: 4.0, y: 6.0 },
+                    }
+                    next : Transform = step(state, 0.5)
+
+                    match next.position.x == 3.0 {
+                        true => {
+                            match next.position.y == 5.0 {
+                                true => {
+                                    return 0
+                                }
+                                false => {
+                                    return 2
+                                }
+                            }
+                        }
+                        false => {
+                            return 1
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_raylib_color_struct_abi() {
+    if !has_pkg_config_library("raylib") {
+        eprintln!("skipping raylib ABI integration test because `raylib` is not installed");
+        return;
+    }
+
+    let temp_dir = unique_temp_dir("ysa-driver-raylib-color-abi-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                @link(@systemLibrary("raylib"))
+
+                Color :: struct {
+                    r : u8,
+                    g : u8,
+                    b : u8,
+                    a : u8,
+                }
+
+                GetColor :: @extern(.c, "GetColor", proc(hexValue: u32) Color)
+                ColorToInt :: @extern(.c, "ColorToInt", proc(color: Color) i32)
+
+                main :: proc() i32 {
+                    color : Color = GetColor(287454020)
+                    roundtrip : i32 = ColorToInt(color)
+                    match roundtrip {
+                        287454020 => {
+                            return 0
+                        }
+                        _ => {
+                            return 1
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_raylib_vector4_struct_abi() {
+    if !has_pkg_config_library("raylib") {
+        eprintln!("skipping raylib ABI integration test because `raylib` is not installed");
+        return;
+    }
+
+    let temp_dir = unique_temp_dir("ysa-driver-raylib-vector4-abi-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                @link(@systemLibrary("raylib"))
+
+                Vector4 :: struct {
+                    x : f32,
+                    y : f32,
+                    z : f32,
+                    w : f32,
+                }
+
+                Color :: struct {
+                    r : u8,
+                    g : u8,
+                    b : u8,
+                    a : u8,
+                }
+
+                Vector4Zero :: @extern(.c, "Vector4Zero", proc() Vector4)
+                Vector4One :: @extern(.c, "Vector4One", proc() Vector4)
+                Vector4Add :: @extern(.c, "Vector4Add", proc(lhs: Vector4, rhs: Vector4) Vector4)
+                ColorFromNormalized :: @extern(.c, "ColorFromNormalized", proc(normalized: Vector4) Color)
+
+                main :: proc() i32 {
+                    base : Vector4 = Vector4Zero()
+                    ones : Vector4 = Vector4One()
+                    normalized : Vector4 = Vector4Add(base, ones)
+                    color : Color = ColorFromNormalized(normalized)
+                    match color.r {
+                        255 => {
+                            match color.g {
+                                255 => {
+                                    match color.b {
+                                        255 => {
+                                            match color.a {
+                                                255 => {
+                                                    return 0
+                                                }
+                                                _ => {
+                                                    return 1
+                                                }
+                                            }
+                                        }
+                                        _ => {
+                                            return 1
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    return 1
+                                }
+                            }
+                        }
+                        _ => {
+                            return 1
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_raylib_rectangle_struct_abi() {
+    if !has_pkg_config_library("raylib") {
+        eprintln!("skipping raylib ABI integration test because `raylib` is not installed");
+        return;
+    }
+
+    let temp_dir = unique_temp_dir("ysa-driver-raylib-rectangle-abi-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                @link(@systemLibrary("raylib"))
+
+                Rectangle :: struct {
+                    x : f32,
+                    y : f32,
+                    width : f32,
+                    height : f32,
+                }
+
+                CheckCollisionRecs :: @extern(.c, "CheckCollisionRecs", proc(left: Rectangle, right: Rectangle) bool)
+                GetCollisionRec :: @extern(.c, "GetCollisionRec", proc(left: Rectangle, right: Rectangle) Rectangle)
+
+                main :: proc() i32 {
+                    left : Rectangle = Rectangle.{
+                        x: 0.0,
+                        y: 0.0,
+                        width: 4.0,
+                        height: 4.0,
+                    }
+                    right : Rectangle = Rectangle.{
+                        x: 2.0,
+                        y: 1.0,
+                        width: 5.0,
+                        height: 6.0,
+                    }
+                    overlap : Rectangle = GetCollisionRec(left, right)
+                    match CheckCollisionRecs(left, right) {
+                        true => {
+                            match overlap.x == 2.0 {
+                                true => {
+                                    match overlap.y == 1.0 {
+                                        true => {
+                                            match overlap.width == 2.0 {
+                                                true => {
+                                                    match overlap.height == 3.0 {
+                                                        true => {
+                                                            return 0
+                                                        }
+                                                        false => {
+                                                            return 1
+                                                        }
+                                                    }
+                                                }
+                                                false => {
+                                                    return 1
+                                                }
+                                            }
+                                        }
+                                        false => {
+                                            return 1
+                                        }
+                                    }
+                                }
+                                false => {
+                                    return 1
+                                }
+                            }
+                        }
+                        false => {
+                            return 1
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_pointer_length_struct_abi() {
+    if host_target().unwrap() != Target::LINUX_X86_64 {
+        eprintln!("skipping pointer-length struct ABI test because it currently targets Linux x86_64 only");
+        return;
+    }
+
+    let temp_dir = unique_temp_dir("ysa-driver-pointer-length-struct-abi-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let c_path = temp_dir.join("pair.c");
+    let object_path = temp_dir.join("pair.o");
+    fs::write(
+        &c_path,
+        r#"
+            #include <stdint.h>
+
+            typedef struct {
+                const unsigned char *ptr;
+                uintptr_t len;
+            } Pair;
+
+            Pair pair_identity(Pair value) {
+                return value;
+            }
+
+            int pair_is_hello(Pair value) {
+                return value.len == 5 && value.ptr[0] == 'h';
+            }
+        "#,
+    )
+    .unwrap();
+    compile_c_object(&c_path, &object_path);
+
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                Pair :: struct {
+                    ptr : ^u8,
+                    len : usize,
+                }
+
+                pair_identity :: @extern(.c, "pair_identity", proc(value: Pair) Pair)
+                pair_is_hello :: @extern(.c, "pair_is_hello", proc(value: Pair) bool)
+
+                main :: proc() i32 {
+                    text : string = "hello"
+                    value : Pair = Pair.{
+                        ptr: text.ptr,
+                        len: 5,
+                    }
+                    match pair_is_hello(pair_identity(value)) {
+                        true => {
+                            return 0
+                        }
+                        false => {
+                            return 1
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            toolchain: NativeToolchainOptions {
+                link_args: vec![object_path.to_string_lossy().into_owned()],
+                ..NativeToolchainOptions::default()
+            },
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_bool_struct_abi() {
+    if host_target().unwrap() != Target::LINUX_X86_64 {
+        eprintln!("skipping bool struct ABI test because it currently targets Linux x86_64 only");
+        return;
+    }
+
+    let temp_dir = unique_temp_dir("ysa-driver-extern-bool-struct-abi-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let c_path = temp_dir.join("flags.c");
+    let object_path = temp_dir.join("flags.o");
+    fs::write(
+        &c_path,
+        r#"
+            typedef struct {
+                _Bool enabled;
+                int code;
+            } Flags;
+
+            Flags flags_identity(Flags value) {
+                return value;
+            }
+        "#,
+    )
+    .unwrap();
+    compile_c_object(&c_path, &object_path);
+
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                Flags :: struct {
+                    enabled : bool,
+                    code : i32,
+                }
+
+                flags_identity :: @extern(.c, "flags_identity", proc(value: Flags) Flags)
+
+                main :: proc() i32 {
+                    value : Flags = Flags.{
+                        enabled: true,
+                        code: 7,
+                    }
+                    result : Flags = flags_identity(value)
+                    match result.enabled {
+                        true => {
+                            return result.code
+                        }
+                        false => {
+                            return 0
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            toolchain: NativeToolchainOptions {
+                link_args: vec![object_path.to_string_lossy().into_owned()],
+                ..NativeToolchainOptions::default()
+            },
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_nested_struct_abi() {
+    if host_target().unwrap() != Target::LINUX_X86_64 {
+        eprintln!("skipping nested struct ABI test because it currently targets Linux x86_64 only");
+        return;
+    }
+
+    let temp_dir = unique_temp_dir("ysa-driver-extern-nested-struct-abi-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let c_path = temp_dir.join("outer.c");
+    let object_path = temp_dir.join("outer.o");
+    fs::write(
+        &c_path,
+        r#"
+            typedef struct {
+                int value;
+            } Inner;
+
+            typedef struct {
+                Inner inner;
+            } Outer;
+
+            Outer outer_identity(Outer value) {
+                return value;
+            }
+        "#,
+    )
+    .unwrap();
+    compile_c_object(&c_path, &object_path);
+
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                Inner :: struct {
+                    value : i32,
+                }
+
+                Outer :: struct {
+                    inner : Inner,
+                }
+
+                outer_identity :: @extern(.c, "outer_identity", proc(value: Outer) Outer)
+
+                main :: proc() i32 {
+                    value : Outer = Outer.{
+                        inner: Inner.{
+                            value: 7,
+                        },
+                    }
+                    result : Outer = outer_identity(value)
+                    return result.inner.value
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            toolchain: NativeToolchainOptions {
+                link_args: vec![object_path.to_string_lossy().into_owned()],
+                ..NativeToolchainOptions::default()
+            },
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_mixed_float_plain_struct_abi() {
+    if host_target().unwrap() != Target::LINUX_X86_64 {
+        eprintln!("skipping mixed float/plain struct ABI test because it currently targets Linux x86_64 only");
+        return;
+    }
+
+    let temp_dir = unique_temp_dir("ysa-driver-extern-mixed-float-plain-abi-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let c_path = temp_dir.join("mixed.c");
+    let object_path = temp_dir.join("mixed.o");
+    fs::write(
+        &c_path,
+        r#"
+            typedef struct {
+                float scale;
+                int code;
+            } Mixed;
+
+            Mixed mixed_identity(Mixed value) {
+                return value;
+            }
+        "#,
+    )
+    .unwrap();
+    compile_c_object(&c_path, &object_path);
+
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                Mixed :: struct {
+                    scale : f32,
+                    code : i32,
+                }
+
+                mixed_identity :: @extern(.c, "mixed_identity", proc(value: Mixed) Mixed)
+
+                main :: proc() i32 {
+                    value : Mixed = Mixed.{
+                        scale: 1.0,
+                        code: 7,
+                    }
+                    result : Mixed = mixed_identity(value)
+                    match result.scale == 1.0 {
+                        true => {
+                            return result.code
+                        }
+                        false => {
+                            return 0
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            toolchain: NativeToolchainOptions {
+                link_args: vec![object_path.to_string_lossy().into_owned()],
+                ..NativeToolchainOptions::default()
+            },
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn returns_diagnostics_for_invalid_input_before_requesting_mir() {
+    let temp_dir = unique_temp_dir("ysa-driver-invalid-before-mir-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                main :: proc() i32 {
+                    value := )
+                    return 0
+                }
+            "#,
+    )
+    .unwrap();
+
+    let output = crate::build::compile_path(source_path.to_str().unwrap()).unwrap();
+    assert!(!output.diagnostics.is_empty());
+    assert!(output.mir.is_none());
 }
 
 #[test]
