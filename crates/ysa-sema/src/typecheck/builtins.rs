@@ -30,33 +30,230 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Gc, None, None)
         }
-        ExprKind::Builtin(name) if name == "allocator" => {
+        ExprKind::Builtin(name) if name == "$gc.allocator" => {
             if args.len() != 1 {
                 diagnostics.push(Diagnostic::error(
-                    "@allocator expects 1 argument",
+                    "gc.allocator expects no arguments",
                     Some(callee.span),
                 ));
                 return (Type::Unknown, None, None);
             }
             if args[0].ty != Type::Gc {
                 diagnostics.push(Diagnostic::error(
-                    "@allocator expects a `GC` argument",
+                    "gc.allocator expects a `GC` receiver",
                     Some(args[0].span),
                 ));
                 return (Type::Unknown, None, None);
             }
-            (Type::Allocator, Some(Value::Allocator(AllocatorKind::Gc)), None)
+            (
+                Type::Allocator,
+                Some(Value::Allocator(AllocatorKind::Gc)),
+                None,
+            )
         }
-        ExprKind::Builtin(name) if name == "create" => {
+        ExprKind::Builtin(name) if name == "createAlloc" => {
+            if args.len() != 1 {
+                diagnostics.push(Diagnostic::error(
+                    "@createAlloc expects 1 argument",
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            let Some(Value::Allocator(allocator)) = args[0].const_value.as_ref() else {
+                diagnostics.push(Diagnostic::error(
+                    "@createAlloc expects an allocator policy",
+                    Some(args[0].span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            if matches!(allocator, AllocatorKind::Gc) {
+                diagnostics.push(Diagnostic::error(
+                    "@createAlloc cannot create a GC allocator; use `gc.allocator()`",
+                    Some(args[0].span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (Type::Allocator, Some(Value::Allocator(*allocator)), None)
+        }
+        ExprKind::Builtin(name) if matches!(name.as_str(), "intCast" | "truncate" | "ptrCast") => {
+            if args.len() != 2 {
+                diagnostics.push(Diagnostic::error(
+                    format!("@{name} expects 2 arguments"),
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            let Some(Value::Type(target_ty)) = args[0].const_value.as_ref() else {
+                diagnostics.push(Diagnostic::error(
+                    format!("@{name} expects a type as its first argument"),
+                    Some(args[0].span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            let value = &args[1];
+            let valid = match name.as_str() {
+                "intCast" => int_cast_allowed(target_ty, &value.ty, value.const_value.as_ref()),
+                "truncate" => truncate_allowed(target_ty, &value.ty),
+                "ptrCast" => ptr_cast_allowed(target_ty, &value.ty),
+                _ => unreachable!("matched cast builtin"),
+            };
+            if !valid {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@{name} cannot convert `{}` to `{}`",
+                        value.ty.display(),
+                        target_ty.display()
+                    ),
+                    Some(value.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (target_ty.clone(), None, None)
+        }
+        ExprKind::Builtin(name) if name == "memCopy" || name == "memCopyN" => {
+            let expected_args = if name == "memCopyN" { 3 } else { 2 };
+            if args.len() != expected_args {
+                diagnostics.push(Diagnostic::error(
+                    format!("@{name} expects {expected_args} arguments"),
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            let dst = &args[0];
+            let src = &args[1];
+            let Type::Slice {
+                element: dst_element,
+                mutable: dst_mutable,
+                zero_terminated: dst_zero_terminated,
+                gc_managed: dst_gc_managed,
+                allocator: dst_allocator,
+            } = &dst.ty
+            else {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@memCopy destination must be a mutable slice, got `{}`",
+                        dst.ty.display()
+                    ),
+                    Some(dst.span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            if !dst_mutable {
+                diagnostics.push(Diagnostic::error(
+                    "@memCopy destination must be mutable",
+                    Some(dst.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            let Type::Slice {
+                element: src_element,
+                zero_terminated: src_zero_terminated,
+                gc_managed: src_gc_managed,
+                allocator: src_allocator,
+                mutable: _,
+            } = &src.ty
+            else {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@memCopy source must be a slice, got `{}`",
+                        src.ty.display()
+                    ),
+                    Some(src.span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            if dst_zero_terminated != src_zero_terminated
+                || dst_gc_managed != src_gc_managed
+                || dst_allocator != src_allocator
+                || dst_element.as_ref() != src_element.as_ref()
+            {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@{name} requires matching slice storage types, got `{}` and `{}`",
+                        dst.ty.display(),
+                        src.ty.display()
+                    ),
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            if name == "memCopyN" {
+                let count = &args[2];
+                if !gc_length_argument_valid(count) {
+                    diagnostics.push(Diagnostic::error(
+                        format!(
+                            "@memCopyN count expects an integer value, got `{}`",
+                            count.ty.display()
+                        ),
+                        Some(count.span),
+                    ));
+                    return (Type::Unknown, None, None);
+                }
+                if matches!(count.const_value, Some(Value::Int(value)) if value < 0) {
+                    diagnostics.push(Diagnostic::error(
+                        "@memCopyN count cannot be negative",
+                        Some(count.span),
+                    ));
+                    return (Type::Unknown, None, None);
+                }
+            }
+            (Type::Unit, None, None)
+        }
+        ExprKind::Builtin(name) if name == "memSet" => {
+            if args.len() != 2 {
+                diagnostics.push(Diagnostic::error(
+                    "@memSet expects 2 arguments",
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            let dst = &args[0];
+            let value = &args[1];
+            let Type::Slice {
+                element, mutable, ..
+            } = &dst.ty
+            else {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@memSet destination must be a mutable slice, got `{}`",
+                        dst.ty.display()
+                    ),
+                    Some(dst.span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            if !mutable {
+                diagnostics.push(Diagnostic::error(
+                    "@memSet destination must be mutable",
+                    Some(dst.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            if value.ty != Type::Unknown
+                && !types_compatible_with_value(element, &value.ty, value.const_value.as_ref())
+            {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@memSet value expects `{}`, got `{}`",
+                        element.display(),
+                        value.ty.display()
+                    ),
+                    Some(value.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (Type::Unit, None, None)
+        }
+        ExprKind::Builtin(name) if name == "$allocator.create" => {
             let Some(allocator_value) =
-                builtin_allocator_argument("@create", callee.span, args, 2, diagnostics)
+                builtin_allocator_argument("allocator.create", callee.span, args, 2, diagnostics)
             else {
                 return (Type::Unknown, None, None);
             };
             let type_arg = &args[1];
             let Some(Value::Type(element_ty)) = type_arg.const_value.as_ref() else {
                 diagnostics.push(Diagnostic::error(
-                    "@create expects a type as its second argument",
+                    "allocator.create expects a type as its first argument",
                     Some(type_arg.span),
                 ));
                 return (Type::Unknown, None, None);
@@ -64,7 +261,7 @@ pub(crate) fn evaluate_builtin_call(
             if !gc_allocatable_type(element_ty) {
                 diagnostics.push(Diagnostic::error(
                     format!(
-                        "@create cannot allocate compile-time-only `{}`",
+                        "allocator.create cannot allocate compile-time-only `{}`",
                         element_ty.display()
                     ),
                     Some(type_arg.span),
@@ -75,23 +272,26 @@ pub(crate) fn evaluate_builtin_call(
                 Type::Pointer {
                     pointee: Arc::new(element_ty.clone()),
                     mutable: true,
-                    gc_managed: matches!(allocator_value.const_value, Some(Value::Allocator(AllocatorKind::Gc))),
+                    gc_managed: matches!(
+                        allocator_value.const_value,
+                        Some(Value::Allocator(AllocatorKind::Gc))
+                    ),
                     allocator: allocator_kind_from_value(allocator_value),
                 },
                 None,
                 None,
             )
         }
-        ExprKind::Builtin(name) if name == "alloc" => {
+        ExprKind::Builtin(name) if name == "$allocator.alloc" => {
             let Some(allocator_value) =
-                builtin_allocator_argument("@alloc", callee.span, args, 3, diagnostics)
+                builtin_allocator_argument("allocator.alloc", callee.span, args, 3, diagnostics)
             else {
                 return (Type::Unknown, None, None);
             };
             let type_arg = &args[1];
             let Some(Value::Type(element_ty)) = type_arg.const_value.as_ref() else {
                 diagnostics.push(Diagnostic::error(
-                    "@alloc expects a type as its second argument",
+                    "allocator.alloc expects a type as its first argument",
                     Some(type_arg.span),
                 ));
                 return (Type::Unknown, None, None);
@@ -99,7 +299,7 @@ pub(crate) fn evaluate_builtin_call(
             if !gc_allocatable_type(element_ty) {
                 diagnostics.push(Diagnostic::error(
                     format!(
-                        "@alloc cannot allocate compile-time-only `{}`",
+                        "allocator.alloc cannot allocate compile-time-only `{}`",
                         element_ty.display()
                     ),
                     Some(type_arg.span),
@@ -110,7 +310,7 @@ pub(crate) fn evaluate_builtin_call(
             if !gc_length_argument_valid(length) {
                 diagnostics.push(Diagnostic::error(
                     format!(
-                        "@alloc length expects an integer value, got `{}`",
+                        "allocator.alloc length expects an integer value, got `{}`",
                         length.ty.display()
                     ),
                     Some(length.span),
@@ -119,7 +319,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             if matches!(length.const_value, Some(Value::Int(value)) if value < 0) {
                 diagnostics.push(Diagnostic::error(
-                    "@alloc length cannot be negative",
+                    "allocator.alloc length cannot be negative",
                     Some(length.span),
                 ));
                 return (Type::Unknown, None, None);
@@ -129,33 +329,36 @@ pub(crate) fn evaluate_builtin_call(
                     element: Arc::new(element_ty.clone()),
                     zero_terminated: false,
                     mutable: true,
-                    gc_managed: matches!(allocator_value.const_value, Some(Value::Allocator(AllocatorKind::Gc))),
+                    gc_managed: matches!(
+                        allocator_value.const_value,
+                        Some(Value::Allocator(AllocatorKind::Gc))
+                    ),
                     allocator: allocator_kind_from_value(allocator_value),
                 },
                 None,
                 None,
             )
         }
-        ExprKind::Builtin(name) if name == "collect" => {
+        ExprKind::Builtin(name) if name == "$gc.collect" => {
             if args.len() != 1 {
                 diagnostics.push(Diagnostic::error(
-                    "@collect expects 1 argument",
+                    "gc.collect expects no arguments",
                     Some(callee.span),
                 ));
                 return (Type::Unknown, None, None);
             }
             if args[0].ty != Type::Gc {
                 diagnostics.push(Diagnostic::error(
-                    "@collect expects a `GC` argument",
+                    "gc.collect expects a `GC` receiver",
                     Some(args[0].span),
                 ));
                 return (Type::Unknown, None, None);
             }
-            (Type::Usize, None, None)
+            (Type::U64, None, None)
         }
-        ExprKind::Builtin(name) if name == "realloc" => {
+        ExprKind::Builtin(name) if name == "$allocator.realloc" => {
             let Some(allocator_value) =
-                builtin_allocator_argument("@realloc", callee.span, args, 3, diagnostics)
+                builtin_allocator_argument("allocator.realloc", callee.span, args, 3, diagnostics)
             else {
                 return (Type::Unknown, None, None);
             };
@@ -163,7 +366,7 @@ pub(crate) fn evaluate_builtin_call(
             if matches!(allocator, Some(AllocatorKind::Arena | AllocatorKind::Stack)) {
                 diagnostics.push(Diagnostic::error(
                     format!(
-                        "@realloc currently does not support `{}`",
+                        "allocator.realloc does not support `{}`",
                         allocator.expect("allocator kind checked above").display()
                     ),
                     Some(args[0].span),
@@ -180,7 +383,7 @@ pub(crate) fn evaluate_builtin_call(
             } = &value.ty
             else {
                 diagnostics.push(Diagnostic::error(
-                    "@realloc expects a slice value as its second argument",
+                    "allocator.realloc expects a slice value",
                     Some(value.span),
                 ));
                 return (Type::Unknown, None, None);
@@ -190,7 +393,7 @@ pub(crate) fn evaluate_builtin_call(
             {
                 diagnostics.push(Diagnostic::error(
                     format!(
-                        "@realloc({}, ...) does not match value allocated with `{}`",
+                        "allocator.realloc with `{}` does not match value allocated with `{}`",
                         allocator.display(),
                         value_allocator.display()
                     ),
@@ -202,7 +405,7 @@ pub(crate) fn evaluate_builtin_call(
             if !gc_length_argument_valid(length) {
                 diagnostics.push(Diagnostic::error(
                     format!(
-                        "@realloc length expects an integer value, got `{}`",
+                        "allocator.realloc length expects an integer value, got `{}`",
                         length.ty.display()
                     ),
                     Some(length.span),
@@ -211,7 +414,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             if matches!(length.const_value, Some(Value::Int(value)) if value < 0) {
                 diagnostics.push(Diagnostic::error(
-                    "@realloc length cannot be negative",
+                    "allocator.realloc length cannot be negative",
                     Some(length.span),
                 ));
                 return (Type::Unknown, None, None);
@@ -228,9 +431,9 @@ pub(crate) fn evaluate_builtin_call(
                 None,
             )
         }
-        ExprKind::Builtin(name) if name == "free" => {
+        ExprKind::Builtin(name) if name == "$allocator.free" => {
             let Some(allocator_value) =
-                builtin_allocator_argument("@free", callee.span, args, 2, diagnostics)
+                builtin_allocator_argument("allocator.free", callee.span, args, 2, diagnostics)
             else {
                 return (Type::Unknown, None, None);
             };
@@ -238,7 +441,7 @@ pub(crate) fn evaluate_builtin_call(
             if matches!(allocator, Some(kind) if !matches!(kind, AllocatorKind::C)) {
                 diagnostics.push(Diagnostic::error(
                     format!(
-                        "@free currently only supports `{}`",
+                        "allocator.free only supports `{}`",
                         AllocatorKind::C.display()
                     ),
                     Some(args[0].span),
@@ -251,7 +454,7 @@ pub(crate) fn evaluate_builtin_call(
             {
                 diagnostics.push(Diagnostic::error(
                     format!(
-                        "@free({}, ...) does not match value allocated with `{}`",
+                        "allocator.free with `{}` does not match value allocated with `{}`",
                         allocator.display(),
                         value_allocator.display()
                     ),
@@ -261,7 +464,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             if !matches!(value.ty, Type::Pointer { .. } | Type::Slice { .. }) {
                 diagnostics.push(Diagnostic::error(
-                    "@free expects a pointer or slice value",
+                    "allocator.free expects a pointer or slice value",
                     Some(value.span),
                 ));
                 return (Type::Unknown, None, None);
@@ -447,6 +650,111 @@ pub(crate) fn evaluate_builtin_call(
     }
 }
 
+fn int_cast_allowed(target: &Type, actual: &Type, const_value: Option<&Value>) -> bool {
+    if !is_integer_type(target) || !is_integer_type(actual) {
+        return false;
+    }
+    if let Some(Value::Int(value)) = const_value {
+        return int_value_fits_type(*value, target);
+    }
+    true
+}
+
+fn truncate_allowed(target: &Type, actual: &Type) -> bool {
+    let Some(target_bits) = int_type_bits(target) else {
+        return false;
+    };
+    let Some(actual_bits) = int_type_bits(actual) else {
+        return false;
+    };
+    target_bits < actual_bits
+}
+
+fn ptr_cast_allowed(target: &Type, actual: &Type) -> bool {
+    if target == actual {
+        return true;
+    }
+    match (target, actual) {
+        (
+            Type::Pointer {
+                pointee: expected_pointee,
+                mutable: expected_mutable,
+                gc_managed: expected_gc_managed,
+                allocator: expected_allocator,
+            },
+            Type::Pointer {
+                pointee: actual_pointee,
+                mutable: actual_mutable,
+                gc_managed: actual_gc_managed,
+                allocator: actual_allocator,
+            },
+        ) => {
+            (!*expected_mutable || *actual_mutable)
+                && expected_gc_managed == actual_gc_managed
+                && allocator_precision_can_erase(*expected_allocator, *actual_allocator)
+                && types_compatible_with_value(expected_pointee, actual_pointee, None)
+        }
+        (
+            Type::UnknownArray {
+                element: expected_element,
+                zero_terminated: expected_zero_terminated,
+                mutable: expected_mutable,
+                gc_managed: expected_gc_managed,
+                allocator: expected_allocator,
+            },
+            Type::Slice {
+                element: actual_element,
+                zero_terminated: actual_zero_terminated,
+                mutable: actual_mutable,
+                gc_managed: actual_gc_managed,
+                allocator: actual_allocator,
+            },
+        ) => {
+            expected_zero_terminated == actual_zero_terminated
+                && (!*expected_mutable || *actual_mutable)
+                && expected_gc_managed == actual_gc_managed
+                && allocator_precision_can_erase(*expected_allocator, *actual_allocator)
+                && types_compatible_with_value(expected_element, actual_element, None)
+        }
+        _ => false,
+    }
+}
+
+fn is_integer_type(ty: &Type) -> bool {
+    int_type_bits(ty).is_some()
+}
+
+fn int_type_bits(ty: &Type) -> Option<u32> {
+    match ty {
+        Type::I8 | Type::U8 => Some(8),
+        Type::I16 | Type::U16 => Some(16),
+        Type::I32 | Type::U32 => Some(32),
+        Type::I64 | Type::U64 | Type::ConstInt => Some(64),
+        _ => None,
+    }
+}
+
+fn int_value_fits_type(value: i64, ty: &Type) -> bool {
+    match ty {
+        Type::I8 => i8::try_from(value).is_ok(),
+        Type::I16 => i16::try_from(value).is_ok(),
+        Type::I32 => i32::try_from(value).is_ok(),
+        Type::I64 | Type::ConstInt => true,
+        Type::U8 => u8::try_from(value).is_ok(),
+        Type::U16 => u16::try_from(value).is_ok(),
+        Type::U32 => u32::try_from(value).is_ok(),
+        Type::U64 => value >= 0,
+        _ => false,
+    }
+}
+
+fn allocator_precision_can_erase(
+    target: Option<AllocatorKind>,
+    actual: Option<AllocatorKind>,
+) -> bool {
+    target == actual || target.is_none() && actual.is_some()
+}
+
 pub(crate) fn builtin_allocator_argument<'a>(
     builtin_name: &str,
     builtin_span: Span,
@@ -474,12 +782,12 @@ pub(crate) fn builtin_allocator_argument<'a>(
 
 pub(crate) fn builtin_method_name_for_receiver(ty: &Type, name: &str) -> Option<&'static str> {
     match (ty, name) {
-        (Type::Allocator, "create") => Some("create"),
-        (Type::Allocator, "alloc") => Some("alloc"),
-        (Type::Allocator, "realloc") => Some("realloc"),
-        (Type::Allocator, "free") => Some("free"),
-        (Type::Gc, "allocator") => Some("allocator"),
-        (Type::Gc, "collect") => Some("collect"),
+        (Type::Allocator, "create") => Some("$allocator.create"),
+        (Type::Allocator, "alloc") => Some("$allocator.alloc"),
+        (Type::Allocator, "realloc") => Some("$allocator.realloc"),
+        (Type::Allocator, "free") => Some("$allocator.free"),
+        (Type::Gc, "allocator") => Some("$gc.allocator"),
+        (Type::Gc, "collect") => Some("$gc.collect"),
         _ => None,
     }
 }
@@ -491,12 +799,10 @@ fn allocator_kind_from_value(expr: &Expr) -> Option<AllocatorKind> {
     }
 }
 
-
 pub(crate) fn allocator_kind_for_member(name: &str) -> Option<AllocatorKind> {
     match name {
         "c_alloc" => Some(AllocatorKind::C),
         "arena_alloc" => Some(AllocatorKind::Arena),
-        "gc_alloc" => Some(AllocatorKind::Gc),
         "stack" => Some(AllocatorKind::Stack),
         _ => None,
     }
@@ -554,8 +860,6 @@ pub(crate) fn gc_length_argument_valid(expr: &Expr) -> bool {
             | Type::U16
             | Type::U32
             | Type::U64
-            | Type::Isize
-            | Type::Usize
             | Type::ConstInt
             | Type::ConstFloat
             | Type::Unknown

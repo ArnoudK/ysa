@@ -40,6 +40,362 @@ fn run_main_executes_checked_integer_arithmetic() {
 }
 
 #[test]
+fn run_main_executes_fixed_array_literal_index_and_assignment() {
+    let source = "main :: proc() i32 {\n    items : mut [3]i32 = [1, 2, 3]\n    items[1] = 7\n    return items[1]\n}\n";
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(7)));
+}
+
+#[test]
+fn run_main_executes_ptr_cast_slice_to_unknown_length_array() {
+    let source = r#"
+        write_first :: proc(items: [*]mut i32) void {
+            items[0] = 9
+        }
+
+        main :: proc() i32 {
+            alloc :: @createAlloc(.c_alloc)
+            items :: alloc.alloc(i32, 2)
+            write_first(@ptrCast([*]mut i32, items))
+            return items[0]
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(9)));
+}
+
+#[test]
+fn run_main_executes_explicit_integer_conversions() {
+    let source = r#"
+        main :: proc() i32 {
+            value : u64 = 258
+            low : u8 = @truncate(u8, value)
+            widened : u64 = @intCast(u64, low)
+            return @intCast(i32, widened)
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(2)));
+}
+
+#[test]
+fn run_main_executes_signed_truncate() {
+    let source = r#"
+        main :: proc() i32 {
+            value : u64 = 255
+            low : i8 = @truncate(i8, value)
+            return @intCast(i32, low)
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(-1)));
+}
+
+#[test]
+fn run_main_executes_defers_in_lifo_order() {
+    let source = r#"
+        cleanup :: proc(values: []mut i32) void {
+            defer {
+                values[0] = 11
+            }
+            defer {
+                values[0] = 10
+            }
+        }
+
+        main :: proc() i32 {
+            alloc :: @createAlloc(.c_alloc)
+            values :: alloc.alloc(i32, 1)
+            values[0] = 1
+            cleanup(values)
+            return values[0]
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(11)));
+}
+
+#[test]
+fn run_main_captures_return_value_before_defers() {
+    let source = r#"
+        main :: proc() i32 {
+            value : mut i32 = 3
+            defer {
+                value = 9
+            }
+            return value
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(3)));
+}
+
+#[test]
+fn run_main_executes_break_and_continue() {
+    let source = r#"
+        main :: proc() i32 {
+            result : mut i64 = 0
+            for 0..<5 |index| {
+                match index == 1 {
+                    true => {
+                        continue
+                    }
+                    false => {}
+                }
+                match index == 3 {
+                    true => {
+                        break
+                    }
+                    false => {}
+                }
+                result = index
+            }
+            return @intCast(i32, result)
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(2)));
+}
+
+#[test]
+fn run_main_executes_loop_defers_before_continue() {
+    let source = r#"
+        main :: proc() i32 {
+            alloc :: @createAlloc(.c_alloc)
+            values :: alloc.alloc(i32, 1)
+            values[0] = 0
+            for 0..<1 |index| {
+                defer {
+                    values[0] = 7
+                }
+                continue
+            }
+            return values[0]
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(7)));
+}
+
+#[test]
+fn run_main_executes_mem_copy_for_matching_slices() {
+    let source = r#"
+        main :: proc() i32 {
+            alloc :: @createAlloc(.c_alloc)
+            src :: alloc.alloc(i32, 2)
+            dst :: alloc.alloc(i32, 2)
+            src[0] = 4
+            src[1] = 8
+            @memCopy(dst, src)
+            return dst[0] + dst[1]
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(12)));
+}
+
+#[test]
+fn run_main_executes_mem_copy_into_larger_buffer() {
+    let source = r#"
+        main :: proc() i32 {
+            alloc :: @createAlloc(.c_alloc)
+            src :: alloc.alloc(i32, 2)
+            dst :: alloc.alloc(i32, 4)
+            src[0] = 5
+            src[1] = 7
+            dst[2] = 99
+            @memCopy(dst, src)
+            return dst[0] + dst[1] + dst[2]
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(111)));
+}
+
+#[test]
+fn run_main_executes_mem_copy_n_from_left() {
+    let source = r#"
+        main :: proc() i32 {
+            alloc :: @createAlloc(.c_alloc)
+            src :: alloc.alloc(i32, 4)
+            dst :: alloc.alloc(i32, 4)
+            src[0] = 2
+            src[1] = 3
+            src[2] = 50
+            dst[2] = 9
+            @memCopyN(dst, src, 2)
+            return dst[0] + dst[1] + dst[2]
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(14)));
+}
+
+#[test]
+fn run_main_executes_slice_ranges() {
+    let source = r#"
+        main :: proc() i32 {
+            alloc :: @createAlloc(.c_alloc)
+            items :: alloc.alloc(i32, 4)
+            items[0] = 1
+            items[1] = 2
+            items[2] = 3
+            items[3] = 4
+            middle :: items[1..3]
+            tail :: items[2..]
+            return middle[0] + middle[1] + tail[1]
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(9)));
+}
+
+#[test]
+fn run_main_executes_mem_set() {
+    let source = r#"
+        main :: proc() i32 {
+            alloc :: @createAlloc(.c_alloc)
+            values :: alloc.alloc(i32, 3)
+            @memSet(values, 4)
+            return values[0] + values[1] + values[2]
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(12)));
+}
+
+#[test]
+fn run_main_copies_slice_range_into_buffer() {
+    let source = r#"
+        main :: proc() i32 {
+            alloc :: @createAlloc(.c_alloc)
+            src :: alloc.alloc(i32, 4)
+            dst :: alloc.alloc(i32, 3)
+            src[0] = 10
+            src[1] = 4
+            src[2] = 5
+            src[3] = 6
+            @memCopy(dst, src[1..])
+            return dst[0] + dst[1] + dst[2]
+        }
+    "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module);
+
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(15)));
+}
+
+#[test]
 fn run_main_reports_checked_overflow_with_location() {
     let source = "main :: proc() i8 {\n    value : i8 : 127 + 1\n    return value\n}\n";
     let parsed = parse(source);
@@ -254,10 +610,10 @@ fn run_main_executes_gc_allocations() {
                 single^ = 7
                 many :: alloc.alloc(i32, 4)
                 head :: many.ptr
-                head^ = 9
+                head[0] = 9
                 match many.len {
                     4 => {
-                        return single^ + head^ + 4
+                        return single^ + head[0] + 4
                     }
                     _ => {
                         return 0
@@ -316,7 +672,9 @@ fn run_main_reports_allocator_kind_mismatch_for_runtime_allocator_value() {
                         source: SourceInfo {
                             span: Span::new(0, 0),
                         },
-                        allocator_value: Operand::Const(Constant::Allocator(ysa_sema::AllocatorKind::C)),
+                        allocator_value: Operand::Const(Constant::Allocator(
+                            ysa_sema::AllocatorKind::C,
+                        )),
                         ty: Type::Pointer {
                             pointee: Arc::new(Type::I32),
                             mutable: true,
@@ -349,7 +707,7 @@ fn run_main_reports_allocator_kind_mismatch_for_runtime_allocator_value() {
 #[test]
 fn run_main_gc_collect_reclaims_unreachable_allocations() {
     let source = r#"
-            main :: proc() usize {
+            main :: proc() u64 {
                 @withGC()
                 gc :: @createGC()
                 alloc :: gc.allocator()
@@ -369,7 +727,7 @@ fn run_main_gc_collect_reclaims_unreachable_allocations() {
 #[test]
 fn run_main_gc_collect_preserves_roots_across_calls() {
     let source = r#"
-            collect_inner :: proc() usize {
+            collect_inner :: proc() u64 {
                 @withGC()
                 gc :: @createGC()
                 alloc :: gc.allocator()
@@ -384,7 +742,7 @@ fn run_main_gc_collect_preserves_roots_across_calls() {
                 gc :: @createGC()
                 keep := gc.allocator().create(i32)
                 keep^ = 41
-                collected : usize = collect_inner()
+                collected : u64 = collect_inner()
                 match collected {
                     1 => {
                         return keep^ + 1
@@ -453,10 +811,10 @@ fn run_main_executes_c_alloc_realloc() {
                 c_alloc :: std.mem.c_allocator
                 items := c_alloc.alloc(i32, 2)
                 head :: items.ptr
-                head^ = 5
+                head[0] = 5
                 items = c_alloc.realloc(items, 4)
                 grown_head :: items.ptr
-                return grown_head^ + 4
+                return grown_head[0] + 4
             }
         "#;
     let parsed = parse(source);
@@ -475,10 +833,10 @@ fn run_main_executes_gc_realloc() {
                 alloc :: gc.allocator()
                 items := alloc.alloc(i32, 2)
                 head :: items.ptr
-                head^ = 5
+                head[0] = 5
                 items = alloc.realloc(items, 4)
                 grown_head :: items.ptr
-                return grown_head^ + 4
+                return grown_head[0] + 4
             }
         "#;
     let parsed = parse(source);
@@ -506,9 +864,11 @@ fn run_main_reports_use_after_free_for_c_alloc_pointer() {
     let mir = lower_to_mir(&analysis.module);
 
     let error = run_main(&mir).unwrap_err();
-    assert!(error
-        .render(None)
-        .contains("runtime heap element not found (possibly freed)"));
+    assert!(
+        error
+            .render(None)
+            .contains("runtime heap element not found (possibly freed)")
+    );
 }
 
 #[test]
@@ -546,7 +906,7 @@ fn run_main_executes_pointer_field_write() {
             }
 
             main :: proc() i32 {
-                pair : Pair = Pair.{
+                pair : mut Pair = Pair.{
                     left: 10,
                     right: 32,
                 }
@@ -571,7 +931,7 @@ fn run_main_executes_nested_pointer_field_write() {
             }
 
             main :: proc() i32 {
-                pair : Pair = Pair.{
+                pair : mut Pair = Pair.{
                     left: 10,
                     right: 32,
                 }

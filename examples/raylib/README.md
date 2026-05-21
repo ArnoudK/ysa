@@ -14,20 +14,20 @@ Requirements:
 Run the simple demo:
 
 ```bash
-cargo run -p ysa-cli -- run examples/raylib/main.ysa
+cargo run --bin ysa -- run examples/raylib/main.ysa
 ```
 
 Run the keyboard input demo:
 
 ```bash
-cargo run -p ysa-cli -- run examples/raylib/input_demo.ysa
+cargo run --bin ysa -- run examples/raylib/input_demo.ysa
 ```
 
-Build either example:
+Build either example. Without `-o`, native outputs are written under `./out`:
 
 ```bash
-cargo run -p ysa-cli -- build examples/raylib/main.ysa -o /tmp/ysa-raylib-demo
-cargo run -p ysa-cli -- build examples/raylib/input_demo.ysa -o /tmp/ysa-raylib-input-demo
+cargo run --bin ysa -- build examples/raylib/main.ysa
+cargo run --bin ysa -- build examples/raylib/input_demo.ysa
 ```
 
 Notes:

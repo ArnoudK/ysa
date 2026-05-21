@@ -6,7 +6,7 @@ pub(super) fn collect_gc_enabled_procs<'a>(
         .into_iter()
         .flat_map(|module| module.decls.iter())
         .filter_map(|decl| match decl {
-            ysa_sema::Decl::Proc(proc) if proc_is_runtime_lowerable(proc) => Some(proc),
+            ysa_sema::Decl::Proc(proc) => Some(proc),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -36,7 +36,7 @@ pub(super) fn collect_gc_enabled_procs<'a>(
 
 pub(super) fn collect_proc_param_types<'a>(
     modules: impl IntoIterator<Item = &'a SemanticModule>,
-) -> HashMap<String, Vec<Type>> {
+) -> HashMap<String, Vec<(ysa_sema::ParamMode, Type)>> {
     modules
         .into_iter()
         .flat_map(|module| module.decls.iter())
@@ -49,7 +49,7 @@ pub(super) fn collect_proc_param_types<'a>(
                 proc.canonical_path.mangle(),
                 proc.params
                     .iter()
-                    .map(|param| param.binding.ty.clone())
+                    .map(|param| (param.mode, param.binding.ty.clone()))
                     .collect(),
             )
         })
@@ -74,7 +74,8 @@ pub(super) fn stmt_uses_gc_directly(statement: &Stmt) -> bool {
             expr_uses_gc_directly(value)
         }
         Stmt::Match { value, arms, .. } => {
-            expr_uses_gc_directly(value) || arms.iter().any(|arm| block_uses_gc_directly(&arm.block))
+            expr_uses_gc_directly(value)
+                || arms.iter().any(|arm| block_uses_gc_directly(&arm.block))
         }
         Stmt::For(statement) => match &statement.source {
             ForSource::Slice { value, .. } => {
@@ -87,16 +88,18 @@ pub(super) fn stmt_uses_gc_directly(statement: &Stmt) -> bool {
             }
         },
         Stmt::While(statement) => {
-            expr_uses_gc_directly(&statement.condition)
-                || block_uses_gc_directly(&statement.body)
+            expr_uses_gc_directly(&statement.condition) || block_uses_gc_directly(&statement.body)
         }
+        Stmt::Defer(block) => block_uses_gc_directly(block),
         Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_uses_gc_directly),
         Stmt::Expr(expr) => expr_uses_gc_directly(expr),
+        Stmt::Break { .. } | Stmt::Continue { .. } => false,
     }
 }
 
 pub(super) fn block_calls_gc_enabled(block: &Block, gc_enabled: &HashMap<String, bool>) -> bool {
-    block.statements
+    block
+        .statements
         .iter()
         .any(|statement| stmt_calls_gc_enabled(statement, gc_enabled))
 }
@@ -127,10 +130,12 @@ pub(super) fn stmt_calls_gc_enabled(statement: &Stmt, gc_enabled: &HashMap<Strin
             expr_calls_gc_enabled(&statement.condition, gc_enabled)
                 || block_calls_gc_enabled(&statement.body, gc_enabled)
         }
+        Stmt::Defer(block) => block_calls_gc_enabled(block, gc_enabled),
         Stmt::Return { value, .. } => value
             .as_ref()
             .is_some_and(|value| expr_calls_gc_enabled(value, gc_enabled)),
         Stmt::Expr(expr) => expr_calls_gc_enabled(expr, gc_enabled),
+        Stmt::Break { .. } | Stmt::Continue { .. } => false,
     }
 }
 
@@ -155,6 +160,11 @@ pub(super) fn expr_uses_gc_directly(expr: &Expr) -> bool {
         ExprKind::SliceIndex(base, index) => {
             expr_uses_gc_directly(base) || expr_uses_gc_directly(index)
         }
+        ExprKind::SliceRange { base, start, end } => {
+            expr_uses_gc_directly(base)
+                || expr_uses_gc_directly(start)
+                || end.as_ref().is_some_and(|end| expr_uses_gc_directly(end))
+        }
         ExprKind::OrElse(lhs, rhs)
         | ExprKind::Binary(lhs, _, rhs)
         | ExprKind::Compare(lhs, _, rhs) => {
@@ -163,9 +173,10 @@ pub(super) fn expr_uses_gc_directly(expr: &Expr) -> bool {
         ExprKind::Catch { expr, block, .. } => {
             expr_uses_gc_directly(expr) || block_uses_gc_directly(block)
         }
-        ExprKind::StructValueLiteral(fields) => {
-            fields.iter().any(|field| expr_uses_gc_directly(&field.value))
-        }
+        ExprKind::StructValueLiteral(fields) => fields
+            .iter()
+            .any(|field| expr_uses_gc_directly(&field.value)),
+        ExprKind::ArrayValueLiteral(values) => values.iter().any(expr_uses_gc_directly),
         ExprKind::TagValueLiteral { value, .. } => value
             .as_ref()
             .is_some_and(|value| expr_uses_gc_directly(value)),
@@ -194,7 +205,9 @@ pub(super) fn expr_calls_gc_enabled(expr: &Expr, gc_enabled: &HashMap<String, bo
                 return true;
             }
             expr_calls_gc_enabled(callee, gc_enabled)
-                || args.iter().any(|arg| expr_calls_gc_enabled(arg, gc_enabled))
+                || args
+                    .iter()
+                    .any(|arg| expr_calls_gc_enabled(arg, gc_enabled))
         }
         ExprKind::AddressOf(inner)
         | ExprKind::Not(inner)
@@ -207,6 +220,13 @@ pub(super) fn expr_calls_gc_enabled(expr: &Expr, gc_enabled: &HashMap<String, bo
         ExprKind::SliceIndex(base, index) => {
             expr_calls_gc_enabled(base, gc_enabled) || expr_calls_gc_enabled(index, gc_enabled)
         }
+        ExprKind::SliceRange { base, start, end } => {
+            expr_calls_gc_enabled(base, gc_enabled)
+                || expr_calls_gc_enabled(start, gc_enabled)
+                || end
+                    .as_ref()
+                    .is_some_and(|end| expr_calls_gc_enabled(end, gc_enabled))
+        }
         ExprKind::OrElse(lhs, rhs)
         | ExprKind::Binary(lhs, _, rhs)
         | ExprKind::Compare(lhs, _, rhs) => {
@@ -218,6 +238,9 @@ pub(super) fn expr_calls_gc_enabled(expr: &Expr, gc_enabled: &HashMap<String, bo
         ExprKind::StructValueLiteral(fields) => fields
             .iter()
             .any(|field| expr_calls_gc_enabled(&field.value, gc_enabled)),
+        ExprKind::ArrayValueLiteral(values) => values
+            .iter()
+            .any(|value| expr_calls_gc_enabled(value, gc_enabled)),
         ExprKind::TagValueLiteral { value, .. } => value
             .as_ref()
             .is_some_and(|value| expr_calls_gc_enabled(value, gc_enabled)),
@@ -289,6 +312,7 @@ pub(super) fn value_source_span(value: &Rvalue) -> Span {
         | Rvalue::AggregateStruct { source, .. }
         | Rvalue::Variant { source, .. }
         | Rvalue::AddressOf { source, .. }
+        | Rvalue::Cast { source, .. }
         | Rvalue::Not { source, .. }
         | Rvalue::GcEnable { source }
         | Rvalue::InitGc { source }
@@ -298,6 +322,9 @@ pub(super) fn value_source_span(value: &Rvalue) -> Span {
         | Rvalue::Realloc { source, .. }
         | Rvalue::Free { source, .. }
         | Rvalue::SliceIndex { source, .. }
+        | Rvalue::SliceRange { source, .. }
+        | Rvalue::MemCopy { source, .. }
+        | Rvalue::MemSet { source, .. }
         | Rvalue::Call { source, .. } => source.span,
     }
 }
@@ -309,7 +336,9 @@ pub(super) fn builtin_element_type_at(args: &[Expr], index: usize, builtin_name:
     }
 }
 
-pub(super) fn exhaustive_bool_switch_default(arms: &[(Constant, BasicBlockId)]) -> Option<BasicBlockId> {
+pub(super) fn exhaustive_bool_switch_default(
+    arms: &[(Constant, BasicBlockId)],
+) -> Option<BasicBlockId> {
     let mut true_target = None;
     let mut false_target = None;
     for (constant, target) in arms {
@@ -320,9 +349,7 @@ pub(super) fn exhaustive_bool_switch_default(arms: &[(Constant, BasicBlockId)]) 
             | Constant::F32(_)
             | Constant::F64(_)
             | Constant::String(_)
-            | Constant::Allocator(_) => {
-                return None
-            }
+            | Constant::Allocator(_) => return None,
         }
     }
     true_target
@@ -338,6 +365,7 @@ pub(super) fn expr_can_lower_to_operand(expr: &Expr) -> bool {
             | ExprKind::Bool(_)
             | ExprKind::String(_)
             | ExprKind::Name(_)
+            | ExprKind::InferredMember(_)
             | ExprKind::Deref(_)
             | ExprKind::Field(_, _)
     )
@@ -393,11 +421,11 @@ mod tests {
     fn lowers_struct_field_accesses_to_projected_places() {
         let source = r#"
             Vec2 :: struct {
-                x : isize,
-                y : isize,
+                x : i64,
+                y : i64,
             }
 
-            main :: proc(input: mut Vec2) isize {
+            main :: proc(input: mut Vec2) i64 {
                 point : Vec2 = input
                 value :: point.x
                 point.x = value
@@ -688,8 +716,8 @@ mod tests {
     #[test]
     fn lowers_for_range_to_counted_cfg() {
         let source = r#"
-            main :: proc() isize {
-                sum : isize = 0
+            main :: proc() i64 {
+                sum : i64 = 0
                 for 0..<5 |index| {
                     sum = sum + index
                 }
@@ -1103,7 +1131,7 @@ mod tests {
         let source = r#"
             ArrayList :: comptime proc(T: type) type {
                 return struct {
-                    size : usize,
+                    size : u64,
                     items : [](.c_alloc)mut T,
                     set_first :: proc(self: ^mut ArrayList(T), value: T) void {
                         self^.items[0] = value
@@ -1123,7 +1151,11 @@ mod tests {
             &parsed.module,
             ModuleKey::SourcePath("src/main.ysa".to_string()),
         );
-        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
         let _mir = lower_to_mir(&analysis.module);
     }
 
@@ -1137,7 +1169,11 @@ mod tests {
         "#;
         let parsed = parse(source);
         let analysis = analyze(&parsed.module);
-        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
         let mir = lower_to_mir(&analysis.module);
         let function = &mir.functions[0];
         assert!(function.blocks[0].statements.iter().any(|statement| {
@@ -1160,7 +1196,11 @@ mod tests {
         "#;
         let parsed = parse(source);
         let analysis = analyze(&parsed.module);
-        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
         let mir = lower_to_mir(&analysis.module);
         let function = &mir.functions[0];
         assert!(function.blocks[0].statements.iter().any(|statement| {
@@ -1183,7 +1223,11 @@ mod tests {
         "#;
         let parsed = parse(source);
         let analysis = analyze(&parsed.module);
-        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
         let mir = lower_to_mir(&analysis.module);
         let function = &mir.functions[0];
         assert!(function.blocks[0].statements.iter().any(|statement| {
@@ -1210,11 +1254,21 @@ mod tests {
         "#;
         let parsed = parse(source);
         let analysis = analyze(&parsed.module);
-        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
         let mir = lower_to_mir(&analysis.module);
         let function = &mir.functions[0];
         assert!(function.blocks[0].statements.iter().any(|statement| {
-            matches!(statement, Statement::Assign { value: Rvalue::Not { .. }, .. })
+            matches!(
+                statement,
+                Statement::Assign {
+                    value: Rvalue::Not { .. },
+                    ..
+                }
+            )
         }));
     }
 }
@@ -1244,6 +1298,9 @@ pub(super) fn lower_simple_operand_with_hint(
         }
         ExprKind::StructValueLiteral(_) => {
             panic!("TODO: MIR struct value literals must lower through Rvalue::AggregateStruct")
+        }
+        ExprKind::ArrayValueLiteral(_) => {
+            panic!("TODO: MIR array value literals must lower through Rvalue::AggregateStruct")
         }
         ExprKind::TagValueLiteral { .. } => {
             panic!("TODO: MIR tag value literals must lower through Rvalue::Variant")
@@ -1281,6 +1338,9 @@ pub(super) fn lower_simple_operand_with_hint(
         ExprKind::SliceIndex(_, _) => {
             panic!("TODO: MIR slice index operands must lower through Rvalue::SliceIndex")
         }
+        ExprKind::SliceRange { .. } => {
+            panic!("TODO: MIR slice range operands must lower through Rvalue::SliceRange")
+        }
         ExprKind::Deref(base) => {
             let mut place = lower_expr_place(base, struct_info, local_ids, locals);
             place.projections.push(Projection::Deref);
@@ -1317,6 +1377,9 @@ pub(super) fn lower_compare_op(op: SemaCompareOp) -> CompareOp {
         SemaCompareOp::Lt => CompareOp::Lt,
         SemaCompareOp::Le => CompareOp::Le,
         SemaCompareOp::Eq => CompareOp::Eq,
+        SemaCompareOp::FloatLt => CompareOp::FloatLt,
+        SemaCompareOp::FloatLe => CompareOp::FloatLe,
+        SemaCompareOp::FloatEq => CompareOp::FloatEq,
     }
 }
 
@@ -1343,7 +1406,8 @@ pub(super) fn constant_from_expr_with_hint(
     if matches!(
         expr.resolved_to.as_ref().map(|resolved| &resolved.kind),
         Some(ysa_sema::ResolvedKind::Local)
-    ) {
+    ) && !matches!(expr.const_value, Some(ysa_sema::Value::Allocator(_)))
+    {
         return None;
     }
 
@@ -1366,7 +1430,7 @@ pub(super) fn constant_from_sema_value(value: &ysa_sema::Value) -> Option<Consta
         ysa_sema::Value::String(value) => Some(Constant::String(value.clone())),
         ysa_sema::Value::Allocator(value) => Some(Constant::Allocator(*value)),
         ysa_sema::Value::Float(_) => None,
-        ysa_sema::Value::Struct(_) => None,
+        ysa_sema::Value::Struct(_) | ysa_sema::Value::Array(_) => None,
         ysa_sema::Value::OptionNone
         | ysa_sema::Value::OptionSome(_)
         | ysa_sema::Value::Abi(_)
@@ -1431,8 +1495,9 @@ pub(super) fn current_field_type(
             mutable,
         } => match field {
             "len" => Type::U64,
-            "ptr" => Type::Pointer {
-                pointee: element.clone(),
+            "ptr" => Type::UnknownArray {
+                element: element.clone(),
+                zero_terminated: false,
                 mutable: *mutable,
                 gc_managed: *gc_managed,
                 allocator: *allocator,
@@ -1441,8 +1506,9 @@ pub(super) fn current_field_type(
         },
         Type::String => match field {
             "len" => Type::U64,
-            "ptr" => Type::Pointer {
-                pointee: Arc::new(Type::U8),
+            "ptr" => Type::UnknownArray {
+                element: Arc::new(Type::U8),
+                zero_terminated: false,
                 mutable: false,
                 gc_managed: false,
                 allocator: None,
@@ -1516,6 +1582,7 @@ pub(super) fn build_struct_lowering_info<'a>(
                         .collect(),
                 },
             )),
+            Decl::Protocol(_) => None,
             Decl::Const(_) => None,
             Decl::Proc(_) => None,
         })
@@ -1643,7 +1710,10 @@ pub(super) fn struct_field_order<'a>(
     &fields.field_order
 }
 
-pub(super) fn type_is_tag(ty: &Type, struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>) -> bool {
+pub(super) fn type_is_tag(
+    ty: &Type,
+    struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
+) -> bool {
     match ty {
         Type::Aggregate(aggregate) => struct_info
             .get(&aggregate_key(aggregate))

@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AssignFailure {
+    NonReassignableRoot,
+    NonMutableRoot,
+    ReadonlyView,
+}
+
 impl Analyzer {
     pub(super) fn analyze_place(
         &mut self,
@@ -46,7 +53,18 @@ impl Analyzer {
         };
 
         let mut current = binding.ty.clone();
-        let mut can_assign = binding.mutable;
+        let mut can_assign = if place.projections.is_empty() {
+            binding.reassignable || binding.mutable
+        } else {
+            binding.mutable
+        };
+        let mut assign_failure = if can_assign {
+            None
+        } else if place.projections.is_empty() {
+            Some(AssignFailure::NonReassignableRoot)
+        } else {
+            Some(AssignFailure::NonMutableRoot)
+        };
         let mut analyzed_projections = Vec::with_capacity(place.projections.len());
         for projection in &place.projections {
             match projection {
@@ -57,6 +75,7 @@ impl Analyzer {
                         } => {
                             current = pointee.as_ref().clone();
                             can_assign = mutable;
+                            assign_failure = (!mutable).then_some(AssignFailure::ReadonlyView);
                         }
                         Type::Option(inner) => {
                             let message = if matches!(inner.as_ref(), Type::Pointer { .. }) {
@@ -84,6 +103,9 @@ impl Analyzer {
                 syntax::PlaceProjectionSyntax::Field(field, _) => {
                     can_assign =
                         can_assign && lookup_field_decl(&current, field, struct_table).is_some();
+                    if !can_assign && assign_failure.is_none() {
+                        assign_failure = Some(AssignFailure::NonMutableRoot);
+                    }
                     current =
                         lookup_field_type(&current, field, struct_table, &mut self.diagnostics);
                     analyzed_projections.push(PlaceProjection::Field(field.clone()));
@@ -112,15 +134,20 @@ impl Analyzer {
                         current = match current.clone() {
                             Type::Slice {
                                 element, mutable, ..
+                            }
+                            | Type::UnknownArray {
+                                element, mutable, ..
                             } => {
                                 can_assign = mutable;
+                                assign_failure = (!mutable).then_some(AssignFailure::ReadonlyView);
                                 element.as_ref().clone()
                             }
+                            Type::FixedArray { element, .. } => element.as_ref().clone(),
                             Type::Unknown => Type::Unknown,
                             other => {
                                 self.diagnostics.push(Diagnostic::error(
                                     format!(
-                                        "cannot index non-slice type `{}` in assignment target",
+                                        "cannot index type `{}` in assignment target",
                                         other.display()
                                     ),
                                     Some(index.span),
@@ -135,13 +162,27 @@ impl Analyzer {
         }
 
         if !can_assign {
-            self.diagnostics.push(Diagnostic::error(
-                format!(
-                    "cannot assign through `{}` because the place is not mutable",
+            let span = assignment_target_span(place);
+            let message = match assign_failure {
+                Some(AssignFailure::NonReassignableRoot) => format!(
+                    "cannot reassign `{}` because the binding is non-reassignable; declare it with `:=` or `: Type =` when reassignment is intended",
                     place.root
                 ),
-                None,
-            ));
+                Some(AssignFailure::NonMutableRoot) => format!(
+                    "cannot mutate through `{}` because the binding is nonmut; use `{} : mut Type = value` when field or index mutation is intended",
+                    place.root, place.root
+                ),
+                Some(AssignFailure::ReadonlyView) => format!(
+                    "cannot assign through `{}` because the referenced view is read-only; use a `mut` pointer, slice, or unknown-length array view",
+                    place.root
+                ),
+                None => format!(
+                    "cannot assign through `{}`; declare the root as mutable or use a mutable pointer, slice, or unknown-length array view",
+                    place.root
+                ),
+            };
+            self.diagnostics
+                .push(Diagnostic::error(message, Some(span)));
         }
 
         Place {
@@ -150,4 +191,18 @@ impl Analyzer {
             ty: current,
         }
     }
+}
+
+fn assignment_target_span(place: &syntax::PlaceSyntax) -> Span {
+    place
+        .projections
+        .last()
+        .map(|projection| match projection {
+            syntax::PlaceProjectionSyntax::Deref(span)
+            | syntax::PlaceProjectionSyntax::Field(_, span)
+            | syntax::PlaceProjectionSyntax::Index(_, span) => {
+                Span::new(place.root_span.start, span.end)
+            }
+        })
+        .unwrap_or(place.root_span)
 }

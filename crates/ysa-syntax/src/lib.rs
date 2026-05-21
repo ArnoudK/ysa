@@ -14,6 +14,7 @@ pub enum ItemSyntax {
     Struct(StructSyntax),
     Tag(TagSyntax),
     Error(ErrorSyntax),
+    Protocol(ProtocolSyntax),
     Const(ConstSyntax),
     Proc(ProcSyntax),
 }
@@ -51,6 +52,14 @@ pub struct ErrorSyntax {
     pub name_span: Span,
     pub note: Option<Note>,
     pub variants: Vec<NameExprSyntax>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtocolSyntax {
+    pub name: String,
+    pub name_span: Span,
+    pub note: Option<Note>,
+    pub methods: Vec<ProcSyntax>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +110,9 @@ pub enum StmtSyntax {
     Match(MatchSyntax),
     For(ForSyntax),
     While(WhileSyntax),
+    Defer(BlockSyntax),
+    Break(Span),
+    Continue(Span),
     Give(ExprSyntax),
     Return(Option<ExprSyntax>),
     Expr(ExprSyntax),
@@ -108,6 +120,7 @@ pub enum StmtSyntax {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindingSyntax {
+    pub reassignable: bool,
     pub mutable: bool,
     pub name: String,
     pub name_span: Span,
@@ -214,6 +227,7 @@ pub enum ExprSyntax {
     Float(u64, Span),
     Bool(bool, Span),
     String(String, Span),
+    ArrayValue(Vec<ExprSyntax>, Span),
     StructType(Vec<StructMemberSyntax>, Span),
     StructValue(TypeSyntax, Vec<StructValueFieldSyntax>, Span),
     Type(TypeSyntax),
@@ -224,6 +238,12 @@ pub enum ExprSyntax {
     Deref(Box<ExprSyntax>, Span),
     Field(Box<ExprSyntax>, NameExprSyntax),
     Index(Box<ExprSyntax>, Box<ExprSyntax>, Span),
+    SliceRange {
+        base: Box<ExprSyntax>,
+        start: Box<ExprSyntax>,
+        end: Option<Box<ExprSyntax>>,
+        span: Span,
+    },
     TagValue(Box<ExprSyntax>, Option<Box<ExprSyntax>>, Span),
     Call(Box<ExprSyntax>, Vec<ExprSyntax>),
     Not(Box<ExprSyntax>, Span),
@@ -251,6 +271,16 @@ pub enum BinaryOpSyntax {
     Mul,
     Div,
     Rem,
+    FloatAdd,
+    FloatSub,
+    FloatMul,
+    FloatDiv,
+    FloatRem,
+    FloatEq,
+    FloatLt,
+    FloatLe,
+    FloatGt,
+    FloatGe,
     AddWrap,
     SubWrap,
     MulWrap,
@@ -303,11 +333,16 @@ pub enum TypeSyntax {
         mutable: bool,
         element: Box<TypeSyntax>,
     },
-    ManyPointer {
+    UnknownArray {
         span: Span,
         allocator: Option<Box<ExprSyntax>>,
         zero_terminated: bool,
         mutable: bool,
+        element: Box<TypeSyntax>,
+    },
+    FixedArray {
+        span: Span,
+        len: u64,
         element: Box<TypeSyntax>,
     },
     Option {
@@ -352,6 +387,9 @@ enum TokenKind {
     Match,
     For,
     While,
+    Defer,
+    Break,
+    Continue,
     Not,
     Try,
     Orelse,
@@ -360,6 +398,7 @@ enum TokenKind {
     Struct,
     Tag,
     Error,
+    Protocol,
     Give,
     Return,
     Mut,
@@ -385,22 +424,33 @@ enum TokenKind {
     Pipe,
     DotDotLt,
     DotDotEqual,
+    DotDot,
     Plus,
+    PlusDot,
     PlusWrap,
     Star,
+    StarDot,
     StarWrap,
     Slash,
+    SlashDot,
     Percent,
+    PercentDot,
     Minus,
+    MinusDot,
     MinusWrap,
     Comma,
     Dot,
     Caret,
     Less,
+    LessDot,
     LessEqual,
+    LessEqualDot,
     Greater,
+    GreaterDot,
     GreaterEqual,
+    GreaterEqualDot,
     EqualEqual,
+    EqualEqualDot,
     Equal,
     BAnd,
     BOr,
@@ -460,6 +510,16 @@ impl<'a> Lexer<'a> {
                 '?' => tokens.push(self.simple_token(TokenKind::Question)),
                 '!' => tokens.push(self.simple_token(TokenKind::Bang)),
                 ',' => tokens.push(self.simple_token(TokenKind::Comma)),
+                '<' if self.peek_next() == Some('=')
+                    && self.chars.get(self.pos + 2) == Some(&'.') =>
+                {
+                    let start = self.pos;
+                    self.pos += 3;
+                    tokens.push(Token {
+                        kind: TokenKind::LessEqualDot,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '<' if self.peek_next() == Some('=') => {
                     let start = self.pos;
                     self.pos += 2;
@@ -468,7 +528,25 @@ impl<'a> Lexer<'a> {
                         span: Span::new(start, self.pos),
                     });
                 }
+                '<' if self.peek_next() == Some('.') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::LessDot,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '<' => tokens.push(self.simple_token(TokenKind::Less)),
+                '>' if self.peek_next() == Some('=')
+                    && self.chars.get(self.pos + 2) == Some(&'.') =>
+                {
+                    let start = self.pos;
+                    self.pos += 3;
+                    tokens.push(Token {
+                        kind: TokenKind::GreaterEqualDot,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '>' if self.peek_next() == Some('=') => {
                     let start = self.pos;
                     self.pos += 2;
@@ -477,7 +555,23 @@ impl<'a> Lexer<'a> {
                         span: Span::new(start, self.pos),
                     });
                 }
+                '>' if self.peek_next() == Some('.') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::GreaterDot,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '>' => tokens.push(self.simple_token(TokenKind::Greater)),
+                '+' if self.peek_next() == Some('.') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::PlusDot,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '+' if self.peek_next() == Some('%') => {
                     let start = self.pos;
                     self.pos += 2;
@@ -487,6 +581,14 @@ impl<'a> Lexer<'a> {
                     });
                 }
                 '+' => tokens.push(self.simple_token(TokenKind::Plus)),
+                '*' if self.peek_next() == Some('.') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::StarDot,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '*' if self.peek_next() == Some('%') => {
                     let start = self.pos;
                     self.pos += 2;
@@ -496,7 +598,23 @@ impl<'a> Lexer<'a> {
                     });
                 }
                 '*' => tokens.push(self.simple_token(TokenKind::Star)),
+                '/' if self.peek_next() == Some('.') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::SlashDot,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '/' => tokens.push(self.simple_token(TokenKind::Slash)),
+                '%' if self.peek_next() == Some('.') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::PercentDot,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '%' => tokens.push(self.simple_token(TokenKind::Percent)),
                 '.' if self.peek_next() == Some('.')
                     && self.chars.get(self.pos + 2) == Some(&'<') =>
@@ -518,6 +636,14 @@ impl<'a> Lexer<'a> {
                         span: Span::new(start, self.pos),
                     });
                 }
+                '.' if self.peek_next() == Some('.') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::DotDot,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '.' => tokens.push(self.simple_token(TokenKind::Dot)),
                 '-' if self.peek_next() == Some('%') => {
                     let start = self.pos;
@@ -527,9 +653,27 @@ impl<'a> Lexer<'a> {
                         span: Span::new(start, self.pos),
                     });
                 }
+                '-' if self.peek_next() == Some('.') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::MinusDot,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '-' => tokens.push(self.simple_token(TokenKind::Minus)),
                 '^' => tokens.push(self.simple_token(TokenKind::Caret)),
                 '|' => tokens.push(self.simple_token(TokenKind::Pipe)),
+                '=' if self.peek_next() == Some('=')
+                    && self.chars.get(self.pos + 2) == Some(&'.') =>
+                {
+                    let start = self.pos;
+                    self.pos += 3;
+                    tokens.push(Token {
+                        kind: TokenKind::EqualEqualDot,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '=' if self.peek_next() == Some('=') => {
                     let start = self.pos;
                     self.pos += 2;
@@ -596,14 +740,14 @@ impl<'a> Lexer<'a> {
         while matches!(self.peek(), Some(ch) if ch.is_ascii_digit()) {
             self.pos += 1;
         }
-        if self.peek() == Some('.')
-            && self.peek_next().is_some_and(|next| next.is_ascii_digit())
-        {
+        if self.peek() == Some('.') && self.peek_next().is_some_and(|next| next.is_ascii_digit()) {
             self.pos += 1;
             while matches!(self.peek(), Some(ch) if ch.is_ascii_digit()) {
                 self.pos += 1;
             }
-            let value = self.input[start..self.pos].parse::<f64>().unwrap_or_default();
+            let value = self.input[start..self.pos]
+                .parse::<f64>()
+                .unwrap_or_default();
             return Token {
                 kind: TokenKind::Float(value.to_bits()),
                 span: Span::new(start, self.pos),
@@ -655,12 +799,16 @@ impl<'a> Lexer<'a> {
             "match" => TokenKind::Match,
             "for" => TokenKind::For,
             "while" => TokenKind::While,
+            "defer" => TokenKind::Defer,
+            "break" => TokenKind::Break,
+            "continue" => TokenKind::Continue,
             "try" => TokenKind::Try,
             "orelse" => TokenKind::Orelse,
             "catch" => TokenKind::Catch,
             "struct" => TokenKind::Struct,
             "tag" => TokenKind::Tag,
             "error" => TokenKind::Error,
+            "protocol" => TokenKind::Protocol,
             "give" => TokenKind::Give,
             "return" => TokenKind::Return,
             "mut" => TokenKind::Mut,
@@ -758,6 +906,9 @@ impl Parser {
             TokenKind::Error if !comptime => {
                 Some(ItemSyntax::Error(self.parse_error(name, name_span)))
             }
+            TokenKind::Protocol if !comptime => {
+                Some(ItemSyntax::Protocol(self.parse_protocol(name, name_span)))
+            }
             TokenKind::Struct => {
                 self.error_here("`comptime` is only allowed before `proc`");
                 None
@@ -770,11 +921,15 @@ impl Parser {
                 self.error_here("`comptime` is only allowed before `proc`");
                 None
             }
+            TokenKind::Protocol => {
+                self.error_here("`comptime` is only allowed before `proc`");
+                None
+            }
             TokenKind::Proc => Some(ItemSyntax::Proc(self.parse_proc(name, name_span, comptime))),
             _ if !comptime => Some(ItemSyntax::Const(self.parse_const(name, name_span)?)),
             _ => {
                 self.error_here(
-                    "expected `struct`, `tag`, `error`, `proc`, or a comptime value after `::`",
+                    "expected `struct`, `tag`, `error`, `protocol`, `proc`, or a comptime value after `::`",
                 );
                 None
             }
@@ -847,6 +1002,11 @@ impl Parser {
                         TokenKind::Error if !comptime => members.push(StructMemberSyntax::Item(
                             ItemSyntax::Error(self.parse_error(member_name, member_name_span)),
                         )),
+                        TokenKind::Protocol if !comptime => {
+                            members.push(StructMemberSyntax::Item(ItemSyntax::Protocol(
+                                self.parse_protocol(member_name, member_name_span),
+                            )))
+                        }
                         TokenKind::Struct => {
                             self.error_here("`comptime` is only allowed before `proc`");
                             self.synchronize_brace();
@@ -858,6 +1018,11 @@ impl Parser {
                             break;
                         }
                         TokenKind::Error => {
+                            self.error_here("`comptime` is only allowed before `proc`");
+                            self.synchronize_brace();
+                            break;
+                        }
+                        TokenKind::Protocol => {
                             self.error_here("`comptime` is only allowed before `proc`");
                             self.synchronize_brace();
                             break;
@@ -875,7 +1040,7 @@ impl Parser {
                         }
                         _ => {
                             self.error_here(
-                                "expected `struct`, `tag`, `error`, `proc`, or a comptime value after `::`",
+                                "expected `struct`, `tag`, `error`, `protocol`, `proc`, or a comptime value after `::`",
                             );
                             self.synchronize_brace();
                             break;
@@ -968,7 +1133,56 @@ impl Parser {
         }
     }
 
+    fn parse_protocol(&mut self, name: String, name_span: Span) -> ProtocolSyntax {
+        self.bump();
+        self.expect(TokenKind::LBrace, "expected `{` after `protocol`");
+        self.skip_newlines();
+
+        let mut methods = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let Some((method_name, method_name_span)) =
+                self.expect_ident_with_span("expected protocol method name")
+            else {
+                self.synchronize_brace();
+                break;
+            };
+            self.expect(
+                TokenKind::DoubleColon,
+                "expected `::` after protocol method name",
+            );
+            if !self.at(&TokenKind::Proc) {
+                self.error_here("protocol members must be `proc` signatures");
+                self.synchronize_brace();
+                break;
+            }
+            methods.push(self.parse_proc_signature(method_name, method_name_span, false));
+            if self.at(&TokenKind::Comma) {
+                self.bump();
+            }
+            self.skip_newlines();
+        }
+
+        self.expect(TokenKind::RBrace, "expected `}` after protocol body");
+        ProtocolSyntax {
+            name,
+            name_span,
+            note: None,
+            methods,
+        }
+    }
+
     fn parse_proc(&mut self, name: String, name_span: Span, comptime: bool) -> ProcSyntax {
+        let mut proc = self.parse_proc_signature(name, name_span, comptime);
+        proc.body = self.parse_block();
+        proc
+    }
+
+    fn parse_proc_signature(
+        &mut self,
+        name: String,
+        name_span: Span,
+        comptime: bool,
+    ) -> ProcSyntax {
         self.bump();
         self.expect(TokenKind::LParen, "expected `(` after `proc`");
 
@@ -1012,7 +1226,6 @@ impl Parser {
             None
         };
 
-        let body = self.parse_block();
         ProcSyntax {
             name,
             name_span,
@@ -1021,7 +1234,9 @@ impl Parser {
             params,
             params_trailing_comma,
             return_type,
-            body,
+            body: BlockSyntax {
+                statements: Vec::new(),
+            },
         }
     }
 
@@ -1047,6 +1262,17 @@ impl Parser {
             TokenKind::Match => Some(StmtSyntax::Match(self.parse_match_statement()?)),
             TokenKind::For => Some(StmtSyntax::For(self.parse_for_statement()?)),
             TokenKind::While => Some(StmtSyntax::While(self.parse_while_statement()?)),
+            TokenKind::Defer => Some(StmtSyntax::Defer(self.parse_defer_statement()?)),
+            TokenKind::Break => {
+                let span = self.current_span();
+                self.bump();
+                Some(StmtSyntax::Break(span))
+            }
+            TokenKind::Continue => {
+                let span = self.current_span();
+                self.bump();
+                Some(StmtSyntax::Continue(span))
+            }
             TokenKind::Give => {
                 self.bump();
                 Some(StmtSyntax::Give(self.parse_expr()?))
@@ -1098,6 +1324,12 @@ impl Parser {
         self.skip_newlines();
         let body = self.parse_block();
         Some(WhileSyntax { condition, body })
+    }
+
+    fn parse_defer_statement(&mut self) -> Option<BlockSyntax> {
+        self.expect(TokenKind::Defer, "expected `defer`");
+        self.skip_newlines();
+        Some(self.parse_block())
     }
 
     fn parse_for_statement(&mut self) -> Option<ForSyntax> {
@@ -1265,20 +1497,30 @@ impl Parser {
 
     fn parse_binding(&mut self) -> Option<BindingSyntax> {
         let (name, name_span) = self.expect_ident_with_span("expected binding name")?;
-        let (mutable, ty) = match self.current_kind() {
+        let (reassignable, mutable, ty) = match self.current_kind() {
             TokenKind::DoubleColon => {
                 self.bump();
-                (false, None)
+                (false, false, None)
             }
             TokenKind::ColonEqual => {
                 self.bump();
-                (true, None)
+                (true, false, None)
             }
             TokenKind::Colon => {
                 self.bump();
+                let mutable = if self.at(&TokenKind::Mut) {
+                    self.bump();
+                    true
+                } else {
+                    false
+                };
                 let ty = self.parse_type();
-                let mutable = match self.current_kind() {
+                let reassignable = match self.current_kind() {
                     TokenKind::Colon => {
+                        if mutable {
+                            self.error_here("mutable typed bindings use `=` before the value");
+                            return None;
+                        }
                         self.bump();
                         false
                     }
@@ -1291,7 +1533,7 @@ impl Parser {
                         return None;
                     }
                 };
-                (mutable, Some(ty))
+                (reassignable, mutable, Some(ty))
             }
             _ => {
                 self.error_here("expected `::`, `:=`, or `: type :`/`: type =` binding syntax");
@@ -1301,6 +1543,7 @@ impl Parser {
 
         let value = self.parse_expr()?;
         Some(BindingSyntax {
+            reassignable,
             mutable,
             name,
             name_span,
@@ -1481,6 +1724,27 @@ impl Parser {
                 self.bump();
                 ExprSyntax::String(value, span)
             }
+            TokenKind::LBracket => {
+                let start = self.current_span().start;
+                self.bump();
+                self.skip_newlines();
+                let mut values = Vec::new();
+                while !self.at(&TokenKind::RBracket) && !self.at(&TokenKind::Eof) {
+                    let Some(value) = self.parse_expr() else {
+                        break;
+                    };
+                    values.push(value);
+                    if self.at(&TokenKind::Comma) {
+                        self.bump();
+                        self.skip_newlines();
+                    } else {
+                        break;
+                    }
+                }
+                let end = self.current_span().end;
+                self.expect(TokenKind::RBracket, "expected `]` after array literal");
+                ExprSyntax::ArrayValue(values, Span::new(start, end))
+            }
             TokenKind::Ident(name) => {
                 let name = name.clone();
                 let span = self.current_span();
@@ -1564,7 +1828,15 @@ impl Parser {
                                         self.parse_error(member_name, member_name_span),
                                     )))
                                 }
-                                TokenKind::Struct | TokenKind::Tag | TokenKind::Error
+                                TokenKind::Protocol if !comptime => {
+                                    members.push(StructMemberSyntax::Item(ItemSyntax::Protocol(
+                                        self.parse_protocol(member_name, member_name_span),
+                                    )))
+                                }
+                                TokenKind::Struct
+                                | TokenKind::Tag
+                                | TokenKind::Error
+                                | TokenKind::Protocol
                                     if comptime =>
                                 {
                                     self.error_here("`comptime` is only allowed before `proc`");
@@ -1584,7 +1856,7 @@ impl Parser {
                                 }
                                 _ => {
                                     self.error_here(
-                                        "expected `struct`, `tag`, `error`, `proc`, or a comptime value after `::`",
+                                        "expected `struct`, `tag`, `error`, `protocol`, `proc`, or a comptime value after `::`",
                                     );
                                     self.synchronize_brace();
                                     break;
@@ -1629,9 +1901,30 @@ impl Parser {
                 let start = syntax_expr_span(&expr).start;
                 self.bump();
                 let index = self.parse_expr()?;
-                let end = syntax_expr_span(&index).end;
-                self.expect(TokenKind::RBracket, "expected `]` after index expression");
-                expr = ExprSyntax::Index(Box::new(expr), Box::new(index), Span::new(start, end));
+                if self.at(&TokenKind::DotDot) {
+                    self.bump();
+                    let range_end = if self.at(&TokenKind::RBracket) {
+                        None
+                    } else {
+                        Some(Box::new(self.parse_expr()?))
+                    };
+                    let end = range_end
+                        .as_ref()
+                        .map(|expr| syntax_expr_span(expr).end)
+                        .unwrap_or_else(|| syntax_expr_span(&index).end);
+                    self.expect(TokenKind::RBracket, "expected `]` after slice range");
+                    expr = ExprSyntax::SliceRange {
+                        base: Box::new(expr),
+                        start: Box::new(index),
+                        end: range_end,
+                        span: Span::new(start, end),
+                    };
+                } else {
+                    let end = syntax_expr_span(&index).end;
+                    self.expect(TokenKind::RBracket, "expected `]` after index expression");
+                    expr =
+                        ExprSyntax::Index(Box::new(expr), Box::new(index), Span::new(start, end));
+                }
                 continue;
             }
             if allow_tag_value
@@ -1654,7 +1947,13 @@ impl Parser {
                 let mut args = Vec::new();
                 self.skip_newlines();
                 while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-                    args.push(self.parse_expr()?);
+                    if args.is_empty()
+                        && matches!(&expr, ExprSyntax::Builtin(builtin) if matches!(builtin.name.as_str(), "intCast" | "truncate" | "ptrCast"))
+                    {
+                        args.push(ExprSyntax::Type(self.parse_type()));
+                    } else {
+                        args.push(self.parse_expr()?);
+                    }
                     if self.at(&TokenKind::Comma) {
                         self.bump();
                         self.skip_newlines();
@@ -1724,9 +2023,11 @@ impl Parser {
 
     fn try_parse_struct_value_expr(&mut self) -> Option<ExprSyntax> {
         let start = self.index;
+        let diagnostics_len = self.diagnostics.len();
         let ty = self.parse_type();
         if !self.at(&TokenKind::Dot) || self.peek_kind_n(1) != Some(&TokenKind::LBrace) {
             self.index = start;
+            self.diagnostics.truncate(diagnostics_len);
             return None;
         }
 
@@ -1773,6 +2074,8 @@ impl Parser {
         match self.current_kind() {
             TokenKind::Plus => Some(BinaryOpSyntax::Add),
             TokenKind::Minus => Some(BinaryOpSyntax::Sub),
+            TokenKind::PlusDot => Some(BinaryOpSyntax::FloatAdd),
+            TokenKind::MinusDot => Some(BinaryOpSyntax::FloatSub),
             TokenKind::PlusWrap => Some(BinaryOpSyntax::AddWrap),
             TokenKind::MinusWrap => Some(BinaryOpSyntax::SubWrap),
             _ => None,
@@ -1786,6 +2089,11 @@ impl Parser {
             TokenKind::LessEqual => Some(BinaryOpSyntax::Le),
             TokenKind::Greater => Some(BinaryOpSyntax::Gt),
             TokenKind::GreaterEqual => Some(BinaryOpSyntax::Ge),
+            TokenKind::EqualEqualDot => Some(BinaryOpSyntax::FloatEq),
+            TokenKind::LessDot => Some(BinaryOpSyntax::FloatLt),
+            TokenKind::LessEqualDot => Some(BinaryOpSyntax::FloatLe),
+            TokenKind::GreaterDot => Some(BinaryOpSyntax::FloatGt),
+            TokenKind::GreaterEqualDot => Some(BinaryOpSyntax::FloatGe),
             _ => None,
         }
     }
@@ -1795,6 +2103,9 @@ impl Parser {
             TokenKind::Star => Some(BinaryOpSyntax::Mul),
             TokenKind::Slash => Some(BinaryOpSyntax::Div),
             TokenKind::Percent => Some(BinaryOpSyntax::Rem),
+            TokenKind::StarDot => Some(BinaryOpSyntax::FloatMul),
+            TokenKind::SlashDot => Some(BinaryOpSyntax::FloatDiv),
+            TokenKind::PercentDot => Some(BinaryOpSyntax::FloatRem),
             TokenKind::StarWrap => Some(BinaryOpSyntax::MulWrap),
             _ => None,
         }
@@ -1817,13 +2128,26 @@ impl Parser {
         let base = if self.at(&TokenKind::LBracket) {
             let start = self.current_span().start;
             self.bump();
-            let many = if matches!(self.current_kind(), TokenKind::Star) {
+            let fixed_len = match self.current_kind() {
+                TokenKind::Int(value) => {
+                    let len = if *value >= 0 {
+                        *value as u64
+                    } else {
+                        self.error_here("fixed array length must be non-negative");
+                        0
+                    };
+                    self.bump();
+                    Some(len)
+                }
+                _ => None,
+            };
+            let many = if fixed_len.is_none() && matches!(self.current_kind(), TokenKind::Star) {
                 self.bump();
                 true
             } else {
                 false
             };
-            let zero_terminated = if self.at(&TokenKind::Colon) {
+            let zero_terminated = if fixed_len.is_none() && self.at(&TokenKind::Colon) {
                 self.bump();
                 match self.current_kind() {
                     TokenKind::Int(0) => {
@@ -1839,7 +2163,7 @@ impl Parser {
                 false
             };
             self.expect(TokenKind::RBracket, "expected `]` in slice type");
-            let allocator = if self.at(&TokenKind::LParen) {
+            let allocator = if fixed_len.is_none() && self.at(&TokenKind::LParen) {
                 self.bump();
                 let allocator = self.parse_expr().map(Box::new).unwrap_or_else(|| {
                     Box::new(ExprSyntax::Name(NameExprSyntax {
@@ -1860,8 +2184,14 @@ impl Parser {
             };
             let element = self.parse_type();
             let end = type_span(&element).end;
-            if many {
-                TypeSyntax::ManyPointer {
+            if let Some(len) = fixed_len {
+                TypeSyntax::FixedArray {
+                    span: Span::new(start, end),
+                    len,
+                    element: Box::new(element),
+                }
+            } else if many {
+                TypeSyntax::UnknownArray {
                     span: Span::new(start, end),
                     allocator,
                     zero_terminated,
@@ -1934,12 +2264,16 @@ impl Parser {
             let mut args = Vec::new();
             self.skip_newlines();
             while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-                args.push(self.parse_expr().unwrap_or_else(|| {
-                    ExprSyntax::Name(NameExprSyntax {
-                        name: "_".to_string(),
-                        span: Span::new(0, 0),
-                    })
-                }));
+                if builtin.name == "conforms" && self.at_type_start() {
+                    args.push(ExprSyntax::Type(self.parse_type()));
+                } else {
+                    args.push(self.parse_expr().unwrap_or_else(|| {
+                        ExprSyntax::Name(NameExprSyntax {
+                            name: "_".to_string(),
+                            span: Span::new(0, 0),
+                        })
+                    }));
+                }
                 if self.at(&TokenKind::Comma) {
                     self.bump();
                     self.skip_newlines();
@@ -1948,7 +2282,10 @@ impl Parser {
                 }
             }
             let end = self.current_span().end;
-            self.expect(TokenKind::RParen, "expected `)` after builtin type arguments");
+            self.expect(
+                TokenKind::RParen,
+                "expected `)` after builtin type arguments",
+            );
             TypeSyntax::BuiltinCall {
                 builtin,
                 args,
@@ -2290,6 +2627,12 @@ fn annotate_notes(source: &str, module: &mut ModuleSyntax) {
             ItemSyntax::Error(item) => {
                 item.note = extract_note_before(source, item.name_span);
             }
+            ItemSyntax::Protocol(item) => {
+                item.note = extract_note_before(source, item.name_span);
+                for method in &mut item.methods {
+                    method.note = extract_note_before(source, method.name_span);
+                }
+            }
             ItemSyntax::Const(item) => {
                 item.note = extract_note_before(source, item.name_span);
             }
@@ -2315,6 +2658,12 @@ fn annotate_struct_member_notes(source: &str, members: &mut [StructMemberSyntax]
                 }
                 ItemSyntax::Error(item) => {
                     item.note = extract_note_before(source, item.name_span);
+                }
+                ItemSyntax::Protocol(item) => {
+                    item.note = extract_note_before(source, item.name_span);
+                    for method in &mut item.methods {
+                        method.note = extract_note_before(source, method.name_span);
+                    }
                 }
                 ItemSyntax::Const(item) => {
                     item.note = extract_note_before(source, item.name_span);
@@ -2383,8 +2732,9 @@ fn type_span(ty: &TypeSyntax) -> Span {
         TypeSyntax::Path { span, .. } => *span,
         TypeSyntax::Call { span, .. } => *span,
         TypeSyntax::BuiltinCall { span, .. } => *span,
-        TypeSyntax::Slice { span, .. } => *span,
-        TypeSyntax::ManyPointer { span, .. } => *span,
+        TypeSyntax::Slice { span, .. }
+        | TypeSyntax::UnknownArray { span, .. }
+        | TypeSyntax::FixedArray { span, .. } => *span,
         TypeSyntax::Option { span, .. } => *span,
         TypeSyntax::ErrorUnion { span, .. } => *span,
         TypeSyntax::Pointer { span, .. } => *span,
@@ -2398,12 +2748,14 @@ fn syntax_expr_span(expr: &ExprSyntax) -> Span {
         | ExprSyntax::Float(_, span)
         | ExprSyntax::Bool(_, span)
         | ExprSyntax::String(_, span)
+        | ExprSyntax::ArrayValue(_, span)
         | ExprSyntax::StructType(_, span)
         | ExprSyntax::StructValue(_, _, span)
         | ExprSyntax::AddressOf(_, span)
         | ExprSyntax::Deref(_, span)
         | ExprSyntax::TagValue(_, _, span)
         | ExprSyntax::Index(_, _, span)
+        | ExprSyntax::SliceRange { span, .. }
         | ExprSyntax::Not(_, span)
         | ExprSyntax::Try(_, span)
         | ExprSyntax::OrElse(_, _, span)
@@ -2430,14 +2782,14 @@ mod tests {
         let source = r#"
             ; a comment
             Vec2 :: struct {
-                x : isize,
-                y : isize,
+                x : i64,
+                y : i64,
             }
 
-            main :: proc (input: mut Vec2,) isize {
+            main :: proc (input: mut Vec2,) i64 {
                 point : Vec2 = input
                 value :: 1
-                typed : isize = value
+                typed : i64 = value
                 counter := 1
                 counter = 2
                 self_ty :: @This()
@@ -2464,12 +2816,54 @@ mod tests {
                 match &proc.body.statements[0] {
                     super::StmtSyntax::Binding(binding) => {
                         assert_eq!(binding.note, None);
+                        assert!(binding.reassignable);
+                        assert!(!binding.mutable);
                     }
                     _ => panic!("expected binding"),
+                }
+                match &proc.body.statements[3] {
+                    super::StmtSyntax::Binding(binding) => {
+                        assert!(binding.reassignable);
+                        assert!(!binding.mutable);
+                    }
+                    _ => panic!("expected typed reassignable binding"),
                 }
             }
             _ => panic!("expected proc"),
         }
+    }
+
+    #[test]
+    fn parses_mutable_typed_binding_separately_from_reassignable_binding() {
+        let source = r#"
+            main :: proc() {
+                owned : mut Vec2 = input
+                reassignable : Vec2 = input
+                readonly : Vec2 : input
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
+            panic!("expected proc");
+        };
+        let bindings = proc
+            .body
+            .statements
+            .iter()
+            .map(|statement| match statement {
+                super::StmtSyntax::Binding(binding) => binding,
+                _ => panic!("expected binding"),
+            })
+            .collect::<Vec<_>>();
+
+        assert!(bindings[0].reassignable);
+        assert!(bindings[0].mutable);
+        assert!(bindings[1].reassignable);
+        assert!(!bindings[1].mutable);
+        assert!(!bindings[2].reassignable);
+        assert!(!bindings[2].mutable);
     }
 
     #[test]
@@ -2501,7 +2895,7 @@ mod tests {
     fn parses_nested_struct_members() {
         let source = r#"
             Vec2 :: struct {
-                x : isize,
+                x : i64,
                 zero :: proc() Vec2 {
                     return value
                 }
@@ -2600,14 +2994,18 @@ mod tests {
         let source = r#"
             Buf :: struct {
                 bytes : []u8,
+                inline : [4]u8,
                 head : ^i32,
             }
 
             main :: proc(
                 input: []i64,
+                unknown: [*]mut u8,
+                inline: [3]i32,
                 ptr: ^f32,
             ) string {
                 view : []u8 : input
+                values : [3]i32 : [1, 2, 3]
                 return "ok"
             }
         "#;
@@ -2651,11 +3049,11 @@ mod tests {
             ArrayList :: comptime proc(T: type) type {
                 return struct {
                     items: []T,
-                    len: usize,
+                    len: u64,
                 }
             }
 
-            main :: proc(list: ArrayList(i32)) usize {
+            main :: proc(list: ArrayList(i32)) u64 {
                 return list.len
             }
         "#;
@@ -2696,10 +3094,10 @@ mod tests {
         let source = r#"
             ArrayList :: comptime proc(T: type) type {
                 return struct {
-                    size: usize,
+                    size: u64,
                     items: []T,
                     first :: proc(self: ArrayList(T)) T {
-                        return self.items.ptr^
+                        return self.items.ptr[0]
                     }
                 }
             }
@@ -2761,7 +3159,7 @@ mod tests {
     #[test]
     fn parses_type_calls_with_mixed_comptime_arguments() {
         let source = r#"
-            main :: proc(list: Array(i32, 4)) usize {
+            main :: proc(list: Array(i32, 4)) u64 {
                 return list.len
             }
         "#;
@@ -2816,7 +3214,7 @@ mod tests {
     #[test]
     fn parses_builtin_allocator_aware_type_constructors() {
         let source = r#"
-            main :: proc(items: [](.c_alloc)mut i32, ptr: ^(.gc_alloc)i32, text: [:0]u8, bytes: [*:0](.stack)mut u8) void {
+            main :: proc(items: [](.c_alloc)mut i32, ptr: ^(.c_alloc)i32, text: [:0]u8, bytes: ^mut (.stack)u8) void {
             }
         "#;
 
@@ -2827,19 +3225,35 @@ mod tests {
         };
         assert!(matches!(
             proc.params[0].ty,
-            super::TypeSyntax::Slice { allocator: Some(_), zero_terminated: false, mutable: true, .. }
+            super::TypeSyntax::Slice {
+                allocator: Some(_),
+                zero_terminated: false,
+                mutable: true,
+                ..
+            }
         ));
         assert!(matches!(
             proc.params[1].ty,
-            super::TypeSyntax::Pointer { allocator: Some(_), .. }
+            super::TypeSyntax::Pointer {
+                allocator: Some(_),
+                ..
+            }
         ));
         assert!(matches!(
             proc.params[2].ty,
-            super::TypeSyntax::Slice { allocator: None, zero_terminated: true, .. }
+            super::TypeSyntax::Slice {
+                allocator: None,
+                zero_terminated: true,
+                ..
+            }
         ));
         assert!(matches!(
             proc.params[3].ty,
-            super::TypeSyntax::ManyPointer { allocator: Some(_), zero_terminated: true, mutable: true, .. }
+            super::TypeSyntax::Pointer {
+                allocator: Some(_),
+                mutable: true,
+                ..
+            }
         ));
     }
 
@@ -3035,6 +3449,57 @@ mod tests {
     }
 
     #[test]
+    fn parses_defer_blocks() {
+        let source = r#"
+            main :: proc() void {
+                value : mut i32 = 1
+                defer {
+                    value = 2
+                }
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(main_proc) = &result.module.items[0] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::Defer(block) = &main_proc.body.statements[1] else {
+            panic!("expected defer statement");
+        };
+        assert_eq!(block.statements.len(), 1);
+    }
+
+    #[test]
+    fn parses_break_and_continue() {
+        let source = r#"
+            main :: proc() void {
+                while true {
+                    continue
+                    break
+                }
+            }
+        "#;
+
+        let result = parse(source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(main_proc) = &result.module.items[0] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::While(while_stmt) = &main_proc.body.statements[0] else {
+            panic!("expected while statement");
+        };
+        assert!(matches!(
+            while_stmt.body.statements[0],
+            super::StmtSyntax::Continue(_)
+        ));
+        assert!(matches!(
+            while_stmt.body.statements[1],
+            super::StmtSyntax::Break(_)
+        ));
+    }
+
+    #[test]
     fn parses_option_types_and_match_patterns() {
         let source = r#"
             Node :: struct {
@@ -3212,6 +3677,38 @@ mod tests {
     }
 
     #[test]
+    fn parses_protocol_declarations() {
+        let result = parse(
+            r#"
+            Writer :: protocol {
+                write :: proc(bytes: []u8) u64
+                flush :: proc() void
+            }
+
+            copy :: proc(T: @conforms(Writer)) void {
+            }
+            "#,
+        );
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Protocol(protocol) = &result.module.items[0] else {
+            panic!("expected protocol");
+        };
+        assert_eq!(protocol.name, "Writer");
+        assert_eq!(protocol.methods.len(), 2);
+        assert_eq!(protocol.methods[0].name, "write");
+        assert_eq!(protocol.methods[0].params.len(), 1);
+        assert!(protocol.methods[0].body.statements.is_empty());
+        assert_eq!(protocol.methods[1].name, "flush");
+        let ItemSyntax::Proc(proc) = &result.module.items[1] else {
+            panic!("expected proc");
+        };
+        assert!(matches!(
+            proc.params[0].ty,
+            super::TypeSyntax::BuiltinCall { .. }
+        ));
+    }
+
+    #[test]
     fn parses_direct_tag_constructors_in_match_scrutinees() {
         let source = r#"
             MyTag :: tag {
@@ -3352,7 +3849,10 @@ mod tests {
         };
         assert!(matches!(
             assign.target.projections.as_slice(),
-            [super::PlaceProjectionSyntax::Index(super::ExprSyntax::Int(0, _), _)]
+            [super::PlaceProjectionSyntax::Index(
+                super::ExprSyntax::Int(0, _),
+                _
+            )]
         ));
     }
 
@@ -3367,8 +3867,8 @@ mod tests {
     fn parses_float_literals_and_ordered_comparisons() {
         let source = r#"
             main :: proc() {
-                edge : bool = 1 < 2
-                value : f32 = 0.5
+                edge : bool = 1.0 <. 2.0
+                sum : f32 = 0.5 +. 1.5 *. 2.0
             }
         "#;
         let parsed = parse(source);
@@ -3381,12 +3881,15 @@ mod tests {
         };
         assert!(matches!(
             first.value,
-            super::ExprSyntax::Binary(_, super::BinaryOpSyntax::Lt, _, _)
+            super::ExprSyntax::Binary(_, super::BinaryOpSyntax::FloatLt, _, _)
         ));
         let super::StmtSyntax::Binding(second) = &proc.body.statements[1] else {
             panic!("expected second binding");
         };
-        assert!(matches!(second.value, super::ExprSyntax::Float(_, _)));
+        assert!(matches!(
+            second.value,
+            super::ExprSyntax::Binary(_, super::BinaryOpSyntax::FloatAdd, _, _)
+        ));
     }
 
     #[test]
@@ -3403,6 +3906,23 @@ mod tests {
         assert!(matches!(
             args[2],
             super::ExprSyntax::Type(super::TypeSyntax::Proc { .. })
+        ));
+    }
+
+    #[test]
+    fn parses_cast_builtin_type_argument() {
+        let source = r#"value :: @ptrCast([*]mut i32, items)"#;
+        let parsed = parse(source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let ItemSyntax::Const(item) = &parsed.module.items[0] else {
+            panic!("expected const");
+        };
+        let super::ExprSyntax::Call(_, args) = &item.value else {
+            panic!("expected call");
+        };
+        assert!(matches!(
+            args[0],
+            super::ExprSyntax::Type(super::TypeSyntax::UnknownArray { .. })
         ));
     }
 

@@ -6,6 +6,7 @@ members = [
     "crates/ysa-diagnostics",
     "crates/ysa-driver",
     "crates/ysa-format",
+    "crates/ysa-lsp",
     "crates/ysa-alloc-runtime",
     "crates/ysa-midend",
     "crates/ysa-mir",
@@ -24,16 +25,18 @@ license = "MIT OR Apache-2.0"
 authors = ["ysa contributors"]
 
 [workspace.dependencies]
-inkwell = { version = "0.8.0", default-features = false, features = ["llvm21-1-prefer-dynamic", "target-x86", "target-aarch64"] }
-llvm-sys = "211.0.0"
+inkwell = { version = "0.9.0", default-features = false, features = ["llvm22-1-prefer-dynamic", "target-x86", "target-aarch64"] }
+llvm-sys = "221.0.0"
 salsa = "0.26.0"
 serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
 toml = "0.8.23"
 ysa-backend-llvm = { path = "crates/ysa-backend-llvm" }
 ysa-db = { path = "crates/ysa-db" }
 ysa-diagnostics = { path = "crates/ysa-diagnostics" }
 ysa-driver = { path = "crates/ysa-driver" }
 ysa-format = { path = "crates/ysa-format" }
+ysa-lsp = { path = "crates/ysa-lsp" }
 ysa-alloc-runtime = { path = "crates/ysa-alloc-runtime" }
 ysa-midend = { path = "crates/ysa-midend" }
 ysa-mir = { path = "crates/ysa-mir" }

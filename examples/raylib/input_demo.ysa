@@ -7,7 +7,7 @@ main :: proc() i32 {
     background : Color = raylib.color_from_hex(219025663)
     player_color : Color = raylib.color_from_hex(404232447)
     text_color : Color = raylib.color_from_hex(3928694783)
-    player : Rectangle = raylib.rect(420.0, 220.0, 120.0, 90.0)
+    player : mut Rectangle = raylib.rect(420.0, 220.0, 120.0, 90.0)
     speed : f32 = 240.0
 
     raylib.init_window(960, 540, title)
@@ -18,28 +18,28 @@ main :: proc() i32 {
 
         match raylib.is_key_down(raylib.key_right()) {
             true => {
-                player.x = player.x + speed * dt
+                player.x = player.x +. speed *. dt
             }
             false => {}
         }
 
         match raylib.is_key_down(raylib.key_left()) {
             true => {
-                player.x = player.x - speed * dt
+                player.x = player.x -. speed *. dt
             }
             false => {}
         }
 
         match raylib.is_key_down(raylib.key_down()) {
             true => {
-                player.y = player.y + speed * dt
+                player.y = player.y +. speed *. dt
             }
             false => {}
         }
 
         match raylib.is_key_down(raylib.key_up()) {
             true => {
-                player.y = player.y - speed * dt
+                player.y = player.y -. speed *. dt
             }
             false => {}
         }

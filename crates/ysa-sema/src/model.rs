@@ -10,6 +10,11 @@ pub enum BinaryOp {
     Mul,
     Div,
     Rem,
+    FloatAdd,
+    FloatSub,
+    FloatMul,
+    FloatDiv,
+    FloatRem,
     AddWrap,
     SubWrap,
     MulWrap,
@@ -27,6 +32,9 @@ pub enum CompareOp {
     Lt,
     Le,
     Eq,
+    FloatLt,
+    FloatLe,
+    FloatEq,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -114,11 +122,13 @@ pub enum ContainerKind {
     Module,
     Struct,
     Tag,
+    Protocol,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decl {
     Struct(StructDecl),
+    Protocol(ProtocolDecl),
     Const(ConstDecl),
     Proc(ProcDecl),
 }
@@ -126,6 +136,7 @@ pub enum Decl {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeclHead {
     Struct(StructDecl),
+    Protocol(ProtocolDecl),
     Const(ConstHead),
     Proc(ProcHead),
 }
@@ -187,6 +198,18 @@ pub struct ConstHead {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtocolDecl {
+    pub decl_id: DeclId,
+    pub container_id: ContainerId,
+    pub parent_container_id: ContainerId,
+    pub canonical_path: CanonicalPath,
+    pub name: String,
+    pub definition_span: Span,
+    pub note: Option<syntax::Note>,
+    pub methods: Vec<ProcHead>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConstDecl {
     pub decl_id: DeclId,
     pub container_id: ContainerId,
@@ -202,6 +225,14 @@ pub struct ConstDecl {
 pub struct ProcParam {
     pub binding: Binding,
     pub mode: ParamMode,
+    pub constraints: Vec<ProtocolConstraint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtocolConstraint {
+    pub protocol_name: String,
+    pub protocol_span: Span,
+    pub protocol_decl_id: Option<DeclId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,6 +301,7 @@ pub struct Binding {
     pub definition_span: Span,
     pub note: Option<syntax::Note>,
     pub ty: Type,
+    pub reassignable: bool,
     pub mutable: bool,
 }
 
@@ -350,6 +382,13 @@ pub enum Stmt {
     },
     For(ForStmt),
     While(WhileStmt),
+    Defer(Block),
+    Break {
+        span: Span,
+    },
+    Continue {
+        span: Span,
+    },
     Give {
         span: Span,
         value: Expr,
@@ -391,6 +430,7 @@ pub enum ExprKind {
     Float(u64),
     Bool(bool),
     String(String),
+    ArrayValueLiteral(Vec<Expr>),
     StructTypeLiteral(Vec<FieldDecl>),
     StructValueLiteral(Vec<FieldValueExpr>),
     TagValueLiteral {
@@ -410,6 +450,11 @@ pub enum ExprKind {
     Deref(Box<Expr>),
     Field(Box<Expr>, String),
     SliceIndex(Box<Expr>, Box<Expr>),
+    SliceRange {
+        base: Box<Expr>,
+        start: Box<Expr>,
+        end: Option<Box<Expr>>,
+    },
     Call(Box<Expr>, Vec<Expr>),
     Try(Box<Expr>),
     OrElse(Box<Expr>, Box<Expr>),
@@ -443,8 +488,6 @@ pub enum Type {
     U16,
     U32,
     U64,
-    Isize,
-    Usize,
     F32,
     F64,
     String,
@@ -455,12 +498,16 @@ pub enum Type {
         gc_managed: bool,
         allocator: Option<AllocatorKind>,
     },
-    ManyPointer {
+    UnknownArray {
         element: Arc<Type>,
         zero_terminated: bool,
         mutable: bool,
         gc_managed: bool,
         allocator: Option<AllocatorKind>,
+    },
+    FixedArray {
+        element: Arc<Type>,
+        len: u64,
     },
     Option(Arc<Type>),
     ErrorUnion {
@@ -505,6 +552,7 @@ pub enum Value {
     Bool(bool),
     String(String),
     Struct(Vec<(String, Value)>),
+    Array(Vec<Value>),
     Allocator(AllocatorKind),
     Abi(AbiKind),
     TargetKind(TargetKindValue),
@@ -708,6 +756,7 @@ pub struct ModuleInfo {
     pub decls: DeclTable,
     pub structs: StructTable,
     pub proc_heads: HashMap<CanonicalPath, ProcHead>,
+    pub protocol_heads: HashMap<DeclId, ProtocolDecl>,
 }
 
 pub type ModuleRegistry = HashMap<CanonicalPath, ModuleInfo>;
@@ -728,6 +777,7 @@ impl DeclHead {
     pub(crate) fn canonical_module_key(&self) -> ModuleKey {
         match self {
             DeclHead::Struct(item) => item.canonical_path.module.clone(),
+            DeclHead::Protocol(item) => item.canonical_path.module.clone(),
             DeclHead::Const(item) => item.canonical_path.module.clone(),
             DeclHead::Proc(item) => item.canonical_path.module.clone(),
         }
@@ -756,8 +806,6 @@ impl Type {
             Type::U16 => "u16".to_string(),
             Type::U32 => "u32".to_string(),
             Type::U64 => "u64".to_string(),
-            Type::Isize => "isize".to_string(),
-            Type::Usize => "usize".to_string(),
             Type::F32 => "f32".to_string(),
             Type::F64 => "f64".to_string(),
             Type::String => "string".to_string(),
@@ -770,7 +818,11 @@ impl Type {
             } => {
                 let prefix = if *zero_terminated { "[:0]" } else { "[]" };
                 let mutability = if *mutable { "mut " } else { "" };
-                format!("{prefix}({}){mutability}{}", allocator.display(), element.display())
+                format!(
+                    "{prefix}({}){mutability}{}",
+                    allocator.display(),
+                    element.display()
+                )
             }
             Type::Slice {
                 element,
@@ -782,18 +834,7 @@ impl Type {
                 let mutability = if *mutable { "mut " } else { "" };
                 format!("{prefix}{mutability}{}", element.display())
             }
-            Type::ManyPointer {
-                element,
-                zero_terminated,
-                mutable,
-                allocator: Some(allocator),
-                ..
-            } => {
-                let prefix = if *zero_terminated { "[*:0]" } else { "[*]" };
-                let mutability = if *mutable { "mut " } else { "" };
-                format!("{prefix}({}){mutability}{}", allocator.display(), element.display())
-            }
-            Type::ManyPointer {
+            Type::UnknownArray {
                 element,
                 zero_terminated,
                 mutable,
@@ -802,6 +843,9 @@ impl Type {
                 let prefix = if *zero_terminated { "[*:0]" } else { "[*]" };
                 let mutability = if *mutable { "mut " } else { "" };
                 format!("{prefix}{mutability}{}", element.display())
+            }
+            Type::FixedArray { element, len } => {
+                format!("[{len}]{}", element.display())
             }
             Type::Option(inner) => format!("?{}", inner.display()),
             Type::ErrorUnion { error, payload } => {
@@ -850,6 +894,158 @@ impl Type {
     }
 }
 
+pub fn substitute_type_args(ty: &Type, type_args: &[(String, Type)]) -> Type {
+    if let Type::Aggregate(aggregate) = ty
+        && aggregate.module_key.is_none()
+        && let Some((_, replacement)) = type_args.iter().find(|(name, _)| name == &aggregate.name)
+    {
+        return replacement.clone();
+    }
+    match ty {
+        Type::Slice {
+            element,
+            zero_terminated,
+            mutable,
+            gc_managed,
+            allocator,
+        } => Type::Slice {
+            element: Arc::new(substitute_type_args(element, type_args)),
+            zero_terminated: *zero_terminated,
+            mutable: *mutable,
+            gc_managed: *gc_managed,
+            allocator: *allocator,
+        },
+        Type::UnknownArray {
+            element,
+            zero_terminated,
+            mutable,
+            gc_managed,
+            allocator,
+        } => Type::UnknownArray {
+            element: Arc::new(substitute_type_args(element, type_args)),
+            zero_terminated: *zero_terminated,
+            mutable: *mutable,
+            gc_managed: *gc_managed,
+            allocator: *allocator,
+        },
+        Type::FixedArray { element, len } => Type::FixedArray {
+            element: Arc::new(substitute_type_args(element, type_args)),
+            len: *len,
+        },
+        Type::Pointer {
+            pointee,
+            mutable,
+            gc_managed,
+            allocator,
+        } => Type::Pointer {
+            pointee: Arc::new(substitute_type_args(pointee, type_args)),
+            mutable: *mutable,
+            gc_managed: *gc_managed,
+            allocator: *allocator,
+        },
+        Type::Option(inner) => Type::Option(Arc::new(substitute_type_args(inner, type_args))),
+        Type::ErrorUnion { error, payload } => Type::ErrorUnion {
+            error: Arc::new(substitute_type_args(error, type_args)),
+            payload: Arc::new(substitute_type_args(payload, type_args)),
+        },
+        Type::Proc {
+            params,
+            return_type,
+        } => Type::Proc {
+            params: params
+                .iter()
+                .map(|param| ProcTypeParam {
+                    name: param.name.clone(),
+                    ty: substitute_type_args(&param.ty, type_args),
+                })
+                .collect(),
+            return_type: Arc::new(substitute_type_args(return_type, type_args)),
+        },
+        _ => ty.clone(),
+    }
+}
+
+pub fn specialization_key_for_type(ty: &Type) -> String {
+    match ty {
+        Type::Slice {
+            element,
+            zero_terminated,
+            mutable,
+            gc_managed,
+            allocator,
+        } => format!(
+            "{}{}{}{}{}",
+            if *zero_terminated { "[:0]" } else { "[]" },
+            allocator
+                .map(|allocator| format!("({})", allocator.display()))
+                .unwrap_or_default(),
+            if *mutable { "mut " } else { "" },
+            if *gc_managed { "gc " } else { "" },
+            specialization_key_for_type(element)
+        ),
+        Type::UnknownArray {
+            element,
+            zero_terminated,
+            mutable,
+            gc_managed,
+            allocator,
+        } => format!(
+            "{}{}{}{}{}",
+            if *zero_terminated { "[*:0]" } else { "[*]" },
+            allocator
+                .map(|allocator| format!("({})", allocator.display()))
+                .unwrap_or_default(),
+            if *mutable { "mut " } else { "" },
+            if *gc_managed { "gc " } else { "" },
+            specialization_key_for_type(element)
+        ),
+        Type::FixedArray { element, len } => {
+            format!("[{len}]{}", specialization_key_for_type(element))
+        }
+        Type::Pointer {
+            pointee,
+            mutable,
+            gc_managed,
+            allocator,
+        } => format!(
+            "^{}{}{}{}",
+            if *mutable { "mut " } else { "" },
+            allocator
+                .map(|allocator| format!("({})", allocator.display()))
+                .unwrap_or_default(),
+            if *gc_managed { "gc " } else { "" },
+            specialization_key_for_type(pointee)
+        ),
+        Type::Option(inner) => format!("?{}", specialization_key_for_type(inner)),
+        Type::ErrorUnion { error, payload } => format!(
+            "{}!{}",
+            specialization_key_for_type(error),
+            specialization_key_for_type(payload)
+        ),
+        Type::Proc {
+            params,
+            return_type,
+        } => format!(
+            "proc({}){}",
+            params
+                .iter()
+                .map(|param| format!("{}:{}", param.name, specialization_key_for_type(&param.ty)))
+                .collect::<Vec<_>>()
+                .join(","),
+            specialization_key_for_type(return_type)
+        ),
+        Type::Aggregate(aggregate) => match &aggregate.module_key {
+            Some(module_key) => format!(
+                "aggregate({:?},decl:{},name:{})",
+                module_key, aggregate.decl_id.0, aggregate.name
+            ),
+            None => format!("aggregate(unresolved:{})", aggregate.name),
+        },
+        Type::Module(path) => format!("module({})", path.mangle()),
+        _ => ty.display(),
+    }
+}
+
 impl ModuleKey {
     pub fn display(&self) -> &str {
         match self {
@@ -883,7 +1079,13 @@ impl Type {
                 element,
                 gc_managed,
                 ..
+            }
+            | Type::UnknownArray {
+                element,
+                gc_managed,
+                ..
             } => *gc_managed || element.uses_gc_managed_refs(),
+            Type::FixedArray { element, .. } => element.uses_gc_managed_refs(),
             Type::Option(inner) => inner.uses_gc_managed_refs(),
             Type::ErrorUnion { error, payload } => {
                 error.uses_gc_managed_refs() || payload.uses_gc_managed_refs()
@@ -907,7 +1109,7 @@ impl Type {
     pub fn allocator_kind(&self) -> Option<AllocatorKind> {
         match self {
             Type::Slice { allocator, .. }
-            | Type::ManyPointer { allocator, .. }
+            | Type::UnknownArray { allocator, .. }
             | Type::Pointer { allocator, .. } => *allocator,
             _ => None,
         }
@@ -919,7 +1121,7 @@ impl AllocatorKind {
         match self {
             Self::C => ".c_alloc",
             Self::Arena => ".arena_alloc",
-            Self::Gc => ".gc_alloc",
+            Self::Gc => "GC allocator",
             Self::Stack => ".stack",
         }
     }
@@ -964,7 +1166,9 @@ impl TargetOsValue {
 impl PartialEq for AggregateType {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name
-            && ((self.name.contains('(') && self.module_key.is_some() && other.module_key.is_some())
+            && ((self.name.contains('(')
+                && self.module_key.is_some()
+                && other.module_key.is_some())
                 || (self.module_key == other.module_key && self.decl_id == other.decl_id)
                 || !self.is_resolved()
                 || !other.is_resolved())
@@ -1072,6 +1276,24 @@ impl DeclTable {
             .get(&container_id)
             .and_then(|members| members.get(name))?;
         self.by_id.get(decl_id)
+    }
+
+    pub fn members_of(&self, container_id: ContainerId) -> Vec<&DeclInfo> {
+        let Some(members) = self.by_owner_container.get(&container_id) else {
+            return Vec::new();
+        };
+        let mut infos = members
+            .values()
+            .filter_map(|decl_id| self.by_id.get(decl_id))
+            .collect::<Vec<_>>();
+        infos.sort_by(|left, right| left.name.cmp(&right.name));
+        infos
+    }
+
+    pub fn all(&self) -> Vec<&DeclInfo> {
+        let mut infos = self.by_id.values().collect::<Vec<_>>();
+        infos.sort_by(|left, right| left.name.cmp(&right.name));
+        infos
     }
 }
 

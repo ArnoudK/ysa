@@ -30,7 +30,9 @@ impl Analyzer {
             let mut analyzed_args = Vec::with_capacity(arg_syntaxes.len() + 1);
             analyzed_args.push(base.clone());
             for (index, arg_syntax) in arg_syntaxes.iter().enumerate() {
-                let arg = if matches!(builtin_name, "create" | "alloc") && index == 0 {
+                let arg = if matches!(builtin_name, "$allocator.create" | "$allocator.alloc")
+                    && index == 0
+                {
                     self.analyze_type_argument_expr(
                         arg_syntax,
                         current_container_id,
@@ -275,13 +277,32 @@ impl Analyzer {
                 );
                 *arg = self.contextualize_expr_type(expr, &param.binding.ty);
             }
+            let (ty, resolved_to) = if !proc.comptime
+                && proc
+                    .params
+                    .iter()
+                    .any(|param| param.mode == ParamMode::Comptime)
+            {
+                resolve_direct_call(
+                    &callee,
+                    &args,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    &current_module_key(heads),
+                    &mut self.diagnostics,
+                )
+                .unwrap_or_else(|| (proc.return_type.clone(), callee.resolved_to.clone()))
+            } else {
+                (proc.return_type.clone(), callee.resolved_to.clone())
+            };
             return Some(Expr {
                 expr_id,
                 span: member_name.span,
                 kind: ExprKind::Call(Box::new(callee), args),
-                ty: proc.return_type.clone(),
+                ty,
                 const_value: None,
-                resolved_to: None,
+                resolved_to,
             });
         }
         if let Some(extern_ty) = extern_proc_type(&callee).cloned() {

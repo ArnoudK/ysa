@@ -104,11 +104,36 @@ pub enum Rvalue {
         ty: Type,
         place: Place,
     },
+    Cast {
+        source: SourceInfo,
+        kind: CastKind,
+        ty: Type,
+        source_ty: Type,
+        value: Operand,
+    },
     SliceIndex {
         source: SourceInfo,
         element_ty: Type,
         slice: Operand,
         index: Operand,
+    },
+    SliceRange {
+        source: SourceInfo,
+        ty: Type,
+        slice: Operand,
+        start: Operand,
+        end: Option<Operand>,
+    },
+    MemCopy {
+        source: SourceInfo,
+        dst: Operand,
+        src: Operand,
+        count: Option<Operand>,
+    },
+    MemSet {
+        source: SourceInfo,
+        dst: Operand,
+        value: Operand,
     },
     GcEnable {
         source: SourceInfo,
@@ -170,8 +195,18 @@ pub enum Constant {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CastKind {
+    Int,
+    Truncate,
+    Ptr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompareOp {
     Lt,
     Le,
     Eq,
+    FloatLt,
+    FloatLe,
+    FloatEq,
 }

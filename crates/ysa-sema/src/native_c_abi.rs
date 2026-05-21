@@ -4,9 +4,7 @@ use crate::{AggregateType, ProcTypeParam, Type};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeCAbiRegisterKind {
-    Integer {
-        size: u64,
-    },
+    Integer { size: u64 },
     Float32,
     Float64,
     Vector2F32,
@@ -116,11 +114,12 @@ where
         | Type::U16
         | Type::U32
         | Type::U64
-        | Type::Isize
-        | Type::Usize
         | Type::F32
         | Type::F64 => Ok(()),
-        Type::Pointer { .. } | Type::ManyPointer { .. } => Ok(()),
+        Type::Pointer { .. } | Type::UnknownArray { .. } => Ok(()),
+        Type::FixedArray { element, .. } => {
+            validate_native_c_extern_type_support(element, target, lookup_fields)
+        }
         Type::Aggregate(aggregate) => {
             classify_native_c_aggregate_pass_mode(aggregate, target, lookup_fields).map(|_| ())
         }
@@ -195,7 +194,9 @@ fn classify_eightbyte(
         };
         Some(match (class, piece_class) {
             (None, next) => next,
-            (Some(RegisterClass::Integer), _) | (_, RegisterClass::Integer) => RegisterClass::Integer,
+            (Some(RegisterClass::Integer), _) | (_, RegisterClass::Integer) => {
+                RegisterClass::Integer
+            }
             (Some(RegisterClass::Sse), RegisterClass::Sse) => RegisterClass::Sse,
         })
     })?;
@@ -248,9 +249,24 @@ where
         Type::I16 | Type::U16 => scalar_layout(base_offset, 2, 2, ScalarPieceKind::Integer, pieces),
         Type::I32 | Type::U32 => scalar_layout(base_offset, 4, 4, ScalarPieceKind::Integer, pieces),
         Type::I64 | Type::U64 => scalar_layout(base_offset, 8, 8, ScalarPieceKind::Integer, pieces),
-        Type::Isize | Type::Usize | Type::Pointer { .. } | Type::ManyPointer { .. } => {
+        Type::Pointer { .. } | Type::UnknownArray { .. } => {
             let size = target.pointer_size();
             scalar_layout(base_offset, size, size, ScalarPieceKind::Integer, pieces)
+        }
+        Type::FixedArray { element, len } => {
+            let mut offset = base_offset;
+            let mut align = 1;
+            let mut element_size = 0;
+            for _ in 0..*len {
+                let layout = aggregate_layout(element, offset, target, lookup_fields, pieces)?;
+                align = align.max(layout.align);
+                element_size = layout.size;
+                offset += layout.size;
+            }
+            Ok(Layout {
+                size: element_size.saturating_mul(*len),
+                align,
+            })
         }
         Type::F32 => scalar_layout(base_offset, 4, 4, ScalarPieceKind::Float32, pieces),
         Type::F64 => scalar_layout(base_offset, 8, 8, ScalarPieceKind::Float64, pieces),

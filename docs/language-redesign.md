@@ -34,6 +34,8 @@ cannot be written through.
 ```ysa
 point : mut Vec2 = input
 point.x = 1
+items : mut [3]i32 = [1, 2, 3]
+items[0] = 7
 ```
 
 For pointer types, mutability of the pointed-to value remains part of the pointer
@@ -44,13 +46,14 @@ readonly : ^i32
 writable : ^mut i32
 ```
 
-For slice and many-pointer views, mutability of the elements reached through the
-view is part of the sequence type:
+For slice and unknown-length array views, mutability of the elements reached
+through the view is part of the sequence type:
 
 ```ysa
 readonly_items : []i32
 writable_items : []mut i32
 precise_items  : [](.c_alloc)mut i32
+unknown_items  : [*]mut i32
 ```
 
 That gives the compiler one clean rule:
@@ -58,11 +61,16 @@ That gives the compiler one clean rule:
 - reassignability controls assignment to the binding itself,
 - binding mutability controls mutation of owned value fields,
 - pointer referent mutability controls writes through a pointer,
-- slice and many-pointer view mutability controls writes through indexes,
+- sequence view mutability controls writes through indexes,
 - address-taking should preserve the mutability fact of the source place.
 
 The compiler should reject attempts to write through immutable places with a
-diagnostic at the assignment target, not at the whole statement.
+diagnostic at the assignment target, not at the whole statement. Diagnostics
+should distinguish:
+
+- assignment to a non-reassignable root,
+- field or fixed-array index mutation through a nonmut root,
+- writes through read-only pointer, slice, or unknown-length array views.
 
 ## Place Expressions
 
@@ -74,7 +82,7 @@ Valid places are:
 - local bindings,
 - field chains rooted in a valid place,
 - dereferences of writable pointers,
-- indexes into writable slices, arrays, or many-pointers.
+- indexes into writable slices, arrays, or unknown-length arrays.
 
 Invalid places include:
 
@@ -82,6 +90,14 @@ Invalid places include:
 - procedure call results,
 - fields reached from immutable roots,
 - indexes into readonly views.
+
+`[*]T` is not a pointer form. It is a distinct unknown-length array view and the
+only operation it exposes is indexing.
+
+Conversions between sequence shapes should use explicit builtins. `@ptrCast([*]T,
+slice)` may drop a slice length when the element and mutability rules match.
+The compiler should reject implicit `[]T` to `[*]T` conversion, `[*]T` to `[]T`,
+and `[*]T` to `^T`.
 
 This avoids separate special cases such as "field assignment works differently
 from index assignment". If an expression cannot name storage, the compiler should
@@ -96,6 +112,11 @@ semantics first:
 - `match` for destructuring and exhaustive branch control,
 - `while` for condition loops,
 - `for` for ranges and sequence iteration.
+- `break` and `continue` for loop exits and skips,
+- `defer` for block-scoped cleanup.
+
+Deferred blocks run in last-in-first-out order when their enclosing block exits.
+For `return`, the return expression is evaluated before active defers run.
 
 `match` should become expression-capable later, but only after block typing is
 stable. Until then, statement-level `match` is enough and should be exhaustive
@@ -172,23 +193,25 @@ Allocation stays explicit and allocator-directed.
 The preferred builtin surface remains:
 
 ```ysa
-ptr   :: @create(.c_alloc, T)
-items :: @alloc(.gc_alloc, T, len)
-items = @realloc(.gc_alloc, items, new_len)
-@free(.c_alloc, ptr)
+alloc :: @createAlloc(.c_alloc)
+ptr   :: alloc.create(T)
+gc :: @createGC()
+items :: gc.allocator().alloc(T, len)
+items = gc.allocator().realloc(items, new_len)
+alloc.free(ptr)
 ```
 
-`@alloc(A, T, len)` returns a writable slice view because it creates fresh
+`alloc.alloc(T, len)` returns a writable slice view because it creates fresh
 storage:
 
 ```ysa
-items : [](.gc_alloc)mut T = @alloc(.gc_alloc, T, len)
+items : []mut T = alloc.alloc(T, len)
 ```
 
-The allocator argument is authoritative. The compiler should reject mismatches
+The allocator handle is authoritative. The compiler should reject mismatches
 when a precise allocator policy is known:
 
-- freeing `.gc_alloc` storage is invalid,
+- freeing GC-managed storage is invalid,
 - freeing `.arena_alloc` storage per allocation is invalid,
 - reallocating `.arena_alloc` or `.stack` storage is invalid,
 - using `.stack` in escaping positions is invalid.

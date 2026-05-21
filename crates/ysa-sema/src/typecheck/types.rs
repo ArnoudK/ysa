@@ -74,12 +74,22 @@ pub(crate) fn lower_binary_op(op: syntax::BinaryOpSyntax) -> Option<BinaryOp> {
         | syntax::BinaryOpSyntax::Lt
         | syntax::BinaryOpSyntax::Le
         | syntax::BinaryOpSyntax::Gt
-        | syntax::BinaryOpSyntax::Ge => return None,
+        | syntax::BinaryOpSyntax::Ge
+        | syntax::BinaryOpSyntax::FloatEq
+        | syntax::BinaryOpSyntax::FloatLt
+        | syntax::BinaryOpSyntax::FloatLe
+        | syntax::BinaryOpSyntax::FloatGt
+        | syntax::BinaryOpSyntax::FloatGe => return None,
         syntax::BinaryOpSyntax::Add => BinaryOp::Add,
         syntax::BinaryOpSyntax::Sub => BinaryOp::Sub,
         syntax::BinaryOpSyntax::Mul => BinaryOp::Mul,
         syntax::BinaryOpSyntax::Div => BinaryOp::Div,
         syntax::BinaryOpSyntax::Rem => BinaryOp::Rem,
+        syntax::BinaryOpSyntax::FloatAdd => BinaryOp::FloatAdd,
+        syntax::BinaryOpSyntax::FloatSub => BinaryOp::FloatSub,
+        syntax::BinaryOpSyntax::FloatMul => BinaryOp::FloatMul,
+        syntax::BinaryOpSyntax::FloatDiv => BinaryOp::FloatDiv,
+        syntax::BinaryOpSyntax::FloatRem => BinaryOp::FloatRem,
         syntax::BinaryOpSyntax::AddWrap => BinaryOp::AddWrap,
         syntax::BinaryOpSyntax::SubWrap => BinaryOp::SubWrap,
         syntax::BinaryOpSyntax::MulWrap => BinaryOp::MulWrap,
@@ -98,6 +108,9 @@ pub(crate) fn lower_compare_op(op: syntax::BinaryOpSyntax) -> Option<CompareOp> 
         syntax::BinaryOpSyntax::Lt => Some(CompareOp::Lt),
         syntax::BinaryOpSyntax::Le => Some(CompareOp::Le),
         syntax::BinaryOpSyntax::Eq => Some(CompareOp::Eq),
+        syntax::BinaryOpSyntax::FloatLt => Some(CompareOp::FloatLt),
+        syntax::BinaryOpSyntax::FloatLe => Some(CompareOp::FloatLe),
+        syntax::BinaryOpSyntax::FloatEq => Some(CompareOp::FloatEq),
         _ => None,
     }
 }
@@ -130,7 +143,7 @@ pub(crate) fn analyze_compare_expr(
     span: Span,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Type, Option<Value>) {
-    let Some(common_ty) = resolve_compare_type(lhs, rhs, diagnostics, span) else {
+    let Some(common_ty) = resolve_compare_type(lhs, rhs, op, diagnostics, span) else {
         return (Type::Unknown, None);
     };
 
@@ -140,6 +153,9 @@ pub(crate) fn analyze_compare_expr(
                 CompareOp::Lt => left < right,
                 CompareOp::Le => left <= right,
                 CompareOp::Eq => left == right,
+                CompareOp::FloatLt | CompareOp::FloatLe | CompareOp::FloatEq => {
+                    unreachable!("float comparison op accepted for integer operands")
+                }
             }))
         }
         (Some(Value::Float(left)), Some(Value::Float(right)), ty)
@@ -148,15 +164,22 @@ pub(crate) fn analyze_compare_expr(
             let left = f64::from_bits(*left);
             let right = f64::from_bits(*right);
             Some(Value::Bool(match op {
-                CompareOp::Lt => left < right,
-                CompareOp::Le => left <= right,
-                CompareOp::Eq => left == right,
+                CompareOp::FloatLt => left < right,
+                CompareOp::FloatLe => left <= right,
+                CompareOp::FloatEq => left == right,
+                CompareOp::Lt | CompareOp::Le | CompareOp::Eq => {
+                    unreachable!("integer comparison op accepted for float operands")
+                }
             }))
         }
         (Some(Value::Bool(left)), Some(Value::Bool(right)), Type::Bool) => {
             Some(Value::Bool(match op {
                 CompareOp::Eq => left == right,
-                CompareOp::Lt | CompareOp::Le => {
+                CompareOp::Lt
+                | CompareOp::Le
+                | CompareOp::FloatLt
+                | CompareOp::FloatLe
+                | CompareOp::FloatEq => {
                     diagnostics.push(Diagnostic::error(
                         "ordered comparison operators require numeric operands",
                         Some(span),
@@ -178,10 +201,10 @@ pub(crate) fn resolve_binary_type(
     diagnostics: &mut Vec<Diagnostic>,
     span: Span,
 ) -> Option<Type> {
-    if lhs.ty == Type::ConstInt && rhs.ty == Type::ConstInt {
+    if lhs.ty == Type::ConstInt && rhs.ty == Type::ConstInt && !is_float_op(op) {
         return Some(Type::ConstInt);
     }
-    if lhs.ty == Type::ConstFloat && rhs.ty == Type::ConstFloat {
+    if lhs.ty == Type::ConstFloat && rhs.ty == Type::ConstFloat && is_float_op(op) {
         return Some(Type::F64);
     }
 
@@ -192,6 +215,20 @@ pub(crate) fn resolve_binary_type(
     };
 
     if matches!(result_ty, Type::Unknown | Type::ConstInt | Type::ConstFloat) {
+        if is_float_op(op) && result_ty == Type::ConstInt {
+            diagnostics.push(Diagnostic::error(
+                "float operators require floating-point operands; use integer operators for integers",
+                Some(span),
+            ));
+            return None;
+        }
+        if !is_float_op(op) && result_ty == Type::ConstFloat {
+            diagnostics.push(Diagnostic::error(
+                "integer arithmetic operators require integer operands; use dot-suffixed operators for floats",
+                Some(span),
+            ));
+            return None;
+        }
         diagnostics.push(Diagnostic::error(
             "operator operands could not be typed",
             Some(span),
@@ -213,7 +250,15 @@ pub(crate) fn resolve_binary_type(
         return None;
     }
 
-    if is_wrapping_op(op) || is_bitwise_op(op) {
+    if is_float_op(op) {
+        if !is_float_like(&result_ty) {
+            diagnostics.push(Diagnostic::error(
+                "float operators require floating-point operands; use integer operators for integers",
+                Some(span),
+            ));
+            return None;
+        }
+    } else if is_wrapping_op(op) || is_bitwise_op(op) {
         if !is_integer_like(&result_ty) {
             diagnostics.push(Diagnostic::error(
                 "wrapping and bitwise operators require integer operands",
@@ -221,9 +266,9 @@ pub(crate) fn resolve_binary_type(
             ));
             return None;
         }
-    } else if !is_numeric_like(&result_ty) {
+    } else if !is_integer_like(&result_ty) {
         diagnostics.push(Diagnostic::error(
-            "arithmetic operators require numeric operands",
+            "integer arithmetic operators require integer operands; use dot-suffixed operators for floats",
             Some(span),
         ));
         return None;
@@ -235,12 +280,14 @@ pub(crate) fn resolve_binary_type(
 pub(crate) fn resolve_compare_type(
     lhs: &Expr,
     rhs: &Expr,
+    op: CompareOp,
     diagnostics: &mut Vec<Diagnostic>,
     span: Span,
 ) -> Option<Type> {
-    let result_ty = if lhs.ty == Type::ConstInt && rhs.ty == Type::ConstInt {
+    let float_compare = is_float_compare_op(op);
+    let result_ty = if lhs.ty == Type::ConstInt && rhs.ty == Type::ConstInt && !float_compare {
         Type::ConstInt
-    } else if lhs.ty == Type::ConstFloat && rhs.ty == Type::ConstFloat {
+    } else if lhs.ty == Type::ConstFloat && rhs.ty == Type::ConstFloat && float_compare {
         Type::F64
     } else if lhs.ty == Type::ConstInt || lhs.ty == Type::ConstFloat {
         rhs.ty.clone()
@@ -273,9 +320,23 @@ pub(crate) fn resolve_compare_type(
         return None;
     }
 
-    if !(is_numeric_like(&result_ty) || result_ty == Type::Bool) {
+    if float_compare {
+        if !is_float_like(&result_ty) {
+            diagnostics.push(Diagnostic::error(
+                "float comparison operators require floating-point operands",
+                Some(span),
+            ));
+            return None;
+        }
+    } else if is_float_like(&result_ty) {
         diagnostics.push(Diagnostic::error(
-            "comparison operators currently require numeric or bool operands",
+            "plain comparison operators do not compare floats; use dot-suffixed comparisons",
+            Some(span),
+        ));
+        return None;
+    } else if !(is_integer_like(&result_ty) || result_ty == Type::Bool) {
+        diagnostics.push(Diagnostic::error(
+            "comparison operators require integer operands or bool equality",
             Some(span),
         ));
         return None;
@@ -317,6 +378,17 @@ pub(crate) fn eval_const_int_binary(
                 lhs.checked_rem(rhs)
             }
         }
+        BinaryOp::FloatAdd
+        | BinaryOp::FloatSub
+        | BinaryOp::FloatMul
+        | BinaryOp::FloatDiv
+        | BinaryOp::FloatRem => {
+            diagnostics.push(Diagnostic::error(
+                "float operation cannot be evaluated as an integer constant",
+                Some(span),
+            ));
+            None
+        }
         BinaryOp::AddWrap => Some(lhs.wrapping_add(rhs)),
         BinaryOp::SubWrap => Some(lhs.wrapping_sub(rhs)),
         BinaryOp::MulWrap => Some(lhs.wrapping_mul(rhs)),
@@ -357,6 +429,24 @@ pub(crate) fn is_bitwise_op(op: BinaryOp) -> bool {
     )
 }
 
+pub(crate) fn is_float_op(op: BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::FloatAdd
+            | BinaryOp::FloatSub
+            | BinaryOp::FloatMul
+            | BinaryOp::FloatDiv
+            | BinaryOp::FloatRem
+    )
+}
+
+pub(crate) fn is_float_compare_op(op: CompareOp) -> bool {
+    matches!(
+        op,
+        CompareOp::FloatLt | CompareOp::FloatLe | CompareOp::FloatEq
+    )
+}
+
 pub(crate) fn is_integer_like(ty: &Type) -> bool {
     matches!(
         ty,
@@ -368,14 +458,12 @@ pub(crate) fn is_integer_like(ty: &Type) -> bool {
             | Type::U16
             | Type::U32
             | Type::U64
-            | Type::Isize
-            | Type::Usize
             | Type::ConstInt
     )
 }
 
-pub(crate) fn is_numeric_like(ty: &Type) -> bool {
-    is_integer_like(ty) || matches!(ty, Type::ConstFloat | Type::F32 | Type::F64)
+pub(crate) fn is_float_like(ty: &Type) -> bool {
+    matches!(ty, Type::ConstFloat | Type::F32 | Type::F64)
 }
 
 pub(crate) fn types_compatible_with_value(
@@ -444,14 +532,14 @@ pub(crate) fn types_compatible_with_value(
                 && types_compatible_with_value(expected_element, actual_element, None)
         }
         (
-            Type::ManyPointer {
+            Type::UnknownArray {
                 element: expected_element,
                 zero_terminated: expected_zero_terminated,
                 mutable: expected_mutable,
                 gc_managed: expected_gc_managed,
                 allocator: expected_allocator,
             },
-            Type::ManyPointer {
+            Type::UnknownArray {
                 element: actual_element,
                 zero_terminated: actual_zero_terminated,
                 mutable: actual_mutable,
@@ -464,6 +552,37 @@ pub(crate) fn types_compatible_with_value(
                 && (!*expected_mutable || *actual_mutable)
                 && expected_gc_managed == actual_gc_managed
                 && allocator_policies_compatible(*expected_allocator, *actual_allocator)
+                && types_compatible_with_value(expected_element, actual_element, None)
+        }
+        (
+            Type::FixedArray {
+                element: expected_element,
+                len: expected_len,
+            },
+            Type::FixedArray {
+                element: actual_element,
+                len: actual_len,
+            },
+            Some(Value::Array(values)),
+        ) => {
+            expected_len == actual_len
+                && values.len() as u64 == *actual_len
+                && values.iter().all(|value| {
+                    types_compatible_with_value(expected_element, actual_element, Some(value))
+                })
+        }
+        (
+            Type::FixedArray {
+                element: expected_element,
+                len: expected_len,
+            },
+            Type::FixedArray {
+                element: actual_element,
+                len: actual_len,
+            },
+            _,
+        ) => {
+            expected_len == actual_len
                 && types_compatible_with_value(expected_element, actual_element, None)
         }
         (
@@ -516,7 +635,7 @@ pub(crate) fn allocator_policies_compatible(
     expected: Option<AllocatorKind>,
     actual: Option<AllocatorKind>,
 ) -> bool {
-    expected == actual
+    expected == actual || (expected.is_none() && actual.is_some())
 }
 
 pub(crate) fn nullable_to_nonnullable_message(
@@ -606,11 +725,11 @@ pub(crate) fn can_coerce_const_int(value: i64, target: &Type) -> bool {
         Type::I8 => i8::try_from(value).is_ok(),
         Type::I16 => i16::try_from(value).is_ok(),
         Type::I32 => i32::try_from(value).is_ok(),
-        Type::I64 | Type::Isize => true,
+        Type::I64 => true,
         Type::U8 => u8::try_from(value).is_ok(),
         Type::U16 => u16::try_from(value).is_ok(),
         Type::U32 => u32::try_from(value).is_ok(),
-        Type::U64 | Type::Usize => u64::try_from(value).is_ok(),
+        Type::U64 => u64::try_from(value).is_ok(),
         Type::F32 | Type::F64 => true,
         _ => false,
     }
@@ -633,7 +752,7 @@ pub(crate) fn resolve_for_range_type(
 ) -> Type {
     let ty = match (&start.ty, &end.ty) {
         (Type::Unknown, _) | (_, Type::Unknown) => Type::Unknown,
-        (Type::ConstInt, Type::ConstInt) => Type::Isize,
+        (Type::ConstInt, Type::ConstInt) => Type::I64,
         (Type::ConstInt, other) => other.clone(),
         (other, Type::ConstInt) => other.clone(),
         (lhs, rhs) if lhs == rhs => lhs.clone(),
@@ -701,8 +820,6 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
         syntax::TypeSyntax::Named { name, .. } if name == "u16" => Type::U16,
         syntax::TypeSyntax::Named { name, .. } if name == "u32" => Type::U32,
         syntax::TypeSyntax::Named { name, .. } if name == "u64" => Type::U64,
-        syntax::TypeSyntax::Named { name, .. } if name == "isize" => Type::Isize,
-        syntax::TypeSyntax::Named { name, .. } if name == "usize" => Type::Usize,
         syntax::TypeSyntax::Named { name, .. } if name == "f32" => Type::F32,
         syntax::TypeSyntax::Named { name, .. } if name == "f64" => Type::F64,
         syntax::TypeSyntax::Named { name, .. } if name == "string" => Type::String,
@@ -741,13 +858,13 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
                 .as_deref()
                 .and_then(|expr| allocator_kind_from_type_expr(&Some(expr.clone()))),
         },
-        syntax::TypeSyntax::ManyPointer {
+        syntax::TypeSyntax::UnknownArray {
             element,
             allocator,
             zero_terminated,
             mutable,
             ..
-        } => Type::ManyPointer {
+        } => Type::UnknownArray {
             element: Arc::new(lower_type(element)),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
@@ -758,6 +875,10 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
             allocator: allocator
                 .as_deref()
                 .and_then(|expr| allocator_kind_from_type_expr(&Some(expr.clone()))),
+        },
+        syntax::TypeSyntax::FixedArray { element, len, .. } => Type::FixedArray {
+            element: Arc::new(lower_type(element)),
+            len: *len,
         },
         syntax::TypeSyntax::Option { inner, .. } => Type::Option(Arc::new(lower_type(inner))),
         syntax::TypeSyntax::ErrorUnion { error, payload, .. } => Type::ErrorUnion {
@@ -849,7 +970,7 @@ pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
                 format!("{prefix}{mutability}{}", format_type_syntax(element))
             }
         }
-        syntax::TypeSyntax::ManyPointer {
+        syntax::TypeSyntax::UnknownArray {
             element,
             allocator,
             zero_terminated,
@@ -867,6 +988,9 @@ pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
             } else {
                 format!("{prefix}{mutability}{}", format_type_syntax(element))
             }
+        }
+        syntax::TypeSyntax::FixedArray { element, len, .. } => {
+            format!("[{len}]{}", format_type_syntax(element))
         }
         syntax::TypeSyntax::Option { inner, .. } => format!("?{}", format_type_syntax(inner)),
         syntax::TypeSyntax::ErrorUnion { error, payload, .. } => {

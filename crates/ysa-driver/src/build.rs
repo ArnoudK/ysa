@@ -7,14 +7,14 @@ use std::{
 };
 
 use ysa_backend_llvm::{
-    emit_object, CodegenOptions, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel,
+    CodegenOptions, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel, emit_object,
 };
 use ysa_db::Database;
 use ysa_diagnostics::Diagnostic;
 use ysa_mir::{MirModule, Rvalue, Statement};
 use ysa_sema::{
-    collect_link_directives_with_modules, validate_native_c_extern_proc_signature, AbiKind,
-    ComptimeModuleInput, LinkDirective, LinkDirectiveKind, Value,
+    AbiKind, ComptimeModuleInput, LinkDirective, LinkDirectiveKind, Value,
+    collect_link_directives_with_modules, validate_native_c_extern_proc_signature,
 };
 use ysa_target::{Target, TargetArch, TargetOs};
 
@@ -26,9 +26,9 @@ use crate::{
     entry::{build_entry_shim, validate_native_entry},
     source::{load_source_graph, normalize_path},
     types::{
-        BackendKind, BuildProfile, CompileOutput, NativeBuildArtifact, NativeBuildDefaults,
-        NativeBuildError, NativeBuildOptions, NativeRunner, NativeToolchain,
-        NativeToolchainOptions, AARCH64_SYSROOT_ENV,
+        AARCH64_SYSROOT_ENV, BackendKind, BuildProfile, CompileOutput, NativeBuildArtifact,
+        NativeBuildDefaults, NativeBuildError, NativeBuildOptions, NativeRunner, NativeToolchain,
+        NativeToolchainOptions,
     },
 };
 
@@ -38,10 +38,14 @@ pub fn compile_text(path: impl Into<String>, text: impl Into<String>) -> Compile
     let source = db.source(source_id).clone();
     let syntax = db.parse(source_id).value;
     let typed = db.typed_module(source_id).value;
-    let diagnostics = db.diagnostics(source_id);
-    let mir = diagnostics
-        .is_empty()
-        .then(|| db.mir(source_id).value);
+    let mut diagnostics = db.diagnostics(source_id);
+    let mir = if diagnostics.is_empty() {
+        let result = db.mir(source_id);
+        diagnostics = result.diagnostics;
+        diagnostics.is_empty().then_some(result.value)
+    } else {
+        None
+    };
 
     CompileOutput {
         db,
@@ -65,11 +69,21 @@ pub fn compile_path(path: impl Into<String>) -> Result<CompileOutput, std::io::E
     let source = db.source(source_id).clone();
     let syntax = db.parse(source_id).value;
     let typed = db.typed_module(source_id).value;
-    let diagnostics = source_ids
+    let mut diagnostics = source_ids
         .iter()
         .flat_map(|source_id| db.diagnostics(*source_id))
         .collect::<Vec<_>>();
-    let mir = diagnostics.is_empty().then(|| db.mir(source_id).value);
+    let mir = if diagnostics.is_empty() {
+        let mir_diagnostics = db.mir_diagnostics(source_id);
+        diagnostics.extend(mir_diagnostics);
+        if diagnostics.is_empty() {
+            Some(db.mir(source_id).value)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     Ok(CompileOutput {
         db,
@@ -679,6 +693,9 @@ fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
                     .is_some_and(|operand| operand_uses_alloc_runtime(operand))
         }
         Rvalue::AddressOf { ty, .. } => ty.uses_gc_managed_refs(),
+        Rvalue::Cast { ty, value, .. } => {
+            ty.uses_gc_managed_refs() || operand_uses_alloc_runtime(value)
+        }
         Rvalue::Not { operand, .. } => operand_uses_alloc_runtime(operand),
         Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => true,
         Rvalue::GcAllocator { gc, .. } => operand_uses_alloc_runtime(gc),
@@ -699,9 +716,28 @@ fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
             allocator_value,
             value,
             ..
+        } => operand_uses_alloc_runtime(allocator_value) || operand_uses_alloc_runtime(value),
+        Rvalue::MemCopy {
+            dst, src, count, ..
         } => {
-            operand_uses_alloc_runtime(allocator_value)
-                || operand_uses_alloc_runtime(value)
+            operand_uses_alloc_runtime(dst)
+                || operand_uses_alloc_runtime(src)
+                || count.as_ref().is_some_and(operand_uses_alloc_runtime)
+        }
+        Rvalue::MemSet { dst, value, .. } => {
+            operand_uses_alloc_runtime(dst) || operand_uses_alloc_runtime(value)
+        }
+        Rvalue::SliceRange {
+            ty,
+            slice,
+            start,
+            end,
+            ..
+        } => {
+            ty.uses_gc_managed_refs()
+                || operand_uses_alloc_runtime(slice)
+                || operand_uses_alloc_runtime(start)
+                || end.as_ref().is_some_and(operand_uses_alloc_runtime)
         }
         Rvalue::Alloc {
             allocator_value,
@@ -805,13 +841,13 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn default_output_path(input_path: &str, target: Target) -> PathBuf {
+pub(crate) fn default_output_path(input_path: &str, target: Target) -> PathBuf {
     let path = Path::new(input_path);
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("a.out");
-    let mut output = path.with_file_name(stem);
+    let mut output = PathBuf::from("out").join(stem);
     if !target.executable_extension().is_empty() {
         output.set_extension(target.executable_extension());
     }

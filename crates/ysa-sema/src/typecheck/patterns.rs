@@ -60,8 +60,9 @@ pub(crate) fn lookup_field_type(
             mutable,
         } => match field {
             "len" => Type::U64,
-            "ptr" => Type::Pointer {
-                pointee: element.clone(),
+            "ptr" => Type::UnknownArray {
+                element: element.clone(),
+                zero_terminated: false,
                 mutable: *mutable,
                 gc_managed: *gc_managed,
                 allocator: *allocator,
@@ -74,17 +75,20 @@ pub(crate) fn lookup_field_type(
                 Type::Unknown
             }
         },
-        Type::ManyPointer { .. } => {
+        Type::UnknownArray { .. } => {
             diagnostics.push(Diagnostic::error(
-                format!("many-pointer has no field `{field}`"),
+                format!(
+                    "unknown-length array view `[*]T` has no field `{field}`; `[*]T` is not a pointer and only supports indexing"
+                ),
                 None,
             ));
             Type::Unknown
         }
         Type::String => match field {
             "len" => Type::U64,
-            "ptr" => Type::Pointer {
-                pointee: Arc::new(Type::U8),
+            "ptr" => Type::UnknownArray {
+                element: Arc::new(Type::U8),
+                zero_terminated: false,
                 mutable: false,
                 gc_managed: false,
                 allocator: None,
@@ -139,7 +143,10 @@ pub(crate) fn analyze_match_pattern(
             binding,
             span,
         } => {
-            if matches!(value_ty, Type::TargetKind | Type::TargetArch | Type::TargetOs) {
+            if matches!(
+                value_ty,
+                Type::TargetKind | Type::TargetArch | Type::TargetOs
+            ) {
                 let owner_name = match value_ty {
                     Type::TargetKind => "target kind",
                     Type::TargetArch => "target arch",
@@ -158,7 +165,9 @@ pub(crate) fn analyze_match_pattern(
                 }
                 if binding.is_some() {
                     diagnostics.push(Diagnostic::error(
-                        format!("`.{name}` has no payload; target selector variants cannot capture"),
+                        format!(
+                            "`.{name}` has no payload; target selector variants cannot capture"
+                        ),
                         Some(*span),
                     ));
                 }
@@ -218,6 +227,7 @@ pub(crate) fn analyze_match_pattern(
                         definition_span: *binding_span,
                         note: None,
                         ty: variant_ty,
+                        reassignable: false,
                         mutable: false,
                     })
                 }
@@ -263,6 +273,7 @@ pub(crate) fn analyze_match_pattern(
                     definition_span: *binding_span,
                     note: None,
                     ty: inner_ty,
+                    reassignable: false,
                     mutable: false,
                 }),
             };

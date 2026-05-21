@@ -261,7 +261,7 @@ fn keeps_locals_used_only_in_index_projections() {
                 Local {
                     name: "index".to_string(),
                     definition_span: None,
-                    ty: Type::Usize,
+                    ty: Type::U64,
                     mutable: false,
                 },
             ],
@@ -280,7 +280,7 @@ fn keeps_locals_used_only_in_index_projections() {
                             source: ysa_mir::SourceInfo {
                                 span: Span::new(0, 0),
                             },
-                            ty: Type::Usize,
+                            ty: Type::U64,
                             operand: Operand::Const(Constant::Int(0)),
                         },
                     },

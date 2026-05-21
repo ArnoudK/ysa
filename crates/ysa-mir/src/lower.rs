@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use ysa_diagnostics::Span;
 use ysa_sema::{
-    AggregateKind, AggregateType, AllocatorKind, BinaryOp, Block, CompareOp as SemaCompareOp,
-    Decl, DeclId, Expr, ExprKind, ForSource, MatchPattern, ModuleKey, ParamMode, SemanticModule,
-    Stmt, Type,
+    AggregateKind, AggregateType, AllocatorKind, BinaryOp, Block, CompareOp as SemaCompareOp, Decl,
+    DeclId, Expr, ExprKind, ForSource, MatchPattern, ModuleKey, ParamMode, SemanticModule, Stmt,
+    Type,
 };
 
 #[path = "helpers.rs"]
@@ -24,9 +24,8 @@ pub fn lower_to_mir_with_imports<'a>(
     let imported_modules = imported_modules.into_iter().collect::<Vec<_>>();
     let struct_info =
         build_struct_lowering_info(std::iter::once(module).chain(imported_modules.iter().copied()));
-    let gc_enabled_procs = collect_gc_enabled_procs(
-        std::iter::once(module).chain(imported_modules.iter().copied()),
-    );
+    let gc_enabled_procs =
+        collect_gc_enabled_procs(std::iter::once(module).chain(imported_modules.iter().copied()));
     let proc_param_types =
         collect_proc_param_types(std::iter::once(module).chain(imported_modules.iter().copied()));
     MirModule {
@@ -36,22 +35,18 @@ pub fn lower_to_mir_with_imports<'a>(
         },
         line_starts: vec![0],
         structs: build_struct_shapes(&struct_info),
-        functions: module
-            .decls
-            .iter()
+        functions: std::iter::once(module)
+            .chain(imported_modules.iter().copied())
+            .flat_map(|module| module.decls.iter())
             .filter_map(|decl| match decl {
                 Decl::Proc(proc) if proc_is_runtime_lowerable(proc) => Some(proc),
                 Decl::Proc(_) => None,
                 Decl::Const(_) => None,
+                Decl::Protocol(_) => None,
                 Decl::Struct(_) => None,
             })
             .map(|proc| {
-                lower_function_to_mir(
-                    proc,
-                    &struct_info,
-                    &gc_enabled_procs,
-                    &proc_param_types,
-                )
+                lower_function_to_mir(proc, &struct_info, &gc_enabled_procs, &proc_param_types)
             })
             .collect(),
     }
@@ -75,17 +70,33 @@ struct StructLoweringInfo {
 struct FunctionLowerer<'a> {
     struct_info: &'a HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
     gc_enabled_procs: &'a HashMap<String, bool>,
-    proc_param_types: &'a HashMap<String, Vec<Type>>,
+    proc_param_types: &'a HashMap<String, Vec<(ParamMode, Type)>>,
     return_type: Type,
     locals: Vec<Local>,
     blocks: Vec<BasicBlockDraft>,
+    defer_scopes: Vec<Vec<Block>>,
+    loop_targets: Vec<LoopTarget>,
+}
+
+#[derive(Clone, Copy)]
+struct GiveTarget {
+    local: LocalId,
+    block: BasicBlockId,
+    defer_depth: usize,
+}
+
+#[derive(Clone, Copy)]
+struct LoopTarget {
+    break_block: BasicBlockId,
+    continue_block: BasicBlockId,
+    defer_depth: usize,
 }
 
 fn lower_function_to_mir(
     proc: &ysa_sema::ProcDecl,
     struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
     gc_enabled_procs: &HashMap<String, bool>,
-    proc_param_types: &HashMap<String, Vec<Type>>,
+    proc_param_types: &HashMap<String, Vec<(ParamMode, Type)>>,
 ) -> MirFunction {
     let mut local_ids = HashMap::new();
     let gc_enabled = gc_enabled_procs
@@ -100,6 +111,7 @@ fn lower_function_to_mir(
         locals: proc
             .params
             .iter()
+            .filter(|param| param.mode == ParamMode::Runtime)
             .enumerate()
             .map(|(index, param)| {
                 let id = LocalId(index as u32);
@@ -116,6 +128,8 @@ fn lower_function_to_mir(
             statements: Vec::new(),
             terminator: None,
         }],
+        defer_scopes: Vec::new(),
+        loop_targets: Vec::new(),
     };
     let end_block = lowerer.lower_block(&proc.body, BasicBlockId(0), &mut local_ids);
     if !lowerer.is_terminated(end_block) {
@@ -166,14 +180,19 @@ impl FunctionLowerer<'_> {
         block: &Block,
         mut current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
-        give_target: Option<(LocalId, BasicBlockId)>,
+        give_target: Option<GiveTarget>,
     ) -> BasicBlockId {
+        self.defer_scopes.push(Vec::new());
         for statement in &block.statements {
             if self.is_terminated(current) {
                 break;
             }
             current = self.lower_statement(statement, current, local_ids, give_target);
         }
+        if !self.is_terminated(current) {
+            current = self.lower_current_scope_defers(current, local_ids, give_target);
+        }
+        self.defer_scopes.pop();
         current
     }
 
@@ -182,7 +201,7 @@ impl FunctionLowerer<'_> {
         statement: &Stmt,
         mut current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
-        give_target: Option<(LocalId, BasicBlockId)>,
+        give_target: Option<GiveTarget>,
     ) -> BasicBlockId {
         match statement {
             Stmt::Bind {
@@ -263,10 +282,43 @@ impl FunctionLowerer<'_> {
                 }
                 self.lower_while(statement, current, local_ids, give_target)
             }
-            Stmt::Give { value, .. } => {
-                let Some((target_local, join_block)) = give_target else {
+            Stmt::Defer(block) => {
+                if let Some(scope) = self.defer_scopes.last_mut() {
+                    scope.push(block.clone());
+                }
+                current
+            }
+            Stmt::Break { .. } => {
+                let Some(target) = self.loop_targets.last().copied() else {
                     return current;
                 };
+                current = self.lower_defers_from(current, local_ids, target.defer_depth);
+                self.set_terminator(
+                    current,
+                    Terminator::Goto {
+                        target: target.break_block,
+                    },
+                );
+                current
+            }
+            Stmt::Continue { .. } => {
+                let Some(target) = self.loop_targets.last().copied() else {
+                    return current;
+                };
+                current = self.lower_defers_from(current, local_ids, target.defer_depth);
+                self.set_terminator(
+                    current,
+                    Terminator::Goto {
+                        target: target.continue_block,
+                    },
+                );
+                current
+            }
+            Stmt::Give { value, .. } => {
+                let Some(give_target) = give_target else {
+                    return current;
+                };
+                let target_local = give_target.local;
                 let target_ty = self.locals[target_local.0 as usize].ty.clone();
                 let value = self.lower_rvalue_as(value, Some(&target_ty), &mut current, local_ids);
                 self.push_statement(
@@ -282,22 +334,89 @@ impl FunctionLowerer<'_> {
                         value,
                     },
                 );
-                self.set_terminator(current, Terminator::Goto { target: join_block });
+                current = self.lower_defers_from(current, local_ids, give_target.defer_depth);
+                self.set_terminator(
+                    current,
+                    Terminator::Goto {
+                        target: give_target.block,
+                    },
+                );
                 current
             }
             Stmt::Return { span, value } => {
                 let return_type = self.return_type.clone();
-                let value = value
-                    .as_ref()
-                    .filter(|expr| is_mir_lowerable_type(&expr.ty))
-                    .map(|expr| {
-                        self.lower_value_operand_as(
-                            expr,
-                            Some(&return_type),
-                            &mut current,
-                            local_ids,
-                        )
-                    });
+                let value = if value.is_none()
+                    && let Type::ErrorUnion { payload, .. } = &return_type
+                    && payload.as_ref() == &Type::Unit
+                {
+                    let ok_local = self.alloc_temp_local(return_type.clone());
+                    let variant = Rvalue::Variant {
+                        source: span.map(|span| SourceInfo { span }).unwrap_or(SourceInfo {
+                            span: Span::new(0, 0),
+                        }),
+                        ty: return_type.clone(),
+                        variant_index: 1,
+                        payload: None,
+                    };
+                    self.push_statement(
+                        current,
+                        Statement::Assign {
+                            source: SourceInfo {
+                                span: value_source_span(&variant),
+                            },
+                            target: Place {
+                                local: ok_local,
+                                projections: Vec::new(),
+                            },
+                            value: variant,
+                        },
+                    );
+                    Some(Operand::Copy(Place {
+                        local: ok_local,
+                        projections: Vec::new(),
+                    }))
+                } else {
+                    value
+                        .as_ref()
+                        .filter(|expr| is_mir_lowerable_type(&expr.ty))
+                        .map(|expr| {
+                            self.lower_value_operand_as(
+                                expr,
+                                Some(&return_type),
+                                &mut current,
+                                local_ids,
+                            )
+                        })
+                };
+                let value = value.map(|operand| {
+                    let return_local = self.alloc_temp_local(return_type.clone());
+                    self.push_statement(
+                        current,
+                        Statement::Assign {
+                            source: span.map(|span| SourceInfo { span }).unwrap_or(SourceInfo {
+                                span: Span::new(0, 0),
+                            }),
+                            target: Place {
+                                local: return_local,
+                                projections: Vec::new(),
+                            },
+                            value: Rvalue::Use {
+                                source: span.map(|span| SourceInfo { span }).unwrap_or(
+                                    SourceInfo {
+                                        span: Span::new(0, 0),
+                                    },
+                                ),
+                                ty: return_type.clone(),
+                                operand,
+                            },
+                        },
+                    );
+                    Operand::Copy(Place {
+                        local: return_local,
+                        projections: Vec::new(),
+                    })
+                });
+                current = self.lower_defers_from(current, local_ids, 0);
                 self.set_terminator(
                     current,
                     Terminator::Return {
@@ -324,6 +443,51 @@ impl FunctionLowerer<'_> {
         }
     }
 
+    fn lower_current_scope_defers(
+        &mut self,
+        current: BasicBlockId,
+        local_ids: &mut HashMap<String, LocalId>,
+        give_target: Option<GiveTarget>,
+    ) -> BasicBlockId {
+        let Some(scope) = self.defer_scopes.last() else {
+            return current;
+        };
+        let defers = scope.iter().rev().cloned().collect::<Vec<_>>();
+        self.lower_defer_blocks(&defers, current, local_ids, give_target)
+    }
+
+    fn lower_defers_from(
+        &mut self,
+        current: BasicBlockId,
+        local_ids: &mut HashMap<String, LocalId>,
+        start_depth: usize,
+    ) -> BasicBlockId {
+        let defers = self
+            .defer_scopes
+            .iter()
+            .skip(start_depth)
+            .rev()
+            .flat_map(|scope| scope.iter().rev().cloned())
+            .collect::<Vec<_>>();
+        self.lower_defer_blocks(&defers, current, local_ids, None)
+    }
+
+    fn lower_defer_blocks(
+        &mut self,
+        defers: &[Block],
+        mut current: BasicBlockId,
+        local_ids: &mut HashMap<String, LocalId>,
+        give_target: Option<GiveTarget>,
+    ) -> BasicBlockId {
+        for block in defers {
+            if self.is_terminated(current) {
+                break;
+            }
+            current = self.lower_block_with_give(block, current, local_ids, give_target);
+        }
+        current
+    }
+
     fn lower_match(
         &mut self,
         span: Span,
@@ -331,7 +495,7 @@ impl FunctionLowerer<'_> {
         arms: &[ysa_sema::MatchArm],
         mut current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
-        give_target: Option<(LocalId, BasicBlockId)>,
+        give_target: Option<GiveTarget>,
     ) -> BasicBlockId {
         if matches!(value.ty, Type::Option(_)) {
             return self.lower_option_match(span, value, arms, current, local_ids, give_target);
@@ -378,7 +542,7 @@ impl FunctionLowerer<'_> {
         arms: &[ysa_sema::MatchArm],
         mut current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
-        give_target: Option<(LocalId, BasicBlockId)>,
+        give_target: Option<GiveTarget>,
     ) -> BasicBlockId {
         let discr_operand = self.lower_expr_operand(value, &mut current, local_ids);
         let Operand::Copy(option_place) = discr_operand else {
@@ -462,7 +626,7 @@ impl FunctionLowerer<'_> {
         arms: &[ysa_sema::MatchArm],
         mut current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
-        give_target: Option<(LocalId, BasicBlockId)>,
+        give_target: Option<GiveTarget>,
     ) -> BasicBlockId {
         let discr_operand = self.lower_expr_operand(value, &mut current, local_ids);
         let Operand::Copy(tag_place) = discr_operand else {
@@ -549,7 +713,7 @@ impl FunctionLowerer<'_> {
         statement: &ysa_sema::WhileStmt,
         current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
-        give_target: Option<(LocalId, BasicBlockId)>,
+        give_target: Option<GiveTarget>,
     ) -> BasicBlockId {
         let condition_block = self.alloc_block();
         let body_block = self.alloc_block();
@@ -578,8 +742,14 @@ impl FunctionLowerer<'_> {
         );
 
         let mut body_locals = local_ids.clone();
+        self.loop_targets.push(LoopTarget {
+            break_block: join_block,
+            continue_block: condition_block,
+            defer_depth: self.defer_scopes.len(),
+        });
         let body_end =
             self.lower_block_with_give(&statement.body, body_block, &mut body_locals, give_target);
+        self.loop_targets.pop();
         if !self.is_terminated(body_end) {
             self.set_terminator(
                 body_end,
@@ -597,7 +767,7 @@ impl FunctionLowerer<'_> {
         statement: &ysa_sema::ForStmt,
         current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
-        give_target: Option<(LocalId, BasicBlockId)>,
+        give_target: Option<GiveTarget>,
     ) -> BasicBlockId {
         match &statement.source {
             ForSource::Range {
@@ -635,7 +805,7 @@ impl FunctionLowerer<'_> {
         ty: &Type,
         current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
-        give_target: Option<(LocalId, BasicBlockId)>,
+        give_target: Option<GiveTarget>,
     ) -> BasicBlockId {
         let binding = statement
             .bindings
@@ -751,8 +921,14 @@ impl FunctionLowerer<'_> {
 
         let mut body_locals = local_ids.clone();
         body_locals.insert(binding.name.clone(), loop_local);
+        self.loop_targets.push(LoopTarget {
+            break_block: join_block,
+            continue_block: update_block,
+            defer_depth: self.defer_scopes.len(),
+        });
         let body_end =
             self.lower_block_with_give(&statement.body, body_block, &mut body_locals, give_target);
+        self.loop_targets.pop();
         if !self.is_terminated(body_end) {
             self.set_terminator(
                 body_end,
@@ -876,7 +1052,7 @@ impl FunctionLowerer<'_> {
         element_ty: &Type,
         current: BasicBlockId,
         local_ids: &mut HashMap<String, LocalId>,
-        give_target: Option<(LocalId, BasicBlockId)>,
+        give_target: Option<GiveTarget>,
     ) -> BasicBlockId {
         let mut current = current;
         let source_operand = self.lower_value_operand(value, &mut current, local_ids);
@@ -1013,8 +1189,14 @@ impl FunctionLowerer<'_> {
             body_locals.insert(statement.bindings[0].name.clone(), index_local);
         }
         body_locals.insert(item_binding.name.clone(), item_local);
+        self.loop_targets.push(LoopTarget {
+            break_block: join_block,
+            continue_block: update_block,
+            defer_depth: self.defer_scopes.len(),
+        });
         let body_end =
             self.lower_block_with_give(&statement.body, body_block, &mut body_locals, give_target);
+        self.loop_targets.pop();
         if !self.is_terminated(body_end) {
             self.set_terminator(
                 body_end,
@@ -1110,8 +1292,11 @@ impl FunctionLowerer<'_> {
                 }
                 ysa_sema::PlaceProjection::Index(index) => {
                     let index = self.lower_place_index(index, current, local_ids);
-                    let Type::Slice { element, .. } = &current_ty else {
-                        panic!("TODO: MIR index projection on non-slice place");
+                    let element = match &current_ty {
+                        Type::Slice { element, .. }
+                        | Type::UnknownArray { element, .. }
+                        | Type::FixedArray { element, .. } => element.clone(),
+                        _ => panic!("TODO: MIR index projection on non-indexable place"),
                     };
                     projections.push(Projection::Index(index));
                     current_ty = element.as_ref().clone();
@@ -1393,6 +1578,22 @@ impl FunctionLowerer<'_> {
                     fields: operands,
                 }
             }
+            ExprKind::ArrayValueLiteral(values) => {
+                let Type::FixedArray { element, .. } = &expr.ty else {
+                    panic!("TODO: MIR array literal must carry fixed array type");
+                };
+                let operands = values
+                    .iter()
+                    .map(|value| {
+                        self.lower_expr_operand_as(value, Some(element), current, local_ids)
+                    })
+                    .collect();
+                Rvalue::AggregateStruct {
+                    source: SourceInfo { span: expr.span },
+                    ty: expr.ty.clone(),
+                    fields: operands,
+                }
+            }
             ExprKind::TagValueLiteral {
                 tag_name: _,
                 variant_name,
@@ -1405,12 +1606,10 @@ impl FunctionLowerer<'_> {
                     variant_name,
                     self.struct_info,
                 ),
-                payload: value
-                    .as_ref()
-                    .map(|value| {
-                        let payload_ty = current_field_type(&expr.ty, variant_name, self.struct_info);
-                        self.lower_expr_operand_as(value, Some(&payload_ty), current, local_ids)
-                    }),
+                payload: value.as_ref().map(|value| {
+                    let payload_ty = current_field_type(&expr.ty, variant_name, self.struct_info);
+                    self.lower_expr_operand_as(value, Some(&payload_ty), current, local_ids)
+                }),
             },
             ExprKind::OptionNone => Rvalue::Variant {
                 source: SourceInfo { span: expr.span },
@@ -1437,12 +1636,9 @@ impl FunctionLowerer<'_> {
                 ty: expr.ty.clone(),
                 variant_index: 0,
                 payload: match &expr.ty {
-                    Type::ErrorUnion { error, .. } => Some(self.lower_expr_operand_as(
-                        inner,
-                        Some(error),
-                        current,
-                        local_ids,
-                    )),
+                    Type::ErrorUnion { error, .. } => {
+                        Some(self.lower_expr_operand_as(inner, Some(error), current, local_ids))
+                    }
                     _ => panic!("TODO: MIR error payload lowering requires error union type"),
                 },
             },
@@ -1451,12 +1647,9 @@ impl FunctionLowerer<'_> {
                 ty: expr.ty.clone(),
                 variant_index: 1,
                 payload: match &expr.ty {
-                    Type::ErrorUnion { payload, .. } => Some(self.lower_expr_operand_as(
-                        inner,
-                        Some(payload),
-                        current,
-                        local_ids,
-                    )),
+                    Type::ErrorUnion { payload, .. } => {
+                        Some(self.lower_expr_operand_as(inner, Some(payload), current, local_ids))
+                    }
                     _ => panic!("TODO: MIR ok payload lowering requires error union type"),
                 },
             },
@@ -1475,30 +1668,77 @@ impl FunctionLowerer<'_> {
                 slice: self.lower_expr_operand(slice, current, local_ids),
                 index: self.lower_expr_operand(index, current, local_ids),
             },
-            ExprKind::Call(callee, _args)
-                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "withGC") =>
-            {
+            ExprKind::SliceRange { base, start, end } => Rvalue::SliceRange {
+                source: SourceInfo { span: expr.span },
+                ty: expr.ty.clone(),
+                slice: self.lower_expr_operand(base, current, local_ids),
+                start: self.lower_expr_operand(start, current, local_ids),
+                end: end
+                    .as_ref()
+                    .map(|end| self.lower_expr_operand(end, current, local_ids)),
+            },
+            ExprKind::Call(callee, _args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "withGC") => {
                 Rvalue::GcEnable {
                     source: SourceInfo { span: expr.span },
                 }
             }
-            ExprKind::Call(callee, _args)
-                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "createGC") =>
-            {
+            ExprKind::Call(callee, _args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "createGC") => {
                 Rvalue::InitGc {
                     source: SourceInfo { span: expr.span },
                 }
             }
-            ExprKind::Call(callee, args)
-                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "allocator") =>
-            {
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "$gc.allocator") => {
                 Rvalue::GcAllocator {
                     source: SourceInfo { span: expr.span },
                     gc: self.lower_expr_operand(&args[0], current, local_ids),
                 }
             }
-            ExprKind::Call(callee, args)
-                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "create") =>
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "createAlloc") => {
+                Rvalue::Use {
+                    source: SourceInfo { span: expr.span },
+                    ty: expr.ty.clone(),
+                    operand: self.lower_expr_operand(&args[0], current, local_ids),
+                }
+            }
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "intCast" || name == "truncate" || name == "ptrCast") =>
+            {
+                let kind = match &callee.kind {
+                    ExprKind::Builtin(name) if name == "intCast" => CastKind::Int,
+                    ExprKind::Builtin(name) if name == "truncate" => CastKind::Truncate,
+                    ExprKind::Builtin(name) if name == "ptrCast" => CastKind::Ptr,
+                    _ => unreachable!("matched cast builtin"),
+                };
+                Rvalue::Cast {
+                    source: SourceInfo { span: expr.span },
+                    kind,
+                    ty: expr.ty.clone(),
+                    source_ty: args[1].ty.clone(),
+                    value: self.lower_expr_operand(&args[1], current, local_ids),
+                }
+            }
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "memCopy" || name == "memCopyN") => {
+                Rvalue::MemCopy {
+                    source: SourceInfo { span: expr.span },
+                    dst: self.lower_expr_operand(&args[0], current, local_ids),
+                    src: self.lower_expr_operand(&args[1], current, local_ids),
+                    count: args
+                        .get(2)
+                        .map(|count| self.lower_expr_operand(count, current, local_ids)),
+                }
+            }
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "memSet") =>
+            {
+                let value_ty = match &args[0].ty {
+                    Type::Slice { element, .. } => Some(element.as_ref()),
+                    _ => None,
+                };
+                Rvalue::MemSet {
+                    source: SourceInfo { span: expr.span },
+                    dst: self.lower_expr_operand(&args[0], current, local_ids),
+                    value: self.lower_value_operand_as(&args[1], value_ty, current, local_ids),
+                }
+            }
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "$allocator.create") =>
             {
                 let allocator_value = self.lower_expr_operand(&args[0], current, local_ids);
                 Rvalue::Alloc {
@@ -1509,8 +1749,7 @@ impl FunctionLowerer<'_> {
                     count: Operand::Const(Constant::Int(1)),
                 }
             }
-            ExprKind::Call(callee, args)
-                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "alloc") =>
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "$allocator.alloc") =>
             {
                 let allocator_value = self.lower_expr_operand(&args[0], current, local_ids);
                 Rvalue::Alloc {
@@ -1521,16 +1760,13 @@ impl FunctionLowerer<'_> {
                     count: self.lower_expr_operand(&args[2], current, local_ids),
                 }
             }
-            ExprKind::Call(callee, args)
-                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "collect") =>
-            {
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "$gc.collect") => {
                 Rvalue::Collect {
                     source: SourceInfo { span: expr.span },
                     gc: self.lower_expr_operand(&args[0], current, local_ids),
                 }
             }
-            ExprKind::Call(callee, args)
-                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "realloc") =>
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "$allocator.realloc") =>
             {
                 let allocator_value = self.lower_expr_operand(&args[0], current, local_ids);
                 Rvalue::Realloc {
@@ -1541,9 +1777,7 @@ impl FunctionLowerer<'_> {
                     count: self.lower_expr_operand(&args[2], current, local_ids),
                 }
             }
-            ExprKind::Call(callee, args)
-                if matches!(&callee.kind, ExprKind::Builtin(name) if name == "free") =>
-            {
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "$allocator.free") => {
                 Rvalue::Free {
                     source: SourceInfo { span: expr.span },
                     allocator_value: self.lower_expr_operand(&args[0], current, local_ids),
@@ -1551,28 +1785,34 @@ impl FunctionLowerer<'_> {
                 }
             }
             ExprKind::Call(callee, args) => {
-                let resolved_canonical_name = callee
+                let resolved_canonical_name = expr
                     .resolved_to
                     .as_ref()
                     .and_then(|resolved| resolved.canonical_path.as_ref())
+                    .or_else(|| {
+                        callee
+                            .resolved_to
+                            .as_ref()
+                            .and_then(|resolved| resolved.canonical_path.as_ref())
+                    })
                     .map(|path| path.mangle());
-                let (callee_name, safepoint) = if let Some(ysa_sema::Value::ExternProc {
-                    symbol, ..
-                }) = callee.const_value.as_ref()
-                {
-                    (symbol.clone(), false)
-                } else if let Some(canonical_name) = resolved_canonical_name.clone() {
-                    let safepoint = self
-                        .gc_enabled_procs
-                        .get(&canonical_name)
-                        .copied()
-                        .unwrap_or(false);
-                    (canonical_name, safepoint)
-                } else {
-                    panic!(
-                        "TODO: MIR direct call lowering requires resolved callee canonical path"
-                    );
-                };
+                let (callee_name, safepoint) =
+                    if let Some(ysa_sema::Value::ExternProc { symbol, .. }) =
+                        callee.const_value.as_ref()
+                    {
+                        (symbol.clone(), false)
+                    } else if let Some(canonical_name) = resolved_canonical_name.clone() {
+                        let safepoint = self
+                            .gc_enabled_procs
+                            .get(&canonical_name)
+                            .copied()
+                            .unwrap_or(false);
+                        (canonical_name, safepoint)
+                    } else {
+                        panic!(
+                            "TODO: MIR direct call lowering requires resolved callee canonical path"
+                        );
+                    };
                 Rvalue::Call {
                     source: SourceInfo { span: expr.span },
                     ty: expr.ty.clone(),
@@ -1586,41 +1826,37 @@ impl FunctionLowerer<'_> {
                         crate::CallAbi::Ysa
                     },
                     safepoint,
-                    args: match &callee.ty {
-                        Type::Proc { params, .. } => args
-                            .iter()
-                            .zip(params.iter())
-                            .map(|(arg, param)| {
-                                self.lower_expr_operand_as(
-                                    arg,
-                                    Some(&param.ty),
-                                    current,
-                                    local_ids,
-                                )
+                    args: if let Some(param_types) = resolved_canonical_name
+                        .as_ref()
+                        .and_then(|name| self.proc_param_types.get(name))
+                    {
+                        args.iter()
+                            .filter(|arg| arg.ty != Type::Type)
+                            .zip(param_types.iter())
+                            .filter(|(_, (mode, _))| *mode == ParamMode::Runtime)
+                            .map(|(arg, (_, param_ty))| {
+                                self.lower_expr_operand_as(arg, Some(param_ty), current, local_ids)
                             })
-                            .collect(),
-                        _ => {
-                            let param_types = resolved_canonical_name
-                                .as_ref()
-                                .and_then(|name| self.proc_param_types.get(name));
-                            match param_types {
-                                Some(param_types) => args
-                                    .iter()
-                                    .zip(param_types.iter())
-                                    .map(|(arg, param_ty)| {
-                                        self.lower_expr_operand_as(
-                                            arg,
-                                            Some(param_ty),
-                                            current,
-                                            local_ids,
-                                        )
-                                    })
-                                    .collect(),
-                                None => args
-                                    .iter()
-                                    .map(|arg| self.lower_expr_operand(arg, current, local_ids))
-                                    .collect(),
-                            }
+                            .collect()
+                    } else {
+                        match &callee.ty {
+                            Type::Proc { params, .. } => args
+                                .iter()
+                                .zip(params.iter())
+                                .filter(|(_, param)| param.ty != Type::Type)
+                                .map(|(arg, param)| {
+                                    self.lower_expr_operand_as(
+                                        arg,
+                                        Some(&param.ty),
+                                        current,
+                                        local_ids,
+                                    )
+                                })
+                                .collect(),
+                            _ => args
+                                .iter()
+                                .map(|arg| self.lower_expr_operand(arg, current, local_ids))
+                                .collect(),
                         }
                     },
                 }
@@ -1807,7 +2043,11 @@ impl FunctionLowerer<'_> {
             block,
             err_block,
             &mut err_locals,
-            Some((result_local, join_block)),
+            Some(GiveTarget {
+                local: result_local,
+                block: join_block,
+                defer_depth: self.defer_scopes.len(),
+            }),
         );
         if !self.is_terminated(err_end) {
             self.set_terminator(err_end, Terminator::Goto { target: join_block });

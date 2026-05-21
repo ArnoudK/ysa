@@ -17,7 +17,7 @@ pub fn collect_struct_table_from_heads<'a>(
         .into_iter()
         .filter_map(|head| match head {
             DeclHead::Struct(item) => Some((item.decl_id, item.clone())),
-            DeclHead::Const(_) | DeclHead::Proc(_) => None,
+            DeclHead::Protocol(_) | DeclHead::Const(_) | DeclHead::Proc(_) => None,
         })
         .collect::<HashMap<_, _>>();
     let mut layouts = HashMap::new();
@@ -62,7 +62,7 @@ pub fn validate_struct_layouts_from_heads<'a>(
         .into_iter()
         .filter_map(|head| match head {
             DeclHead::Struct(item) => Some((item.decl_id, item.clone())),
-            DeclHead::Const(_) | DeclHead::Proc(_) => None,
+            DeclHead::Protocol(_) | DeclHead::Const(_) | DeclHead::Proc(_) => None,
         })
         .collect::<HashMap<_, _>>();
     let mut layouts = HashMap::new();
@@ -124,10 +124,6 @@ pub fn layout_of_type(
         Type::I16 | Type::U16 => Some(TypeLayout { size: 2, align: 2 }),
         Type::I32 | Type::U32 | Type::F32 => Some(TypeLayout { size: 4, align: 4 }),
         Type::I64 | Type::U64 | Type::F64 => Some(TypeLayout { size: 8, align: 8 }),
-        Type::Isize | Type::Usize => Some(TypeLayout {
-            size: target.isize_size,
-            align: target.isize_align,
-        }),
         Type::Option(inner) => {
             let payload = layout_of_type(inner, structs, target)?;
             let tag = TypeLayout { size: 1, align: 1 };
@@ -153,10 +149,17 @@ pub fn layout_of_type(
             size: target.pointer_size,
             align: target.pointer_align,
         }),
-        Type::ManyPointer { .. } => Some(TypeLayout {
+        Type::UnknownArray { .. } => Some(TypeLayout {
             size: target.pointer_size,
             align: target.pointer_align,
         }),
+        Type::FixedArray { element, len } => {
+            let element = layout_of_type(element, structs, target)?;
+            Some(TypeLayout {
+                size: element.size.saturating_mul(*len),
+                align: element.align,
+            })
+        }
         Type::Slice { .. } | Type::String => Some(TypeLayout {
             size: 16,
             align: target.pointer_align.max(8),

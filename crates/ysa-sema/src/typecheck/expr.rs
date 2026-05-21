@@ -281,6 +281,56 @@ impl Analyzer {
                     resolved_to: None,
                 }
             }
+            syntax::ExprSyntax::ArrayValue(values, span) => {
+                let values = values
+                    .iter()
+                    .map(|value| {
+                        self.analyze_expr(
+                            value,
+                            struct_table,
+                            decl_table,
+                            heads,
+                            module_registry,
+                            current_container_id,
+                            current_proc_decl_id,
+                            env,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let element_ty = values
+                    .first()
+                    .map(|value| value.ty.clone())
+                    .unwrap_or(Type::Unknown);
+                for value in values.iter().skip(1) {
+                    if !super::types::types_compatible_with_value(&element_ty, &value.ty, None) {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!(
+                                "array literal element expects `{}` but got `{}`",
+                                element_ty.display(),
+                                value.ty.display()
+                            ),
+                            Some(value.span),
+                        ));
+                    }
+                }
+                let const_value = values
+                    .iter()
+                    .map(|value| value.const_value.clone())
+                    .collect::<Option<Vec<_>>>()
+                    .map(Value::Array);
+                let len = values.len() as u64;
+                Expr {
+                    expr_id,
+                    span: *span,
+                    kind: ExprKind::ArrayValueLiteral(values),
+                    ty: Type::FixedArray {
+                        element: Arc::new(element_ty),
+                        len,
+                    },
+                    const_value,
+                    resolved_to: None,
+                }
+            }
             syntax::ExprSyntax::Name(name) => {
                 if name.name == "None"
                     && env.get("None").is_none()
@@ -349,13 +399,20 @@ impl Analyzer {
                 }
             }
             syntax::ExprSyntax::InferredMember(name) => {
-                if let Some(allocator) = allocator_kind_for_member(&name.name) {
+                if allocator_kind_for_member(&name.name).is_some() {
+                    self.diagnostics.push(Diagnostic::error(
+                        format!(
+                            "allocator policy `.{}` needs an expected context; use `@createAlloc(.{})` to create an allocator",
+                            name.name, name.name
+                        ),
+                        Some(name.span),
+                    ));
                     Expr {
                         expr_id,
                         span: name.span,
                         kind: ExprKind::InferredMember(name.name.clone()),
-                        ty: Type::Allocator,
-                        const_value: Some(Value::Allocator(allocator)),
+                        ty: Type::Unknown,
+                        const_value: None,
                         resolved_to: None,
                     }
                 } else if let Some(abi) = abi_kind_for_member(&name.name) {
@@ -624,11 +681,13 @@ impl Analyzer {
                     ));
                 }
                 let ty = match &base.ty {
-                    Type::Slice { element, .. } => element.as_ref().clone(),
+                    Type::Slice { element, .. }
+                    | Type::UnknownArray { element, .. }
+                    | Type::FixedArray { element, .. } => element.as_ref().clone(),
                     Type::Unknown => Type::Unknown,
                     other => {
                         self.diagnostics.push(Diagnostic::error(
-                            format!("cannot index non-slice type `{}`", other.display()),
+                            format!("cannot index type `{}`", other.display()),
                             Some(base.span),
                         ));
                         Type::Unknown
@@ -638,6 +697,99 @@ impl Analyzer {
                     expr_id,
                     span: *span,
                     kind: ExprKind::SliceIndex(Box::new(base), Box::new(index)),
+                    ty,
+                    const_value: None,
+                    resolved_to: None,
+                }
+            }
+            syntax::ExprSyntax::SliceRange {
+                base,
+                start,
+                end,
+                span,
+            } => {
+                let base = self.analyze_expr(
+                    base,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    current_proc_decl_id,
+                    env,
+                );
+                let start = self.analyze_expr(
+                    start,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    current_proc_decl_id,
+                    env,
+                );
+                if !gc_length_argument_valid(&start) {
+                    self.diagnostics.push(Diagnostic::error(
+                        format!(
+                            "slice range start expects an integer value, got `{}`",
+                            start.ty.display()
+                        ),
+                        Some(start.span),
+                    ));
+                }
+                let end = end.as_ref().map(|end| {
+                    let end = self.analyze_expr(
+                        end,
+                        struct_table,
+                        decl_table,
+                        heads,
+                        module_registry,
+                        current_container_id,
+                        current_proc_decl_id,
+                        env,
+                    );
+                    if !gc_length_argument_valid(&end) {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!(
+                                "slice range end expects an integer value, got `{}`",
+                                end.ty.display()
+                            ),
+                            Some(end.span),
+                        ));
+                    }
+                    Box::new(end)
+                });
+                let ty = match &base.ty {
+                    Type::Slice {
+                        element,
+                        zero_terminated,
+                        mutable,
+                        gc_managed,
+                        allocator,
+                    } => Type::Slice {
+                        element: element.clone(),
+                        zero_terminated: *zero_terminated,
+                        mutable: *mutable,
+                        gc_managed: *gc_managed,
+                        allocator: *allocator,
+                    },
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.diagnostics.push(Diagnostic::error(
+                            format!("cannot take a slice range from type `{}`", other.display()),
+                            Some(base.span),
+                        ));
+                        Type::Unknown
+                    }
+                };
+                Expr {
+                    expr_id,
+                    span: *span,
+                    kind: ExprKind::SliceRange {
+                        base: Box::new(base),
+                        start: Box::new(start),
+                        end,
+                    },
                     ty,
                     const_value: None,
                     resolved_to: None,
@@ -872,12 +1024,9 @@ impl Analyzer {
                     .enumerate()
                     .map(|(index, arg)| {
                         if ((index == 2
-                            && matches!(
-                                &callee.kind,
-                                ExprKind::Builtin(name) if name == "create" || name == "alloc"
-                            ))
-                            || (index == 2
-                                && matches!(&callee.kind, ExprKind::Builtin(name) if name == "extern")))
+                                && matches!(&callee.kind, ExprKind::Builtin(name) if name == "extern"))
+                            || (index == 0
+                                && matches!(&callee.kind, ExprKind::Builtin(name) if matches!(name.as_str(), "intCast" | "truncate" | "ptrCast"))))
                             && let Some(type_expr) = self.analyze_type_argument_expr(
                                 arg,
                                 current_container_id,
@@ -887,6 +1036,20 @@ impl Analyzer {
                             )
                         {
                             type_expr
+                        } else if index == 0
+                            && matches!(&callee.kind, ExprKind::Builtin(name) if name == "createAlloc")
+                            && let syntax::ExprSyntax::InferredMember(member) = arg
+                            && let Some(allocator) = allocator_kind_for_member(&member.name)
+                        {
+                            let expr_id = self.alloc_expr_id();
+                            self.finish_expr(Expr {
+                                expr_id,
+                                span: member.span,
+                                kind: ExprKind::InferredMember(member.name.clone()),
+                                ty: Type::Allocator,
+                                const_value: Some(Value::Allocator(allocator)),
+                                resolved_to: None,
+                            })
                         } else if matches!(
                             called_proc.and_then(|proc| proc.params.get(index)),
                             Some(param) if param.mode == ParamMode::Comptime && param.binding.ty == Type::Type
@@ -957,6 +1120,7 @@ impl Analyzer {
                     resolve_direct_call(
                         &callee,
                         &args,
+                        decl_table,
                         heads,
                         module_registry,
                         &current_module_key(heads),
@@ -1137,12 +1301,14 @@ impl Analyzer {
                             definition_span: *binding_span,
                             note: None,
                             ty: error_ty.clone(),
+                            reassignable: false,
                             mutable: false,
                         };
                         catch_env.insert(
                             binding.name.clone(),
                             BindingInfo {
                                 ty: binding.ty.clone(),
+                                reassignable: false,
                                 mutable: false,
                                 const_value: None,
                                 definition_span: binding.definition_span,
@@ -1161,6 +1327,7 @@ impl Analyzer {
                         module_registry,
                         return_type: current_proc_return_type(current_proc_decl_id, heads),
                         give_type: Some(&payload_ty),
+                        loop_depth: 0,
                         current_container_id,
                         current_proc_decl_id,
                         runtime_lowerable: current_proc_is_runtime_lowerable(
@@ -1217,10 +1384,17 @@ impl Analyzer {
                         | syntax::BinaryOpSyntax::Le
                         | syntax::BinaryOpSyntax::Gt
                         | syntax::BinaryOpSyntax::Ge
+                        | syntax::BinaryOpSyntax::FloatEq
+                        | syntax::BinaryOpSyntax::FloatLt
+                        | syntax::BinaryOpSyntax::FloatLe
+                        | syntax::BinaryOpSyntax::FloatGt
+                        | syntax::BinaryOpSyntax::FloatGe
                 ) {
                     let (lhs, rhs, op) = match *op {
                         syntax::BinaryOpSyntax::Gt => (rhs, lhs, CompareOp::Lt),
                         syntax::BinaryOpSyntax::Ge => (rhs, lhs, CompareOp::Le),
+                        syntax::BinaryOpSyntax::FloatGt => (rhs, lhs, CompareOp::FloatLt),
+                        syntax::BinaryOpSyntax::FloatGe => (rhs, lhs, CompareOp::FloatLe),
                         other => (
                             lhs,
                             rhs,

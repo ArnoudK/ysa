@@ -149,7 +149,9 @@ fn collect_std_imports_from_item(
                 collect_std_imports_from_stmt(statement, current_module, imports);
             }
         }
-        ysa_syntax::ItemSyntax::Tag(_) | ysa_syntax::ItemSyntax::Error(_) => {}
+        ysa_syntax::ItemSyntax::Tag(_)
+        | ysa_syntax::ItemSyntax::Error(_)
+        | ysa_syntax::ItemSyntax::Protocol(_) => {}
     }
 }
 
@@ -193,12 +195,18 @@ fn collect_std_imports_from_stmt(
                 collect_std_imports_from_stmt(statement, current_module, imports);
             }
         }
+        ysa_syntax::StmtSyntax::Defer(block) => {
+            for statement in &block.statements {
+                collect_std_imports_from_stmt(statement, current_module, imports);
+            }
+        }
         ysa_syntax::StmtSyntax::Give(expr)
         | ysa_syntax::StmtSyntax::Return(Some(expr))
         | ysa_syntax::StmtSyntax::Expr(expr) => {
             collect_std_imports_from_expr(expr, current_module, imports)
         }
         ysa_syntax::StmtSyntax::Return(None) => {}
+        ysa_syntax::StmtSyntax::Break(_) | ysa_syntax::StmtSyntax::Continue(_) => {}
     }
 }
 
@@ -231,6 +239,15 @@ fn collect_std_imports_from_expr(
             collect_std_imports_from_expr(base, current_module, imports);
             collect_std_imports_from_expr(index, current_module, imports);
         }
+        ysa_syntax::ExprSyntax::SliceRange {
+            base, start, end, ..
+        } => {
+            collect_std_imports_from_expr(base, current_module, imports);
+            collect_std_imports_from_expr(start, current_module, imports);
+            if let Some(end) = end {
+                collect_std_imports_from_expr(end, current_module, imports);
+            }
+        }
         ysa_syntax::ExprSyntax::TagValue(callee, value, _) => {
             collect_std_imports_from_expr(callee, current_module, imports);
             if let Some(value) = value {
@@ -240,6 +257,11 @@ fn collect_std_imports_from_expr(
         ysa_syntax::ExprSyntax::StructValue(_, fields, _) => {
             for field in fields {
                 collect_std_imports_from_expr(&field.value, current_module, imports);
+            }
+        }
+        ysa_syntax::ExprSyntax::ArrayValue(values, _) => {
+            for value in values {
+                collect_std_imports_from_expr(value, current_module, imports);
             }
         }
         ysa_syntax::ExprSyntax::AddressOf(inner, _)
@@ -349,6 +371,18 @@ pub fn source_module_decl_table(module: &SemanticModule) -> DeclTable {
                     const_value: Some(Value::Type(aggregate)),
                 });
             }
+            Decl::Protocol(item) => {
+                table.insert(DeclInfo {
+                    decl_id: item.decl_id,
+                    name: item.name.clone(),
+                    owner_container_id: item.parent_container_id,
+                    container_id: item.container_id,
+                    definition_span: item.definition_span,
+                    canonical_path: item.canonical_path.clone(),
+                    ty: Type::Type,
+                    const_value: None,
+                });
+            }
             Decl::Const(item) => {
                 table.insert(DeclInfo {
                     decl_id: item.decl_id,
@@ -385,6 +419,7 @@ pub fn source_module_info(module: &SemanticModule) -> ModuleInfo {
         .iter()
         .map(|decl| match decl {
             Decl::Struct(item) => DeclHead::Struct(item.clone()),
+            Decl::Protocol(item) => DeclHead::Protocol(item.clone()),
             Decl::Const(item) => DeclHead::Const(ConstHead {
                 decl_id: item.decl_id,
                 container_id: item.container_id,
@@ -407,28 +442,36 @@ pub fn source_module_info(module: &SemanticModule) -> ModuleInfo {
         })
         .collect::<Vec<_>>();
     let mut proc_heads = HashMap::new();
+    let mut protocol_heads = HashMap::new();
     for decl in &module.decls {
-        if let Decl::Proc(item) = decl {
-            proc_heads.insert(
-                item.canonical_path.clone(),
-                ProcHead {
-                    decl_id: item.decl_id,
-                    container_id: item.container_id,
-                    canonical_path: item.canonical_path.clone(),
-                    name: item.name.clone(),
-                    definition_span: item.definition_span,
-                    note: item.note.clone(),
-                    comptime: item.comptime,
-                    params: item.params.clone(),
-                    return_type: item.return_type.clone(),
-                },
-            );
+        match decl {
+            Decl::Proc(item) => {
+                proc_heads.insert(
+                    item.canonical_path.clone(),
+                    ProcHead {
+                        decl_id: item.decl_id,
+                        container_id: item.container_id,
+                        canonical_path: item.canonical_path.clone(),
+                        name: item.name.clone(),
+                        definition_span: item.definition_span,
+                        note: item.note.clone(),
+                        comptime: item.comptime,
+                        params: item.params.clone(),
+                        return_type: item.return_type.clone(),
+                    },
+                );
+            }
+            Decl::Protocol(item) => {
+                protocol_heads.insert(item.decl_id, item.clone());
+            }
+            Decl::Struct(_) | Decl::Const(_) => {}
         }
     }
     ModuleInfo {
         decls: source_module_decl_table(module),
         structs: collect_struct_table_from_heads(heads.iter()),
         proc_heads,
+        protocol_heads,
     }
 }
 

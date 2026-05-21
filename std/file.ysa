@@ -1,0 +1,238 @@
+io :: @import("./io.ysa")
+
+Error :: io.Error
+
+AT_FDCWD :: -100
+O_RDONLY :: 0
+O_WRONLY :: 1
+O_RDWR :: 2
+O_CREAT :: 64
+O_TRUNC :: 512
+SEEK_SET :: 0
+SEEK_CUR :: 1
+DEFAULT_MODE :: 420
+
+openat_raw :: @extern(.c, "openat", proc(dirfd: i32, path: [*]u8, flags: i32, mode: i32) i32)
+read_raw :: @extern(.c, "read", proc(fd: i32, buf: [*]mut u8, count: u64) i64)
+write_raw :: @extern(.c, "write", proc(fd: i32, buf: [*]u8, count: u64) i64)
+close_raw :: @extern(.c, "close", proc(fd: i32) i32)
+fsync_raw :: @extern(.c, "fsync", proc(fd: i32) i32)
+lseek_raw :: @extern(.c, "lseek", proc(fd: i32, offset: i64, whence: i32) i64)
+
+OpenMode :: tag {
+    read_only : void,
+    write_only : void,
+    read_write : void,
+}
+
+OpenFlags :: struct {
+    mode : OpenMode,
+}
+
+CreateFlags :: struct {
+    read_write : bool,
+    truncate : bool,
+}
+
+FileHandle :: struct {
+    fd : i32,
+}
+
+DirHandle :: struct {
+    fd : i32,
+}
+
+File :: struct {
+    handle : FileHandle,
+
+    read :: proc(self: ^mut File, io_value: io.Io, out: []mut u8) Error!u64 {
+        result :: read_raw(self^.handle.fd, out.ptr, out.len)
+        zero : i64 : 0
+        match result < zero {
+            true => {
+                return Error.unexpected
+            }
+            false => {
+                return @intCast(u64, result)
+            }
+        }
+    }
+
+    write :: proc(self: ^mut File, io_value: io.Io, bytes: []u8) Error!u64 {
+        result :: write_raw(self^.handle.fd, bytes.ptr, bytes.len)
+        zero : i64 : 0
+        match result < zero {
+            true => {
+                return Error.unexpected
+            }
+            false => {
+                return @intCast(u64, result)
+            }
+        }
+    }
+
+    flush :: proc(self: ^mut File, io_value: io.Io) Error!void {
+        result :: fsync_raw(self^.handle.fd)
+        zero : i32 : 0
+        match result < zero {
+            true => {
+                return Error.unexpected
+            }
+            false => {
+                return
+            }
+        }
+    }
+
+    seek_to :: proc(self: ^mut File, io_value: io.Io, offset: u64) Error!void {
+        result :: lseek_raw(self^.handle.fd, @intCast(i64, offset), SEEK_SET)
+        zero : i64 : 0
+        match result < zero {
+            true => {
+                return Error.unexpected
+            }
+            false => {
+                return
+            }
+        }
+    }
+
+    seek_by :: proc(self: ^mut File, io_value: io.Io, offset: i64) Error!void {
+        result :: lseek_raw(self^.handle.fd, offset, SEEK_CUR)
+        zero : i64 : 0
+        match result < zero {
+            true => {
+                return Error.unexpected
+            }
+            false => {
+                return
+            }
+        }
+    }
+
+    close :: proc(self: ^mut File, io_value: io.Io) void {
+        close_raw(self^.handle.fd)
+        self^.handle.fd = -1
+    }
+}
+
+Dir :: struct {
+    handle : DirHandle,
+
+    open :: proc(self: ^mut Dir, io_value: io.Io, path: string, flags: OpenFlags) Error!File {
+        fd :: openat_raw(self^.handle.fd, path.ptr, open_flag_bits(flags), 0)
+        zero : i32 : 0
+        match fd < zero {
+            true => {
+                return Error.unexpected
+            }
+            false => {
+                return File.{
+                    handle: FileHandle.{
+                        fd: fd,
+                    },
+                }
+            }
+        }
+    }
+
+    create :: proc(self: ^mut Dir, io_value: io.Io, path: string, flags: CreateFlags) Error!File {
+        fd :: openat_raw(self^.handle.fd, path.ptr, create_flag_bits(flags), DEFAULT_MODE)
+        zero : i32 : 0
+        match fd < zero {
+            true => {
+                return Error.unexpected
+            }
+            false => {
+                return File.{
+                    handle: FileHandle.{
+                        fd: fd,
+                    },
+                }
+            }
+        }
+    }
+
+    close :: proc(self: ^mut Dir, io_value: io.Io) void {
+        match self^.handle.fd == AT_FDCWD {
+            true => {}
+            false => {
+                close_raw(self^.handle.fd)
+                self^.handle.fd = -1
+            }
+        }
+    }
+}
+
+cwd :: proc() Dir {
+    return Dir.{
+        handle: DirHandle.{
+            fd: AT_FDCWD,
+        },
+    }
+}
+
+open_read_only :: proc() OpenFlags {
+    return OpenFlags.{
+        mode: OpenMode.read_only{},
+    }
+}
+
+open_write_only :: proc() OpenFlags {
+    return OpenFlags.{
+        mode: OpenMode.write_only{},
+    }
+}
+
+open_read_write :: proc() OpenFlags {
+    return OpenFlags.{
+        mode: OpenMode.read_write{},
+    }
+}
+
+create_write_truncate :: proc() CreateFlags {
+    return CreateFlags.{
+        read_write: false,
+        truncate: true,
+    }
+}
+
+create_read_write_truncate :: proc() CreateFlags {
+    return CreateFlags.{
+        read_write: true,
+        truncate: true,
+    }
+}
+
+open_flag_bits :: proc(flags: OpenFlags) i32 {
+    match flags.mode {
+        .read_only => {
+            return O_RDONLY
+        }
+        .write_only => {
+            return O_WRONLY
+        }
+        .read_write => {
+            return O_RDWR
+        }
+    }
+}
+
+create_flag_bits :: proc(flags: CreateFlags) i32 {
+    bits : i32 = O_CREAT
+    match flags.read_write {
+        true => {
+            bits = bits + O_RDWR
+        }
+        false => {
+            bits = bits + O_WRONLY
+        }
+    }
+    match flags.truncate {
+        true => {
+            bits = bits + O_TRUNC
+        }
+        false => {}
+    }
+    return bits
+}

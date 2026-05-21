@@ -5,9 +5,9 @@ use ysa_target::Target;
 
 use crate::{
     build::{
-        build_defaults_for_input, build_native_executable, host_target, host_target_for,
-        module_uses_alloc_runtime, parse_profile_name, parse_target_name, persist_backend_failure,
-        resolve_toolchain, unique_temp_dir,
+        build_defaults_for_input, build_native_executable, default_output_path, host_target,
+        host_target_for, module_uses_alloc_runtime, parse_profile_name, parse_target_name,
+        persist_backend_failure, resolve_toolchain, unique_temp_dir,
     },
     config::{load_project_config_for_input, merge_llvm_options, merge_toolchain_options},
     types::{
@@ -16,8 +16,10 @@ use crate::{
         ProjectLlvmConfig, ProjectRuntimeConfig, ProjectTargetConfig,
     },
 };
-use ysa_mir::{BasicBlock, BasicBlockId, MirFunction, MirModule, Rvalue, SourceInfo, Statement, Terminator};
 use ysa_diagnostics::Span;
+use ysa_mir::{
+    BasicBlock, BasicBlockId, MirFunction, MirModule, Rvalue, SourceInfo, Statement, Terminator,
+};
 use ysa_sema::Type;
 
 fn has_pkg_config_library(name: &str) -> bool {
@@ -57,6 +59,14 @@ fn host_target_rejects_non_linux_hosts() {
         }
         other => panic!("expected unsupported host OS error, got {other:?}"),
     }
+}
+
+#[test]
+fn default_native_output_path_uses_workspace_out_dir() {
+    assert_eq!(
+        default_output_path("examples/demo.ysa", Target::LINUX_X86_64),
+        PathBuf::from("out").join("demo")
+    );
 }
 
 #[test]
@@ -204,8 +214,8 @@ fn cli_toolchain_options_override_project_config() {
 }
 
 #[test]
-fn rejects_legacy_flat_target_toolchain_keys() {
-    let temp_dir = unique_temp_dir("ysa-driver-config-legacy-test");
+fn rejects_flat_target_toolchain_keys() {
+    let temp_dir = unique_temp_dir("ysa-driver-config-flat-target-test");
     let project_dir = temp_dir.join("project");
     let src_dir = project_dir.join("src");
     fs::create_dir_all(&src_dir).unwrap();
@@ -227,7 +237,7 @@ fn rejects_legacy_flat_target_toolchain_keys() {
             assert!(message.contains("unknown field"));
             assert!(message.contains("linker"));
         }
-        other => panic!("expected config error for legacy target keys, got {other:?}"),
+        other => panic!("expected config error for flat target keys, got {other:?}"),
     }
 }
 
@@ -436,8 +446,8 @@ fn rejects_single_argument_link_system_library_directive() {
 }
 
 #[test]
-fn rejects_removed_link_system_library_directive() {
-    let temp_dir = unique_temp_dir("ysa-driver-link-directive-removed-test");
+fn rejects_invalid_link_system_library_directive() {
+    let temp_dir = unique_temp_dir("ysa-driver-link-directive-invalid-test");
     let source_path = temp_dir.join("main.ysa");
     fs::create_dir_all(&temp_dir).unwrap();
     fs::write(
@@ -458,7 +468,7 @@ fn rejects_removed_link_system_library_directive() {
     ) {
         Err(NativeBuildError::Diagnostics(diagnostics)) => {
             let rendered = format!("{diagnostics:?}");
-            assert!(rendered.contains("`@linkSystemLibrary` was removed"));
+            assert!(rendered.contains("`@linkSystemLibrary` is not valid YSA"));
         }
         other => panic!("expected directive removal diagnostic, got {other:?}"),
     }
@@ -494,7 +504,10 @@ fn skips_inactive_target_conditioned_link_requirements() {
 
     let artifact = build_native_executable(
         source_path.to_str().unwrap(),
-        &NativeBuildOptions::default(),
+        &NativeBuildOptions {
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
     )
     .unwrap();
     assert!(artifact.executable_path.is_file());
@@ -534,7 +547,10 @@ fn rejects_non_native_module_link_requirement_for_native_builds() {
     ) {
         Err(NativeBuildError::Diagnostics(diagnostics)) => {
             let rendered = format!("{diagnostics:?}");
-            assert!(rendered.contains("native builds do not support JavaScript module link requirements"));
+            assert!(
+                rendered
+                    .contains("native builds do not support JavaScript module link requirements")
+            );
         }
         other => panic!("expected native build diagnostic, got {other:?}"),
     }
@@ -604,6 +620,411 @@ fn builds_and_runs_a_native_host_executable() {
 }
 
 #[test]
+fn builds_and_runs_a_native_host_executable_with_fixed_array_index_assignment() {
+    let temp_dir = unique_temp_dir("ysa-driver-fixed-array");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                main :: proc() i32 {
+                    items : mut [3]i32 = [1, 2, 3]
+                    items[1] = 7
+                    return items[1]
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_ptr_cast_slice_to_unknown_array() {
+    let temp_dir = unique_temp_dir("ysa-driver-ptr-cast-slice-unknown-array");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                write_first :: proc(items: [*]mut i32) void {
+                    items[0] = 9
+                }
+
+                main :: proc() i32 {
+                    alloc :: @createAlloc(.c_alloc)
+                    items :: alloc.alloc(i32, 2)
+                    write_first(@ptrCast([*]mut i32, items))
+                    return items[0]
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(9));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_explicit_integer_conversions() {
+    let temp_dir = unique_temp_dir("ysa-driver-explicit-integer-conversions");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                main :: proc() u8 {
+                    value : u64 = 258
+                    low : u8 = @truncate(u8, value)
+                    widened : u64 = @intCast(u64, low)
+                    return @intCast(u8, widened)
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_mem_set() {
+    let temp_dir = unique_temp_dir("ysa-driver-mem-set-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                main :: proc() i32 {
+                    alloc :: @createAlloc(.c_alloc)
+                    values :: alloc.alloc(i32, 3)
+                    @memSet(values, 4)
+                    return values[0] + values[1] + values[2]
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(12));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_specialized_generic_proc() {
+    let temp_dir = unique_temp_dir("ysa-driver-specialized-generic-proc-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                first :: proc(T: type, items: []T) T {
+                    return items[0]
+                }
+
+                passthrough :: proc(T: type, items: []T) []T {
+                    return items
+                }
+
+                main :: proc() i32 {
+                    alloc :: @createAlloc(.c_alloc)
+                    values :: alloc.alloc(i32, 2)
+                    values[0] = 7
+                    values[1] = 3
+                    same :: passthrough(i32, values)
+                    return first(i32, same)
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_defer() {
+    let temp_dir = unique_temp_dir("ysa-driver-defer-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                cleanup :: proc(values: []mut i32) void {
+                    defer {
+                        values[0] = 11
+                    }
+                    defer {
+                        values[0] = 10
+                    }
+                }
+
+                main :: proc() i32 {
+                    alloc :: @createAlloc(.c_alloc)
+                    values :: alloc.alloc(i32, 1)
+                    values[0] = 1
+                    cleanup(values)
+                    return values[0]
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(11));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_break_and_continue() {
+    let temp_dir = unique_temp_dir("ysa-driver-break-continue-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                main :: proc() i32 {
+                    result : mut i64 = 0
+                    for 0..<5 |index| {
+                        match index == 1 {
+                            true => {
+                                continue
+                            }
+                            false => {}
+                        }
+                        match index == 3 {
+                            true => {
+                                break
+                            }
+                            false => {}
+                        }
+                        result = index
+                    }
+                    return @intCast(i32, result)
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_reassignable_nonmut_binding() {
+    let temp_dir = unique_temp_dir("ysa-driver-reassignable-binding-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                main :: proc() i32 {
+                    value : i32 = 1
+                    value = 9
+                    return value
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(9));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_imported_proc_body() {
+    let temp_dir = unique_temp_dir("ysa-driver-imported-proc-body-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    let helper_path = temp_dir.join("helper.ysa");
+    fs::write(
+        &helper_path,
+        r#"
+                add_one :: proc(value: i32) i32 {
+                    return value + 1
+                }
+            "#,
+    )
+    .unwrap();
+    fs::write(
+        &source_path,
+        r#"
+                helper :: @import("./helper.ysa")
+
+                main :: proc() i32 {
+                    return helper.add_one(41)
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(42));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn reports_diagnostic_for_field_assignment_through_reassignable_nonmut_binding() {
+    let temp_dir = unique_temp_dir("ysa-driver-reassignable-nonmut-field-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                Pair :: struct {
+                    left : i32,
+                    right : i32,
+                }
+
+                main :: proc() i32 {
+                    pair : Pair = Pair.{
+                        left: 1,
+                        right: 2,
+                    }
+                    pair.left = 7
+                    return pair.left
+                }
+            "#,
+    )
+    .unwrap();
+
+    let output = crate::build::compile_path(source_path.to_str().unwrap()).unwrap();
+    assert!(output.mir.is_none());
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|diag| diag.message.contains("use `pair : mut Type = value`")),
+        "{:#?}",
+        output.diagnostics
+    );
+}
+
+#[test]
 fn builds_and_runs_a_native_host_executable_with_string_args() {
     let temp_dir = unique_temp_dir("ysa-driver-args-test");
     fs::create_dir_all(&temp_dir).unwrap();
@@ -634,6 +1055,395 @@ fn builds_and_runs_a_native_host_executable_with_string_args() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_buffer_reader() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-buffer-reader-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    src :: alloc.alloc(u8, 3)
+                    dst :: alloc.alloc(u8, 2)
+                    src[0] = 4
+                    src[1] = 5
+                    src[2] = 9
+                    io_value :: std.io.sync()
+                    reader := std.io.buffer_reader(src)
+                    copied := reader.read(io_value, dst) catch |err| {
+                        return 1
+                    }
+                    match copied == 2 {
+                        true => {
+                            return dst[0] + dst[1]
+                        }
+                        false => {
+                            return 1
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(9));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_buffer_writer() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-buffer-writer-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    src :: alloc.alloc(u8, 3)
+                    dst :: alloc.alloc(u8, 2)
+                    src[0] = 6
+                    src[1] = 7
+                    src[2] = 9
+                    io_value :: std.io.sync()
+                    writer := std.io.buffer_writer(dst)
+                    copied := writer.write(io_value, src) catch |err| {
+                        return 1
+                    }
+                    match copied == 2 {
+                        true => {
+                            return dst[0] + dst[1]
+                        }
+                        false => {
+                            return 1
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(13));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_read_exact() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-read-exact-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    src :: alloc.alloc(u8, 3)
+                    dst :: alloc.alloc(u8, 3)
+                    src[0] = 2
+                    src[1] = 3
+                    src[2] = 4
+                    io_value :: std.io.sync()
+                    reader : mut std.io.BufferReader = std.io.buffer_reader(src)
+                    out :: dst
+                    std.io.read_exact(std.io.BufferReader, io_value, ^reader, out) catch |err| {
+                        return 1
+                    }
+                    return dst[0] + dst[1] + dst[2]
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(9));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_write_exact() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-write-exact-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    src :: alloc.alloc(u8, 3)
+                    dst :: alloc.alloc(u8, 3)
+                    src[0] = 5
+                    src[1] = 6
+                    src[2] = 7
+                    io_value :: std.io.sync()
+                    writer : mut std.io.BufferWriter = std.io.buffer_writer(dst)
+                    bytes :: src
+                    std.io.write_exact(std.io.BufferWriter, io_value, ^writer, bytes) catch |err| {
+                        return 1
+                    }
+                    return dst[0] + dst[1] + dst[2]
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(18));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_copy() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-copy-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    src :: alloc.alloc(u8, 5)
+                    dst :: alloc.alloc(u8, 5)
+                    scratch :: alloc.alloc(u8, 2)
+                    src[0] = 1
+                    src[1] = 2
+                    src[2] = 3
+                    src[3] = 4
+                    src[4] = 5
+                    io_value :: std.io.sync()
+                    reader : mut std.io.BufferReader = std.io.buffer_reader(src)
+                    writer : mut std.io.BufferWriter = std.io.buffer_writer(dst)
+                    copied := std.io.copy(std.io.BufferReader, std.io.BufferWriter, io_value, ^reader, ^writer, scratch) catch |err| {
+                        return 1
+                    }
+                    match copied == 5 {
+                        true => {
+                            return dst[0] + dst[1] + dst[2] + dst[3] + dst[4]
+                        }
+                        false => {
+                            return 1
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(15));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_discard() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-discard-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    src :: alloc.alloc(u8, 4)
+                    scratch :: alloc.alloc(u8, 3)
+                    src[0] = 9
+                    src[1] = 8
+                    src[2] = 7
+                    src[3] = 6
+                    io_value :: std.io.sync()
+                    reader : mut std.io.BufferReader = std.io.buffer_reader(src)
+                    discarded := std.io.discard(std.io.BufferReader, io_value, ^reader, scratch) catch |err| {
+                        return 1
+                    }
+                    match discarded == 4 {
+                        true => {
+                            return 4
+                        }
+                        false => {
+                            return 1
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_file_round_trip() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-file-round-trip-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    let data_path = temp_dir.join("data.txt");
+    fs::write(
+        &source_path,
+        format!(
+            r#"
+                std :: @import("std")
+
+                main :: proc() u8 {{
+                    alloc :: @createAlloc(.c_alloc)
+                    out :: alloc.alloc(u8, 3)
+                    out[0] = 10
+                    out[1] = 20
+                    out[2] = 30
+                    input :: alloc.alloc(u8, 3)
+                    io_value :: std.io.sync()
+                    dir : mut std.file.Dir = std.file.cwd()
+                    created : mut std.file.File = dir.create(io_value, "{}", std.file.create_write_truncate()) catch |err| {{
+                        return 1
+                    }}
+                    written := created.write(io_value, out) catch |err| {{
+                        return 2
+                    }}
+                    three : u64 : 3
+                    match written == three {{
+                        true => {{}}
+                        false => {{
+                            return 2
+                        }}
+                    }}
+                    created.flush(io_value) catch |err| {{
+                        return 2
+                    }}
+                    created.close(io_value)
+                    opened : mut std.file.File = dir.open(io_value, "{}", std.file.open_read_only()) catch |err| {{
+                        return 3
+                    }}
+                    read_count := opened.read(io_value, input) catch |err| {{
+                        return 4
+                    }}
+                    match read_count == three {{
+                        true => {{}}
+                        false => {{
+                            return 4
+                        }}
+                    }}
+                    opened.close(io_value)
+                    return input[0] + input[1] + input[2]
+                }}
+            "#,
+            data_path.display(),
+            data_path.display()
+        ),
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: host_target().unwrap(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(60));
     assert!(output.stdout.is_empty());
 }
 
@@ -740,7 +1550,7 @@ fn builds_and_runs_a_native_host_executable_with_mut_struct_param_calls() {
                 }
 
                 main :: proc() i32 {
-                    pair : Pair = Pair.{
+                    pair : mut Pair = Pair.{
                         left: 10,
                         right: 32,
                     }
@@ -828,7 +1638,7 @@ fn builds_and_runs_a_native_host_executable_with_nested_pointer_field_write() {
                 }
 
                 main :: proc() i32 {
-                    pair : Pair = Pair.{
+                    pair : mut Pair = Pair.{
                         left: 10,
                         right: 32,
                     }
@@ -1125,9 +1935,9 @@ fn builds_and_runs_a_native_host_executable_with_float_literals_and_ordered_comp
                 main :: proc() i32 {
                     a : f32 = 1.5
                     b : f32 = 2.0
-                    sum : f32 = a + b
-                    less : bool = sum < 4.0
-                    equal : bool = sum == 3.5
+                    sum : f32 = a +. b
+                    less : bool = sum <. 4.0
+                    equal : bool = sum ==. 3.5
                     ok : bool = not false
 
                     match less {
@@ -1184,18 +1994,18 @@ fn builds_and_runs_a_native_host_executable_with_float_proc_params_and_returns()
         &source_path,
         r#"
                 scale :: proc(value: f32, factor: f32) f32 {
-                    return value * factor
+                    return value *. factor
                 }
 
                 bias :: proc(value: f32) f32 {
-                    return value + 1.5
+                    return value +. 1.5
                 }
 
                 main :: proc() i32 {
                     scaled : f32 = scale(2.0, 3.0)
                     shifted : f32 = bias(scaled)
 
-                    match shifted == 7.5 {
+                    match shifted ==. 7.5 {
                         true => {
                             return 0
                         }
@@ -1247,8 +2057,8 @@ fn builds_and_runs_a_native_host_executable_with_nested_float_struct_updates() {
                 step :: proc(state: Transform, dt: f32) Transform {
                     return Transform.{
                         position: Vector2.{
-                            x: state.position.x + state.velocity.x * dt,
-                            y: state.position.y + state.velocity.y * dt,
+                            x: state.position.x +. state.velocity.x *. dt,
+                            y: state.position.y +. state.velocity.y *. dt,
                         },
                         velocity: state.velocity,
                     }
@@ -1261,9 +2071,9 @@ fn builds_and_runs_a_native_host_executable_with_nested_float_struct_updates() {
                     }
                     next : Transform = step(state, 0.5)
 
-                    match next.position.x == 3.0 {
+                    match next.position.x ==. 3.0 {
                         true => {
-                            match next.position.y == 5.0 {
+                            match next.position.y ==. 5.0 {
                                 true => {
                                     return 0
                                 }
@@ -1490,13 +2300,13 @@ fn builds_and_runs_a_native_host_executable_with_raylib_rectangle_struct_abi() {
                     overlap : Rectangle = GetCollisionRec(left, right)
                     match CheckCollisionRecs(left, right) {
                         true => {
-                            match overlap.x == 2.0 {
+                            match overlap.x ==. 2.0 {
                                 true => {
-                                    match overlap.y == 1.0 {
+                                    match overlap.y ==. 1.0 {
                                         true => {
-                                            match overlap.width == 2.0 {
+                                            match overlap.width ==. 2.0 {
                                                 true => {
-                                                    match overlap.height == 3.0 {
+                                                    match overlap.height ==. 3.0 {
                                                         true => {
                                                             return 0
                                                         }
@@ -1550,7 +2360,9 @@ fn builds_and_runs_a_native_host_executable_with_raylib_rectangle_struct_abi() {
 #[test]
 fn builds_and_runs_a_native_host_executable_with_pointer_length_struct_abi() {
     if host_target().unwrap() != Target::LINUX_X86_64 {
-        eprintln!("skipping pointer-length struct ABI test because it currently targets Linux x86_64 only");
+        eprintln!(
+            "skipping pointer-length struct ABI test because it currently targets Linux x86_64 only"
+        );
         return;
     }
 
@@ -1586,8 +2398,8 @@ fn builds_and_runs_a_native_host_executable_with_pointer_length_struct_abi() {
         &source_path,
         r#"
                 Pair :: struct {
-                    ptr : ^u8,
-                    len : usize,
+                    ptr : [*]u8,
+                    len : u64,
                 }
 
                 pair_identity :: @extern(.c, "pair_identity", proc(value: Pair) Pair)
@@ -1797,7 +2609,9 @@ fn builds_and_runs_a_native_host_executable_with_nested_struct_abi() {
 #[test]
 fn builds_and_runs_a_native_host_executable_with_mixed_float_plain_struct_abi() {
     if host_target().unwrap() != Target::LINUX_X86_64 {
-        eprintln!("skipping mixed float/plain struct ABI test because it currently targets Linux x86_64 only");
+        eprintln!(
+            "skipping mixed float/plain struct ABI test because it currently targets Linux x86_64 only"
+        );
         return;
     }
 
@@ -1839,7 +2653,7 @@ fn builds_and_runs_a_native_host_executable_with_mixed_float_plain_struct_abi() 
                         code: 7,
                     }
                     result : Mixed = mixed_identity(value)
-                    match result.scale == 1.0 {
+                    match result.scale ==. 1.0 {
                         true => {
                             return result.code
                         }

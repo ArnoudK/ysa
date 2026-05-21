@@ -158,6 +158,7 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut HashSet<LocalId>) {
             }
         }
         Rvalue::AddressOf { place, .. } => collect_place_locals(place, locals),
+        Rvalue::Cast { value, .. } => collect_operand_uses(value, locals),
         Rvalue::Not { operand, .. } => collect_operand_uses(operand, locals),
         Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
         Rvalue::GcAllocator { gc, .. } => collect_operand_uses(gc, locals),
@@ -188,9 +189,31 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut HashSet<LocalId>) {
             collect_operand_uses(allocator_value, locals);
             collect_operand_uses(value, locals)
         }
+        Rvalue::MemCopy {
+            dst, src, count, ..
+        } => {
+            collect_operand_uses(dst, locals);
+            collect_operand_uses(src, locals);
+            if let Some(count) = count {
+                collect_operand_uses(count, locals);
+            }
+        }
+        Rvalue::MemSet { dst, value, .. } => {
+            collect_operand_uses(dst, locals);
+            collect_operand_uses(value, locals);
+        }
         Rvalue::SliceIndex { slice, index, .. } => {
             collect_operand_uses(slice, locals);
             collect_operand_uses(index, locals);
+        }
+        Rvalue::SliceRange {
+            slice, start, end, ..
+        } => {
+            collect_operand_uses(slice, locals);
+            collect_operand_uses(start, locals);
+            if let Some(end) = end {
+                collect_operand_uses(end, locals);
+            }
         }
         Rvalue::Call { args, .. } => {
             for arg in args {
@@ -338,6 +361,19 @@ fn remap_rvalue(value: Rvalue, remap: &HashMap<LocalId, LocalId>) -> Rvalue {
             ty,
             place: remap_place(place, remap),
         },
+        Rvalue::Cast {
+            source,
+            kind,
+            ty,
+            source_ty,
+            value,
+        } => Rvalue::Cast {
+            source,
+            kind,
+            ty,
+            source_ty,
+            value: remap_operand(value, remap),
+        },
         Rvalue::Not { source, operand } => Rvalue::Not {
             source,
             operand: remap_operand(operand, remap),
@@ -387,6 +423,22 @@ fn remap_rvalue(value: Rvalue, remap: &HashMap<LocalId, LocalId>) -> Rvalue {
             allocator_value: remap_operand(allocator_value, remap),
             value: remap_operand(value, remap),
         },
+        Rvalue::MemCopy {
+            source,
+            dst,
+            src,
+            count,
+        } => Rvalue::MemCopy {
+            source,
+            dst: remap_operand(dst, remap),
+            src: remap_operand(src, remap),
+            count: count.map(|count| remap_operand(count, remap)),
+        },
+        Rvalue::MemSet { source, dst, value } => Rvalue::MemSet {
+            source,
+            dst: remap_operand(dst, remap),
+            value: remap_operand(value, remap),
+        },
         Rvalue::SliceIndex {
             source,
             element_ty,
@@ -397,6 +449,19 @@ fn remap_rvalue(value: Rvalue, remap: &HashMap<LocalId, LocalId>) -> Rvalue {
             element_ty,
             slice: remap_operand(slice, remap),
             index: remap_operand(index, remap),
+        },
+        Rvalue::SliceRange {
+            source,
+            ty,
+            slice,
+            start,
+            end,
+        } => Rvalue::SliceRange {
+            source,
+            ty,
+            slice: remap_operand(slice, remap),
+            start: remap_operand(start, remap),
+            end: end.map(|end| remap_operand(end, remap)),
         },
         Rvalue::Call {
             source,
@@ -440,13 +505,13 @@ fn remap_place(place: Place, remap: &HashMap<LocalId, LocalId>) -> Place {
                 Projection::Index(PlaceIndex::Const(index)) => {
                     Projection::Index(PlaceIndex::Const(index))
                 }
-                Projection::Index(PlaceIndex::Local(local)) => Projection::Index(
-                    PlaceIndex::Local(
+                Projection::Index(PlaceIndex::Local(local)) => {
+                    Projection::Index(PlaceIndex::Local(
                         *remap
                             .get(&local)
                             .unwrap_or_else(|| panic!("missing local remap for `{}`", local.0)),
-                    ),
-                ),
+                    ))
+                }
             })
             .collect(),
     }

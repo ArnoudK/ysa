@@ -35,9 +35,7 @@ pub(crate) fn validate_native_entry(mir: &MirModule) -> Result<(), NativeBuildEr
         | Type::U8
         | Type::U16
         | Type::U32
-        | Type::U64
-        | Type::Isize
-        | Type::Usize => Ok(()),
+        | Type::U64 => Ok(()),
         ref other => Err(NativeBuildError::Unsupported(format!(
             "native entry status handling for `main` returning `{}` is not implemented yet",
             other.display()
@@ -64,13 +62,13 @@ pub(crate) fn build_entry_shim(main: &MirFunction) -> Result<String, NativeBuild
             setup = entry_setup(main),
             call_args = entry_call_args(main),
         ),
-        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Isize => format!(
+        Type::I8 | Type::I16 | Type::I32 | Type::I64 => format!(
             "{arg_prefix}{decl}\nint main(int argc, char **argv) {{\n{setup}    long long value = {ENTRY_WRAPPER_NAME}({call_args});\n    return (int)value;\n}}\n",
             decl = entry_decl(main, "long long"),
             setup = entry_setup(main),
             call_args = entry_call_args(main),
         ),
-        Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::Usize => format!(
+        Type::U8 | Type::U16 | Type::U32 | Type::U64 => format!(
             "{arg_prefix}{decl}\nint main(int argc, char **argv) {{\n{setup}    unsigned long long value = {ENTRY_WRAPPER_NAME}({call_args});\n    return (int)value;\n}}\n",
             decl = entry_decl(main, "unsigned long long"),
             setup = entry_setup(main),

@@ -8,7 +8,36 @@ pub(crate) fn resolve_type_reference(
     current_container_id: ContainerId,
 ) -> Option<TypeReference> {
     match ty {
-        syntax::TypeSyntax::Call { args, .. } => {
+        syntax::TypeSyntax::Call {
+            callee,
+            callee_span,
+            args,
+            span,
+            ..
+        } => {
+            if let Some(info) = struct_table.get(&format_type_syntax(ty)) {
+                return Some(TypeReference {
+                    span: *span,
+                    name: format_type_syntax(ty),
+                    definition_span: info.definition_span,
+                });
+            }
+            let callee_ty = if callee.len() == 1 {
+                syntax::TypeSyntax::Named {
+                    name: callee[0].name.clone(),
+                    span: *callee_span,
+                }
+            } else {
+                syntax::TypeSyntax::Path {
+                    segments: callee.clone(),
+                    span: *callee_span,
+                }
+            };
+            if let Some(reference) =
+                resolve_type_reference(&callee_ty, struct_table, decl_table, current_container_id)
+            {
+                return Some(reference);
+            }
             for arg in args {
                 if let Some(reference) = resolve_type_reference_in_expr(
                     arg,
@@ -63,8 +92,6 @@ pub(crate) fn resolve_type_reference(
                     | "u16"
                     | "u32"
                     | "u64"
-                    | "isize"
-                    | "usize"
                     | "f32"
                     | "f64"
                     | "string"
@@ -85,7 +112,8 @@ pub(crate) fn resolve_type_reference(
                 })
         }
         syntax::TypeSyntax::Slice { element, .. }
-        | syntax::TypeSyntax::ManyPointer { element, .. }
+        | syntax::TypeSyntax::UnknownArray { element, .. }
+        | syntax::TypeSyntax::FixedArray { element, .. }
         | syntax::TypeSyntax::Option { inner: element, .. }
         | syntax::TypeSyntax::Pointer {
             pointee: element, ..
@@ -144,6 +172,19 @@ pub(crate) fn resolve_type_reference_in_expr(
             for field in fields {
                 if let Some(reference) = resolve_type_reference_in_expr(
                     &field.value,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                ) {
+                    return Some(reference);
+                }
+            }
+            None
+        }
+        syntax::ExprSyntax::ArrayValue(values, _) => {
+            for value in values {
+                if let Some(reference) = resolve_type_reference_in_expr(
+                    value,
                     struct_table,
                     decl_table,
                     current_container_id,
@@ -234,6 +275,27 @@ pub(crate) fn resolve_type_reference_in_expr(
                     )
                 })
         }
+        syntax::ExprSyntax::SliceRange {
+            base, start, end, ..
+        } => resolve_type_reference_in_expr(base, struct_table, decl_table, current_container_id)
+            .or_else(|| {
+                resolve_type_reference_in_expr(
+                    start,
+                    struct_table,
+                    decl_table,
+                    current_container_id,
+                )
+            })
+            .or_else(|| {
+                end.as_ref().and_then(|end| {
+                    resolve_type_reference_in_expr(
+                        end,
+                        struct_table,
+                        decl_table,
+                        current_container_id,
+                    )
+                })
+            }),
         syntax::ExprSyntax::Neg(inner, _) => {
             resolve_type_reference_in_expr(inner, struct_table, decl_table, current_container_id)
         }
@@ -264,8 +326,6 @@ pub(crate) fn resolve_type_reference_in_expr(
                     | "u16"
                     | "u32"
                     | "u64"
-                    | "isize"
-                    | "usize"
                     | "f32"
                     | "f64"
                     | "string"

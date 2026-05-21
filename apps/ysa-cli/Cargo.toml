@@ -10,6 +10,7 @@ ysa-backend-llvm.workspace = true
 ysa-diagnostics.workspace = true
 ysa-driver.workspace = true
 ysa-format.workspace = true
+ysa-lsp.workspace = true
 ysa-runtime.workspace = true
 
 [[bin]]

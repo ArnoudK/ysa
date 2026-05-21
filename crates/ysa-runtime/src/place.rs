@@ -5,7 +5,7 @@ use ysa_mir::{LocalId, MirModule, Place, PlaceIndex, Projection, Statement};
 use ysa_sema::Type;
 
 use crate::{
-    eval::{display_type, RuntimeHeap},
+    eval::{RuntimeHeap, display_type},
     types::{RuntimeAllocationId, RuntimeError, RuntimePointer, RuntimeValue},
 };
 
@@ -183,42 +183,91 @@ fn resolve_runtime_place(
             Projection::Field(index) => resolved.projections.push(Projection::Field(*index)),
             Projection::Index(index) => {
                 let value = eval_resolved_place(&resolved, locals, heap)?;
-                let RuntimeValue::Slice(slice) = value else {
-                    return Err(RuntimeError::message(
-                        "runtime index projection requires a slice value",
-                        source_path,
-                        span,
-                    ));
-                };
                 let index = eval_place_index(index, locals, heap, source_path.clone(), span)?;
                 let index = usize::try_from(index).map_err(|_| {
                     RuntimeError::message(
-                        "runtime slice index must be non-negative",
+                        "runtime index must be non-negative",
                         source_path.clone(),
                         span,
                     )
                 })?;
-                if index >= slice.len {
-                    return Err(RuntimeError::message(
-                        "runtime slice index out of bounds",
-                        source_path,
-                        span,
-                    ));
-                }
-                let allocation = slice.allocation.ok_or_else(|| {
-                    RuntimeError::message(
-                        "runtime slice has no backing allocation",
-                        source_path.clone(),
-                        span,
-                    )
-                })?;
-                resolved = ResolvedRuntimePlace {
-                    root: RuntimePlaceRoot::Heap {
+                match value {
+                    RuntimeValue::Slice(slice) => {
+                        if index >= slice.len {
+                            return Err(RuntimeError::message(
+                                "runtime slice index out of bounds",
+                                source_path,
+                                span,
+                            ));
+                        }
+                        let allocation = slice.allocation.ok_or_else(|| {
+                            RuntimeError::message(
+                                "runtime slice has no backing allocation",
+                                source_path.clone(),
+                                span,
+                            )
+                        })?;
+                        resolved = ResolvedRuntimePlace {
+                            root: RuntimePlaceRoot::Heap {
+                                allocation,
+                                element_index: slice.offset + index,
+                            },
+                            projections: Vec::new(),
+                        };
+                    }
+                    RuntimeValue::Pointer(RuntimePointer::Heap {
                         allocation,
-                        element_index: index,
-                    },
-                    projections: Vec::new(),
-                };
+                        element_index,
+                        projections,
+                    }) if projections.is_empty() => {
+                        resolved = ResolvedRuntimePlace {
+                            root: RuntimePlaceRoot::Heap {
+                                allocation,
+                                element_index: element_index + index,
+                            },
+                            projections: Vec::new(),
+                        };
+                    }
+                    RuntimeValue::Pointer(RuntimePointer::Dangling) => {
+                        return Err(RuntimeError::message(
+                            "runtime indexing on dangling unknown-length array",
+                            source_path,
+                            span,
+                        ));
+                    }
+                    RuntimeValue::Pointer(RuntimePointer::Local { .. })
+                    | RuntimeValue::Pointer(RuntimePointer::Heap { .. }) => {
+                        return Err(RuntimeError::message(
+                            "runtime unknown-length array indexing requires a flat heap pointer",
+                            source_path,
+                            span,
+                        ));
+                    }
+                    RuntimeValue::Struct(values) => {
+                        if index >= values.len() {
+                            return Err(RuntimeError::message(
+                                "runtime fixed array index out of bounds",
+                                source_path,
+                                span,
+                            ));
+                        }
+                        let index = u32::try_from(index).map_err(|_| {
+                            RuntimeError::message(
+                                "runtime fixed array index is too large",
+                                source_path.clone(),
+                                span,
+                            )
+                        })?;
+                        resolved.projections.push(Projection::Field(index));
+                    }
+                    _ => {
+                        return Err(RuntimeError::message(
+                            "runtime index projection requires a sequence value",
+                            source_path,
+                            span,
+                        ));
+                    }
+                }
             }
             Projection::Deref => {
                 let pointer_value = eval_resolved_place(&resolved, locals, heap)?;
@@ -276,7 +325,8 @@ fn eval_place_index(
                     source_path.clone(),
                     span,
                 )
-            })? else {
+            })?
+            else {
                 return Err(RuntimeError::message(
                     "runtime index projection requires an integer index",
                     source_path,
@@ -307,7 +357,11 @@ fn eval_resolved_place(
             .and_then(|allocation| allocation.elements.get(element_index))
             .cloned()
             .ok_or_else(|| {
-                RuntimeError::message("runtime heap element not found (possibly freed)", None, None)
+                RuntimeError::message(
+                    "runtime heap element not found (possibly freed)",
+                    None,
+                    None,
+                )
             })?,
     };
 
@@ -358,7 +412,7 @@ fn eval_resolved_place(
                         value = RuntimeValue::Pointer(match slice.allocation {
                             Some(allocation) => RuntimePointer::Heap {
                                 allocation,
-                                element_index: 0,
+                                element_index: slice.offset,
                                 projections: Vec::new(),
                             },
                             None => RuntimePointer::Dangling,
@@ -407,10 +461,12 @@ pub(crate) fn place_target_type(
                 }
             },
             Projection::Index(_) => match current_ty {
-                Type::Slice { element, .. } => current_ty = element.as_ref().clone(),
+                Type::Slice { element, .. }
+                | Type::UnknownArray { element, .. }
+                | Type::FixedArray { element, .. } => current_ty = element.as_ref().clone(),
                 _ => {
                     return Err(RuntimeError::message(
-                        "runtime index projection requires a slice-typed place",
+                        "runtime index projection requires a slice or unknown-length array place",
                         source_path.clone(),
                         span,
                     ));
@@ -472,8 +528,9 @@ pub(crate) fn place_target_type(
                         mutable,
                     } => match index {
                         0 => Type::U64,
-                        1 => Type::Pointer {
-                            pointee: element.clone(),
+                        1 => Type::UnknownArray {
+                            element: element.clone(),
+                            zero_terminated: false,
                             mutable: *mutable,
                             gc_managed: *gc_managed,
                             allocator: *allocator,
@@ -522,9 +579,7 @@ pub(crate) fn coerce_runtime_value(
             .map_err(|_| {
                 RuntimeError::message("integer value does not fit in `i32`", source_path, span)
             }),
-        (RuntimeValue::Int(value), Type::I64 | Type::ConstInt | Type::Isize) => {
-            Ok(RuntimeValue::Int(value))
-        }
+        (RuntimeValue::Int(value), Type::I64 | Type::ConstInt) => Ok(RuntimeValue::Int(value)),
         (RuntimeValue::Int(value), Type::U8) => u8::try_from(value)
             .map(|value| RuntimeValue::Int(i64::from(value)))
             .map_err(|_| {
@@ -540,7 +595,7 @@ pub(crate) fn coerce_runtime_value(
             .map_err(|_| {
                 RuntimeError::message("integer value does not fit in `u32`", source_path, span)
             }),
-        (RuntimeValue::Int(value), Type::U64 | Type::Usize) => u64::try_from(value)
+        (RuntimeValue::Int(value), Type::U64) => u64::try_from(value)
             .map_err(|_| {
                 RuntimeError::message(
                     "integer value does not fit in unsigned type",
@@ -564,8 +619,10 @@ pub(crate) fn coerce_runtime_value(
         | (value @ RuntimeValue::Allocator(_), Type::Allocator)
         | (value @ RuntimeValue::Gc, Type::Gc)
         | (value @ RuntimeValue::Struct(_), Type::Aggregate(_))
+        | (value @ RuntimeValue::Struct(_), Type::FixedArray { .. })
         | (value @ RuntimeValue::Slice(_), Type::Slice { .. })
         | (value @ RuntimeValue::Pointer(_), Type::Pointer { .. })
+        | (value @ RuntimeValue::Pointer(_), Type::UnknownArray { .. })
         | (value @ RuntimeValue::Unit, Type::Unit) => Ok(value),
         (RuntimeValue::Option(None), Type::Option(_)) => Ok(RuntimeValue::Option(None)),
         (RuntimeValue::Option(Some(value)), Type::Option(inner)) => Ok(RuntimeValue::Option(Some(

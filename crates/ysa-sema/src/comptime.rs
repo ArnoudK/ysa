@@ -124,11 +124,15 @@ enum ComptimeTypeIr {
         zero_terminated: bool,
         mutable: bool,
     },
-    ManyPointer {
+    UnknownArray {
         element: Box<ComptimeTypeIr>,
         allocator: Option<ComptimeExprIr>,
         zero_terminated: bool,
         mutable: bool,
+    },
+    FixedArray {
+        element: Box<ComptimeTypeIr>,
+        len: u64,
     },
     Option(Box<ComptimeTypeIr>),
     ErrorUnion(Box<ComptimeTypeIr>, Box<ComptimeTypeIr>),
@@ -332,7 +336,7 @@ fn build_comptime_module_env<'a>(
         .iter()
         .filter_map(|head| match head {
             DeclHead::Const(head) => Some(head),
-            DeclHead::Struct(_) | DeclHead::Proc(_) => None,
+            DeclHead::Protocol(_) | DeclHead::Struct(_) | DeclHead::Proc(_) => None,
         })
         .collect::<Vec<_>>();
 
@@ -355,7 +359,7 @@ fn build_comptime_module_env<'a>(
         .iter()
         .filter_map(|head| match head {
             DeclHead::Proc(head) => Some(head),
-            DeclHead::Struct(_) | DeclHead::Const(_) => None,
+            DeclHead::Protocol(_) | DeclHead::Struct(_) | DeclHead::Const(_) => None,
         })
         .collect::<Vec<_>>();
     let proc_defs = proc_syntaxes
@@ -429,7 +433,9 @@ fn this_type_for_container(container_id: ContainerId, declared: &DeclaredModule)
             module_key: Some(item.canonical_path.module.clone()),
             name: item.name.clone(),
         })),
-        DeclHead::Const(_) | DeclHead::Proc(_) | DeclHead::Struct(_) => None,
+        DeclHead::Protocol(_) | DeclHead::Const(_) | DeclHead::Proc(_) | DeclHead::Struct(_) => {
+            None
+        }
     })
 }
 
@@ -755,7 +761,9 @@ fn rewrite_exported_local_struct(
 
 fn rewrite_type_aggregate_name(ty: &mut Type, from: &Type, to: &Type) {
     match ty {
-        Type::Slice { element, .. } | Type::ManyPointer { element, .. } => {
+        Type::Slice { element, .. }
+        | Type::UnknownArray { element, .. }
+        | Type::FixedArray { element, .. } => {
             rewrite_type_aggregate_name(Arc::make_mut(element), from, to);
         }
         Type::Option(inner) => {
@@ -810,7 +818,10 @@ fn lower_comptime_stmt(statement: &syntax::StmtSyntax) -> Option<ComptimeStmtIr>
         | syntax::StmtSyntax::Give(_)
         | syntax::StmtSyntax::Assign(_)
         | syntax::StmtSyntax::For(_)
-        | syntax::StmtSyntax::While(_) => None,
+        | syntax::StmtSyntax::While(_)
+        | syntax::StmtSyntax::Defer(_)
+        | syntax::StmtSyntax::Break(_)
+        | syntax::StmtSyntax::Continue(_) => None,
     }
 }
 
@@ -880,10 +891,12 @@ fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeExprIr> {
             Some(ComptimeExprIr::Not(Box::new(lower_comptime_expr(expr)?)))
         }
         syntax::ExprSyntax::StructValue(_, _, _)
+        | syntax::ExprSyntax::ArrayValue(_, _)
         | syntax::ExprSyntax::Builtin(_)
         | syntax::ExprSyntax::AddressOf(_, _)
         | syntax::ExprSyntax::Deref(_, _)
         | syntax::ExprSyntax::Index(_, _, _)
+        | syntax::ExprSyntax::SliceRange { .. }
         | syntax::ExprSyntax::TagValue(_, _, _)
         | syntax::ExprSyntax::Try(_, _)
         | syntax::ExprSyntax::OrElse(_, _, _)
@@ -939,13 +952,13 @@ fn lower_comptime_type(ty: &syntax::TypeSyntax) -> Option<ComptimeTypeIr> {
             zero_terminated: *zero_terminated,
             mutable: *mutable,
         }),
-        syntax::TypeSyntax::ManyPointer {
+        syntax::TypeSyntax::UnknownArray {
             element,
             allocator,
             zero_terminated,
             mutable,
             ..
-        } => Some(ComptimeTypeIr::ManyPointer {
+        } => Some(ComptimeTypeIr::UnknownArray {
             element: Box::new(lower_comptime_type(element)?),
             allocator: match allocator {
                 Some(expr) => Some(lower_comptime_expr(expr)?),
@@ -953,6 +966,10 @@ fn lower_comptime_type(ty: &syntax::TypeSyntax) -> Option<ComptimeTypeIr> {
             },
             zero_terminated: *zero_terminated,
             mutable: *mutable,
+        }),
+        syntax::TypeSyntax::FixedArray { element, len, .. } => Some(ComptimeTypeIr::FixedArray {
+            element: Box::new(lower_comptime_type(element)?),
+            len: *len,
         }),
         syntax::TypeSyntax::Option { inner, .. } => Some(ComptimeTypeIr::Option(Box::new(
             lower_comptime_type(inner)?,
@@ -1015,6 +1032,28 @@ fn instantiate_proc_syntax(proc: &syntax::ProcSyntax, frame: &ComptimeFrame) -> 
     }
 }
 
+pub fn instantiate_proc_syntax_with_type_args(
+    proc: &syntax::ProcSyntax,
+    proc_head: &ProcHead,
+    type_args: &[(String, Type)],
+    call_span: Span,
+) -> syntax::ProcSyntax {
+    let locals = type_args
+        .iter()
+        .map(|(name, ty)| (name.clone(), ComptimeValue::Type(ty.clone())))
+        .collect();
+    let frame = ComptimeFrame {
+        proc_head: proc_head.clone(),
+        locals,
+        arg_displays: type_args
+            .iter()
+            .map(|(_, ty)| ty.display())
+            .collect::<Vec<_>>(),
+        call_span,
+    };
+    instantiate_proc_syntax(proc, &frame)
+}
+
 fn instantiate_block_syntax(
     block: &syntax::BlockSyntax,
     frame: &ComptimeFrame,
@@ -1035,6 +1074,7 @@ fn instantiate_stmt_syntax(
     match statement {
         syntax::StmtSyntax::Binding(binding) => {
             syntax::StmtSyntax::Binding(syntax::BindingSyntax {
+                reassignable: binding.reassignable,
                 mutable: binding.mutable,
                 name: binding.name.clone(),
                 name_span: binding.name_span,
@@ -1083,6 +1123,11 @@ fn instantiate_stmt_syntax(
             condition: instantiate_expr_syntax(&while_stmt.condition, frame),
             body: instantiate_block_syntax(&while_stmt.body, frame),
         }),
+        syntax::StmtSyntax::Defer(block) => {
+            syntax::StmtSyntax::Defer(instantiate_block_syntax(block, frame))
+        }
+        syntax::StmtSyntax::Break(span) => syntax::StmtSyntax::Break(*span),
+        syntax::StmtSyntax::Continue(span) => syntax::StmtSyntax::Continue(*span),
         syntax::StmtSyntax::Give(expr) => {
             syntax::StmtSyntax::Give(instantiate_expr_syntax(expr, frame))
         }
@@ -1179,19 +1224,24 @@ fn instantiate_type_syntax(ty: &syntax::TypeSyntax, frame: &ComptimeFrame) -> sy
             mutable: *mutable,
             element: Box::new(instantiate_type_syntax(element, frame)),
         },
-        syntax::TypeSyntax::ManyPointer {
+        syntax::TypeSyntax::UnknownArray {
             span,
             allocator,
             zero_terminated,
             mutable,
             element,
-        } => syntax::TypeSyntax::ManyPointer {
+        } => syntax::TypeSyntax::UnknownArray {
             span: *span,
             allocator: allocator
                 .as_ref()
                 .map(|expr| Box::new(instantiate_expr_syntax(expr, frame))),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
+            element: Box::new(instantiate_type_syntax(element, frame)),
+        },
+        syntax::TypeSyntax::FixedArray { span, len, element } => syntax::TypeSyntax::FixedArray {
+            span: *span,
+            len: *len,
             element: Box::new(instantiate_type_syntax(element, frame)),
         },
         syntax::TypeSyntax::Option { span, inner } => syntax::TypeSyntax::Option {
@@ -1288,6 +1338,13 @@ fn instantiate_expr_syntax(expr: &syntax::ExprSyntax, frame: &ComptimeFrame) -> 
                 .collect(),
             *span,
         ),
+        syntax::ExprSyntax::ArrayValue(values, span) => syntax::ExprSyntax::ArrayValue(
+            values
+                .iter()
+                .map(|value| instantiate_expr_syntax(value, frame))
+                .collect(),
+            *span,
+        ),
         syntax::ExprSyntax::Type(ty) => {
             syntax::ExprSyntax::Type(instantiate_type_syntax(ty, frame))
         }
@@ -1306,6 +1363,19 @@ fn instantiate_expr_syntax(expr: &syntax::ExprSyntax, frame: &ComptimeFrame) -> 
             Box::new(instantiate_expr_syntax(index, frame)),
             *span,
         ),
+        syntax::ExprSyntax::SliceRange {
+            base,
+            start,
+            end,
+            span,
+        } => syntax::ExprSyntax::SliceRange {
+            base: Box::new(instantiate_expr_syntax(base, frame)),
+            start: Box::new(instantiate_expr_syntax(start, frame)),
+            end: end
+                .as_ref()
+                .map(|end| Box::new(instantiate_expr_syntax(end, frame))),
+            span: *span,
+        },
         syntax::ExprSyntax::TagValue(callee, value, span) => syntax::ExprSyntax::TagValue(
             Box::new(instantiate_expr_syntax(callee, frame)),
             value
@@ -1486,14 +1556,6 @@ fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
             name: "u64".to_string(),
             span,
         }),
-        Type::Isize => Some(syntax::TypeSyntax::Named {
-            name: "isize".to_string(),
-            span,
-        }),
-        Type::Usize => Some(syntax::TypeSyntax::Named {
-            name: "usize".to_string(),
-            span,
-        }),
         Type::F32 => Some(syntax::TypeSyntax::Named {
             name: "f32".to_string(),
             span,
@@ -1524,13 +1586,25 @@ fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
             mutable: *mutable,
             element: Box::new(type_syntax_from_semantic_type(element)?),
         }),
-        Type::ManyPointer {
+        Type::Slice {
+            element,
+            zero_terminated,
+            mutable,
+            ..
+        } => Some(syntax::TypeSyntax::Slice {
+            span,
+            allocator: None,
+            zero_terminated: *zero_terminated,
+            mutable: *mutable,
+            element: Box::new(type_syntax_from_semantic_type(element)?),
+        }),
+        Type::UnknownArray {
             element,
             allocator: Some(allocator),
             zero_terminated,
             mutable,
             ..
-        } => Some(syntax::TypeSyntax::ManyPointer {
+        } => Some(syntax::TypeSyntax::UnknownArray {
             span,
             allocator: Some(Box::new(syntax::ExprSyntax::InferredMember(
                 syntax::NameExprSyntax {
@@ -1542,28 +1616,21 @@ fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
             mutable: *mutable,
             element: Box::new(type_syntax_from_semantic_type(element)?),
         }),
-        Type::ManyPointer {
+        Type::UnknownArray {
             element,
             zero_terminated,
             mutable,
             ..
-        } => Some(syntax::TypeSyntax::ManyPointer {
+        } => Some(syntax::TypeSyntax::UnknownArray {
             span,
             allocator: None,
             zero_terminated: *zero_terminated,
             mutable: *mutable,
             element: Box::new(type_syntax_from_semantic_type(element)?),
         }),
-        Type::Slice {
-            element,
-            zero_terminated,
-            mutable,
-            ..
-        } => Some(syntax::TypeSyntax::Slice {
+        Type::FixedArray { element, len } => Some(syntax::TypeSyntax::FixedArray {
             span,
-            allocator: None,
-            zero_terminated: *zero_terminated,
-            mutable: *mutable,
+            len: *len,
             element: Box::new(type_syntax_from_semantic_type(element)?),
         }),
         Type::Option(inner) => Some(syntax::TypeSyntax::Option {
@@ -1763,7 +1830,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         };
         if name.name == "linkSystemLibrary" {
             self.diagnostics.push(Diagnostic::error(
-                "use `@link(@systemLibrary(\"name\"))`; `@linkSystemLibrary` was removed",
+                "`@linkSystemLibrary` is not valid YSA; use `@link(@systemLibrary(\"name\"))`",
                 Some(name.span),
             ));
             return None;
@@ -2254,7 +2321,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                     allocator,
                 })
             }
-            ComptimeTypeIr::ManyPointer {
+            ComptimeTypeIr::UnknownArray {
                 element,
                 allocator,
                 zero_terminated,
@@ -2267,7 +2334,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                         ComptimeValue::Allocator(allocator) => Some(allocator),
                         _ => None,
                     });
-                Some(Type::ManyPointer {
+                Some(Type::UnknownArray {
                     element: Arc::new(self.lower_type_in_frame(element, frame, effects)?),
                     zero_terminated: *zero_terminated,
                     mutable: *mutable,
@@ -2275,6 +2342,10 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                     allocator,
                 })
             }
+            ComptimeTypeIr::FixedArray { element, len } => Some(Type::FixedArray {
+                element: Arc::new(self.lower_type_in_frame(element, frame, effects)?),
+                len: *len,
+            }),
             ComptimeTypeIr::Option(inner) => Some(Type::Option(Arc::new(
                 self.lower_type_in_frame(inner, frame, effects)?,
             ))),
@@ -2420,8 +2491,10 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                                     definition_span: param.name_span,
                                     note: None,
                                     ty,
+                                    reassignable: param.mutable,
                                     mutable: param.mutable,
                                 },
+                                constraints: Vec::new(),
                             }
                         })
                         .collect::<Vec<_>>();
@@ -2481,6 +2554,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                     }));
                 }
                 syntax::ItemSyntax::Struct(_)
+                | syntax::ItemSyntax::Protocol(_)
                 | syntax::ItemSyntax::Tag(_)
                 | syntax::ItemSyntax::Error(_) => self.diagnostics.push(Diagnostic::error(
                     "generated anonymous structs currently only support nested `proc` and `const` items",
@@ -2638,7 +2712,7 @@ fn comptime_value_from_semantic_value(value: &Value) -> Option<ComptimeValue> {
         Value::Float(_) => None,
         Value::Bool(value) => Some(ComptimeValue::Bool(*value)),
         Value::String(value) => Some(ComptimeValue::String(value.clone())),
-        Value::Struct(_) => None,
+        Value::Struct(_) | Value::Array(_) => None,
         Value::Allocator(value) => Some(ComptimeValue::Allocator(*value)),
         Value::TargetKind(value) => Some(ComptimeValue::TargetKind(*value)),
         Value::TargetArch(value) => Some(ComptimeValue::TargetArch(*value)),
@@ -2783,6 +2857,16 @@ pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
                 syntax::BinaryOpSyntax::Mul => "*",
                 syntax::BinaryOpSyntax::Div => "/",
                 syntax::BinaryOpSyntax::Rem => "%",
+                syntax::BinaryOpSyntax::FloatAdd => "+.",
+                syntax::BinaryOpSyntax::FloatSub => "-.",
+                syntax::BinaryOpSyntax::FloatMul => "*.",
+                syntax::BinaryOpSyntax::FloatDiv => "/.",
+                syntax::BinaryOpSyntax::FloatRem => "%.",
+                syntax::BinaryOpSyntax::FloatEq => "==.",
+                syntax::BinaryOpSyntax::FloatLt => "<.",
+                syntax::BinaryOpSyntax::FloatLe => "<=.",
+                syntax::BinaryOpSyntax::FloatGt => ">.",
+                syntax::BinaryOpSyntax::FloatGe => ">=.",
                 syntax::BinaryOpSyntax::AddWrap => "+%",
                 syntax::BinaryOpSyntax::SubWrap => "-%",
                 syntax::BinaryOpSyntax::MulWrap => "*%",
@@ -2822,6 +2906,9 @@ pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
                     syntax::StructMemberSyntax::Item(syntax::ItemSyntax::Error(item)) => {
                         format!("{} :: error {{ .. }}", item.name)
                     }
+                    syntax::StructMemberSyntax::Item(syntax::ItemSyntax::Protocol(item)) => {
+                        format!("{} :: protocol {{ .. }}", item.name)
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -2839,10 +2926,28 @@ pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        syntax::ExprSyntax::ArrayValue(values, _) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(format_comptime_arg_syntax)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         syntax::ExprSyntax::Index(base, index, _) => format!(
             "{}[{}]",
             format_comptime_arg_syntax(base),
             format_comptime_arg_syntax(index)
+        ),
+        syntax::ExprSyntax::SliceRange {
+            base, start, end, ..
+        } => format!(
+            "{}[{}..{}]",
+            format_comptime_arg_syntax(base),
+            format_comptime_arg_syntax(start),
+            end.as_ref()
+                .map(|end| format_comptime_arg_syntax(end))
+                .unwrap_or_default()
         ),
     }
 }
@@ -2859,7 +2964,9 @@ fn resolve_named_comptime_value(name: &str, declared: &DeclaredModule) -> Option
                 name: item.name.clone(),
             })))
         }
-        DeclHead::Const(_) | DeclHead::Proc(_) | DeclHead::Struct(_) => None,
+        DeclHead::Protocol(_) | DeclHead::Const(_) | DeclHead::Proc(_) | DeclHead::Struct(_) => {
+            None
+        }
     })
 }
 
@@ -2867,7 +2974,6 @@ fn builtin_named_comptime_value(name: &str) -> Option<ComptimeValue> {
     match name {
         ".c_alloc" => return Some(ComptimeValue::Allocator(AllocatorKind::C)),
         ".arena_alloc" => return Some(ComptimeValue::Allocator(AllocatorKind::Arena)),
-        ".gc_alloc" => return Some(ComptimeValue::Allocator(AllocatorKind::Gc)),
         ".stack" => return Some(ComptimeValue::Allocator(AllocatorKind::Stack)),
         ".native" => return Some(ComptimeValue::Enum("native".to_string())),
         ".javascript" => return Some(ComptimeValue::Enum("javascript".to_string())),
@@ -2897,8 +3003,7 @@ fn builtin_named_comptime_value(name: &str) -> Option<ComptimeValue> {
         "u16" => Type::U16,
         "u32" => Type::U32,
         "u64" => Type::U64,
-        "isize" => Type::Isize,
-        "usize" => Type::Usize,
+
         "f32" => Type::F32,
         "f64" => Type::F64,
         "string" => Type::String,
@@ -2927,9 +3032,9 @@ fn comptime_proc_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
 
 fn substitute_this_type(ty: &mut Type, this_ty: &Type) {
     match ty {
-        Type::Slice { element, .. } | Type::ManyPointer { element, .. } => {
-            substitute_this_type(Arc::make_mut(element), this_ty)
-        }
+        Type::Slice { element, .. }
+        | Type::UnknownArray { element, .. }
+        | Type::FixedArray { element, .. } => substitute_this_type(Arc::make_mut(element), this_ty),
         Type::Option(inner) => substitute_this_type(Arc::make_mut(inner), this_ty),
         Type::ErrorUnion { error, payload } => {
             substitute_this_type(Arc::make_mut(error), this_ty);
@@ -2963,6 +3068,7 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
             syntax::ItemSyntax::Directive(_) => {}
             syntax::ItemSyntax::Struct(item) => self.collect_struct(item, container_id),
             syntax::ItemSyntax::Tag(_)
+            | syntax::ItemSyntax::Protocol(_)
             | syntax::ItemSyntax::Error(_)
             | syntax::ItemSyntax::Const(_) => {}
             syntax::ItemSyntax::Proc(proc) => self.collect_proc(proc, container_id),
@@ -2982,7 +3088,10 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 {
                     Some(head)
                 }
-                DeclHead::Const(_) | DeclHead::Proc(_) | DeclHead::Struct(_) => None,
+                DeclHead::Protocol(_)
+                | DeclHead::Const(_)
+                | DeclHead::Proc(_)
+                | DeclHead::Struct(_) => None,
             })
         else {
             return;
@@ -3011,7 +3120,10 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 {
                     Some(head)
                 }
-                DeclHead::Struct(_) | DeclHead::Const(_) | DeclHead::Proc(_) => None,
+                DeclHead::Protocol(_)
+                | DeclHead::Struct(_)
+                | DeclHead::Const(_)
+                | DeclHead::Proc(_) => None,
             })
         else {
             return;
@@ -3043,6 +3155,9 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 },
                 syntax::StmtSyntax::Assign(_)
                 | syntax::StmtSyntax::Give(_)
+                | syntax::StmtSyntax::Defer(_)
+                | syntax::StmtSyntax::Break(_)
+                | syntax::StmtSyntax::Continue(_)
                 | syntax::StmtSyntax::While(_)
                 | syntax::StmtSyntax::Return(_)
                 | syntax::StmtSyntax::Expr(_) => {}
@@ -3070,7 +3185,8 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 }
             }
             syntax::TypeSyntax::Slice { element, .. }
-            | syntax::TypeSyntax::ManyPointer { element, .. } => {
+            | syntax::TypeSyntax::UnknownArray { element, .. }
+            | syntax::TypeSyntax::FixedArray { element, .. } => {
                 self.collect_type(element, container_id)
             }
             syntax::TypeSyntax::Option { inner, .. } => self.collect_type(inner, container_id),
@@ -3111,6 +3227,11 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                     self.collect_expr(&field.value, container_id);
                 }
             }
+            syntax::ExprSyntax::ArrayValue(values, _) => {
+                for value in values {
+                    self.collect_expr(value, container_id);
+                }
+            }
             syntax::ExprSyntax::Call(callee, args) => {
                 for arg in args {
                     self.collect_expr(arg, container_id);
@@ -3134,6 +3255,15 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
             syntax::ExprSyntax::Index(base, index, _) => {
                 self.collect_expr(base, container_id);
                 self.collect_expr(index, container_id);
+            }
+            syntax::ExprSyntax::SliceRange {
+                base, start, end, ..
+            } => {
+                self.collect_expr(base, container_id);
+                self.collect_expr(start, container_id);
+                if let Some(end) = end {
+                    self.collect_expr(end, container_id);
+                }
             }
             syntax::ExprSyntax::Try(inner, _) => self.collect_expr(inner, container_id),
             syntax::ExprSyntax::OrElse(inner, fallback, _) => {
@@ -3168,6 +3298,9 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                             }
                         },
                         syntax::StmtSyntax::Assign(_)
+                        | syntax::StmtSyntax::Defer(_)
+                        | syntax::StmtSyntax::Break(_)
+                        | syntax::StmtSyntax::Continue(_)
                         | syntax::StmtSyntax::While(_)
                         | syntax::StmtSyntax::Return(_)
                         | syntax::StmtSyntax::Expr(_) => {}

@@ -150,10 +150,13 @@ fn command_run(path: Option<String>) -> ExitCode {
 }
 
 fn command_lsp() -> ExitCode {
-    eprintln!(
-        "`ysa lsp` is the single-binary entrypoint for the future language server. The server is not implemented yet."
-    );
-    ExitCode::from(1)
+    match ysa_lsp::run_stdio() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("ysa lsp failed: {error}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn command_repl(args: Vec<String>) -> ExitCode {

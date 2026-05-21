@@ -36,9 +36,11 @@ What `ysa-db` currently provides:
 - source input storage,
 - `SourceId`-keyed source management,
 - parse query,
-- semantic query,
+- header semantic query,
+- explicit full semantic query,
 - MIR query,
-- merged diagnostics query.
+- header diagnostics query,
+- explicit full diagnostics query.
 
 It also supports cached stage reuse and invalidation on source updates.
 
@@ -122,21 +124,21 @@ For GC-enabled runtime code, this also implies:
 
 - the semantic layer must classify GC-managed references before LLVM lowering,
 - MIR must retain which operations may allocate or safepoint,
-- LLVM statepoint passes can only be enabled on code whose allocator policy can use `.gc_alloc`.
+- LLVM statepoint passes can only be enabled on code using GC-managed allocation.
 
 More generally, allocation policy should be a comptime-known compiler input.
 That allows the semantic layer and MIR to distinguish:
 
 - `.c_alloc` and `.arena_alloc` paths, which produce raw references
-- `.gc_alloc` paths, which produce GC-managed references and require safepoint-aware lowering
+- `gc.allocator()` paths, which produce GC-managed references and require safepoint-aware lowering
 
 The intended semantic representation is:
 
 - builtin comptime type `Allocator`
-- builtin allocator values `.c_alloc`, `.arena_alloc`, and `.gc_alloc`
-- resolution of those leading-dot members in `Allocator`-expected contexts before MIR lowering
-- precise builtin reference type constructors `@ptr(T, A)` and `@slice(T, A)`
-- erased surface forms `^T` and `[]T` that can accept precise allocator-specific references by coercion
+- raw allocator policy members `.c_alloc`, `.arena_alloc`, and `.stack`
+- `@createAlloc(policy)` creates allocator handles from raw policy members before MIR lowering
+- precise allocator information stored on semantic `^T`, `[]T`, and `[*]T` types
+- erased surface forms such as `^T`, `[]T`, and `[*]T` that can accept precise allocator-specific references by coercion
 
 That split is important for container design.
 It allows the compiler to keep precise allocator information for GC and runtime lowering while still allowing user-written structs to erase allocator policy in individual fields when that is the correct abstraction.
@@ -212,7 +214,7 @@ Examples of collected declarations:
 - structs,
 - procedures,
 - constants,
-- future enums, unions, traits, aliases, and modules.
+- future enums, unions, protocols, aliases, and modules.
 
 This stage exists so later stages can resolve names and signatures without requiring every body to be fully analyzed first.
 It should also build the initial container graph for:
@@ -472,6 +474,16 @@ Semantic bodies:
 - `expr_facts(expr_id)`
 - `body_diagnostics(body_id)`
 
+The default semantic module query should not analyze procedure bodies. It should
+resolve declarations, signatures, constants, containers, and type layouts.
+Procedure body analysis is a separate demand-driven query used by MIR lowering,
+body diagnostics, hover inside a body, and other queries that actually need that
+body.
+
+MIR lowering starts from the runtime entry point and walks resolved direct YSA
+calls. It should analyze and lower reachable procedure bodies only. Uncalled
+runtime procedures remain as signatures until a query needs their body.
+
 Comptime:
 
 - `comptime_value(expr_id)`
@@ -490,6 +502,11 @@ IDE:
 - `hover_info(source_id, position)`
 - `completion_items(source_id, position)`
 - `goto_definition(source_id, position)`
+
+`diagnostics(source_id)` is the lightweight header diagnostic view. It should be
+cheap enough for normal editor refreshes and must not force every procedure body
+in a file to typecheck. Build, run, and explicit full-analysis actions should ask
+for body diagnostics through the full semantic or MIR path.
 
 ### Required Property
 
@@ -574,6 +591,11 @@ Examples:
 - a specialization becomes a canonical `ProcId`,
 - a generated declaration gets a `DeclId`,
 - generated members become canonical members of a type.
+
+Runtime-reachable generic procs are specialized at compile time. A call such as
+`copy(BufferReader, BufferWriter, ...)` resolves the type arguments during sema,
+records them on the canonical path, and lowers only the concrete specialized
+proc body. The backend should never see an unspecialized runtime generic proc.
 
 Why this matters:
 
@@ -688,7 +710,7 @@ The current crate layout is a scaffold. The intended long-term responsibilities 
 - `ysa-backend-llvm`
   - later native backend only
 
-The older split semantic layers were intentionally removed in favor of `ysa-sema`.
+Semantic analysis lives in `ysa-sema`.
 
 ## Immediate Architectural Priorities
 

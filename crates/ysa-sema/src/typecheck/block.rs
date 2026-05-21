@@ -73,12 +73,14 @@ impl Analyzer {
                         definition_span: statement.name_span,
                         note: statement.note.clone(),
                         ty: binding_type.clone(),
+                        reassignable: statement.reassignable,
                         mutable: statement.mutable,
                     };
                     env.insert(
                         binding.name.clone(),
                         BindingInfo {
                             ty: binding_type,
+                            reassignable: binding.reassignable,
                             mutable: binding.mutable,
                             const_value: value.const_value.clone(),
                             definition_span: binding.definition_span,
@@ -251,6 +253,7 @@ impl Analyzer {
                                 binding.name.clone(),
                                 BindingInfo {
                                     ty: binding.ty.clone(),
+                                    reassignable: false,
                                     mutable: false,
                                     const_value: None,
                                     definition_span: binding.definition_span,
@@ -266,6 +269,7 @@ impl Analyzer {
                                 binding.name.clone(),
                                 BindingInfo {
                                     ty: binding.ty.clone(),
+                                    reassignable: false,
                                     mutable: false,
                                     const_value: None,
                                     definition_span: binding.definition_span,
@@ -330,6 +334,7 @@ impl Analyzer {
                                             definition_span: item.span,
                                             note: None,
                                             ty: element_ty.clone(),
+                                            reassignable: false,
                                             mutable: false,
                                         }],
                                         [index, item] => vec![
@@ -338,6 +343,7 @@ impl Analyzer {
                                                 definition_span: index.span,
                                                 note: None,
                                                 ty: Type::U64,
+                                                reassignable: false,
                                                 mutable: false,
                                             },
                                             Binding {
@@ -345,6 +351,7 @@ impl Analyzer {
                                                 definition_span: item.span,
                                                 note: None,
                                                 ty: element_ty.clone(),
+                                                reassignable: false,
                                                 mutable: false,
                                             },
                                         ],
@@ -437,6 +444,7 @@ impl Analyzer {
                                         definition_span: binding.span,
                                         note: None,
                                         ty: range_ty.clone(),
+                                        reassignable: false,
                                         mutable: false,
                                     }]
                                 })
@@ -459,13 +467,18 @@ impl Analyzer {
                             binding.name.clone(),
                             BindingInfo {
                                 ty: binding.ty.clone(),
+                                reassignable: false,
                                 mutable: false,
                                 const_value: None,
                                 definition_span: binding.definition_span,
                             },
                         );
                     }
-                    let body = self.analyze_block(&statement.body, ctx, env);
+                    let body_ctx = BodyAnalysisCtx {
+                        loop_depth: ctx.loop_depth + 1,
+                        ..*ctx
+                    };
+                    let body = self.analyze_block(&statement.body, &body_ctx, env);
                     env.pop_scope();
 
                     statements.push(Stmt::For(ForStmt {
@@ -502,13 +515,41 @@ impl Analyzer {
                         ));
                     }
                     env.push_scope();
-                    let body = self.analyze_block(&statement.body, ctx, env);
+                    let body_ctx = BodyAnalysisCtx {
+                        loop_depth: ctx.loop_depth + 1,
+                        ..*ctx
+                    };
+                    let body = self.analyze_block(&statement.body, &body_ctx, env);
                     env.pop_scope();
                     statements.push(Stmt::While(WhileStmt {
                         span: syntax_expr_span(&statement.condition),
                         condition,
                         body,
                     }));
+                }
+                syntax::StmtSyntax::Defer(block) => {
+                    env.push_scope();
+                    let block = self.analyze_block(block, ctx, env);
+                    env.pop_scope();
+                    statements.push(Stmt::Defer(block));
+                }
+                syntax::StmtSyntax::Break(span) => {
+                    if ctx.loop_depth == 0 {
+                        self.diagnostics.push(Diagnostic::error(
+                            "`break` is only valid inside loops",
+                            Some(*span),
+                        ));
+                    }
+                    statements.push(Stmt::Break { span: *span });
+                }
+                syntax::StmtSyntax::Continue(span) => {
+                    if ctx.loop_depth == 0 {
+                        self.diagnostics.push(Diagnostic::error(
+                            "`continue` is only valid inside loops",
+                            Some(*span),
+                        ));
+                    }
+                    statements.push(Stmt::Continue { span: *span });
                 }
                 syntax::StmtSyntax::Give(expr) => {
                     let expr = self.analyze_expr(

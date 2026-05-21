@@ -3,8 +3,8 @@ use ysa_syntax::{
     BinaryOpSyntax, BindingSyntax, BlockSyntax, ConstSyntax, DirectiveSyntax, ErrorSyntax,
     ExprSyntax, FieldSyntax, ForSourceSyntax, ForSyntax, ItemSyntax, MatchPatternSyntax,
     MatchSyntax, ModuleSyntax, ParamSyntax, PlaceProjectionSyntax, PlaceSyntax, ProcSyntax,
-    StmtSyntax, StructMemberSyntax, StructSyntax, StructValueFieldSyntax, TagSyntax, TypeSyntax,
-    WhileSyntax, parse,
+    ProtocolSyntax, StmtSyntax, StructMemberSyntax, StructSyntax, StructValueFieldSyntax,
+    TagSyntax, TypeSyntax, WhileSyntax, parse,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +33,7 @@ pub fn format_module(module: &ModuleSyntax) -> String {
             ItemSyntax::Struct(item) => format_struct(&mut out, item),
             ItemSyntax::Tag(item) => format_tag(&mut out, item),
             ItemSyntax::Error(item) => format_error(&mut out, item),
+            ItemSyntax::Protocol(item) => format_protocol(&mut out, item),
             ItemSyntax::Const(item) => format_const(&mut out, item, 0),
             ItemSyntax::Proc(item) => format_proc(&mut out, item),
         }
@@ -65,6 +66,10 @@ fn format_tag(out: &mut String, item: &TagSyntax) {
 
 fn format_error(out: &mut String, item: &ErrorSyntax) {
     format_error_with_indent(out, item, 0);
+}
+
+fn format_protocol(out: &mut String, item: &ProtocolSyntax) {
+    format_protocol_with_indent(out, item, 0);
 }
 
 fn format_const(out: &mut String, item: &ConstSyntax, indent: usize) {
@@ -130,6 +135,9 @@ fn format_struct_member(out: &mut String, member: &StructMemberSyntax, indent: u
         StructMemberSyntax::Item(ItemSyntax::Error(item)) => {
             format_error_with_indent(out, item, indent);
         }
+        StructMemberSyntax::Item(ItemSyntax::Protocol(item)) => {
+            format_protocol_with_indent(out, item, indent);
+        }
         StructMemberSyntax::Item(ItemSyntax::Const(item)) => {
             format_const(out, item, indent);
         }
@@ -150,7 +158,30 @@ fn format_proc(out: &mut String, item: &ProcSyntax) {
     format_proc_with_indent(out, item, 0);
 }
 
+fn format_protocol_with_indent(out: &mut String, item: &ProtocolSyntax, indent: usize) {
+    format_note(out, &item.note, indent);
+    out.push_str(&" ".repeat(indent));
+    out.push_str(&item.name);
+    out.push_str(" :: protocol {\n");
+    for method in &item.methods {
+        format_proc_signature_with_indent(out, method, indent + 4);
+        out.push('\n');
+    }
+    out.push_str(&" ".repeat(indent));
+    out.push('}');
+    out.push('\n');
+}
+
 fn format_proc_with_indent(out: &mut String, item: &ProcSyntax, indent: usize) {
+    format_proc_signature_with_indent(out, item, indent);
+    out.push_str(" {\n");
+    format_block(out, &item.body, indent + 4);
+    out.push_str(&" ".repeat(indent));
+    out.push('}');
+    out.push('\n');
+}
+
+fn format_proc_signature_with_indent(out: &mut String, item: &ProcSyntax, indent: usize) {
     format_note(out, &item.note, indent);
     out.push_str(&" ".repeat(indent));
     out.push_str(&item.name);
@@ -164,11 +195,6 @@ fn format_proc_with_indent(out: &mut String, item: &ProcSyntax, indent: usize) {
         out.push(' ');
         format_type(out, ty);
     }
-    out.push_str(" {\n");
-    format_block(out, &item.body, indent + 4);
-    out.push_str(&" ".repeat(indent));
-    out.push('}');
-    out.push('\n');
 }
 
 fn format_params(out: &mut String, params: &[ParamSyntax], trailing_comma: bool) {
@@ -244,6 +270,9 @@ fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
         StmtSyntax::Match(statement) => format_match(out, statement, indent),
         StmtSyntax::For(statement) => format_for(out, statement, indent),
         StmtSyntax::While(statement) => format_while(out, statement, indent),
+        StmtSyntax::Defer(block) => format_defer(out, block, indent),
+        StmtSyntax::Break(_) => out.push_str("break"),
+        StmtSyntax::Continue(_) => out.push_str("continue"),
         StmtSyntax::Give(expr) => {
             out.push_str("give ");
             format_expr(out, expr);
@@ -259,16 +288,27 @@ fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
 
 fn format_binding(out: &mut String, binding: &BindingSyntax) {
     out.push_str(&binding.name);
-    match (&binding.ty, binding.mutable) {
-        (None, false) => out.push_str(" :: "),
-        (None, true) => out.push_str(" := "),
-        (Some(ty), false) => {
+    match (&binding.ty, binding.reassignable, binding.mutable) {
+        (None, false, false) => out.push_str(" :: "),
+        (None, true, false) => out.push_str(" := "),
+        (None, _, true) => out.push_str(" := "),
+        (Some(ty), false, false) => {
             out.push_str(" : ");
             format_type(out, ty);
             out.push_str(" : ");
         }
-        (Some(ty), true) => {
+        (Some(ty), true, false) => {
             out.push_str(" : ");
+            format_type(out, ty);
+            out.push_str(" = ");
+        }
+        (Some(ty), true, true) => {
+            out.push_str(" : mut ");
+            format_type(out, ty);
+            out.push_str(" = ");
+        }
+        (Some(ty), false, true) => {
+            out.push_str(" : mut ");
             format_type(out, ty);
             out.push_str(" = ");
         }
@@ -324,6 +364,13 @@ fn format_while(out: &mut String, while_stmt: &WhileSyntax, indent: usize) {
     format_expr(out, &while_stmt.condition);
     out.push_str(" {\n");
     format_block(out, &while_stmt.body, indent + 4);
+    out.push_str(&" ".repeat(indent));
+    out.push('}');
+}
+
+fn format_defer(out: &mut String, block: &BlockSyntax, indent: usize) {
+    out.push_str("defer {\n");
+    format_block(out, block, indent + 4);
     out.push_str(&" ".repeat(indent));
     out.push('}');
 }
@@ -390,6 +437,16 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             out.push_str(value);
             out.push('"');
         }
+        ExprSyntax::ArrayValue(values, _) => {
+            out.push('[');
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                format_expr(out, value);
+            }
+            out.push(']');
+        }
         ExprSyntax::StructType(members, _) => {
             out.push_str("struct {\n");
             for member in members {
@@ -438,6 +495,18 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             format_expr(out, base);
             out.push('[');
             format_expr(out, index);
+            out.push(']');
+        }
+        ExprSyntax::SliceRange {
+            base, start, end, ..
+        } => {
+            format_expr(out, base);
+            out.push('[');
+            format_expr(out, start);
+            out.push_str("..");
+            if let Some(end) = end {
+                format_expr(out, end);
+            }
             out.push(']');
         }
         ExprSyntax::TagValue(callee, value, _) => {
@@ -506,6 +575,16 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
                 BinaryOpSyntax::Mul => "*",
                 BinaryOpSyntax::Div => "/",
                 BinaryOpSyntax::Rem => "%",
+                BinaryOpSyntax::FloatAdd => "+.",
+                BinaryOpSyntax::FloatSub => "-.",
+                BinaryOpSyntax::FloatMul => "*.",
+                BinaryOpSyntax::FloatDiv => "/.",
+                BinaryOpSyntax::FloatRem => "%.",
+                BinaryOpSyntax::FloatEq => "==.",
+                BinaryOpSyntax::FloatLt => "<.",
+                BinaryOpSyntax::FloatLe => "<=.",
+                BinaryOpSyntax::FloatGt => ">.",
+                BinaryOpSyntax::FloatGe => ">=.",
                 BinaryOpSyntax::AddWrap => "+%",
                 BinaryOpSyntax::SubWrap => "-%",
                 BinaryOpSyntax::MulWrap => "*%",
@@ -590,7 +669,7 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
             }
             format_type(out, element);
         }
-        TypeSyntax::ManyPointer {
+        TypeSyntax::UnknownArray {
             element,
             allocator,
             zero_terminated,
@@ -610,6 +689,12 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
             if *mutable {
                 out.push_str("mut ");
             }
+            format_type(out, element);
+        }
+        TypeSyntax::FixedArray { len, element, .. } => {
+            out.push('[');
+            out.push_str(&len.to_string());
+            out.push(']');
             format_type(out, element);
         }
         TypeSyntax::Option { inner, .. } => {

@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use ysa_diagnostics::Span;
 use ysa_mir::{
-    BasicBlockId, CompareOp, Constant, LocalId, MirFunction, MirModule, Operand, Rvalue, Statement,
-    Terminator,
+    BasicBlockId, CastKind, CompareOp, Constant, LocalId, MirFunction, MirModule, Operand, Rvalue,
+    Statement, Terminator,
 };
 use ysa_sema::{AllocatorKind, Type};
 
@@ -226,6 +226,31 @@ fn eval_rvalue(
             eval_compare(module, source.span, ty, *op, lhs, rhs)
         }
         Rvalue::AggregateStruct { source, ty, fields } => {
+            if let Type::FixedArray { element, len } = runtime_effective_type(ty, expected_ty) {
+                if *len as usize != fields.len() {
+                    return Err(RuntimeError::message(
+                        format!(
+                            "runtime fixed array element count mismatch: expected {}, got {}",
+                            len,
+                            fields.len()
+                        ),
+                        module.source_path.clone(),
+                        Some(source.span),
+                    ));
+                }
+                let mut values = Vec::with_capacity(fields.len());
+                for operand in fields {
+                    let value = eval_operand(operand, locals, &state.heap)?;
+                    values.push(coerce_runtime_value(
+                        value,
+                        element,
+                        module.source_path.clone(),
+                        Some(source.span),
+                    )?);
+                }
+                return Ok(RuntimeValue::Struct(values));
+            }
+
             let Type::Aggregate(aggregate) = runtime_effective_type(ty, expected_ty) else {
                 return Err(RuntimeError::message(
                     "runtime aggregate rvalue requires a struct type",
@@ -282,6 +307,16 @@ fn eval_rvalue(
             local: place.local,
             projections: place.projections.clone(),
         })),
+        Rvalue::Cast {
+            source,
+            kind,
+            ty,
+            source_ty,
+            value,
+        } => {
+            let value = eval_operand(value, locals, &state.heap)?;
+            eval_cast(module, source.span, *kind, ty, source_ty, value)
+        }
         Rvalue::Not { source, operand } => {
             let RuntimeValue::Bool(value) = eval_operand(operand, locals, &state.heap)? else {
                 return Err(RuntimeError::message(
@@ -367,6 +402,25 @@ fn eval_rvalue(
             let value = eval_operand(value, locals, &state.heap)?;
             eval_free(module, source.span, allocator_value, value, state)
         }
+        Rvalue::MemCopy {
+            source,
+            dst,
+            src,
+            count,
+        } => {
+            let dst = eval_operand(dst, locals, &state.heap)?;
+            let src = eval_operand(src, locals, &state.heap)?;
+            let count = count
+                .as_ref()
+                .map(|count| eval_operand(count, locals, &state.heap))
+                .transpose()?;
+            eval_mem_copy(module, source.span, dst, src, count, state)
+        }
+        Rvalue::MemSet { source, dst, value } => {
+            let dst = eval_operand(dst, locals, &state.heap)?;
+            let value = eval_operand(value, locals, &state.heap)?;
+            eval_mem_set(module, source.span, dst, value, state)
+        }
         Rvalue::Call {
             source,
             ty,
@@ -436,6 +490,21 @@ fn eval_rvalue(
                 state,
             )
         }
+        Rvalue::SliceRange {
+            source,
+            slice,
+            start,
+            end,
+            ..
+        } => {
+            let slice = eval_operand(slice, locals, &state.heap)?;
+            let start = eval_operand(start, locals, &state.heap)?;
+            let end = end
+                .as_ref()
+                .map(|end| eval_operand(end, locals, &state.heap))
+                .transpose()?;
+            eval_slice_range(module, source.span, slice, start, end)
+        }
     }
 }
 
@@ -461,8 +530,6 @@ fn is_runtime_integer_type(ty: &Type) -> bool {
             | Type::U16
             | Type::U32
             | Type::U64
-            | Type::Isize
-            | Type::Usize
             | Type::ConstInt
     )
 }
@@ -495,6 +562,135 @@ fn runtime_value_matches_constant(value: &RuntimeValue, constant: &Constant) -> 
     }
 }
 
+fn eval_cast(
+    module: &MirModule,
+    span: Span,
+    kind: CastKind,
+    target_ty: &Type,
+    value_ty: &Type,
+    value: RuntimeValue,
+) -> Result<RuntimeValue, RuntimeError> {
+    match kind {
+        CastKind::Int => return eval_int_cast(module, span, target_ty, value),
+        CastKind::Truncate => return eval_truncate(module, span, target_ty, value),
+        CastKind::Ptr => {}
+    }
+    match (target_ty, value_ty, value) {
+        (target, actual, value) if target == actual => Ok(value),
+        (Type::UnknownArray { .. }, Type::Slice { .. }, RuntimeValue::Slice(slice)) => {
+            Ok(RuntimeValue::Pointer(match slice.allocation {
+                Some(allocation) => RuntimePointer::Heap {
+                    allocation,
+                    element_index: slice.offset,
+                    projections: Vec::new(),
+                },
+                None => RuntimePointer::Dangling,
+            }))
+        }
+        (Type::Pointer { .. }, Type::Pointer { .. }, value)
+        | (Type::Slice { .. }, Type::Slice { .. }, value)
+        | (Type::UnknownArray { .. }, Type::UnknownArray { .. }, value) => Ok(value),
+        (target, actual, _) => Err(RuntimeError::message(
+            format!(
+                "runtime @ptrCast conversion from `{}` to `{}` is not implemented",
+                display_type(actual),
+                display_type(target)
+            ),
+            module.source_path.clone(),
+            Some(span),
+        )),
+    }
+}
+
+fn eval_int_cast(
+    module: &MirModule,
+    span: Span,
+    target_ty: &Type,
+    value: RuntimeValue,
+) -> Result<RuntimeValue, RuntimeError> {
+    let RuntimeValue::Int(value) = value else {
+        return Err(RuntimeError::message(
+            "@intCast requires an integer value",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    if !int_value_fits_type(value, target_ty) {
+        return Err(RuntimeError::message(
+            "@intCast value out of range",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    }
+    Ok(RuntimeValue::Int(value))
+}
+
+fn eval_truncate(
+    module: &MirModule,
+    span: Span,
+    target_ty: &Type,
+    value: RuntimeValue,
+) -> Result<RuntimeValue, RuntimeError> {
+    let RuntimeValue::Int(value) = value else {
+        return Err(RuntimeError::message(
+            "@truncate requires an integer value",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    let Some(bits) = int_type_bits(target_ty) else {
+        return Err(RuntimeError::message(
+            "@truncate requires an integer target type",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    let mask = if bits == 64 {
+        u64::MAX
+    } else {
+        (1_u64 << bits) - 1
+    };
+    let truncated = (value as u64) & mask;
+    if int_type_is_signed(target_ty) && bits < 64 {
+        let sign_bit = 1_u64 << (bits - 1);
+        if truncated & sign_bit != 0 {
+            return Ok(RuntimeValue::Int((truncated | (!mask)) as i64));
+        }
+    }
+    Ok(RuntimeValue::Int(truncated as i64))
+}
+
+fn int_type_bits(ty: &Type) -> Option<u32> {
+    match ty {
+        Type::I8 | Type::U8 => Some(8),
+        Type::I16 | Type::U16 => Some(16),
+        Type::I32 | Type::U32 => Some(32),
+        Type::I64 | Type::U64 | Type::ConstInt => Some(64),
+        _ => None,
+    }
+}
+
+fn int_type_is_signed(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::ConstInt
+    )
+}
+
+fn int_value_fits_type(value: i64, ty: &Type) -> bool {
+    match ty {
+        Type::I8 => i8::try_from(value).is_ok(),
+        Type::I16 => i16::try_from(value).is_ok(),
+        Type::I32 => i32::try_from(value).is_ok(),
+        Type::I64 | Type::ConstInt => true,
+        Type::U8 => u8::try_from(value).is_ok(),
+        Type::U16 => u16::try_from(value).is_ok(),
+        Type::U32 => u32::try_from(value).is_ok(),
+        Type::U64 => value >= 0,
+        _ => false,
+    }
+}
+
 fn eval_compare(
     module: &MirModule,
     span: Span,
@@ -515,16 +711,23 @@ fn eval_compare(
             }
         },
         (
-            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Isize | Type::ConstInt,
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::ConstInt,
             RuntimeValue::Int(lhs),
             RuntimeValue::Int(rhs),
         ) => match op {
             CompareOp::Lt => lhs < rhs,
             CompareOp::Le => lhs <= rhs,
             CompareOp::Eq => lhs == rhs,
+            CompareOp::FloatLt | CompareOp::FloatLe | CompareOp::FloatEq => {
+                return Err(RuntimeError::message(
+                    "runtime float comparison op received integer operands",
+                    module.source_path.clone(),
+                    Some(span),
+                ));
+            }
         },
         (
-            Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::Usize,
+            Type::U8 | Type::U16 | Type::U32 | Type::U64,
             RuntimeValue::Int(lhs),
             RuntimeValue::Int(rhs),
         ) => {
@@ -546,24 +749,45 @@ fn eval_compare(
                 CompareOp::Lt => lhs < rhs,
                 CompareOp::Le => lhs <= rhs,
                 CompareOp::Eq => lhs == rhs,
+                CompareOp::FloatLt | CompareOp::FloatLe | CompareOp::FloatEq => {
+                    return Err(RuntimeError::message(
+                        "runtime float comparison op received integer operands",
+                        module.source_path.clone(),
+                        Some(span),
+                    ));
+                }
             }
         }
         (Type::F32, RuntimeValue::F32(lhs), RuntimeValue::F32(rhs)) => {
             let lhs = f32::from_bits(lhs);
             let rhs = f32::from_bits(rhs);
             match op {
-                CompareOp::Lt => lhs < rhs,
-                CompareOp::Le => lhs <= rhs,
-                CompareOp::Eq => lhs == rhs,
+                CompareOp::FloatLt => lhs < rhs,
+                CompareOp::FloatLe => lhs <= rhs,
+                CompareOp::FloatEq => lhs == rhs,
+                CompareOp::Lt | CompareOp::Le | CompareOp::Eq => {
+                    return Err(RuntimeError::message(
+                        "runtime plain comparison op received float operands",
+                        module.source_path.clone(),
+                        Some(span),
+                    ));
+                }
             }
         }
         (Type::F64, RuntimeValue::F64(lhs), RuntimeValue::F64(rhs)) => {
             let lhs = f64::from_bits(lhs);
             let rhs = f64::from_bits(rhs);
             match op {
-                CompareOp::Lt => lhs < rhs,
-                CompareOp::Le => lhs <= rhs,
-                CompareOp::Eq => lhs == rhs,
+                CompareOp::FloatLt => lhs < rhs,
+                CompareOp::FloatLe => lhs <= rhs,
+                CompareOp::FloatEq => lhs == rhs,
+                CompareOp::Lt | CompareOp::Le | CompareOp::Eq => {
+                    return Err(RuntimeError::message(
+                        "runtime plain comparison op received float operands",
+                        module.source_path.clone(),
+                        Some(span),
+                    ));
+                }
             }
         }
         _ => {
@@ -590,60 +814,164 @@ fn eval_slice_index(
     expected_ty: Option<&Type>,
     state: &RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
-    let RuntimeValue::Slice(slice) = slice else {
-        return Err(RuntimeError::message(
-            "runtime slice indexing requires a slice value",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
     let RuntimeValue::Int(index) = index else {
         return Err(RuntimeError::message(
-            "runtime slice indexing requires an integer index",
+            "runtime indexing requires an integer index",
             module.source_path.clone(),
             Some(span),
         ));
     };
     let index = usize::try_from(index).map_err(|_| {
         RuntimeError::message(
-            "runtime slice index must be non-negative",
+            "runtime index must be non-negative",
             module.source_path.clone(),
             Some(span),
         )
     })?;
-    if index >= slice.len {
-        return Err(RuntimeError::message(
-            "runtime slice index out of bounds",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    }
-    let allocation = slice.allocation.ok_or_else(|| {
-        RuntimeError::message(
-            "runtime slice has no backing allocation",
-            module.source_path.clone(),
-            Some(span),
-        )
-    })?;
-    let value = state
-        .heap
-        .allocations
-        .get(&allocation)
-        .and_then(|allocation| allocation.elements.get(index))
-        .cloned()
-        .ok_or_else(|| {
+
+    let value = match slice {
+        RuntimeValue::Slice(slice) => {
+            if index >= slice.len {
+                return Err(RuntimeError::message(
+                    "runtime slice index out of bounds",
+                    module.source_path.clone(),
+                    Some(span),
+                ));
+            }
+            let allocation = slice.allocation.ok_or_else(|| {
+                RuntimeError::message(
+                    "runtime slice has no backing allocation",
+                    module.source_path.clone(),
+                    Some(span),
+                )
+            })?;
+            state
+                .heap
+                .allocations
+                .get(&allocation)
+                .and_then(|allocation| allocation.elements.get(slice.offset + index))
+                .cloned()
+                .ok_or_else(|| {
+                    RuntimeError::message(
+                        "runtime slice index out of bounds",
+                        module.source_path.clone(),
+                        Some(span),
+                    )
+                })?
+        }
+        RuntimeValue::Pointer(RuntimePointer::Heap {
+            allocation,
+            element_index,
+            projections,
+        }) if projections.is_empty() => state
+            .heap
+            .allocations
+            .get(&allocation)
+            .and_then(|allocation| allocation.elements.get(element_index + index))
+            .cloned()
+            .ok_or_else(|| {
+                RuntimeError::message(
+                    "runtime unknown-length array index out of bounds",
+                    module.source_path.clone(),
+                    Some(span),
+                )
+            })?,
+        RuntimeValue::Pointer(RuntimePointer::Dangling) => {
+            return Err(RuntimeError::message(
+                "runtime indexing on dangling unknown-length array",
+                module.source_path.clone(),
+                Some(span),
+            ));
+        }
+        RuntimeValue::Pointer(RuntimePointer::Local { .. })
+        | RuntimeValue::Pointer(RuntimePointer::Heap { .. }) => {
+            return Err(RuntimeError::message(
+                "runtime unknown-length array indexing requires a flat heap pointer",
+                module.source_path.clone(),
+                Some(span),
+            ));
+        }
+        RuntimeValue::Struct(values) => values.get(index).cloned().ok_or_else(|| {
             RuntimeError::message(
-                "runtime slice index out of bounds",
+                "runtime fixed array index out of bounds",
                 module.source_path.clone(),
                 Some(span),
             )
-        })?;
+        })?,
+        _ => {
+            return Err(RuntimeError::message(
+                "runtime indexing requires a slice or unknown-length array value",
+                module.source_path.clone(),
+                Some(span),
+            ));
+        }
+    };
+
     coerce_runtime_value(
         value,
         runtime_effective_type(element_ty, expected_ty),
         module.source_path.clone(),
         Some(span),
     )
+}
+
+fn eval_slice_range(
+    module: &MirModule,
+    span: Span,
+    slice: RuntimeValue,
+    start: RuntimeValue,
+    end: Option<RuntimeValue>,
+) -> Result<RuntimeValue, RuntimeError> {
+    let RuntimeValue::Slice(slice) = slice else {
+        return Err(RuntimeError::message(
+            "runtime slice range requires a slice value",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    let RuntimeValue::Int(start) = start else {
+        return Err(RuntimeError::message(
+            "runtime slice range start requires an integer value",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    let start = usize::try_from(start).map_err(|_| {
+        RuntimeError::message(
+            "runtime slice range start must be non-negative",
+            module.source_path.clone(),
+            Some(span),
+        )
+    })?;
+    let end = match end {
+        Some(RuntimeValue::Int(end)) => usize::try_from(end).map_err(|_| {
+            RuntimeError::message(
+                "runtime slice range end must be non-negative",
+                module.source_path.clone(),
+                Some(span),
+            )
+        })?,
+        Some(_) => {
+            return Err(RuntimeError::message(
+                "runtime slice range end requires an integer value",
+                module.source_path.clone(),
+                Some(span),
+            ));
+        }
+        None => slice.len,
+    };
+    if start > end || end > slice.len {
+        return Err(RuntimeError::message(
+            "runtime slice range out of bounds",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    }
+    Ok(RuntimeValue::Slice(RuntimeSlice {
+        allocation: slice.allocation,
+        offset: slice.offset + start,
+        len: end - start,
+    }))
 }
 
 fn eval_alloc(
@@ -673,7 +1001,7 @@ fn eval_alloc(
     })?;
     if matches!(allocator, AllocatorKind::Gc) && !state.current_frame_gc_enabled() {
         return Err(RuntimeError::message(
-            "@create(.gc_alloc, ...) and @alloc(.gc_alloc, ...) require a GC-enabled procedure",
+            "GC allocation requires a GC-enabled procedure",
             module.source_path.clone(),
             Some(span),
         ));
@@ -698,6 +1026,7 @@ fn eval_alloc(
         })),
         Type::Slice { .. } => Ok(RuntimeValue::Slice(RuntimeSlice {
             allocation: Some(allocation),
+            offset: 0,
             len: count,
         })),
         _ => Err(RuntimeError::message(
@@ -726,7 +1055,7 @@ fn eval_collect(
     }
     if !state.current_frame_gc_enabled() {
         return Err(RuntimeError::message(
-            "@collect(.gc_alloc) requires a GC-enabled procedure",
+            "GC collection requires a GC-enabled procedure",
             module.source_path.clone(),
             Some(span),
         ));
@@ -756,7 +1085,7 @@ fn eval_realloc(
     if matches!(allocator, AllocatorKind::Arena | AllocatorKind::Stack) {
         return Err(RuntimeError::message(
             format!(
-                "@realloc currently does not support `{}`",
+                "allocator.realloc does not support `{}`",
                 allocator.display()
             ),
             module.source_path.clone(),
@@ -779,41 +1108,48 @@ fn eval_realloc(
     })?;
     if matches!(allocator, AllocatorKind::Gc) && !state.current_frame_gc_enabled() {
         return Err(RuntimeError::message(
-            "@realloc(.gc_alloc, ...) requires a GC-enabled procedure",
+            "GC reallocation requires a GC-enabled procedure",
             module.source_path.clone(),
             Some(span),
         ));
     }
     let RuntimeValue::Slice(slice) = value else {
         return Err(RuntimeError::message(
-            "@realloc expects a slice value",
+            "allocator.realloc expects a slice value",
             module.source_path.clone(),
             Some(span),
         ));
     };
     let Some(old_allocation) = slice.allocation else {
         return Err(RuntimeError::message(
-            "@realloc expects a heap-backed slice",
+            "allocator.realloc expects a heap-backed slice",
             module.source_path.clone(),
             Some(span),
         ));
     };
-    let old_elements = state
-        .heap
-        .clone_elements_for_realloc(old_allocation, allocator, module.source_path.clone(), span)?;
+    let old_elements = state.heap.clone_elements_for_realloc(
+        old_allocation,
+        allocator,
+        module.source_path.clone(),
+        span,
+    )?;
     let mut new_elements = Vec::with_capacity(new_len);
-    let preserved_len = old_elements.len().min(new_len);
-    for element in old_elements.into_iter().take(preserved_len) {
+    let preserved_len = slice.len.min(new_len);
+    for element in old_elements
+        .into_iter()
+        .skip(slice.offset)
+        .take(preserved_len)
+    {
         new_elements.push(element);
     }
     let element_ty = match result_ty {
         Type::Slice { element, .. } => element.as_ref(),
         _ => {
             return Err(RuntimeError::message(
-                "@realloc requires a slice result type",
+                "allocator.realloc requires a slice result type",
                 module.source_path.clone(),
                 Some(span),
-            ))
+            ));
         }
     };
     for _ in preserved_len..new_len {
@@ -827,6 +1163,7 @@ fn eval_realloc(
     }
     Ok(RuntimeValue::Slice(RuntimeSlice {
         allocation: Some(allocation),
+        offset: 0,
         len: new_len,
     }))
 }
@@ -842,7 +1179,7 @@ fn eval_free(
     if !matches!(allocator, AllocatorKind::C) {
         return Err(RuntimeError::message(
             format!(
-                "@free currently only supports `{}`",
+                "allocator.free only supports `{}`",
                 AllocatorKind::C.display()
             ),
             module.source_path.clone(),
@@ -857,22 +1194,197 @@ fn eval_free(
         }) => allocation,
         RuntimeValue::Pointer(RuntimePointer::Dangling)
         | RuntimeValue::Pointer(RuntimePointer::Local { .. })
-        | RuntimeValue::Slice(RuntimeSlice { allocation: None, .. }) => {
+        | RuntimeValue::Slice(RuntimeSlice {
+            allocation: None, ..
+        }) => {
             return Err(RuntimeError::message(
-                "@free expects a heap-backed pointer or slice",
+                "allocator.free expects a heap-backed pointer or slice",
                 module.source_path.clone(),
                 Some(span),
             ));
         }
         _ => {
             return Err(RuntimeError::message(
-                "@free expects a pointer or slice value",
+                "allocator.free expects a pointer or slice value",
                 module.source_path.clone(),
                 Some(span),
             ));
         }
     };
-    state.heap.free_c_allocation(allocation, module.source_path.clone(), span)?;
+    state
+        .heap
+        .free_c_allocation(allocation, module.source_path.clone(), span)?;
+    Ok(RuntimeValue::Unit)
+}
+
+fn eval_mem_copy(
+    module: &MirModule,
+    span: Span,
+    dst: RuntimeValue,
+    src: RuntimeValue,
+    count: Option<RuntimeValue>,
+    state: &mut RuntimeState,
+) -> Result<RuntimeValue, RuntimeError> {
+    let RuntimeValue::Slice(dst) = dst else {
+        return Err(RuntimeError::message(
+            "@memCopy destination must be a slice",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    let RuntimeValue::Slice(src) = src else {
+        return Err(RuntimeError::message(
+            "@memCopy source must be a slice",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    let count = match count {
+        Some(RuntimeValue::Int(count)) => usize::try_from(count).map_err(|_| {
+            RuntimeError::message(
+                "@memCopyN count must be non-negative",
+                module.source_path.clone(),
+                Some(span),
+            )
+        })?,
+        Some(_) => {
+            return Err(RuntimeError::message(
+                "@memCopyN count must be an integer",
+                module.source_path.clone(),
+                Some(span),
+            ));
+        }
+        None => src.len,
+    };
+    if src.len < count {
+        return Err(RuntimeError::message(
+            format!(
+                "@memCopy source is too short for {} elements, got {}",
+                count, src.len
+            ),
+            module.source_path.clone(),
+            Some(span),
+        ));
+    }
+    if dst.len < count {
+        return Err(RuntimeError::message(
+            format!(
+                "@memCopy destination is too short for {} elements, got {}",
+                count, dst.len
+            ),
+            module.source_path.clone(),
+            Some(span),
+        ));
+    }
+    let Some(dst_allocation) = dst.allocation else {
+        return Err(RuntimeError::message(
+            "@memCopy destination must have a backing allocation",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    let Some(src_allocation) = src.allocation else {
+        return Err(RuntimeError::message(
+            "@memCopy source must have a backing allocation",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    if dst_allocation == src_allocation && count != 0 {
+        return Err(RuntimeError::message(
+            "@memCopy does not allow overlapping slices; use @memMove when overlap is intended",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    }
+    let copied = state
+        .heap
+        .allocations
+        .get(&src_allocation)
+        .ok_or_else(|| {
+            RuntimeError::message(
+                "@memCopy source allocation was not found",
+                module.source_path.clone(),
+                Some(span),
+            )
+        })?
+        .elements
+        .get(src.offset..src.offset + count)
+        .ok_or_else(|| {
+            RuntimeError::message(
+                "@memCopy source slice is out of bounds",
+                module.source_path.clone(),
+                Some(span),
+            )
+        })?
+        .to_vec();
+    let dst_record = state
+        .heap
+        .allocations
+        .get_mut(&dst_allocation)
+        .ok_or_else(|| {
+            RuntimeError::message(
+                "@memCopy destination allocation was not found",
+                module.source_path.clone(),
+                Some(span),
+            )
+        })?;
+    let Some(dst_elements) = dst_record.elements.get_mut(dst.offset..dst.offset + count) else {
+        return Err(RuntimeError::message(
+            "@memCopy destination slice is out of bounds",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    dst_elements.clone_from_slice(&copied);
+    Ok(RuntimeValue::Unit)
+}
+
+fn eval_mem_set(
+    module: &MirModule,
+    span: Span,
+    dst: RuntimeValue,
+    value: RuntimeValue,
+    state: &mut RuntimeState,
+) -> Result<RuntimeValue, RuntimeError> {
+    let RuntimeValue::Slice(dst) = dst else {
+        return Err(RuntimeError::message(
+            "@memSet destination must be a slice",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    let Some(dst_allocation) = dst.allocation else {
+        return Err(RuntimeError::message(
+            "@memSet destination must have a backing allocation",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    let dst_record = state
+        .heap
+        .allocations
+        .get_mut(&dst_allocation)
+        .ok_or_else(|| {
+            RuntimeError::message(
+                "@memSet destination allocation was not found",
+                module.source_path.clone(),
+                Some(span),
+            )
+        })?;
+    let Some(dst_elements) = dst_record
+        .elements
+        .get_mut(dst.offset..dst.offset + dst.len)
+    else {
+        return Err(RuntimeError::message(
+            "@memSet destination slice is out of bounds",
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    for element in dst_elements {
+        *element = value.clone();
+    }
     Ok(RuntimeValue::Unit)
 }
 
@@ -923,8 +1435,13 @@ impl RuntimeHeap {
     ) -> RuntimeAllocationId {
         let id = RuntimeAllocationId(self.next_id);
         self.next_id += 1;
-        self.allocations
-            .insert(id, RuntimeAllocation { allocator, elements });
+        self.allocations.insert(
+            id,
+            RuntimeAllocation {
+                allocator,
+                elements,
+            },
+        );
         id
     }
 
@@ -937,11 +1454,9 @@ impl RuntimeHeap {
         }
         let before = self.allocations.len();
         self.allocations.retain(|allocation_id, allocation| {
-            !matches!(allocation.allocator, AllocatorKind::Gc)
-                || reachable.contains(allocation_id)
+            !matches!(allocation.allocator, AllocatorKind::Gc) || reachable.contains(allocation_id)
         });
-        before
-            .saturating_sub(self.allocations.len())
+        before.saturating_sub(self.allocations.len())
     }
 
     fn free_c_allocation(
@@ -996,11 +1511,7 @@ impl RuntimeHeap {
         Ok(record.elements.clone())
     }
 
-    fn mark_value(
-        &self,
-        value: &RuntimeValue,
-        reachable: &mut HashSet<RuntimeAllocationId>,
-    ) {
+    fn mark_value(&self, value: &RuntimeValue, reachable: &mut HashSet<RuntimeAllocationId>) {
         match value {
             RuntimeValue::Int(_)
             | RuntimeValue::F32(_)
@@ -1080,13 +1591,12 @@ pub(crate) fn display_type(ty: &Type) -> &'static str {
         Type::U16 => "u16",
         Type::U32 => "u32",
         Type::U64 => "u64",
-        Type::Isize => "isize",
-        Type::Usize => "usize",
         Type::F32 => "f32",
         Type::F64 => "f64",
         Type::String => "string",
         Type::Slice { .. } => "slice",
-        Type::ManyPointer { .. } => "many-pointer",
+        Type::UnknownArray { .. } => "unknown-length array",
+        Type::FixedArray { .. } => "fixed array",
         Type::Option(_) => "option",
         Type::ErrorUnion { .. } => "error union",
         Type::Pointer { .. } => "pointer",
@@ -1192,6 +1702,7 @@ fn eval_variant_rvalue(
                     )?;
                     Ok(RuntimeValue::Struct(values))
                 }
+                (1, None) if ok.as_ref() == &Type::Unit => Ok(RuntimeValue::Struct(values)),
                 (0 | 1, None) => Err(RuntimeError::message(
                     "runtime error union variant requires a payload",
                     module.source_path.clone(),
@@ -1231,18 +1742,24 @@ fn default_runtime_value_for_type(
         | Type::U16
         | Type::U32
         | Type::U64
-        | Type::Isize
-        | Type::Usize
         | Type::ConstInt => Ok(RuntimeValue::Int(0)),
         Type::String => Ok(RuntimeValue::String(String::new())),
         Type::Allocator => Ok(RuntimeValue::Allocator(AllocatorKind::C)),
         Type::Gc => Ok(RuntimeValue::Gc),
         Type::Slice { .. } => Ok(RuntimeValue::Slice(RuntimeSlice {
             allocation: None,
+            offset: 0,
             len: 0,
         })),
-        Type::Pointer { .. } | Type::ManyPointer { .. } => {
+        Type::Pointer { .. } | Type::UnknownArray { .. } => {
             Ok(RuntimeValue::Pointer(RuntimePointer::Dangling))
+        }
+        Type::FixedArray { element, len } => {
+            let mut values = Vec::with_capacity(*len as usize);
+            for _ in 0..*len {
+                values.push(default_runtime_value_for_type(module, element)?);
+            }
+            Ok(RuntimeValue::Struct(values))
         }
         Type::Aggregate(aggregate) => {
             let shape = aggregate_shape(module, &aggregate).ok_or_else(|| {
@@ -1276,15 +1793,13 @@ fn default_runtime_value_for_type(
         | Type::Proc { .. }
         | Type::Module(_)
         | Type::Unknown
-        | Type::ConstFloat => {
-            Err(RuntimeError::message(
-                format!(
-                    "runtime default value for `{}` is not implemented",
-                    display_type(ty)
-                ),
-                module.source_path.clone(),
-                None,
-            ))
-        }
+        | Type::ConstFloat => Err(RuntimeError::message(
+            format!(
+                "runtime default value for `{}` is not implemented",
+                display_type(ty)
+            ),
+            module.source_path.clone(),
+            None,
+        )),
     }
 }

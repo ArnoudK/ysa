@@ -1,4 +1,4 @@
 Allocator :: Allocator
 GC :: GC
 
-c_allocator :: .c_alloc
+c_allocator :: @createAlloc(.c_alloc)

@@ -3,15 +3,14 @@ use std::sync::Arc;
 use ysa_syntax::parse;
 
 use super::{
-    classify_native_c_aggregate_fields_pass_mode, AbiKind, AllocatorKind, CanonicalPath,
-    Container, ContainerId, ContainerKind, Decl, DeclHead, ForSource, MatchPattern, ModuleKey,
-    NativeCAggregatePassMode, NativeCAbiRegisterKind, ParamMode, ProcHead, Provenance,
-    RegistrationRequest, Stmt, Type, Value, analyze, analyze_proc_body, analyze_with_module_key,
-    build_declared_module, builtin_module_registry, collect_decl_heads, collect_decl_table,
+    AbiKind, AllocatorKind, CanonicalPath, Container, ContainerId, ContainerKind, Decl, DeclHead,
+    ForSource, MatchPattern, ModuleKey, NativeCAbiRegisterKind, NativeCAggregatePassMode,
+    ParamMode, ProcHead, Provenance, RegistrationRequest, Stmt, Type, Value, analyze,
+    analyze_proc_body, analyze_with_module_key, build_declared_module, builtin_module_registry,
+    classify_native_c_aggregate_fields_pass_mode, collect_decl_heads, collect_decl_table,
     collect_registration_requests, collect_struct_table, collect_type_references,
     default_target_layout, elaborate_declared_module_with_requests, layout_of_type,
-    standard_library_source_path,
-    typecheck_elaborated_module, validate_struct_layouts_from_heads,
+    standard_library_source_path, typecheck_elaborated_module, validate_struct_layouts_from_heads,
 };
 use ysa_target::Target;
 
@@ -23,11 +22,11 @@ fn aggregate(name: &str) -> Type {
 fn marks_mutable_parameters_and_const_values() {
     let source = r#"
             Vec2 :: struct {
-                x : isize,
-                y : isize,
+                x : i64,
+                y : i64,
             }
 
-            main :: proc (input: mut Vec2,) isize {
+            main :: proc (input: mut Vec2,) i64 {
                 value :: 1
                 return value
             }
@@ -263,6 +262,46 @@ fn resolves_container_const_values() {
 }
 
 #[test]
+fn collects_protocol_declarations() {
+    let parsed = parse(
+        r#"
+        Writer :: protocol {
+            write :: proc(bytes: []u8) u64
+            flush :: proc() void
+        }
+
+        copy :: proc(T: @conforms(Writer)) void {
+        }
+        "#,
+    );
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let Decl::Protocol(protocol) = &analyzed.module.decls[0] else {
+        panic!("expected protocol declaration");
+    };
+    assert_eq!(protocol.name, "Writer");
+    assert_eq!(protocol.methods.len(), 2);
+    assert_eq!(protocol.methods[0].name, "write");
+    assert_eq!(protocol.methods[0].params[0].binding.ty.display(), "[]u8");
+    assert_eq!(protocol.methods[0].return_type, Type::U64);
+    assert_eq!(analyzed.module.containers[1].kind, ContainerKind::Protocol);
+    assert_eq!(analyzed.module.containers[1].members.len(), 2);
+    let Decl::Proc(proc) = &analyzed.module.decls[1] else {
+        panic!("expected proc declaration");
+    };
+    assert_eq!(proc.params[0].constraints.len(), 1);
+    assert_eq!(proc.params[0].constraints[0].protocol_name, "Writer");
+    assert_eq!(
+        proc.params[0].constraints[0].protocol_decl_id,
+        Some(protocol.decl_id)
+    );
+}
+
+#[test]
 fn resolves_top_level_this_alias() {
     let source = r#"
             Name :: @This()
@@ -406,8 +445,8 @@ fn rejects_comptime_top_level_main_proc() {
 fn analyzes_proc_body_from_decl_head() {
     let source = r#"
             Pair :: struct {
-                left : isize,
-                right : isize,
+                left : i64,
+                right : i64,
             }
 
             main :: proc (input: Pair,) {
@@ -444,7 +483,7 @@ fn analyzes_proc_body_from_decl_head() {
         analyzed
             .diagnostics
             .iter()
-            .any(|diag| diag.message.contains("place is not mutable")),
+            .any(|diag| diag.message.contains("use `pair : mut Type = value`")),
         "{:?}",
         analyzed.diagnostics
     );
@@ -454,12 +493,12 @@ fn analyzes_proc_body_from_decl_head() {
 fn allows_field_assignment_through_mutable_struct_root() {
     let source = r#"
             Pair :: struct {
-                left : isize,
-                right : isize,
+                left : i64,
+                right : i64,
             }
 
             main :: proc () {
-                pair : Pair = Pair.{
+                pair : mut Pair = Pair.{
                     left: 1,
                     right: 2,
                 }
@@ -499,11 +538,89 @@ fn allows_field_assignment_through_mutable_struct_root() {
 }
 
 #[test]
+fn non_reassignable_bindings_suggest_reassignable_binding_syntax() {
+    let source = r#"
+            main :: proc () i32 {
+                value : i32 : 1
+                value = 7
+                return value
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diag| {
+            diag.span.is_some() && diag.message.contains("declare it with `:=` or `: Type =`")
+        }),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn reassignable_typed_bindings_do_not_allow_field_assignment() {
+    let source = r#"
+            Pair :: struct {
+                left : i64,
+                right : i64,
+            }
+
+            main :: proc () {
+                pair : Pair = Pair.{
+                    left: 1,
+                    right: 2,
+                }
+                pair.left = 3
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diag| diag.message.contains("use `pair : mut Type = value`")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn reassignable_typed_bindings_allow_root_assignment() {
+    let source = r#"
+            main :: proc () i32 {
+                value : i32 = 1
+                value = 7
+                return value
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
 fn rejects_field_assignment_through_immutable_pointer_to_struct() {
     let source = r#"
             Pair :: struct {
-                left : isize,
-                right : isize,
+                left : i64,
+                right : i64,
             }
 
             main :: proc () {
@@ -541,10 +658,9 @@ fn rejects_field_assignment_through_immutable_pointer_to_struct() {
         &module_registry,
     );
     assert!(
-        analyzed
-            .diagnostics
-            .iter()
-            .any(|diag| diag.message.contains("place is not mutable")),
+        analyzed.diagnostics.iter().any(|diag| diag
+            .message
+            .contains("use a `mut` pointer, slice, or unknown-length array view")),
         "{:?}",
         analyzed.diagnostics
     );
@@ -589,10 +705,9 @@ fn rejects_assignment_to_tag_variant_field_projection() {
         &module_registry,
     );
     assert!(
-        analyzed
-            .diagnostics
-            .iter()
-            .any(|diag| diag.message.contains("place is not mutable")),
+        analyzed.diagnostics.iter().any(|diag| diag
+            .message
+            .contains("tag `Answer` has no value field `int`")),
         "{:?}",
         analyzed.diagnostics
     );
@@ -602,8 +717,8 @@ fn rejects_assignment_to_tag_variant_field_projection() {
 fn collects_type_references_to_struct_containers() {
     let source = r#"
             Vec2 :: struct {
-                x : isize,
-                y : isize,
+                x : i64,
+                y : i64,
             }
 
             main :: proc(
@@ -630,7 +745,7 @@ fn collects_type_references_to_struct_containers() {
 fn builds_canonical_paths_for_nested_items_and_instantiations() {
     let source = r#"
             Vec2 :: struct {
-                zero :: proc() isize {
+                zero :: proc() i64 {
                     return 0
                 }
             }
@@ -890,7 +1005,11 @@ fn resolves_allocator_methods_on_allocator_values() {
         &parsed.module,
         ModuleKey::SourcePath("src/main.ysa".to_string()),
     );
-    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
 
     let Decl::Proc(proc) = &analyzed.module.decls[1] else {
         panic!("expected proc");
@@ -923,6 +1042,28 @@ fn resolves_allocator_methods_on_allocator_values() {
 }
 
 #[test]
+fn create_alloc_makes_allocator_handles_explicit() {
+    let source = r#"
+            main :: proc() {
+                alloc :: @createAlloc(.c_alloc)
+                items :: alloc.alloc(i32, 4)
+                alloc.free(items)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
 fn rejects_free_when_allocator_value_does_not_match_allocated_value() {
     let source = r#"
             std :: @import("std")
@@ -941,19 +1082,18 @@ fn rejects_free_when_allocator_value_does_not_match_allocated_value() {
         ModuleKey::SourcePath("src/main.ysa".to_string()),
     );
     assert!(
-        analyzed
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("does not match value allocated with `.gc_alloc`")),
+        analyzed.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("does not match value allocated with `GC allocator`")),
         "{:?}",
         analyzed.diagnostics
     );
 }
 
 #[test]
-fn lowers_many_pointer_types() {
+fn accepts_unknown_length_array_types() {
     let source = r#"
-            main :: proc(bytes: [*:0](.c_alloc)u8, nodes: [*](.gc_alloc)i32) void {
+            main :: proc(bytes: [*:0](.c_alloc)u8) void {
             }
         "#;
 
@@ -962,41 +1102,34 @@ fn lowers_many_pointer_types() {
         &parsed.module,
         ModuleKey::SourcePath("src/main.ysa".to_string()),
     );
-    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
 
-    let Decl::Proc(proc) = &analyzed.module.decls[0] else {
-        panic!("expected proc");
+    let Decl::Proc(main) = &analyzed.module.decls[0] else {
+        panic!("expected main proc");
     };
-    assert_eq!(
-        proc.params[0].binding.ty,
-        Type::ManyPointer {
-            element: Arc::new(Type::U8),
+    assert!(matches!(
+        main.params[0].binding.ty,
+        Type::UnknownArray {
             zero_terminated: true,
-            mutable: false,
-            gc_managed: false,
             allocator: Some(AllocatorKind::C),
+            ..
         }
-    );
-    assert_eq!(
-        proc.params[1].binding.ty,
-        Type::ManyPointer {
-            element: Arc::new(Type::I32),
-            zero_terminated: false,
-            mutable: false,
-            gc_managed: true,
-            allocator: Some(AllocatorKind::Gc),
-        }
-    );
+    ));
 }
 
 #[test]
 fn accepts_free_for_c_alloc_values() {
     let source = r#"
             main :: proc() {
-                single :: .c_alloc.create(i32)
-                items :: .c_alloc.alloc(i32, 4)
-                .c_alloc.free(single)
-                .c_alloc.free(items)
+                alloc :: @createAlloc(.c_alloc)
+                single :: alloc.create(i32)
+                items :: alloc.alloc(i32, 4)
+                alloc.free(single)
+                alloc.free(items)
             }
         "#;
 
@@ -1018,10 +1151,11 @@ fn accepts_realloc_for_c_and_gc_slices() {
             main :: proc() {
                 @withGC()
                 gc :: @createGC()
-                raw := .c_alloc.alloc(i32, 2)
+                alloc :: @createAlloc(.c_alloc)
+                raw := alloc.alloc(i32, 2)
                 managed_alloc :: gc.allocator()
                 managed := managed_alloc.alloc(i32, 2)
-                raw = .c_alloc.realloc(raw, 4)
+                raw = alloc.realloc(raw, 4)
                 managed = managed_alloc.realloc(managed, 4)
             }
         "#;
@@ -1042,8 +1176,9 @@ fn accepts_realloc_for_c_and_gc_slices() {
 fn rejects_realloc_for_arena_slices() {
     let source = r#"
             main :: proc() {
-                items := .arena_alloc.alloc(i32, 2)
-                items = .arena_alloc.realloc(items, 4)
+                alloc :: @createAlloc(.arena_alloc)
+                items := alloc.alloc(i32, 2)
+                items = alloc.realloc(items, 4)
             }
         "#;
 
@@ -1060,7 +1195,7 @@ fn rejects_realloc_for_arena_slices() {
     assert!(
         messages
             .iter()
-            .any(|message| message.contains("@realloc currently does not support `.arena_alloc`")),
+            .any(|message| message.contains("allocator.realloc does not support `.arena_alloc`")),
         "{messages:?}"
     );
 }
@@ -1076,7 +1211,8 @@ fn rejects_stack_allocator_in_struct_fields_and_proc_signatures() {
             }
 
             give :: proc() [](.stack)i32 {
-                items := .stack.alloc(i32, 2)
+                alloc :: @createAlloc(.stack)
+                items := alloc.alloc(i32, 2)
                 return items
             }
         "#;
@@ -1106,12 +1242,14 @@ fn rejects_free_for_non_c_alloc_values() {
             main :: proc() {
                 @withGC()
                 gc :: @createGC()
-                raw :: .c_alloc.create(i32)
-                arena :: .arena_alloc.create(i32)
+                c_alloc :: @createAlloc(.c_alloc)
+                arena_alloc :: @createAlloc(.arena_alloc)
+                raw :: c_alloc.create(i32)
+                arena :: arena_alloc.create(i32)
                 managed :: gc.allocator().create(i32)
-                .arena_alloc.free(raw)
+                arena_alloc.free(raw)
                 gc.allocator().free(managed)
-                .c_alloc.free(arena)
+                c_alloc.free(arena)
             }
         "#;
 
@@ -1129,13 +1267,13 @@ fn rejects_free_for_non_c_alloc_values() {
     assert!(
         messages
             .iter()
-            .any(|message| message.contains("@free currently only supports `.c_alloc`")),
+            .any(|message| message.contains("allocator.free only supports `.c_alloc`")),
         "{messages:?}"
     );
     assert!(
-        messages
-            .iter()
-            .any(|message| message.contains("@free(.c_alloc, ...) does not match value allocated with `.arena_alloc`")),
+        messages.iter().any(|message| message.contains(
+            "allocator.free with `.c_alloc` does not match value allocated with `.arena_alloc`"
+        )),
         "{messages:?}"
     );
 }
@@ -1203,9 +1341,9 @@ fn resolves_slice_pointer_and_string_types() {
                 name: string,
             ) u64 {
                 length : u64 : bytes.len
-                head : ^u8 : bytes.ptr
+                head : [*]u8 : bytes.ptr
                 name_len : u64 : name.len
-                name_ptr : ^u8 : name.ptr
+                name_ptr : [*]u8 : name.ptr
                 return length
             }
         "#;
@@ -1267,9 +1405,91 @@ fn typechecks_checked_wrapping_and_bitwise_binary_ops() {
 }
 
 #[test]
+fn typechecks_explicit_float_operators() {
+    let source = r#"
+            main :: proc() bool {
+                value : f64 = 1.5 +. 2.5 *. 2.0
+                return value ==. 6.5
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_plain_float_operators() {
+    let source = r#"
+            main :: proc() bool {
+                value : f32 = 1.0 + 2.0
+                return value == 3.0
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("use dot-suffixed operators for floats")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("use dot-suffixed comparisons")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_float_operators_for_integers() {
+    let source = r#"
+            main :: proc() bool {
+                value : i32 : 1 +. 2
+                return value ==. 3
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("float operators require floating-point operands")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("float comparison operators require floating-point operands")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
 fn typecheck_consumes_generated_heads_from_elaboration() {
     let source = r#"
-            main :: proc() isize {
+            main :: proc() i64 {
                 return 1
             }
         "#;
@@ -1321,7 +1541,7 @@ fn typecheck_consumes_generated_heads_from_elaboration() {
                     note: None,
                     comptime: false,
                     params: Vec::new(),
-                    return_type: Type::Isize,
+                    return_type: Type::I64,
                 },
                 syntax: None,
                 provenance: provenance.clone(),
@@ -1361,7 +1581,7 @@ fn typecheck_consumes_generated_heads_from_elaboration() {
 #[test]
 fn elaboration_rejects_conflicting_generated_structs() {
     let source = r#"
-            main :: proc() isize {
+            main :: proc() i64 {
                 return 1
             }
         "#;
@@ -1421,7 +1641,7 @@ fn comptime_type_calls_feed_elaboration_without_hidden_runtime_filtering() {
                 }
             }
 
-            main :: proc() isize {
+            main :: proc() i64 {
                 item : Make(i32) : Make(i32).{
                     value: 1,
                 }
@@ -1467,11 +1687,11 @@ fn type_functions_generate_structs_for_type_positions() {
             ArrayList :: comptime proc(T: type) type {
                 return struct {
                     items: []T,
-                    len: usize,
+                    len: u64,
                 }
             }
 
-            main :: proc(list: ArrayList(i32)) usize {
+            main :: proc(list: ArrayList(i32)) u64 {
                 return list.len
             }
         "#;
@@ -1531,12 +1751,12 @@ fn type_functions_can_return_locally_bound_struct_types() {
             ArrayList :: comptime proc(T: type) type {
                 List :: struct {
                     items: []T,
-                    len: usize,
+                    len: u64,
                 }
                 return List
             }
 
-            main :: proc(list: ArrayList(i32)) usize {
+            main :: proc(list: ArrayList(i32)) u64 {
                 return list.len
             }
         "#;
@@ -1574,11 +1794,11 @@ fn type_functions_can_chain_nested_type_function_calls() {
                 Inner :: Pair(T)
                 return struct {
                     items: []Inner,
-                    len: usize,
+                    len: u64,
                 }
             }
 
-            main :: proc(list: ArrayList(i32)) usize {
+            main :: proc(list: ArrayList(i32)) u64 {
                 return list.len
             }
         "#;
@@ -1621,11 +1841,11 @@ fn comptime_proc_type_calls_accept_mixed_type_and_value_arguments() {
             Array :: comptime proc(T: type, N: i32) type {
                 return struct {
                     items: []T,
-                    len: usize,
+                    len: u64,
                 }
             }
 
-            main :: proc(arr: Array(i32, 4)) usize {
+            main :: proc(arr: Array(i32, 4)) u64 {
                 return arr.len
             }
         "#;
@@ -1661,11 +1881,11 @@ fn comptime_proc_type_calls_accept_allocator_arguments() {
             ArrayList :: comptime proc(T: type, A: Allocator) type {
                 return struct {
                     items: []T,
-                    len: usize,
+                    len: u64,
                 }
             }
 
-            main :: proc(list: ArrayList(i32, .c_alloc)) usize {
+            main :: proc(list: ArrayList(i32, .c_alloc)) u64 {
                 return list.len
             }
         "#;
@@ -1681,11 +1901,9 @@ fn comptime_proc_type_calls_accept_allocator_arguments() {
         analyzed.diagnostics
     );
     assert!(
-        analyzed
-            .module
-            .decls
-            .iter()
-            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == "ArrayList(i32, .c_alloc)"))
+        analyzed.module.decls.iter().any(
+            |decl| matches!(decl, Decl::Struct(item) if item.name == "ArrayList(i32, .c_alloc)")
+        )
     );
     let Decl::Proc(main) = &analyzed.module.decls[1] else {
         panic!("expected proc");
@@ -1708,7 +1926,7 @@ fn local_struct_aliases_can_be_reused_in_later_local_type_fields() {
                 return Outer
             }
 
-            main :: proc(item: Wrap(i32)) usize {
+            main :: proc(item: Wrap(i32)) u64 {
                 return 0
             }
         "#;
@@ -1811,11 +2029,12 @@ fn structs_are_c_abi_compatible_by_default_for_plain_fields() {
     let table = collect_struct_table(&parsed.module);
     let color_ty = Type::Aggregate(table.aggregate_type("Color").expect("Color aggregate type"));
     let color = layout_of_type(&color_ty, &table, default_target_layout()).expect("Color layout");
-    let info = table.get_aggregate(match &color_ty {
-        Type::Aggregate(aggregate) => aggregate,
-        _ => panic!("expected aggregate type"),
-    })
-    .expect("Color info");
+    let info = table
+        .get_aggregate(match &color_ty {
+            Type::Aggregate(aggregate) => aggregate,
+            _ => panic!("expected aggregate type"),
+        })
+        .expect("Color info");
 
     assert_eq!(color.size, 4);
     assert_eq!(color.align, 1);
@@ -1944,7 +2163,7 @@ fn rejects_immutable_pointer_values_for_mut_pointer_fields() {
 fn analyzes_for_range_and_slice_bindings() {
     let source = r#"
             main :: proc(args: []string) u64 {
-                total : isize = 0
+                total : i64 = 0
                 for 0..<5 |index| {
                     total = total + index
                 }
@@ -1985,10 +2204,10 @@ fn analyzes_for_range_and_slice_bindings() {
             inclusive: false,
             ref ty,
             ..
-        } if *ty == Type::Isize
+        } if *ty == Type::I64
     ));
     assert_eq!(range_for.bindings.len(), 1);
-    assert_eq!(range_for.bindings[0].ty, Type::Isize);
+    assert_eq!(range_for.bindings[0].ty, Type::I64);
 
     let Stmt::For(slice_item_for) = &main.body.statements[3] else {
         panic!("expected slice item for");
@@ -2740,23 +2959,24 @@ fn generated_struct_methods_resolve_receiver_and_binding_types() {
     let source = r#"
             ArrayList :: comptime proc(T: type) type {
                 return struct {
-                    size : usize,
+                    size : u64,
                     items : []T,
 
                     append :: proc(self: ^mut ArrayList(T), A: Allocator, value: T) void {
-                        self^.items.ptr^ = value
+                        self^.items.ptr[0] = value
                         self^.size = self^.size + 1
                     }
                 }
             }
 
             main :: proc() i32 {
+                alloc :: @createAlloc(.c_alloc)
                 list : ArrayList(i32) = ArrayList(i32).{
                     size: 0,
-                    items: @alloc(.c_alloc, .c_alloc, i32, 1),
+                    items: alloc.alloc(i32, 1),
                 }
-                list.append(.c_alloc, 20)
-                return list.items.ptr^
+                list.append(alloc, 20)
+                return list.items.ptr[0]
             }
         "#;
 
@@ -2805,7 +3025,7 @@ fn generated_struct_methods_resolve_receiver_and_binding_types() {
             _ => None,
         })
         .expect("main proc");
-    let Stmt::Bind { binding, value, .. } = &main.body.statements[0] else {
+    let Stmt::Bind { binding, value, .. } = &main.body.statements[1] else {
         panic!("expected list binding");
     };
     assert!(matches!(
@@ -2832,7 +3052,11 @@ fn slice_index_expressions_use_element_type() {
         &parsed.module,
         ModuleKey::SourcePath("src/main.ysa".to_string()),
     );
-    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
 
     let Decl::Proc(main) = &analyzed.module.decls[0] else {
         panic!("expected main proc");
@@ -2858,7 +3082,11 @@ fn slice_index_assignment_targets_use_element_type() {
         &parsed.module,
         ModuleKey::SourcePath("src/main.ysa".to_string()),
     );
-    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
 
     let Decl::Proc(main) = &analyzed.module.decls[0] else {
         panic!("expected main proc");
@@ -2875,6 +3103,269 @@ fn slice_index_assignment_targets_use_element_type() {
 }
 
 #[test]
+fn unknown_length_array_index_expressions_use_element_type() {
+    let source = r#"
+            main :: proc(items: [*]i32) i32 {
+                value :: items[0]
+                return value
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Proc(main) = &analyzed.module.decls[0] else {
+        panic!("expected main proc");
+    };
+    let Stmt::Bind { value, binding, .. } = &main.body.statements[0] else {
+        panic!("expected value binding");
+    };
+    assert_eq!(binding.ty, Type::I32);
+    assert_eq!(value.ty, Type::I32);
+    assert!(matches!(value.kind, super::ExprKind::SliceIndex(_, _)));
+}
+
+#[test]
+fn unknown_length_array_fields_are_not_available() {
+    let source = r#"
+            main :: proc(items: [*]i32) u64 {
+                return items.len
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("`[*]T` is not a pointer and only supports indexing")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn ptr_cast_converts_slice_to_unknown_length_array() {
+    let source = r#"
+            use_items :: proc(items: [*]mut i32) i32 {
+                items[0] = 7
+                return items[0]
+            }
+
+            main :: proc() i32 {
+                alloc :: @createAlloc(.c_alloc)
+                items :: alloc.alloc(i32, 4)
+                return use_items(@ptrCast([*]mut i32, items))
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_implicit_slice_to_unknown_length_array() {
+    let source = r#"
+            use_items :: proc(items: [*]mut i32) i32 {
+                return items[0]
+            }
+
+            main :: proc() i32 {
+                alloc :: @createAlloc(.c_alloc)
+                items :: alloc.alloc(i32, 4)
+                return use_items(items)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("expects `[*]mut i32` but got `[](.c_alloc)mut i32`")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn mutable_unknown_length_array_views_allow_index_assignment() {
+    let source = r#"
+            main :: proc(items: [*]mut i32) i32 {
+                items[0] = 7
+                return items[0]
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn readonly_unknown_length_array_views_reject_index_assignment() {
+    let source = r#"
+            main :: proc(items: [*]i32) i32 {
+                items[0] = 7
+                return items[0]
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("use a `mut` pointer, slice, or unknown-length array view")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn readonly_unknown_length_array_view_diagnostic_mentions_mut_view() {
+    let source = r#"
+            main :: proc(items: mut [*]i32) i32 {
+                items[0] = 7
+                return items[0]
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("use a `mut` pointer, slice, or unknown-length array view")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn fixed_array_literals_and_indexes_use_element_type() {
+    let source = r#"
+            main :: proc() i32 {
+                items : [3]i32 : [1, 2, 3]
+                value :: items[1]
+                return value
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Proc(main) = &analyzed.module.decls[0] else {
+        panic!("expected main proc");
+    };
+    let Stmt::Bind { binding, .. } = &main.body.statements[0] else {
+        panic!("expected array binding");
+    };
+    assert!(matches!(
+        binding.ty,
+        Type::FixedArray {
+            len: 3,
+            ref element,
+        } if matches!(element.as_ref(), Type::I32)
+    ));
+    let Stmt::Bind { value, binding, .. } = &main.body.statements[1] else {
+        panic!("expected indexed binding");
+    };
+    assert_eq!(binding.ty, Type::I32);
+    assert_eq!(value.ty, Type::I32);
+    assert!(matches!(value.kind, super::ExprKind::SliceIndex(_, _)));
+}
+
+#[test]
+fn mutable_fixed_array_bindings_allow_index_assignment() {
+    let source = r#"
+            main :: proc() i32 {
+                items : mut [3]i32 = [1, 2, 3]
+                items[1] = 7
+                return items[1]
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn readonly_fixed_array_bindings_reject_index_assignment() {
+    let source = r#"
+            main :: proc() i32 {
+                items : [3]i32 : [1, 2, 3]
+                items[1] = 7
+                return items[1]
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("use `items : mut Type = value`")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
 fn can_take_address_of_slice_index_places() {
     let source = r#"
             main :: proc(items: []i32) ^mut i32 {
@@ -2887,12 +3378,19 @@ fn can_take_address_of_slice_index_places() {
         &parsed.module,
         ModuleKey::SourcePath("src/main.ysa".to_string()),
     );
-    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
 
     let Decl::Proc(main) = &analyzed.module.decls[0] else {
         panic!("expected main proc");
     };
-    let Stmt::Return { value: Some(value), .. } = &main.body.statements[0] else {
+    let Stmt::Return {
+        value: Some(value), ..
+    } = &main.body.statements[0]
+    else {
         panic!("expected return");
     };
     assert!(matches!(
@@ -2925,7 +3423,11 @@ fn analyzes_logical_not_and_rotate_operators() {
         &parsed.module,
         ModuleKey::SourcePath("src/main.ysa".to_string()),
     );
-    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
 
     let Decl::Proc(main) = &analyzed.module.decls[0] else {
         panic!("expected main proc");
@@ -2940,8 +3442,12 @@ fn analyzes_logical_not_and_rotate_operators() {
 #[test]
 fn classifies_supported_native_c_aggregate_shapes() {
     assert_eq!(
-        classify_native_c_aggregate_fields_pass_mode("Color", &[Type::U8, Type::U8, Type::U8, Type::U8], Target::LINUX_X86_64)
-            .unwrap(),
+        classify_native_c_aggregate_fields_pass_mode(
+            "Color",
+            &[Type::U8, Type::U8, Type::U8, Type::U8],
+            Target::LINUX_X86_64
+        )
+        .unwrap(),
         NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Integer { size: 4 })
     );
     assert_eq!(
@@ -2954,7 +3460,7 @@ fn classifies_supported_native_c_aggregate_shapes() {
                     gc_managed: false,
                     allocator: None,
                 },
-                Type::Usize,
+                Type::U64,
             ],
             Target::LINUX_X86_64
         )
@@ -2965,8 +3471,12 @@ fn classifies_supported_native_c_aggregate_shapes() {
         ])
     );
     assert_eq!(
-        classify_native_c_aggregate_fields_pass_mode("Vector2", &[Type::F32, Type::F32], Target::LINUX_X86_64)
-            .unwrap(),
+        classify_native_c_aggregate_fields_pass_mode(
+            "Vector2",
+            &[Type::F32, Type::F32],
+            Target::LINUX_X86_64
+        )
+        .unwrap(),
         NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Vector2F32)
     );
     assert_eq!(
@@ -2982,13 +3492,21 @@ fn classifies_supported_native_c_aggregate_shapes() {
         ])
     );
     assert_eq!(
-        classify_native_c_aggregate_fields_pass_mode("Flags", &[Type::Bool, Type::I32], Target::LINUX_X86_64)
-            .unwrap(),
+        classify_native_c_aggregate_fields_pass_mode(
+            "Flags",
+            &[Type::Bool, Type::I32],
+            Target::LINUX_X86_64
+        )
+        .unwrap(),
         NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Integer { size: 8 })
     );
     assert_eq!(
-        classify_native_c_aggregate_fields_pass_mode("Mixed", &[Type::F32, Type::I32], Target::LINUX_X86_64)
-            .unwrap(),
+        classify_native_c_aggregate_fields_pass_mode(
+            "Mixed",
+            &[Type::F32, Type::I32],
+            Target::LINUX_X86_64
+        )
+        .unwrap(),
         NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Integer { size: 8 })
     );
 }
@@ -3007,7 +3525,11 @@ fn mutable_slice_views_allow_index_assignment() {
         &parsed.module,
         ModuleKey::SourcePath("src/main.ysa".to_string()),
     );
-    assert!(analyzed.diagnostics.is_empty(), "{:?}", analyzed.diagnostics);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
 }
 
 #[test]
@@ -3025,10 +3547,9 @@ fn readonly_slice_views_reject_index_assignment() {
         ModuleKey::SourcePath("src/main.ysa".to_string()),
     );
     assert!(
-        analyzed
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("place is not mutable")),
+        analyzed.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("use a `mut` pointer, slice, or unknown-length array view")),
         "{:?}",
         analyzed.diagnostics
     );

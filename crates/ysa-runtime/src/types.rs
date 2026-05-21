@@ -102,6 +102,7 @@ pub struct RuntimeAllocationId(pub u64);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeSlice {
     pub allocation: Option<RuntimeAllocationId>,
+    pub offset: usize,
     pub len: usize,
 }
 

@@ -52,7 +52,7 @@ fn collect_item_imports(item: &ItemSyntax, imports: &mut Vec<String>) {
             }
         }
         ItemSyntax::Const(item) => collect_expr_imports(&item.value, imports),
-        ItemSyntax::Tag(_) | ItemSyntax::Error(_) => {}
+        ItemSyntax::Tag(_) | ItemSyntax::Error(_) | ItemSyntax::Protocol(_) => {}
         ItemSyntax::Proc(item) => {
             for statement in &item.body.statements {
                 collect_stmt_imports(statement, imports);
@@ -94,10 +94,16 @@ fn collect_stmt_imports(statement: &StmtSyntax, imports: &mut Vec<String>) {
                 collect_stmt_imports(statement, imports);
             }
         }
+        StmtSyntax::Defer(block) => {
+            for statement in &block.statements {
+                collect_stmt_imports(statement, imports);
+            }
+        }
         StmtSyntax::Give(expr) | StmtSyntax::Return(Some(expr)) | StmtSyntax::Expr(expr) => {
             collect_expr_imports(expr, imports)
         }
         StmtSyntax::Return(None) => {}
+        StmtSyntax::Break(_) | StmtSyntax::Continue(_) => {}
     }
 }
 

@@ -1,0 +1,425 @@
+Error :: error {
+    unsupported,
+    canceled,
+    timeout,
+    would_block,
+    closed,
+    broken_pipe,
+    out_of_memory,
+    unexpected,
+}
+
+Mode :: tag {
+    sync : void,
+    threaded : void,
+    evented : void,
+}
+
+Limit :: tag {
+    unlimited : void,
+    limited : u64,
+}
+
+Clock :: tag {
+    real : void,
+    awake : void,
+    boot : void,
+    cpu_process : void,
+    cpu_thread : void,
+}
+
+Duration :: struct {
+    nanoseconds : i64,
+}
+
+Timestamp :: struct {
+    nanoseconds : i64,
+}
+
+Timeout :: tag {
+    none : void,
+    duration : Duration,
+    deadline : Timestamp,
+}
+
+Group :: struct {
+    canceled : bool,
+    completed : u64,
+}
+
+Future :: struct {
+    done : bool,
+    canceled : bool,
+}
+
+BufferReader :: struct {
+    bytes : []u8,
+    cursor : u64,
+
+    read :: proc(self: ^mut BufferReader, io: Io, out: []mut u8) Error!u64 {
+        match io.cancel_requested() {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+
+        remaining :: self^.bytes[self^.cursor..]
+        copied : u64 = remaining.len
+        match out.len < copied {
+            true => {
+                copied = out.len
+            }
+            false => {}
+        }
+        @memCopyN(out, remaining, copied)
+        self^.cursor = self^.cursor + copied
+        return copied
+    }
+}
+
+BufferWriter :: struct {
+    bytes : []mut u8,
+    cursor : u64,
+
+    write :: proc(self: ^mut BufferWriter, io: Io, bytes: []u8) Error!u64 {
+        match io.cancel_requested() {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+
+        remaining :: self^.bytes[self^.cursor..]
+        copied : u64 = bytes.len
+        match remaining.len < copied {
+            true => {
+                copied = remaining.len
+            }
+            false => {}
+        }
+        @memCopyN(remaining, bytes, copied)
+        self^.cursor = self^.cursor + copied
+        return copied
+    }
+
+    flush :: proc(self: ^mut BufferWriter, io: Io) Error!void {
+        match io.cancel_requested() {
+            true => {
+                return Error.canceled
+            }
+            false => {
+                return
+            }
+        }
+    }
+}
+
+Io :: struct {
+    mode : Mode,
+    canceled : bool,
+
+    cancel_requested :: proc(self: Io) bool {
+        return self.canceled
+    }
+
+    now :: proc(self: Io, clock: Clock) Error!Timestamp {
+        return Error.unsupported
+    }
+
+    sleep :: proc(self: Io, timeout: Timeout) Error!void {
+        match self.canceled {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+
+        match timeout {
+            .none => {
+                return
+            }
+            .duration |duration| => {
+                match duration.nanoseconds == 0 {
+                    true => {
+                        return
+                    }
+                    false => {
+                        return Error.unsupported
+                    }
+                }
+            }
+            .deadline |deadline| => {
+                return Error.unsupported
+            }
+        }
+    }
+
+    async :: proc(self: Io, task: proc() void) Error!Future {
+        match self.canceled {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+
+        match self.mode {
+            .sync => {
+                task()
+                return Future.{
+                    done: true,
+                    canceled: false,
+                }
+            }
+            .threaded => {
+                return Error.unsupported
+            }
+            .evented => {
+                return Error.unsupported
+            }
+        }
+    }
+
+    await :: proc(self: Io, future: ^mut Future) Error!void {
+        match self.canceled {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+
+        match future^.canceled {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+
+        match future^.done {
+            true => {
+                return
+            }
+            false => {
+                return Error.unsupported
+            }
+        }
+    }
+
+    cancel :: proc(self: Io, future: ^mut Future) void {
+        future^.canceled = true
+    }
+
+    group_async :: proc(self: Io, group: ^mut Group, task: proc() void) Error!void {
+        match self.canceled {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+
+        match group^.canceled {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+
+        match self.mode {
+            .sync => {
+                task()
+                group^.completed = group^.completed + 1
+                return
+            }
+            .threaded => {
+                return Error.unsupported
+            }
+            .evented => {
+                return Error.unsupported
+            }
+        }
+    }
+
+    group_wait :: proc(self: Io, group: ^mut Group) Error!void {
+        match self.canceled {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+
+        match group^.canceled {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+
+        return
+    }
+
+    group_cancel :: proc(self: Io, group: ^mut Group) void {
+        group^.canceled = true
+    }
+}
+
+Reader :: protocol {
+    read :: proc(self: ^mut Self, io: Io, out: []mut u8) Error!u64
+}
+
+Writer :: protocol {
+    write :: proc(self: ^mut Self, io: Io, bytes: []u8) Error!u64
+    flush :: proc(self: ^mut Self, io: Io) Error!void
+}
+
+Seekable :: protocol {
+    seek_to :: proc(self: ^mut Self, io: Io, offset: u64) Error!void
+    seek_by :: proc(self: ^mut Self, io: Io, offset: i64) Error!void
+}
+
+Closable :: protocol {
+    close :: proc(self: ^mut Self, io: Io) void
+}
+
+sync :: proc() Io {
+    return Io.{
+        mode: Mode.sync{},
+        canceled: false,
+    }
+}
+
+threaded :: proc(alloc: Allocator) Io {
+    return Io.{
+        mode: Mode.threaded{},
+        canceled: false,
+    }
+}
+
+evented :: proc(alloc: Allocator) Io {
+    return Io.{
+        mode: Mode.evented{},
+        canceled: false,
+    }
+}
+
+group :: proc() Group {
+    return Group.{
+        canceled: false,
+        completed: 0,
+    }
+}
+
+buffer_reader :: proc(bytes: []u8) BufferReader {
+    return BufferReader.{
+        bytes: bytes,
+        cursor: 0,
+    }
+}
+
+buffer_writer :: proc(bytes: []mut u8) BufferWriter {
+    return BufferWriter.{
+        bytes: bytes,
+        cursor: 0,
+    }
+}
+
+read_exact :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, out: []mut u8) Error!void {
+    copied : u64 = 0
+    keep_going : bool = true
+    match copied == out.len {
+        true => {
+            keep_going = false
+        }
+        false => {}
+    }
+    while keep_going {
+        count := try reader^.read(io, out[copied..])
+        match count == 0 {
+            true => {
+                return Error.broken_pipe
+            }
+            false => {}
+        }
+        copied = copied + count
+        match copied == out.len {
+            true => {
+                keep_going = false
+            }
+            false => {}
+        }
+    }
+    return
+}
+
+write_exact :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!void {
+    try write_all(W, io, writer, bytes)
+    try writer^.flush(io)
+    return
+}
+
+write_all :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!void {
+    copied : u64 = 0
+    keep_going : bool = true
+    match copied == bytes.len {
+        true => {
+            keep_going = false
+        }
+        false => {}
+    }
+    while keep_going {
+        count := try writer^.write(io, bytes[copied..])
+        match count == 0 {
+            true => {
+                return Error.broken_pipe
+            }
+            false => {}
+        }
+        copied = copied + count
+        match copied == bytes.len {
+            true => {
+                keep_going = false
+            }
+            false => {}
+        }
+    }
+    return
+}
+
+copy :: proc(R: @conforms(Reader), W: @conforms(Writer), io: Io, reader: ^mut R, writer: ^mut W, scratch: []mut u8) Error!u64 {
+    total : u64 = 0
+    keep_going : bool = true
+    while keep_going {
+        count := try reader^.read(io, scratch)
+        match count == 0 {
+            true => {
+                keep_going = false
+            }
+            false => {
+                try write_all(W, io, writer, scratch[0..count])
+                total = total + count
+            }
+        }
+    }
+    return total
+}
+
+discard :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, scratch: []mut u8) Error!u64 {
+    total : u64 = 0
+    keep_going : bool = true
+    while keep_going {
+        count := try reader^.read(io, scratch)
+        match count == 0 {
+            true => {
+                keep_going = false
+            }
+            false => {
+                total = total + count
+            }
+        }
+    }
+    return total
+}
+
+flush :: proc(W: @conforms(Writer), io: Io, writer: ^mut W) Error!void {
+    try writer^.flush(io)
+    return
+}

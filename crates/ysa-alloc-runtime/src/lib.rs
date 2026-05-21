@@ -5,10 +5,16 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
 
-#[derive(Default)]
+const CARD_SIZE: usize = 512;
+const CARDS_PER_BYTE: usize = 8;
+const GC_HEAP_CAPACITY: usize = 64 * 1024 * 1024;
+const CARD_TABLE_SIZE: usize = (GC_HEAP_CAPACITY / CARD_SIZE + 7) / 8;
+const DEFAULT_GC_TRIGGER_THRESHOLD: usize = 4 * 1024 * 1024;
+
 struct GcRuntime {
     next_allocation_id: AtomicUsize,
     next_thread_id: AtomicUsize,
@@ -17,9 +23,39 @@ struct GcRuntime {
     safepoint: Mutex<SafepointState>,
     safepoint_cv: Condvar,
     executable: OnceLock<Option<ExecutableImage>>,
+    card_table: Mutex<[u8; CARD_TABLE_SIZE]>,
+    total_allocated: AtomicUsize,
+    allocation_trigger_bytes: AtomicUsize,
+    gc_trigger_threshold: AtomicUsize,
+    background_requested: Mutex<bool>,
+    background_cv: Condvar,
+    background_shutdown: AtomicBool,
+    background_worker: Mutex<Option<JoinHandle<()>>>,
 }
 
-#[derive(Clone, Copy)]
+impl Default for GcRuntime {
+    fn default() -> Self {
+        Self {
+            next_allocation_id: AtomicUsize::new(0),
+            next_thread_id: AtomicUsize::new(0),
+            allocations: Mutex::new(HashMap::new()),
+            threads: Mutex::new(HashMap::new()),
+            safepoint: Mutex::new(SafepointState::default()),
+            safepoint_cv: Condvar::new(),
+            executable: OnceLock::new(),
+            card_table: Mutex::new([0u8; CARD_TABLE_SIZE]),
+            total_allocated: AtomicUsize::new(0),
+            allocation_trigger_bytes: AtomicUsize::new(0),
+            gc_trigger_threshold: AtomicUsize::new(DEFAULT_GC_TRIGGER_THRESHOLD),
+            background_requested: Mutex::new(false),
+            background_cv: Condvar::new(),
+            background_shutdown: AtomicBool::new(false),
+            background_worker: Mutex::new(None),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct AllocationRecord {
     base: usize,
     size: usize,
@@ -378,7 +414,10 @@ fn stack_maps(runtime: &GcRuntime) -> Option<&StackMapSection> {
     executable_image(runtime).and_then(|image| image.stack_maps.as_ref())
 }
 
-fn with_allocations<R>(runtime: &GcRuntime, f: impl FnOnce(&HashMap<usize, AllocationRecord>) -> R) -> R {
+fn with_allocations<R>(
+    runtime: &GcRuntime,
+    f: impl FnOnce(&HashMap<usize, AllocationRecord>) -> R,
+) -> R {
     let guard = match runtime.allocations.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -447,6 +486,101 @@ fn current_safepoint_epoch(runtime: &GcRuntime) -> usize {
     guard.requested_epoch
 }
 
+fn mark_card_dirty(runtime: &GcRuntime, addr: usize) {
+    let Some(card_index) = with_allocations(runtime, |allocations| {
+        allocations.values().find_map(|allocation| {
+            if root_points_to_allocation(addr, allocation) {
+                Some((addr - allocation.base) / CARD_SIZE)
+            } else {
+                None
+            }
+        })
+    }) else {
+        return;
+    };
+    let byte_index = card_index / CARDS_PER_BYTE;
+    let bit_index = card_index % CARDS_PER_BYTE;
+    if let Ok(mut table) = runtime.card_table.lock() {
+        table[byte_index] |= 1 << bit_index;
+    }
+}
+
+fn request_background_collection(runtime: &GcRuntime) {
+    if stack_maps(runtime).is_none() {
+        return;
+    }
+    let mut requested = match runtime.background_requested.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *requested = true;
+    runtime.background_cv.notify_one();
+}
+
+fn maybe_trigger_background_collection(runtime: &GcRuntime, allocated_size: usize) {
+    runtime
+        .total_allocated
+        .fetch_add(allocated_size, Ordering::Relaxed);
+    let previous = runtime
+        .allocation_trigger_bytes
+        .fetch_add(allocated_size, Ordering::Relaxed);
+    let threshold = runtime.gc_trigger_threshold.load(Ordering::Relaxed);
+    if threshold > 0 && previous.saturating_add(allocated_size) >= threshold {
+        runtime.allocation_trigger_bytes.store(0, Ordering::Relaxed);
+        request_background_collection(runtime);
+    }
+}
+
+fn start_background_worker(runtime: &Arc<GcRuntime>) {
+    let worker_runtime = Arc::clone(runtime);
+    let handle = thread::spawn(move || background_worker_loop(worker_runtime));
+    let mut worker = match runtime.background_worker.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *worker = Some(handle);
+}
+
+fn stop_background_worker(runtime: &GcRuntime) {
+    runtime.background_shutdown.store(true, Ordering::Release);
+    runtime.background_cv.notify_all();
+    runtime.safepoint_cv.notify_all();
+    let handle = {
+        let mut worker = match runtime.background_worker.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        worker.take()
+    };
+    if let Some(handle) = handle {
+        if handle.join().is_err() {
+            panic!("ysa GC background worker panicked");
+        }
+    }
+}
+
+fn background_worker_loop(runtime: Arc<GcRuntime>) {
+    loop {
+        let mut requested = match runtime.background_requested.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        while !*requested && !runtime.background_shutdown.load(Ordering::Acquire) {
+            requested = match runtime.background_cv.wait(requested) {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+        if runtime.background_shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        *requested = false;
+        drop(requested);
+
+        collect_from_background(&runtime);
+    }
+}
+
 fn request_safepoint(runtime: &GcRuntime) -> usize {
     let mut state = match runtime.safepoint.lock() {
         Ok(guard) => guard,
@@ -504,6 +638,28 @@ fn await_all_threads_parked(
     }
 }
 
+fn await_all_threads_parked_by_background(runtime: &GcRuntime) -> bool {
+    let thread_count = registered_thread_count(runtime);
+    if thread_count == 0 {
+        return true;
+    }
+
+    let mut state = match runtime.safepoint.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    while state.parked_threads < thread_count {
+        if runtime.background_shutdown.load(Ordering::Acquire) {
+            return false;
+        }
+        state = match runtime.safepoint_cv.wait(state) {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+    }
+    true
+}
+
 fn release_safepoint(runtime: &GcRuntime, epoch: usize) {
     with_threads_mut(runtime, |threads| {
         for record in threads.values_mut() {
@@ -520,6 +676,19 @@ fn release_safepoint(runtime: &GcRuntime, epoch: usize) {
     state.parked_threads = 0;
     state.collector_active = false;
     runtime.safepoint_cv.notify_all();
+}
+
+fn collect_from_background(runtime: &GcRuntime) -> usize {
+    let epoch = request_safepoint(runtime);
+    if !await_all_threads_parked_by_background(runtime)
+        || runtime.background_shutdown.load(Ordering::Acquire)
+    {
+        release_safepoint(runtime, epoch);
+        return 0;
+    }
+    let reclaimed = collect_roots(runtime);
+    release_safepoint(runtime, epoch);
+    reclaimed
 }
 
 fn collect_roots(runtime: &GcRuntime) -> usize {
@@ -556,8 +725,10 @@ fn trace_marked_allocations(mark_state: &mut CollectorMarkState) {
         let allocation = mark_state
             .allocations
             .get(&allocation_id)
-            .copied()
-            .unwrap_or_else(|| panic!("collector worklist referenced unknown allocation `{allocation_id}`"));
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!("collector worklist referenced unknown allocation `{allocation_id}`")
+            });
         let Some(trace) = allocation.trace else {
             continue;
         };
@@ -566,7 +737,11 @@ fn trace_marked_allocations(mark_state: &mut CollectorMarkState) {
         // type. The base pointer and element count are the values recorded when this allocation
         // was created, and `context` remains valid for the duration of collection.
         unsafe {
-            trace(allocation.base as *mut c_void, allocation.element_count, context);
+            trace(
+                allocation.base as *mut c_void,
+                allocation.element_count,
+                context,
+            );
         }
     }
 }
@@ -601,7 +776,7 @@ fn mark_edge(mark_state: &mut CollectorMarkState, root: usize) {
     let Some((allocation_id, _)) = mark_state
         .allocations
         .iter()
-        .find(|(_, allocation)| root_points_to_allocation(root, **allocation))
+        .find(|(_, allocation)| root_points_to_allocation(root, *allocation))
     else {
         return;
     };
@@ -610,7 +785,7 @@ fn mark_edge(mark_state: &mut CollectorMarkState, root: usize) {
     }
 }
 
-fn root_points_to_allocation(root: usize, allocation: AllocationRecord) -> bool {
+fn root_points_to_allocation(root: usize, allocation: &AllocationRecord) -> bool {
     root >= allocation.base && root < allocation.base.saturating_add(allocation.size.max(1))
 }
 
@@ -645,7 +820,9 @@ fn find_stack_map_record(
     let mut record_index = 0usize;
     for function in &stack_maps.functions {
         let function_start = function.address as usize;
-        let function_end = function_start.saturating_add(function.stack_size as usize).max(function_start);
+        let function_end = function_start
+            .saturating_add(function.stack_size as usize)
+            .max(function_start);
         let record_count = function.record_count as usize;
         let function_records = &stack_maps.records[record_index..record_index + record_count];
         record_index += record_count;
@@ -909,7 +1086,10 @@ fn elf_base_virtual_address(bytes: &[u8]) -> Result<usize, String> {
     base.ok_or_else(|| "could not find ELF PT_LOAD segment with file offset 0".to_string())
 }
 
-fn parse_stack_map_section(bytes: &[u8], load_bias: usize) -> Result<Option<StackMapSection>, String> {
+fn parse_stack_map_section(
+    bytes: &[u8],
+    load_bias: usize,
+) -> Result<Option<StackMapSection>, String> {
     if bytes.is_empty() {
         return Ok(None);
     }
@@ -1023,7 +1203,9 @@ fn parse_stack_map_location_kind(byte: u8) -> Result<StackMapLocationKind, Strin
         0x3 => Ok(StackMapLocationKind::Indirect),
         0x4 => Ok(StackMapLocationKind::Constant),
         0x5 => Ok(StackMapLocationKind::ConstIndex),
-        other => Err(format!("unsupported LLVM stack map location kind `{other}`")),
+        other => Err(format!(
+            "unsupported LLVM stack map location kind `{other}`"
+        )),
     }
 }
 
@@ -1053,7 +1235,8 @@ fn slice_at(bytes: &[u8], offset: usize, size: usize) -> Result<&[u8], String> {
     let end = offset
         .checked_add(size)
         .ok_or_else(|| format!("byte range `{offset}..` overflowed"))?;
-    bytes.get(offset..end)
+    bytes
+        .get(offset..end)
         .ok_or_else(|| format!("byte range `{offset}..{end}` is out of bounds"))
 }
 
@@ -1075,9 +1258,10 @@ fn align_up(value: usize, alignment: usize) -> Result<usize, String> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ysa_gc_runtime_create() -> *mut c_void {
-    let runtime = Box::new(GcRuntime::default());
+    let runtime = Arc::new(GcRuntime::default());
     let _ = stack_maps(runtime.as_ref());
-    Box::into_raw(runtime).cast()
+    start_background_worker(&runtime);
+    Arc::into_raw(runtime).cast_mut().cast()
 }
 
 #[unsafe(no_mangle)]
@@ -1085,11 +1269,11 @@ pub extern "C" fn ysa_gc_runtime_destroy(runtime: *mut c_void) {
     if runtime.is_null() {
         return;
     }
-    // SAFETY: the handle was produced by `Box::into_raw` in `ysa_gc_runtime_create` and is
+    let runtime = runtime.cast::<GcRuntime>();
+    // SAFETY: the handle was produced by `Arc::into_raw` in `ysa_gc_runtime_create` and is
     // destroyed only after generated code unregisters the current thread and stops using it.
-    unsafe {
-        drop(Box::from_raw(runtime.cast::<GcRuntime>()));
-    }
+    let runtime = unsafe { Arc::from_raw(runtime) };
+    stop_background_worker(&runtime);
 }
 
 #[unsafe(no_mangle)]
@@ -1114,15 +1298,18 @@ pub extern "C" fn ysa_gc_unregister_current_thread(runtime: *mut c_void) {
     let Some(thread) = current_thread() else {
         return;
     };
-    if !std::ptr::eq(thread.runtime.cast_const(), runtime as *const GcRuntime as *const c_void) {
+    if !std::ptr::eq(
+        thread.runtime.cast_const(),
+        runtime as *const GcRuntime as *const c_void,
+    ) {
         panic!("ysa GC runtime thread unregister used the wrong allocator handle");
     }
 
-    let mut removed = None;
+    let mut thread_record = None;
     with_threads_mut(runtime, |threads| {
-        removed = threads.remove(&thread.thread_id);
+        thread_record = threads.remove(&thread.thread_id);
     });
-    let Some(record) = removed else {
+    let Some(record) = thread_record else {
         set_current_thread(None);
         return;
     };
@@ -1160,9 +1347,8 @@ pub extern "C" fn ysa_gc_alloc_raw(
     if raw.is_null() {
         return std::ptr::null_mut();
     }
-    let id = runtime
-        .next_allocation_id
-        .fetch_add(1, Ordering::Relaxed);
+    let id = runtime.next_allocation_id.fetch_add(1, Ordering::Relaxed);
+    maybe_trigger_background_collection(runtime, layout.size());
     with_allocations_mut(runtime, |allocations| {
         allocations.insert(
             id,
@@ -1254,6 +1440,15 @@ pub extern "C" fn ysa_gc_mark_edge(context: *mut c_void, ptr: *mut c_void) {
     mark_edge(mark_state, ptr as usize);
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn ysa_gc_write_barrier(ptr: *mut c_void, _value: *mut c_void) {
+    let Some(thread) = current_thread() else {
+        return;
+    };
+    let runtime = runtime_from_handle(thread.runtime);
+    mark_card_dirty(runtime, ptr as usize);
+}
+
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[allow(dead_code)]
 unsafe extern "C" {
@@ -1282,9 +1477,12 @@ extern "C" fn ysa_gc_collect_impl(context: *const SafepointContext) -> usize {
     let context = unsafe { context.as_ref() }
         .copied()
         .unwrap_or_else(|| panic!("ysa GC runtime collect received a null safepoint context"));
+
     let epoch = request_safepoint(runtime);
     await_all_threads_parked(runtime, epoch, thread_id, context);
+
     let reclaimed = collect_roots(runtime);
+
     release_safepoint(runtime, epoch);
     reclaimed
 }
@@ -1349,7 +1547,10 @@ pub extern "C" fn ysa_gc_total_allocation_bytes(runtime: *mut c_void) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn ysa_gc_registered_alignment_sum(runtime: *mut c_void) -> usize {
     with_allocations(runtime_from_handle(runtime), |allocations| {
-        allocations.values().map(|allocation| allocation.align).sum()
+        allocations
+            .values()
+            .map(|allocation| allocation.align)
+            .sum()
     })
 }
 
@@ -1383,14 +1584,13 @@ mod tests {
     use std::thread;
 
     use super::{
-        align_up, await_all_threads_parked, current_safepoint_epoch, parse_stack_map_section,
-        registered_thread_count, release_safepoint, request_safepoint, ysa_gc_alloc_raw,
-        ysa_gc_allocation_count, ysa_gc_mark_edge, ysa_gc_register_current_thread,
-        ysa_gc_registered_alignment_sum, ysa_gc_runtime_create, ysa_gc_runtime_destroy,
-        ysa_gc_safepoint_poll_impl,
+        SafepointContext, StackMapLocationKind, align_up, await_all_threads_parked,
+        current_safepoint_epoch, parse_stack_map_section, registered_thread_count,
+        release_safepoint, request_safepoint, ysa_gc_alloc_raw, ysa_gc_allocation_count,
+        ysa_gc_mark_edge, ysa_gc_register_current_thread, ysa_gc_registered_alignment_sum,
+        ysa_gc_runtime_create, ysa_gc_runtime_destroy, ysa_gc_safepoint_poll_impl,
         ysa_gc_stackmap_function_count, ysa_gc_stackmap_record_count,
         ysa_gc_total_allocation_bytes, ysa_gc_unregister_current_thread,
-        SafepointContext, StackMapLocationKind,
     };
 
     fn test_lock() -> &'static Mutex<()> {
@@ -1585,7 +1785,10 @@ mod tests {
             StackMapLocationKind::Indirect
         );
         assert_eq!(section.records[0].locations[0].dwarf_reg_num, 7);
-        assert_eq!(section.records[0].locations[0].offset_or_small_constant, -16);
+        assert_eq!(
+            section.records[0].locations[0].offset_or_small_constant,
+            -16
+        );
         assert_eq!(
             section.records[0].locations[1].kind,
             StackMapLocationKind::ConstIndex
@@ -1604,11 +1807,7 @@ mod tests {
         destroy_runtime(runtime);
     }
 
-    unsafe extern "C" fn trace_single_edge(
-        base: *mut c_void,
-        count: usize,
-        context: *mut c_void,
-    ) {
+    unsafe extern "C" fn trace_single_edge(base: *mut c_void, count: usize, context: *mut c_void) {
         assert_eq!(count, 1);
         let field = base.cast::<*mut c_void>();
         // SAFETY: the test allocates the parent block with pointer-sized alignment and stores a

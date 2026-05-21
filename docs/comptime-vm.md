@@ -144,7 +144,7 @@ Example:
 ArrayList :: comptime proc(T: type) type {
     return struct {
         items: []T,
-        len: usize,
+        len: u64,
     }
 }
 ```

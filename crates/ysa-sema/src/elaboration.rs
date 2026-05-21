@@ -48,6 +48,7 @@ pub fn register_generated_decl(
 ) {
     let (decl_id, canonical_path) = match &head {
         DeclHead::Struct(item) => (item.decl_id, item.canonical_path.clone()),
+        DeclHead::Protocol(item) => (item.decl_id, item.canonical_path.clone()),
         DeclHead::Const(item) => (item.decl_id, item.canonical_path.clone()),
         DeclHead::Proc(item) => (item.decl_id, item.canonical_path.clone()),
     };
@@ -67,6 +68,7 @@ pub fn register_generated_decl(
         .head
     {
         DeclHead::Struct(ref item) => item.parent_container_id,
+        DeclHead::Protocol(ref item) => item.parent_container_id,
         DeclHead::Const(ref item) => item.container_id,
         DeclHead::Proc(ref item) => item.container_id,
     };
@@ -92,6 +94,7 @@ pub(crate) fn next_generated_decl_id(module: &DeclaredModule) -> u32 {
         .iter()
         .map(|head| match head {
             DeclHead::Struct(item) => item.decl_id.0,
+            DeclHead::Protocol(item) => item.decl_id.0,
             DeclHead::Const(item) => item.decl_id.0,
             DeclHead::Proc(item) => item.decl_id.0,
         })
@@ -226,6 +229,7 @@ fn has_canonical_path_conflict(module: &ElaboratedModule, path: &CanonicalPath) 
         .chain(module.generated_decls.iter().map(|decl| &decl.head))
         .any(|head| match head {
             DeclHead::Struct(item) => item.canonical_path == *path,
+            DeclHead::Protocol(item) => item.canonical_path == *path,
             DeclHead::Const(item) => item.canonical_path == *path,
             DeclHead::Proc(item) => item.canonical_path == *path,
         })
@@ -238,6 +242,7 @@ fn has_decl_id_conflict(module: &ElaboratedModule, decl_id: DeclId) -> bool {
         .chain(module.generated_decls.iter().map(|decl| &decl.head))
         .any(|head| match head {
             DeclHead::Struct(item) => item.decl_id == decl_id,
+            DeclHead::Protocol(item) => item.decl_id == decl_id,
             DeclHead::Const(item) => item.decl_id == decl_id,
             DeclHead::Proc(item) => item.decl_id == decl_id,
         })

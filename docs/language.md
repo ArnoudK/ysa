@@ -39,7 +39,7 @@ The scaffold supports:
 - builtin imports through `@import("...")`,
 - `;` comments until end of line,
 - newline-delimited statements,
-- `bool`, sized integers, pointer types, slice types, and `string`.
+- `bool`, sized integers, pointer types, slice types, unknown-length array types, and `string`.
 
 The intended next step is to tighten the language rules that are already taking
 shape:
@@ -56,20 +56,20 @@ The language is intentionally name-first.
 ```ysa
 value :: 1
 counter := 1
-typed_value : isize = 1
-constant_value : isize : 1
+typed_value : i64 = 1
+constant_value : i64 : 1
 point : mut Vec2 = input
 self_ty :: @Self
 
 main :: proc(
     input: mut Vec2,
-) isize {
+) i64 {
     return input.x
 }
 
 Vec2 :: struct {
-    x : isize,
-    y : isize,
+    x : i64,
+    y : i64,
 }
 ```
 
@@ -80,8 +80,8 @@ Procedure parameters are immutable by default. A parameter must be marked explic
 ```ysa
 translate :: proc(
     point: mut Vec2,
-    dx: isize,
-    dy: isize,
+    dx: i64,
+    dy: i64,
 ) {
     point.x = dx
     point.y = dy
@@ -97,7 +97,7 @@ mutability.
 Reassignability controls whether a binding can receive a new whole value.
 Binding mutability controls writes to owned value fields.
 Pointer referent mutability controls writes through a pointer.
-Slice view mutability controls writes through slice indexes.
+Slice and unknown-length array view mutability controls writes through indexes.
 
 The binding rule applies to nested value access:
 
@@ -116,15 +116,16 @@ point.x = 1 ; allowed by the semantic model
 If inference is incomplete or you want to be explicit without allowing reassignment, use:
 
 ```ysa
-value : isize : 1
+value : i64 : 1
 ```
 
 If you want a typed binding that can be reassigned but cannot be mutated through,
 use:
 
 ```ysa
-value : isize = 1
+value : i64 = 1
 value = 2
+value.field = 3 ; rejected
 ```
 
 This is intentionally encoded in type checking already, so later MIR and borrow or alias rules do not need to rediscover it from syntax.
@@ -140,19 +141,31 @@ Writing through `readonly` is rejected even if the binding itself is mutable.
 Writing through `writable` still requires the expression being assigned through
 to be a valid place.
 
-Slice element writes are checked through the slice view type:
+Sequence element writes are checked through the view type:
 
 ```ysa
-readonly_items : []i32 = @alloc(.c_alloc, i32, 4)
-writable_items : []mut i32 = @alloc(.c_alloc, i32, 4)
+alloc :: @createAlloc(.c_alloc)
+readonly_items : []i32 = alloc.alloc(i32, 4)
+writable_items : []mut i32 = alloc.alloc(i32, 4)
+unknown_items : [*]mut i32
 
 readonly_items[0] = 1 ; rejected
 writable_items[0] = 1 ; allowed
+unknown_items[0] = 1 ; allowed
 ```
 
 All assignment targets should be checked through one place-expression model.
 That model covers local bindings, fields, dereferences, and indexes. Temporaries
 and call results are not valid assignment targets.
+
+Assignment diagnostics should name the rule that failed and point at the
+assignment target:
+
+- non-reassignable root assignment suggests declaring with `:=` or `: Type =`,
+- field or fixed-array index mutation through a nonmut root suggests
+  `name : mut Type = value`,
+- writes through read-only pointers, slices, or unknown-length array views
+  suggest a `mut` pointer, slice, or unknown-length array view.
 
 ## Trailing commas
 
@@ -167,8 +180,8 @@ For procedure parameters, mutability is written on the type side:
 
 ```ysa
 main :: proc(
-    input: mut isize,
-) isize {
+    input: mut i64,
+) i64 {
     return input
 }
 ```
@@ -185,10 +198,23 @@ YSA uses statement-level control flow today:
 
 - `match`,
 - `while`,
-- `for` ranges.
+- `for` ranges,
+- `break` and `continue`,
+- `defer` cleanup blocks.
 
 `if` remains a good future addition for simple boolean branching, but `match`
 already covers the current implemented branch model.
+
+`defer` registers a block to run when the current block exits. Deferred blocks
+run in last-in-first-out order. On `return`, the return value is evaluated first,
+then active deferred blocks run, then the function returns the captured value.
+
+```ysa
+file : mut std.file.File = open_file()
+defer {
+    file.close(io)
+}
+```
 
 ## Match
 
@@ -310,56 +336,131 @@ parent :: @import("../shared/math.ysa")
 
 Bare names are reserved for builtin imports such as `std`.
 
+Arithmetic operators are explicit about the value domain:
+
+```ysa
+count : i32 = a + b          // checked integer add, panics on overflow
+wrapped : i32 = a +% b       // explicit wrapping integer add
+scaled : f32 = x *. factor   // floating-point multiply
+close : bool = scaled <. max // floating-point ordered comparison
+mask : u32 = bits bAnd 255   // explicit bitwise operation
+```
+
+Plain `+`, `-`, `*`, `/`, and `%` are integer operators. They check overflow
+or invalid arithmetic and panic with a source location at runtime. `+%`, `-%`,
+and `*%` are the explicit wrapping forms. Floating-point arithmetic must use
+`+.`, `-.`, `*.`, `/.`, and `%.`; floating-point comparisons must use `==.`,
+`<.`, `<=.`, `>.`, and `>=.`. Bitwise operators keep word-like spellings:
+`bAnd`, `bOr`, `bXor`, `bShl`, `bShr`, `bRotL`, and `bRotR`.
+
+Explicit conversions use purpose-specific builtins:
+
+```ysa
+small : u8 = @intCast(u8, value)      // checked, traps out of range
+low   : u8 = @truncate(u8, value)     // explicit low-bit truncation
+view  :: @ptrCast([*]mut i32, items)  // explicit pointer/view shape change
+```
+
+There is no generic cast builtin. Numeric conversions that can change value must
+use `@intCast` or `@truncate`; slice-to-unknown-array conversion must use
+`@ptrCast`.
+
+`@intCast(T, value)` requires an integer target type and an integer value. It
+preserves the numeric value. If the value does not fit in `T`, runtime execution
+traps with a source location.
+
+`@truncate(T, value)` requires an integer target type that is narrower than the
+source integer type. It keeps the low bits that fit in `T`. For signed targets,
+the kept bit pattern is interpreted as a signed two's-complement value; for
+example `@truncate(i8, 255u64)` produces `-1`.
+
+`@ptrCast([*]T, slice)` drops the slice length and returns an unknown-length
+array view over the same storage. It does not create storage and does not make
+the reverse conversion possible, because `[*]T` has no length.
+
+Memory builtins are explicit and typed:
+
+```ysa
+@memCopy(dst, src)       // copy all of src into dst, no overlap
+@memCopyN(dst, src, n)   // copy n elements from the left
+@memSet(dst, value)      // fill a mutable slice with value
+```
+
+`@memCopy` and `@memCopyN` require matching slice element types and a mutable
+destination slice. Runtime execution traps when the source or destination is too
+short. Non-empty overlapping copies trap instead of producing unclear behavior.
+`@memSet` requires a mutable destination slice and a value compatible with the
+slice element type.
+
 Heap allocation is intended to stay explicit and allocator-directed:
 
 ```ysa
-make :: proc(comptime A: Allocator) {
-    single :: @create(A, i32)
-    many :: @alloc(A, i32, 4)
+make :: proc() {
+    alloc :: @createAlloc(.c_alloc)
+    single :: alloc.create(i32)
+    many :: alloc.alloc(i32, 4)
 }
 ```
 
-- allocator policy is passed as a comptime-known argument
-- `Allocator` is a builtin comptime type
-- allocator policies are currently `.c_alloc`, `.arena_alloc`, `.gc_alloc`, and `.stack`
-- `@create(A, T)` allocates one zero-initialized `T`
-- `@alloc(A, T, len)` allocates `len` zero-initialized items
-- `@realloc(A, items, new_len)` reallocates a slice and returns the replacement slice
-- `@alloc(A, T, 10)` means "allocate a slice of 10 `T` values", not "create a `[10]T` fixed array"
-- `.gc_alloc` produces GC-managed reference kinds
+- `@createAlloc(.c_alloc)` creates an allocator handle from a raw policy tag
+- raw allocator policies are currently `.c_alloc`, `.arena_alloc`, and `.stack`
+- raw allocator policies only appear where an allocator policy is expected
+- `alloc.create(T)` allocates one zero-initialized `T`
+- `alloc.alloc(T, len)` allocates `len` zero-initialized items
+- `alloc.realloc(items, new_len)` reallocates a slice and returns the replacement slice
+- `alloc.alloc(T, 10)` means "allocate a slice of 10 `T` values", not "create a `[10]T` fixed array"
+- `gc.allocator()` produces GC-managed reference kinds
 - `.c_alloc`, `.arena_alloc`, and `.stack` produce raw reference kinds
-- `@collect(.gc_alloc)` is valid
-- `@realloc(.arena_alloc, ...)` and `@realloc(.stack, ...)` are rejected
-- `@free(.c_alloc, value)` is valid
+- `gc.collect()` is valid
+- `.arena_alloc` and `.stack` handles do not support per-allocation reallocation
+- `.c_alloc` handles support per-allocation free
 - `.stack` is currently local-only: it is rejected in struct fields, procedure parameters, and procedure return types
-- the leading `.` is intended to line up with future enum-like member resolution, with allocator members initially resolving only in `Allocator`-expected contexts
+- the leading `.` is inferred-member syntax and allocator policy members resolve only in allocator-policy-expected contexts
 
 Precise allocator-aware reference types use bracketed surface syntax:
 
 ```ysa
-heap_items : [](.c_alloc)mut i32 = @alloc(.c_alloc, i32, 4)
-managed    : [](.gc_alloc)mut i32 = @alloc(.gc_alloc, i32, 4)
-local_ptr  : ^(.stack)i32 = @create(.stack, i32)
+alloc :: @createAlloc(.c_alloc)
+heap_items : [](.c_alloc)mut i32 = alloc.alloc(i32, 4)
+gc :: @createGC()
+managed    : []mut i32 = gc.allocator().alloc(i32, 4)
+stack_alloc :: @createAlloc(.stack)
+local_ptr  : ^(.stack)i32 = stack_alloc.create(i32)
 ztext      : [:0]u8
-cbytes     : [*:0](.c_alloc)mut u8
+cbytes     : ^(.c_alloc)mut u8
+unknown    : [*]u8
 ```
+
+`[*]T` is an unknown-length array view, not a pointer. It can be indexed, but it
+has no `.len`, no `.ptr`, and no dereference operation. Diagnostics should call
+this out directly so users do not confuse `[*]T` with `^T`.
+
+Slice-to-unknown-length-array conversion is explicit:
+
+```ysa
+alloc :: @createAlloc(.c_alloc)
+items :: alloc.alloc(i32, 4)
+unknown :: @ptrCast([*]mut i32, items)
+```
+
+The reverse conversion is rejected because `[*]T` has no length.
 
 Owned strings should live in `std`, not as magical builtin owning objects.
 Builtin `string` remains the view type, and explicit zero-terminated byte slices use `[:0]u8`.
-- `@collect(.gc_alloc)`
+- `gc.collect()`
 
 The current native implementation is an exact stop-the-world collector driven by LLVM safepoints and stack maps on Linux `x86_64` and Linux `aarch64`.
 
 Deallocation should also stay explicit and allocator-directed:
 
-- `@free(.c_alloc, value)` should be the per-allocation deallocation builtin
-- `@free(.gc_alloc, value)` should be rejected because GC owns lifetime
-- `@free(.arena_alloc, value)` should be rejected because arena lifetime is bulk-managed rather than per-allocation
+- `alloc.free(value)` is the per-allocation deallocation operation for `.c_alloc` handles
+- `gc.allocator().free(value)` is invalid because GC owns lifetime
+- `arena.free(value)` is invalid because arena lifetime is bulk-managed rather than per-allocation
 
 Reallocation should also stay explicit and return a replacement value:
 
-- `@realloc(.c_alloc, items, new_len)` returns a replacement slice and frees the old raw allocation
-- `@realloc(.gc_alloc, items, new_len)` returns a replacement slice and leaves the old allocation for GC
+- `alloc.realloc(items, new_len)` returns a replacement slice and frees the old raw allocation for `.c_alloc`
+- `gc.allocator().realloc(items, new_len)` returns a replacement slice and leaves the old allocation for GC
 - callers must assign the result back; the old slice value must be treated as invalid after successful reallocation
 
 Generated types can now accept allocator-valued comptime arguments too.
@@ -367,16 +468,13 @@ But container design should not force one allocator for the whole type.
 
 Fields may intentionally erase allocator policy in their declared type:
 
-- `items: []T` can hold storage created with `.c_alloc`, `.arena_alloc`, or `.gc_alloc`
-- the explicit allocator argument on `@realloc(A, ...)` and `@free(A, ...)` is then the authoritative operation policy
+- `items: []T` can hold storage created with `.c_alloc`, `.arena_alloc`, or `gc.allocator()`
+- the allocator handle used for `realloc` or `free` is then the authoritative operation policy
 - this lets one container hold multiple fields with different allocation strategies
 
-The intended precise type constructors are:
-
-- `@ptr(T, A)`
-- `@slice(T, A)`
-
-with `^T` and `[]T` acting as erased pointer/slice forms.
+Precise allocator-aware references use the same surface type family with an
+allocator annotation, such as `^(.c_alloc)T`, `[](.c_alloc)T`, and
+`[*](.c_alloc)T`. The erased forms are `^T`, `[]T`, and `[*]T`.
 That gives YSA a clean way to support both:
 
 - policy-specific fields when the exact allocator matters,
@@ -392,14 +490,53 @@ Current limitation:
 YSA reserves a family of sequence spellings with distinct meanings:
 
 - `[]T` is a slice: pointer plus runtime length.
-- `[*]T` is a many-pointer: pointer without stored length.
-- `[N]T` is a fixed-length array: inline storage for `N` elements.
+- `[N]T` is a fixed-length array: inline storage for exactly `N` elements.
+- `[*]T` is an unknown-length array view: indexable storage without runtime length.
 - `[:0]T` is a zero-terminated slice: slice semantics plus sentinel guarantee.
 
 `[]` should always mean slice.
-Future sequence forms should extend this family, not redefine it.
+`^` should always mean pointer.
+Fixed arrays use value mutability: `items : [3]i32 = [1, 2, 3]` permits
+`items[0] = 7`, while `items : [3]i32 : [1, 2, 3]` does not.
 
 The detailed source-of-truth design is in [memory-and-sequence-types.md](./memory-and-sequence-types.md).
+
+## Protocols And IO
+
+Protocols are the intended interface mechanism for YSA. A protocol declares the
+methods a concrete type must provide:
+
+```ysa
+Writer :: protocol {
+    write :: proc(self: ^mut Self, io: Io, bytes: []u8) Error!u64
+    flush :: proc(self: ^mut Self, io: Io) Error!void
+}
+```
+
+Protocols can be used as static constraints on type parameters:
+
+```ysa
+copy :: proc(W: @conforms(Writer), writer: ^mut W) void {
+}
+```
+
+Generic proc parameters are compile-time parameters. When runtime code calls a
+generic proc, it must pass concrete compile-time type arguments, and the
+compiler specializes the proc before MIR/backend lowering. There are no
+unspecialized runtime generic values.
+
+Dynamic protocol values should be explicit with `@protocol(Writer)`.
+
+Standard IO should follow the same explicit-capability rule as allocation:
+code that allocates receives an `Allocator`, and code that performs IO receives
+an `Io`. Files, sockets, timers, sleeps, waits, and locks should receive `Io`
+so the caller can choose synchronous, threaded, or evented execution.
+File and directory handles live in `std.file`; `std.io` owns concurrency,
+timeouts, cancellation, futures, and stream protocols.
+The implementation belongs in YSA std code over explicit platform primitives;
+there is no hidden compiler or runtime implementation of `std.io`.
+
+The detailed source-of-truth design is in [io-and-protocols.md](./io-and-protocols.md).
 
 ## Struct Layout
 
@@ -410,7 +547,7 @@ Plain `struct` uses C-style layout by default:
 - overall size is rounded up to the struct alignment.
 
 The current implemented native targets are Linux `x86_64` and Linux `aarch64`.
-On both of those targets, pointers, `isize`, and `usize` are 8-byte values with 8-byte alignment.
+On both of those targets, pointers, `i64`, and `u64` are 8-byte values with 8-byte alignment.
 
 ## Modules And Structs
 

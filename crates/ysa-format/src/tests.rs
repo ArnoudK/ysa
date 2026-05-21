@@ -3,23 +3,23 @@ use crate::format_source;
 #[test]
 fn formats_current_language_surface() {
     let source = r#"
-main::proc(input:mut Vec2,)isize{
+main::proc(input:mut Vec2,)i64{
 value::1
-typed:isize:value
+typed:i64:value
 counter:=1
 return value
 }
 
 Vec2::struct{
-y:isize,
-x:isize,
+y:i64,
+x:i64,
 }
 "#;
 
     let formatted = format_source(source).unwrap();
     assert_eq!(
         formatted,
-        "main :: proc(\n    input: mut Vec2,\n) isize {\n    value :: 1\n    typed : isize : value\n    counter := 1\n    return value\n}\n\nVec2 :: struct {\n    y : isize,\n    x : isize,\n}\n"
+        "main :: proc(\n    input: mut Vec2,\n) i64 {\n    value :: 1\n    typed : i64 : value\n    counter := 1\n    return value\n}\n\nVec2 :: struct {\n    y : i64,\n    x : i64,\n}\n"
     );
 }
 
@@ -44,7 +44,7 @@ main :: proc () {
 fn formats_nested_struct_members() {
     let source = r#"
 Vec2::struct{
-x:isize,
+x:i64,
 zero::proc()Vec2{
 return value
 }
@@ -53,7 +53,7 @@ return value
     let formatted = format_source(source).unwrap();
     assert_eq!(
         formatted,
-        "Vec2 :: struct {\n    x : isize,\n    zero :: proc() Vec2 {\n        return value\n    }\n}\n"
+        "Vec2 :: struct {\n    x : i64,\n    zero :: proc() Vec2 {\n        return value\n    }\n}\n"
     );
 }
 
@@ -107,8 +107,9 @@ debug::std.debug
 #[test]
 fn formats_slice_and_pointer_types() {
     let source = r#"
-main::proc(input:[]mut i64,ptr:^f32,)string{
+main::proc(input:[]mut i64,unknown:[*]mut u8,inline:[3]i32,ptr:^f32,)string{
 view:[](.c_alloc)mut u8:input
+values:[3]i32:[1,2,3]
 head:^i32:ptr
 return "ok"
 }
@@ -116,7 +117,7 @@ return "ok"
     let formatted = format_source(source).unwrap();
     assert_eq!(
         formatted,
-        "main :: proc(\n    input: []mut i64,\n    ptr: ^f32,\n) string {\n    view : [](.c_alloc)mut u8 : input\n    head : ^i32 : ptr\n    return \"ok\"\n}\n"
+        "main :: proc(\n    input: []mut i64,\n    unknown: [*]mut u8,\n    inline: [3]i32,\n    ptr: ^f32,\n) string {\n    view : [](.c_alloc)mut u8 : input\n    values : [3]i32 : [1, 2, 3]\n    head : ^i32 : ptr\n    return \"ok\"\n}\n"
     );
 }
 

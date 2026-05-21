@@ -19,7 +19,7 @@ ArrayList :: comptime proc(
 ) type {
     return struct {
         items: []T, ; capacity-sized storage
-        len: usize, ; current usage
+        len: u64, ; current usage
     }
 }
 ```
@@ -103,7 +103,7 @@ Example:
 ```ysa
 return struct {
     items: []T,
-    len: usize,
+    len: u64,
 }
 ```
 

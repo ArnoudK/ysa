@@ -18,23 +18,26 @@ pub(crate) fn eval_binary(
     match ty {
         Type::I8 => match (lhs, rhs) {
             (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_i8(module, span, op, lhs, rhs).map(|value| RuntimeValue::Int(i64::from(value)))
+                eval_int_bin_i8(module, span, op, lhs, rhs)
+                    .map(|value| RuntimeValue::Int(i64::from(value)))
             }
             _ => Err(invalid_binary_operands(module, span, ty)),
         },
         Type::I16 => match (lhs, rhs) {
             (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_i16(module, span, op, lhs, rhs).map(|value| RuntimeValue::Int(i64::from(value)))
+                eval_int_bin_i16(module, span, op, lhs, rhs)
+                    .map(|value| RuntimeValue::Int(i64::from(value)))
             }
             _ => Err(invalid_binary_operands(module, span, ty)),
         },
         Type::I32 => match (lhs, rhs) {
             (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_i32(module, span, op, lhs, rhs).map(|value| RuntimeValue::Int(i64::from(value)))
+                eval_int_bin_i32(module, span, op, lhs, rhs)
+                    .map(|value| RuntimeValue::Int(i64::from(value)))
             }
             _ => Err(invalid_binary_operands(module, span, ty)),
         },
-        Type::I64 | Type::ConstInt | Type::Isize => match (lhs, rhs) {
+        Type::I64 | Type::ConstInt => match (lhs, rhs) {
             (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
                 eval_int_bin_i64(module, span, op, lhs, rhs).map(RuntimeValue::Int)
             }
@@ -42,26 +45,33 @@ pub(crate) fn eval_binary(
         },
         Type::U8 => match (lhs, rhs) {
             (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_u8(module, span, op, lhs, rhs).map(|value| RuntimeValue::Int(i64::from(value)))
+                eval_int_bin_u8(module, span, op, lhs, rhs)
+                    .map(|value| RuntimeValue::Int(i64::from(value)))
             }
             _ => Err(invalid_binary_operands(module, span, ty)),
         },
         Type::U16 => match (lhs, rhs) {
             (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_u16(module, span, op, lhs, rhs).map(|value| RuntimeValue::Int(i64::from(value)))
+                eval_int_bin_u16(module, span, op, lhs, rhs)
+                    .map(|value| RuntimeValue::Int(i64::from(value)))
             }
             _ => Err(invalid_binary_operands(module, span, ty)),
         },
         Type::U32 => match (lhs, rhs) {
             (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_u32(module, span, op, lhs, rhs).map(|value| RuntimeValue::Int(i64::from(value)))
+                eval_int_bin_u32(module, span, op, lhs, rhs)
+                    .map(|value| RuntimeValue::Int(i64::from(value)))
             }
             _ => Err(invalid_binary_operands(module, span, ty)),
         },
-        Type::U64 | Type::Usize => match (lhs, rhs) {
-            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => eval_int_bin_u64(module, span, op, lhs, rhs)
-                .and_then(|value| i64::try_from(value).map_err(|_| overflow_error(module, span, op)))
-                .map(RuntimeValue::Int),
+        Type::U64 => match (lhs, rhs) {
+            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
+                eval_int_bin_u64(module, span, op, lhs, rhs)
+                    .and_then(|value| {
+                        i64::try_from(value).map_err(|_| overflow_error(module, span, op))
+                    })
+                    .map(RuntimeValue::Int)
+            }
             _ => Err(invalid_binary_operands(module, span, ty)),
         },
         Type::F32 => match (lhs, rhs) {
@@ -115,6 +125,11 @@ fn op_name(op: BinaryOp) -> &'static str {
         BinaryOp::Mul => "*",
         BinaryOp::Div => "/",
         BinaryOp::Rem => "%",
+        BinaryOp::FloatAdd => "+.",
+        BinaryOp::FloatSub => "-.",
+        BinaryOp::FloatMul => "*.",
+        BinaryOp::FloatDiv => "/.",
+        BinaryOp::FloatRem => "%.",
         BinaryOp::AddWrap => "+%",
         BinaryOp::SubWrap => "-%",
         BinaryOp::MulWrap => "*%",
@@ -165,6 +180,18 @@ macro_rules! impl_int_bin {
                             .ok_or_else(|| overflow_error(module, span, op))
                     }
                 }
+                BinaryOp::FloatAdd
+                | BinaryOp::FloatSub
+                | BinaryOp::FloatMul
+                | BinaryOp::FloatDiv
+                | BinaryOp::FloatRem => Err(RuntimeError::message(
+                    format!(
+                        "runtime integer binary operation `{}` is not supported",
+                        op_name(op)
+                    ),
+                    module.source_path.clone(),
+                    Some(span),
+                )),
                 BinaryOp::AddWrap => Ok(lhs.wrapping_add(rhs)),
                 BinaryOp::SubWrap => Ok(lhs.wrapping_sub(rhs)),
                 BinaryOp::MulWrap => Ok(lhs.wrapping_mul(rhs)),
@@ -209,12 +236,17 @@ fn eval_float_bin_f32(
     rhs: f32,
 ) -> Result<f32, RuntimeError> {
     match op {
-        BinaryOp::Add => Ok(lhs + rhs),
-        BinaryOp::Sub => Ok(lhs - rhs),
-        BinaryOp::Mul => Ok(lhs * rhs),
-        BinaryOp::Div => Ok(lhs / rhs),
-        BinaryOp::Rem => Ok(lhs % rhs),
-        BinaryOp::AddWrap
+        BinaryOp::FloatAdd => Ok(lhs + rhs),
+        BinaryOp::FloatSub => Ok(lhs - rhs),
+        BinaryOp::FloatMul => Ok(lhs * rhs),
+        BinaryOp::FloatDiv => Ok(lhs / rhs),
+        BinaryOp::FloatRem => Ok(lhs % rhs),
+        BinaryOp::Add
+        | BinaryOp::Sub
+        | BinaryOp::Mul
+        | BinaryOp::Div
+        | BinaryOp::Rem
+        | BinaryOp::AddWrap
         | BinaryOp::SubWrap
         | BinaryOp::MulWrap
         | BinaryOp::BitAnd
@@ -252,12 +284,17 @@ fn eval_float_bin(
     rhs: f64,
 ) -> Result<f64, RuntimeError> {
     match op {
-        BinaryOp::Add => Ok(lhs + rhs),
-        BinaryOp::Sub => Ok(lhs - rhs),
-        BinaryOp::Mul => Ok(lhs * rhs),
-        BinaryOp::Div => Ok(lhs / rhs),
-        BinaryOp::Rem => Ok(lhs % rhs),
-        BinaryOp::AddWrap
+        BinaryOp::FloatAdd => Ok(lhs + rhs),
+        BinaryOp::FloatSub => Ok(lhs - rhs),
+        BinaryOp::FloatMul => Ok(lhs * rhs),
+        BinaryOp::FloatDiv => Ok(lhs / rhs),
+        BinaryOp::FloatRem => Ok(lhs % rhs),
+        BinaryOp::Add
+        | BinaryOp::Sub
+        | BinaryOp::Mul
+        | BinaryOp::Div
+        | BinaryOp::Rem
+        | BinaryOp::AddWrap
         | BinaryOp::SubWrap
         | BinaryOp::MulWrap
         | BinaryOp::BitAnd

@@ -5,9 +5,9 @@ mod builtins;
 mod comptime;
 mod decls;
 mod elaboration;
-mod native_c_abi;
 mod layout;
 mod model;
+mod native_c_abi;
 mod typecheck;
 
 pub use builtins::{
@@ -16,25 +16,26 @@ pub use builtins::{
 };
 pub use comptime::{
     ComptimeModuleInput, collect_link_directives_with_modules, collect_registration_requests,
-    collect_registration_requests_with_modules,
+    collect_registration_requests_with_modules, instantiate_proc_syntax_with_type_args,
 };
 pub use decls::{collect_containers, collect_decl_heads, collect_decl_table, normalize_decl_heads};
 pub use elaboration::{
     elaborate_declared_module_with_requests, elaborated_containers, register_generated_container,
     register_generated_decl,
 };
-pub use native_c_abi::{
-    classify_native_c_aggregate_fields_pass_mode, classify_native_c_aggregate_pass_mode,
-    validate_native_c_extern_proc_signature, validate_native_c_extern_type_support,
-    NativeCAggregatePassMode, NativeCAbiRegisterKind,
-};
 pub use layout::{
     collect_struct_table, collect_struct_table_from_heads, default_target_layout, elaborated_heads,
     layout_of_type, validate_struct_layouts_from_heads,
 };
 pub use model::*;
+pub use native_c_abi::{
+    NativeCAbiRegisterKind, NativeCAggregatePassMode, classify_native_c_aggregate_fields_pass_mode,
+    classify_native_c_aggregate_pass_mode, validate_native_c_extern_proc_signature,
+    validate_native_c_extern_type_support,
+};
 pub use typecheck::{
-    analyze_proc_body, collect_type_references, format_type_syntax, typecheck_elaborated_module,
+    analyze_proc_body, collect_type_references, collect_type_references_with_heads,
+    format_type_syntax, typecheck_elaborated_module, typecheck_elaborated_module_headers,
 };
 
 pub fn analyze(module: &syntax::ModuleSyntax) -> AnalysisResult {
@@ -201,7 +202,7 @@ pub fn validate_semantic_module(module: &SemanticModule) -> Vec<Diagnostic> {
                     }
                 }
             }
-            Decl::Const(_) => {}
+            Decl::Protocol(_) | Decl::Const(_) => {}
         }
     }
 
@@ -215,15 +216,10 @@ pub(crate) fn type_contains_allocator(ty: &Type, allocator: AllocatorKind) -> bo
             allocator: Some(found),
             ..
         } => *found == allocator || type_contains_allocator(element, allocator),
-        Type::ManyPointer {
-            element,
-            allocator: Some(found),
-            ..
-        } => *found == allocator || type_contains_allocator(element, allocator),
-        Type::Slice { element, .. } | Type::Option(element) => {
-            type_contains_allocator(element, allocator)
-        }
-        Type::ManyPointer { element, .. } => type_contains_allocator(element, allocator),
+        Type::Slice { element, .. }
+        | Type::UnknownArray { element, .. }
+        | Type::FixedArray { element, .. }
+        | Type::Option(element) => type_contains_allocator(element, allocator),
         Type::Pointer {
             pointee,
             allocator: Some(found),

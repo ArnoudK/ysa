@@ -71,28 +71,40 @@ impl Target {
         match self {
             Self::LINUX_X86_64 => "x86_64-unknown-linux-gnu",
             Self::LINUX_AARCH64 => "aarch64-unknown-linux-gnu",
-            _ => panic!("target `{}` does not have an LLVM native triple", self.kind_name()),
+            _ => panic!(
+                "target `{}` does not have an LLVM native triple",
+                self.kind_name()
+            ),
         }
     }
 
     pub fn object_extension(self) -> &'static str {
         match self.os {
             TargetOs::Linux => "o",
-            TargetOs::None => panic!("target `{}` does not emit native object files", self.kind_name()),
+            TargetOs::None => panic!(
+                "target `{}` does not emit native object files",
+                self.kind_name()
+            ),
         }
     }
 
     pub fn executable_extension(self) -> &'static str {
         match self.os {
             TargetOs::Linux => "",
-            TargetOs::None => panic!("target `{}` does not emit native executables", self.kind_name()),
+            TargetOs::None => panic!(
+                "target `{}` does not emit native executables",
+                self.kind_name()
+            ),
         }
     }
 
     pub fn pointer_size(self) -> u64 {
         match self.arch {
             TargetArch::X86_64 | TargetArch::Aarch64 => 8,
-            TargetArch::None => panic!("target `{}` does not expose a native pointer size", self.kind_name()),
+            TargetArch::None => panic!(
+                "target `{}` does not expose a native pointer size",
+                self.kind_name()
+            ),
         }
     }
 

@@ -7,12 +7,14 @@ pub(crate) fn syntax_expr_span(expr: &syntax::ExprSyntax) -> Span {
         | syntax::ExprSyntax::Float(_, span)
         | syntax::ExprSyntax::Bool(_, span)
         | syntax::ExprSyntax::String(_, span)
+        | syntax::ExprSyntax::ArrayValue(_, span)
         | syntax::ExprSyntax::StructType(_, span)
         | syntax::ExprSyntax::StructValue(_, _, span)
         | syntax::ExprSyntax::AddressOf(_, span)
         | syntax::ExprSyntax::Deref(_, span)
         | syntax::ExprSyntax::TagValue(_, _, span)
         | syntax::ExprSyntax::Index(_, _, span)
+        | syntax::ExprSyntax::SliceRange { span, .. }
         | syntax::ExprSyntax::Not(_, span)
         | syntax::ExprSyntax::Try(_, span)
         | syntax::ExprSyntax::OrElse(_, _, span)
@@ -25,7 +27,8 @@ pub(crate) fn syntax_expr_span(expr: &syntax::ExprSyntax) -> Span {
             | syntax::TypeSyntax::Call { span, .. }
             | syntax::TypeSyntax::BuiltinCall { span, .. }
             | syntax::TypeSyntax::Slice { span, .. }
-            | syntax::TypeSyntax::ManyPointer { span, .. }
+            | syntax::TypeSyntax::UnknownArray { span, .. }
+            | syntax::TypeSyntax::FixedArray { span, .. }
             | syntax::TypeSyntax::Option { span, .. }
             | syntax::TypeSyntax::ErrorUnion { span, .. }
             | syntax::TypeSyntax::Pointer { span, .. }
@@ -60,7 +63,10 @@ pub(crate) fn expr_place_is_mutable(
                 && lookup_field_decl(&base.ty, field, struct_table).is_some()
         }
         ExprKind::SliceIndex(base, _) => {
-            matches!(base.ty, Type::Slice { .. }) && expr_is_place(base)
+            matches!(
+                base.ty,
+                Type::Slice { .. } | Type::UnknownArray { .. } | Type::FixedArray { .. }
+            ) && expr_is_place(base)
         }
         _ => false,
     }

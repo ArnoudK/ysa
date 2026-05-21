@@ -48,13 +48,13 @@ The file top level is the body of that module container. Top-level declarations 
 
 ```ysa
 Vec2 :: struct {
-    x : isize,
-    y : isize,
+    x : i64,
+    y : i64,
 }
 
 length_squared :: proc(
     value: Vec2,
-) isize {
+) i64 {
     return value.x
 }
 ```
@@ -123,8 +123,8 @@ Examples of intended future shape:
 
 ```ysa
 Vec2 :: struct {
-    x : isize,
-    y : isize,
+    x : i64,
+    y : i64,
 
     zero :: proc() Vec2 {
         return Vec2{}
