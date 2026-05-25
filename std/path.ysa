@@ -1,0 +1,108 @@
+is_separator :: proc(byte: u8) bool {
+    slash : u8 : 47
+    return byte == slash
+}
+
+trim_trailing_separators :: proc(path: []u8) []u8 {
+    end : u64 = path.len
+    while end > 1 {
+        match is_separator(path.ptr[end - 1]) {
+            true => {
+                end = end - 1
+            }
+            false => {
+                return path[0..end]
+            }
+        }
+    }
+    return path[0..end]
+}
+
+basename :: proc(path: []u8) []u8 {
+    trimmed :: trim_trailing_separators(path)
+    index : u64 = trimmed.len
+    while index > 0 {
+        index = index - 1
+        match is_separator(trimmed.ptr[index]) {
+            true => {
+                return trimmed[index + 1..trimmed.len]
+            }
+            false => {}
+        }
+    }
+    return trimmed
+}
+
+dirname :: proc(path: []u8) []u8 {
+    trimmed :: trim_trailing_separators(path)
+    index : u64 = trimmed.len
+    while index > 0 {
+        index = index - 1
+        match is_separator(trimmed.ptr[index]) {
+            true => {
+                match index == 0 {
+                    true => {
+                        return trimmed[0..1]
+                    }
+                    false => {
+                        return trim_trailing_separators(trimmed[0..index])
+                    }
+                }
+            }
+            false => {}
+        }
+    }
+    return path[0..0]
+}
+
+extension :: proc(path: []u8) ?[]u8 {
+    name :: basename(path)
+    index : u64 = name.len
+    while index > 0 {
+        index = index - 1
+        dot : u8 : 46
+        match name.ptr[index] == dot {
+            true => {
+                match index == 0 {
+                    true => {
+                        return None
+                    }
+                    false => {
+                        return Some(name[index + 1..name.len])
+                    }
+                }
+            }
+            false => {}
+        }
+    }
+    return None
+}
+
+join_needs_separator :: proc(left: []u8, right: []u8) bool {
+    match left.len == 0 {
+        true => {
+            return false
+        }
+        false => {}
+    }
+    match right.len == 0 {
+        true => {
+            return false
+        }
+        false => {}
+    }
+    match is_separator(right.ptr[0]) {
+        true => {
+            return false
+        }
+        false => {}
+    }
+    match is_separator(left.ptr[left.len - 1]) {
+        true => {
+            return false
+        }
+        false => {
+            return true
+        }
+    }
+}

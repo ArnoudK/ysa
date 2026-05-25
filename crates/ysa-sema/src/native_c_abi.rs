@@ -116,7 +116,7 @@ where
         | Type::U64
         | Type::F32
         | Type::F64 => Ok(()),
-        Type::Pointer { .. } | Type::UnknownArray { .. } => Ok(()),
+        Type::Pointer { .. } | Type::UnknownArray { .. } | Type::Proc { .. } => Ok(()),
         Type::FixedArray { element, .. } => {
             validate_native_c_extern_type_support(element, target, lookup_fields)
         }

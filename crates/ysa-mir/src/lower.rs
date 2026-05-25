@@ -209,7 +209,7 @@ impl FunctionLowerer<'_> {
                 binding,
                 value,
             } => {
-                if !is_mir_lowerable_type(&binding.ty) || !is_mir_lowerable_type(&value.ty) {
+                if !is_mir_lowerable_type(&binding.ty) {
                     return current;
                 }
                 let local_id = LocalId(self.locals.len() as u32);
@@ -1796,23 +1796,44 @@ impl FunctionLowerer<'_> {
                             .and_then(|resolved| resolved.canonical_path.as_ref())
                     })
                     .map(|path| path.mangle());
-                let (callee_name, safepoint) =
-                    if let Some(ysa_sema::Value::ExternProc { symbol, .. }) =
-                        callee.const_value.as_ref()
-                    {
-                        (symbol.clone(), false)
-                    } else if let Some(canonical_name) = resolved_canonical_name.clone() {
-                        let safepoint = self
-                            .gc_enabled_procs
-                            .get(&canonical_name)
-                            .copied()
-                            .unwrap_or(false);
-                        (canonical_name, safepoint)
-                    } else {
+                let (callee_name, safepoint) = if let Some(ysa_sema::Value::ExternProc {
+                    symbol,
+                    ..
+                }) = callee.const_value.as_ref()
+                {
+                    (symbol.clone(), false)
+                } else if let Some(canonical_name) = resolved_canonical_name.clone() {
+                    let safepoint = self
+                        .gc_enabled_procs
+                        .get(&canonical_name)
+                        .copied()
+                        .unwrap_or(false);
+                    (canonical_name, safepoint)
+                } else {
+                    let Type::Proc {
+                        params,
+                        return_type,
+                    } = &callee.ty
+                    else {
                         panic!(
                             "TODO: MIR direct call lowering requires resolved callee canonical path"
                         );
                     };
+                    return Rvalue::CallPtr {
+                        source: SourceInfo { span: expr.span },
+                        ty: expr.ty.clone(),
+                        callee: self.lower_expr_operand(callee, current, local_ids),
+                        params: params.clone(),
+                        return_type: return_type.as_ref().clone(),
+                        args: args
+                            .iter()
+                            .zip(params.iter())
+                            .map(|(arg, param)| {
+                                self.lower_expr_operand_as(arg, Some(&param.ty), current, local_ids)
+                            })
+                            .collect(),
+                    };
+                };
                 Rvalue::Call {
                     source: SourceInfo { span: expr.span },
                     ty: expr.ty.clone(),

@@ -1,0 +1,22 @@
+current :: @import("./current.ysa")
+backend :: current.time
+
+CLOCK_REALTIME :: 0
+CLOCK_MONOTONIC :: 1
+CLOCK_PROCESS_CPUTIME_ID :: 2
+CLOCK_THREAD_CPUTIME_ID :: 3
+CLOCK_BOOTTIME :: 7
+
+Timespec :: backend.Timespec
+
+clock_gettime :: proc(clock_id: i32, time: ^mut Timespec) i32 {
+    return backend.clock_gettime(clock_id, time)
+}
+
+nanosleep :: proc(request: ^Timespec, remaining: ^mut Timespec) i32 {
+    return backend.nanosleep(request, remaining)
+}
+
+errno :: proc() i32 {
+    return backend.errno()
+}

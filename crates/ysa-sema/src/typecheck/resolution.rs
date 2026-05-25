@@ -469,11 +469,8 @@ fn protocol_method_signature_matches(
             return false;
         }
     }
-    types_compatible_with_value(
-        &substitute_protocol_self(&required.return_type, actual_ty),
-        &actual.return_type,
-        None,
-    )
+    let expected_return = substitute_protocol_self(&required.return_type, actual_ty);
+    types_compatible_with_value(&expected_return, &actual.return_type, None)
 }
 
 fn substitute_protocol_self(ty: &Type, actual_ty: &Type) -> Type {

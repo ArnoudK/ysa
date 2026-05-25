@@ -857,6 +857,71 @@ fn resolves_value_receiver_methods_on_structs() {
 }
 
 #[test]
+fn resolves_imported_value_receiver_methods_on_structs() {
+    let source = r#"
+            std :: @import("std")
+
+            main :: proc(io_value: std.io.Io) u8 {
+                match io_value.cancel_requested() {
+                    true => {
+                        return 1
+                    }
+                    false => {
+                        return 2
+                    }
+                }
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn resolves_relative_imported_value_receiver_methods_on_structs() {
+    let source = r#"
+            io :: @import("./io.ysa")
+
+            File :: struct {
+                run :: proc(self: File, io_value: io.Io) u8 {
+                    match io_value.cancel_requested() {
+                        true => {
+                            return 1
+                        }
+                        false => {
+                            return 2
+                        }
+                    }
+                }
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath(format!(
+            "{}/std/file-test.ysa",
+            env!("CARGO_MANIFEST_DIR")
+                .strip_suffix("/crates/ysa-sema")
+                .unwrap_or(env!("CARGO_MANIFEST_DIR"))
+        )),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
 fn resolves_pointer_receiver_methods_on_structs() {
     let source = r#"
             Pair :: struct {
@@ -2952,6 +3017,66 @@ fn diagnoses_unhandled_error_union_binding_with_guidance() {
         diag.message
             .contains("Handle the error union with `try`, `catch`, or `match`")
     }));
+}
+
+#[test]
+fn rejects_mem_copy_when_source_and_destination_are_the_same_slice() {
+    let source = r#"
+            main :: proc(items: []mut i32) void {
+                @memCopy(items, items)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.iter().any(|diag| diag
+            .message
+            .contains("@memCopy source and destination overlap")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diag| diag.span.is_some()),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_mem_copy_n_when_known_ranges_overlap() {
+    let source = r#"
+            main :: proc(items: []mut i32) void {
+                @memCopyN(items[0..2], items[1..3], 2)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.iter().any(|diag| diag
+            .message
+            .contains("@memCopyN source and destination overlap")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn allows_mem_copy_n_when_known_ranges_are_disjoint() {
+    let source = r#"
+            main :: proc(items: []mut i32) void {
+                @memCopyN(items[0..2], items[2..4], 2)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
 }
 
 #[test]

@@ -176,6 +176,14 @@ pub enum Rvalue {
         safepoint: bool,
         args: Vec<Operand>,
     },
+    CallPtr {
+        source: SourceInfo,
+        ty: Type,
+        callee: Operand,
+        params: Vec<ysa_sema::ProcTypeParam>,
+        return_type: Type,
+        args: Vec<Operand>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,6 +200,8 @@ pub enum Constant {
     Bool(bool),
     String(String),
     Allocator(AllocatorKind),
+    Null(Type),
+    ProcRef { symbol: String, ty: Type },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

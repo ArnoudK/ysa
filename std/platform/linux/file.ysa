@@ -1,0 +1,126 @@
+errno_backend :: @import("./errno.ysa")
+
+AT_FDCWD :: -100
+
+O_RDONLY :: 0
+O_WRONLY :: 1
+O_RDWR :: 2
+O_CREAT :: 64
+O_EXCL :: 128
+O_TRUNC :: 512
+O_APPEND :: 1024
+O_DIRECTORY :: 65536
+
+SEEK_SET :: 0
+SEEK_CUR :: 1
+
+DEFAULT_FILE_MODE :: 420
+DEFAULT_DIR_MODE :: 493
+
+S_IFMT :: 61440
+S_IFREG :: 32768
+S_IFDIR :: 16384
+S_IFLNK :: 40960
+
+EINTR :: 4
+EBADF :: 9
+EAGAIN :: 11
+ENOMEM :: 12
+EPIPE :: 32
+ETIMEDOUT :: 110
+ECANCELED :: 125
+
+Timespec :: struct {
+    seconds : i64,
+    nanoseconds : i64,
+}
+
+StatBuffer :: struct {
+    slot0 : u64,
+    slot1 : u64,
+    slot2 : u64,
+    slot3 : u64,
+    slot4 : u64,
+    slot5 : u64,
+    slot6 : u64,
+    slot7 : u64,
+    slot8 : u64,
+    slot9 : u64,
+    slot10 : u64,
+    slot11 : u64,
+    slot12 : u64,
+    slot13 : u64,
+    slot14 : u64,
+    slot15 : u64,
+    slot16 : u64,
+    slot17 : u64,
+    slot18 : u64,
+    slot19 : u64,
+    slot20 : u64,
+    slot21 : u64,
+    slot22 : u64,
+    slot23 : u64,
+    slot24 : u64,
+    slot25 : u64,
+    slot26 : u64,
+    slot27 : u64,
+    slot28 : u64,
+    slot29 : u64,
+    slot30 : u64,
+    slot31 : u64,
+}
+
+stat_mode :: proc(raw: StatBuffer) u32 {
+    x86_64_mode :: @truncate(u32, raw.slot3)
+    match stat_mode_is_known(x86_64_mode) {
+        true => {
+            return x86_64_mode
+        }
+        false => {
+            return @truncate(u32, raw.slot2)
+        }
+    }
+}
+
+stat_size :: proc(raw: StatBuffer) i64 {
+    return @intCast(i64, raw.slot6)
+}
+
+stat_mode_is_known :: proc(mode: u32) bool {
+    permission_bits :: mode % 4096
+    kind_bits :: mode - permission_bits
+    match kind_bits == S_IFREG {
+        true => {
+            return true
+        }
+        false => {}
+    }
+    match kind_bits == S_IFDIR {
+        true => {
+            return true
+        }
+        false => {}
+    }
+    match kind_bits == S_IFLNK {
+        true => {
+            return true
+        }
+        false => {}
+    }
+    return false
+}
+
+openat :: @extern(.c, "openat", proc(dirfd: i32, path: [*]u8, flags: i32, mode: i32) i32)
+read :: @extern(.c, "read", proc(fd: i32, buf: [*]mut u8, count: u64) i64)
+write :: @extern(.c, "write", proc(fd: i32, buf: [*]u8, count: u64) i64)
+close :: @extern(.c, "close", proc(fd: i32) i32)
+fsync :: @extern(.c, "fsync", proc(fd: i32) i32)
+lseek :: @extern(.c, "lseek", proc(fd: i32, offset: i64, whence: i32) i64)
+fstat :: @extern(.c, "fstat", proc(fd: i32, buf: ^mut StatBuffer) i32)
+fstatat :: @extern(.c, "fstatat", proc(dirfd: i32, path: [*]u8, buf: ^mut StatBuffer, flags: i32) i32)
+mkdirat :: @extern(.c, "mkdirat", proc(dirfd: i32, path: [*]u8, mode: i32) i32)
+libc_getdents64 :: @extern(.c, "getdents64", proc(fd: i32, buf: [*]mut u8, count: u64) i64)
+
+errno :: proc() i32 {
+    return errno_backend.errno()
+}

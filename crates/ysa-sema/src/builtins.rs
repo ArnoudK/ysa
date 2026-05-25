@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use ysa_diagnostics::{Diagnostic, Span};
@@ -396,6 +397,17 @@ pub fn source_module_decl_table(module: &SemanticModule) -> DeclTable {
                 });
             }
             Decl::Proc(item) => {
+                let ty = Type::Proc {
+                    params: item
+                        .params
+                        .iter()
+                        .map(|param| ProcTypeParam {
+                            name: param.binding.name.clone(),
+                            ty: param.binding.ty.clone(),
+                        })
+                        .collect(),
+                    return_type: Arc::new(item.return_type.clone()),
+                };
                 table.insert(DeclInfo {
                     decl_id: item.decl_id,
                     name: item.name.clone(),
@@ -403,8 +415,11 @@ pub fn source_module_decl_table(module: &SemanticModule) -> DeclTable {
                     container_id: item.container_id,
                     definition_span: item.definition_span,
                     canonical_path: item.canonical_path.clone(),
-                    ty: Type::Unknown,
-                    const_value: None,
+                    ty: ty.clone(),
+                    const_value: Some(Value::ProcRef {
+                        canonical_path: item.canonical_path.clone(),
+                        ty,
+                    }),
                 });
             }
         }

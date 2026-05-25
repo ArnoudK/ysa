@@ -1,0 +1,90 @@
+current :: @import("./current.ysa")
+backend :: current.file
+
+AT_FDCWD :: -100
+STDIN_FILENO :: 0
+STDOUT_FILENO :: 1
+STDERR_FILENO :: 2
+
+O_RDONLY :: 0
+O_WRONLY :: 1
+O_RDWR :: 2
+O_CREAT :: 64
+O_EXCL :: 128
+O_TRUNC :: 512
+O_APPEND :: 1024
+O_DIRECTORY :: 65536
+
+SEEK_SET :: 0
+SEEK_CUR :: 1
+
+DEFAULT_FILE_MODE :: 420
+DEFAULT_DIR_MODE :: 493
+
+S_IFMT :: 61440
+S_IFREG :: 32768
+S_IFDIR :: 16384
+S_IFLNK :: 40960
+
+EINTR :: 4
+EBADF :: 9
+EAGAIN :: 11
+ENOMEM :: 12
+EPIPE :: 32
+ETIMEDOUT :: 110
+ECANCELED :: 125
+
+StatBuffer :: backend.StatBuffer
+Timespec :: backend.Timespec
+
+openat :: proc(dirfd: i32, path: [*]u8, flags: i32, mode: i32) i32 {
+    return backend.openat(dirfd, path, flags, mode)
+}
+
+read :: proc(fd: i32, buf: [*]mut u8, count: u64) i64 {
+    return backend.read(fd, buf, count)
+}
+
+write :: proc(fd: i32, buf: [*]u8, count: u64) i64 {
+    return backend.write(fd, buf, count)
+}
+
+close :: proc(fd: i32) i32 {
+    return backend.close(fd)
+}
+
+fsync :: proc(fd: i32) i32 {
+    return backend.fsync(fd)
+}
+
+lseek :: proc(fd: i32, offset: i64, whence: i32) i64 {
+    return backend.lseek(fd, offset, whence)
+}
+
+fstat :: proc(fd: i32, buf: ^mut StatBuffer) i32 {
+    return backend.fstat(fd, buf)
+}
+
+fstatat :: proc(dirfd: i32, path: [*]u8, buf: ^mut StatBuffer, flags: i32) i32 {
+    return backend.fstatat(dirfd, path, buf, flags)
+}
+
+mkdirat :: proc(dirfd: i32, path: [*]u8, mode: i32) i32 {
+    return backend.mkdirat(dirfd, path, mode)
+}
+
+getdents64 :: proc(fd: i32, buf: [*]mut u8, count: u64) i64 {
+    return backend.libc_getdents64(fd, buf, count)
+}
+
+errno :: proc() i32 {
+    return backend.errno()
+}
+
+stat_mode :: proc(raw: StatBuffer) u32 {
+    return backend.stat_mode(raw)
+}
+
+stat_size :: proc(raw: StatBuffer) i64 {
+    return backend.stat_size(raw)
+}

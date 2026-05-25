@@ -1,0 +1,6 @@
+current :: @import("./platform/current.ysa")
+file :: @import("./platform/file.ysa")
+event :: @import("./platform/event.ysa")
+linux :: @import("./platform/linux.ysa")
+thread :: @import("./platform/thread.ysa")
+time :: @import("./platform/time.ysa")

@@ -212,7 +212,9 @@ then active deferred blocks run, then the function returns the captured value.
 ```ysa
 file : mut std.file.File = open_file()
 defer {
-    file.close(io)
+    file.close(io) catch |err| {
+        return err
+    }
 }
 ```
 
@@ -535,6 +537,10 @@ File and directory handles live in `std.file`; `std.io` owns concurrency,
 timeouts, cancellation, futures, and stream protocols.
 The implementation belongs in YSA std code over explicit platform primitives;
 there is no hidden compiler or runtime implementation of `std.io`.
+Reads may complete short, and `0` bytes means EOF when no bytes were read.
+Writes may complete short. Exact/all helpers loop until complete and report
+`std.io.Error.broken_pipe` when the stream reaches EOF or stops making progress
+before the requested operation is complete.
 
 The detailed source-of-truth design is in [io-and-protocols.md](./io-and-protocols.md).
 

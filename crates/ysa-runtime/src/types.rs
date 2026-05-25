@@ -88,6 +88,8 @@ pub enum RuntimeValue {
     Bool(bool),
     String(String),
     Allocator(AllocatorKind),
+    Null,
+    ProcRef(String),
     Gc,
     Struct(Vec<RuntimeValue>),
     Option(Option<Box<RuntimeValue>>),

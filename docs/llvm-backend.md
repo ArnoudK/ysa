@@ -254,6 +254,20 @@ The backend test stack should grow in this order:
 - run through `qemu-aarch64` for arm64
 - compare stdout / exit code
 
+The driver e2e tests can be retargeted as a suite with
+`YSA_NATIVE_E2E_TARGET`. The default is the host target. To run the same native
+e2e tests through QEMU arm64:
+
+```sh
+YSA_NATIVE_E2E_TARGET=aarch64-linux \
+YSA_AARCH64_LINUX_SYSROOT=/opt/sysroots/aarch64-linux-gnu \
+cargo test -p ysa-driver
+```
+
+The arm64 run uses the normal `aarch64-linux-gnu-gcc` linker and the resolved
+runner `qemu-aarch64 -L <sysroot>`. Tests that cover x86_64-only aggregate C
+ABI behavior skip when the e2e target is not Linux `x86_64`.
+
 5. Cross-target regression tests
 - the same source should produce equivalent observable behavior on both targets
 

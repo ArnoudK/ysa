@@ -1091,7 +1091,7 @@ impl Analyzer {
                         );
                         *arg = self.contextualize_expr_type(expr, &param.binding.ty);
                     }
-                } else if let Some(Type::Proc { params, .. }) = extern_proc_type(&callee) {
+                } else if let Some(Type::Proc { params, .. }) = proc_value_type(&callee) {
                     for (arg, param) in args.iter_mut().zip(params) {
                         let expr = std::mem::replace(
                             arg,
@@ -1117,7 +1117,7 @@ impl Analyzer {
                     &mut self.diagnostics,
                 );
                 let (ty, resolved_to) = if ty == Type::Unknown && const_value.is_none() {
-                    resolve_direct_call(
+                    if let Some(resolved_call) = resolve_direct_call(
                         &callee,
                         &args,
                         decl_table,
@@ -1125,8 +1125,13 @@ impl Analyzer {
                         module_registry,
                         &current_module_key(heads),
                         &mut self.diagnostics,
-                    )
-                    .unwrap_or((ty, resolved_to))
+                    ) {
+                        resolved_call
+                    } else if let Some(Type::Proc { return_type, .. }) = proc_value_type(&callee) {
+                        (return_type.as_ref().clone(), resolved_to)
+                    } else {
+                        (ty, resolved_to)
+                    }
                 } else {
                     (ty, resolved_to)
                 };

@@ -22,7 +22,7 @@ impl Analyzer {
         let Some(binding) = env.get(&place.root) else {
             self.diagnostics.push(Diagnostic::error(
                 format!("unknown binding `{}`", place.root),
-                None,
+                Some(place.root_span),
             ));
             return Place {
                 root: place.root.clone(),
@@ -68,7 +68,7 @@ impl Analyzer {
         let mut analyzed_projections = Vec::with_capacity(place.projections.len());
         for projection in &place.projections {
             match projection {
-                syntax::PlaceProjectionSyntax::Deref(_) => {
+                syntax::PlaceProjectionSyntax::Deref(span) => {
                     match current.clone() {
                         Type::Pointer {
                             pointee, mutable, ..
@@ -83,7 +83,8 @@ impl Analyzer {
                             } else {
                                 "cannot dereference nullable value; handle `?T` with `match` first"
                             };
-                            self.diagnostics.push(Diagnostic::error(message, None));
+                            self.diagnostics
+                                .push(Diagnostic::error(message, Some(*span)));
                             current = Type::Unknown;
                         }
                         Type::Unknown => current = Type::Unknown,
@@ -93,7 +94,7 @@ impl Analyzer {
                                     "cannot dereference non-pointer type `{}`",
                                     other.display()
                                 ),
-                                None,
+                                Some(*span),
                             ));
                             current = Type::Unknown;
                         }

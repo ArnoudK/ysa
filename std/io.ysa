@@ -1,5 +1,8 @@
+time_platform :: @import("./platform/time.ysa")
+
 Error :: error {
     unsupported,
+    interrupted,
     canceled,
     timeout,
     would_block,
@@ -18,6 +21,96 @@ Mode :: tag {
 Limit :: tag {
     unlimited : void,
     limited : u64,
+}
+
+limit_unlimited :: proc() Limit {
+    return Limit.unlimited{}
+}
+
+limit_limited :: proc(n: u64) Limit {
+    return Limit.limited{n}
+}
+
+limit_min :: proc(a: Limit, b: Limit) Limit {
+    match a {
+        .unlimited => {
+            return b
+        }
+        .limited |a_value| => {
+            match b {
+                .unlimited => {
+                    return a
+                }
+                .limited |b_value| => {
+                    match a_value < b_value {
+                        true => {
+                            return a
+                        }
+                        false => {
+                            return b
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+limit_min_int :: proc(limit: Limit, n: u64) u64 {
+    match limit {
+        .unlimited => {
+            return n
+        }
+        .limited |value| => {
+            match value < n {
+                true => {
+                    return value
+                }
+                false => {
+                    return n
+                }
+            }
+        }
+    }
+}
+
+limit_to_int :: proc(limit: Limit) ?u64 {
+    match limit {
+        .unlimited => {
+            return None
+        }
+        .limited |value| => {
+            return Some(value)
+        }
+    }
+}
+
+limit_subtract :: proc(limit: Limit, amount: u64) ?Limit {
+    match limit {
+        .unlimited => {
+            return Some(Limit.unlimited{})
+        }
+        .limited |value| => {
+            match value < amount {
+                true => {
+                    return None
+                }
+                false => {
+                    return Some(Limit.limited{value - amount})
+                }
+            }
+        }
+    }
+}
+
+limit_slice :: proc(limit: Limit, bytes: []u8) []u8 {
+    end :: limit_min_int(limit, bytes.len)
+    return bytes[0..end]
+}
+
+limit_slice_mut :: proc(limit: Limit, bytes: []mut u8) []mut u8 {
+    end :: limit_min_int(limit, bytes.len)
+    return bytes[0..end]
 }
 
 Clock :: tag {
@@ -45,11 +138,15 @@ Timeout :: tag {
 Group :: struct {
     canceled : bool,
     completed : u64,
+    failed : bool,
+    first_error : ?Error,
 }
 
 Future :: struct {
     done : bool,
     canceled : bool,
+    failed : bool,
+    failure : ?Error,
 }
 
 BufferReader :: struct {
@@ -115,6 +212,128 @@ BufferWriter :: struct {
     }
 }
 
+BufferedReader :: comptime proc(R: @conforms(Reader)) type {
+    return struct {
+        reader : ^mut R,
+        buffer : []mut u8,
+        cursor : u64,
+        end : u64,
+
+        read :: proc(self: ^mut @This(), io: Io, out: []mut u8) Error!u64 {
+            try check_canceled(io)
+            out_len : u64 = out.len
+            match out_len == 0 {
+                true => {
+                    return 0
+                }
+                false => {}
+            }
+
+            match self^.cursor == self^.end {
+                true => {
+                    count : u64 = try read_some(R, io, self^.reader, self^.buffer)
+                    self^.cursor = 0
+                    self^.end = count
+                }
+                false => {}
+            }
+
+            available : u64 = self^.end - self^.cursor
+            copied : u64 = available
+            match out_len < copied {
+                true => {
+                    copied = out_len
+                }
+                false => {}
+            }
+            @memCopyN(out, self^.buffer[self^.cursor..self^.cursor + copied], copied)
+            self^.cursor = self^.cursor + copied
+            return copied
+        }
+    }
+}
+
+read_some :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, out: []mut u8) Error!u64 {
+    return try reader^.read(io, out)
+}
+
+BufferedWriter :: comptime proc(W: @conforms(Writer)) type {
+    return struct {
+        writer : ^mut W,
+        buffer : []mut u8,
+        cursor : u64,
+
+        write :: proc(self: ^mut @This(), io: Io, bytes: []u8) Error!u64 {
+            try check_canceled(io)
+            bytes_len : u64 = bytes.len
+            written : u64 = 0
+            keep_going : bool = true
+            match written == bytes_len {
+                true => {
+                    keep_going = false
+                }
+                false => {}
+            }
+            while keep_going {
+                match self^.cursor == self^.buffer.len {
+                    true => {
+                        flushed : u64 = try write_some(W, io, self^.writer, self^.buffer[0..self^.cursor])
+                        match flushed == 0 {
+                            true => {
+                                return Error.broken_pipe
+                            }
+                            false => {}
+                        }
+                        self^.cursor = 0
+                    }
+                    false => {}
+                }
+                available : u64 = self^.buffer.len - self^.cursor
+                copied : u64 = bytes_len - written
+                match available < copied {
+                    true => {
+                        copied = available
+                    }
+                    false => {}
+                }
+                @memCopyN(self^.buffer[self^.cursor..], bytes[written..], copied)
+                self^.cursor = self^.cursor + copied
+                written = written + copied
+                match written == bytes_len {
+                    true => {
+                        keep_going = false
+                    }
+                    false => {}
+                }
+            }
+            return written
+        }
+
+        flush :: proc(self: ^mut @This(), io: Io) Error!void {
+            try check_canceled(io)
+            match self^.cursor == 0 {
+                true => {
+                    return
+                }
+                false => {}
+            }
+            written : u64 = try write_some(W, io, self^.writer, self^.buffer[0..self^.cursor])
+            match written == 0 {
+                true => {
+                    return Error.broken_pipe
+                }
+                false => {}
+            }
+            self^.cursor = 0
+            return
+        }
+    }
+}
+
+write_some :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!u64 {
+    return try writer^.write(io, bytes)
+}
+
 Io :: struct {
     mode : Mode,
     canceled : bool,
@@ -124,7 +343,26 @@ Io :: struct {
     }
 
     now :: proc(self: Io, clock: Clock) Error!Timestamp {
-        return Error.unsupported
+        match self.canceled {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+
+        raw : mut time_platform.Timespec = empty_timespec()
+        result :: time_platform.clock_gettime(clock_id(clock), ^raw)
+        zero : i32 : 0
+        match result < zero {
+            true => {
+                return last_error()
+            }
+            false => {
+                return Timestamp.{
+                    nanoseconds: raw.seconds * 1000000000 + raw.nanoseconds,
+                }
+            }
+        }
     }
 
     sleep :: proc(self: Io, timeout: Timeout) Error!void {
@@ -140,22 +378,45 @@ Io :: struct {
                 return
             }
             .duration |duration| => {
-                match duration.nanoseconds == 0 {
+                match duration.nanoseconds <= 0 {
                     true => {
                         return
                     }
                     false => {
-                        return Error.unsupported
+                        request :: timespec_from_nanoseconds(duration.nanoseconds)
+                        remaining : mut time_platform.Timespec = empty_timespec()
+                        result :: time_platform.nanosleep(^request, ^remaining)
+                        zero : i32 : 0
+                        match result < zero {
+                            true => {
+                                return last_error()
+                            }
+                            false => {
+                                return
+                            }
+                        }
                     }
                 }
             }
             .deadline |deadline| => {
-                return Error.unsupported
+                current := try self.now(Clock.real{})
+                remaining_ns :: deadline.nanoseconds - current.nanoseconds
+                match remaining_ns <= 0 {
+                    true => {
+                        return
+                    }
+                    false => {
+                        try self.sleep(Timeout.duration{Duration.{
+                            nanoseconds: remaining_ns,
+                        }})
+                        return
+                    }
+                }
             }
         }
     }
 
-    async :: proc(self: Io, task: proc() void) Error!Future {
+    async :: proc(self: Io, task: proc() Error!void) Error!Future {
         match self.canceled {
             true => {
                 return Error.canceled
@@ -165,10 +426,19 @@ Io :: struct {
 
         match self.mode {
             .sync => {
-                task()
+                task() catch |err| {
+                    return Future.{
+                        done: true,
+                        canceled: false,
+                        failed: true,
+                        failure: Some(err),
+                    }
+                }
                 return Future.{
                     done: true,
                     canceled: false,
+                    failed: false,
+                    failure: None,
                 }
             }
             .threaded => {
@@ -197,7 +467,21 @@ Io :: struct {
 
         match future^.done {
             true => {
-                return
+                match future^.failed {
+                    true => {
+                        match future^.failure {
+                            Some(err) => {
+                                return err
+                            }
+                            None => {
+                                return Error.unexpected
+                            }
+                        }
+                    }
+                    false => {
+                        return
+                    }
+                }
             }
             false => {
                 return Error.unsupported
@@ -209,7 +493,7 @@ Io :: struct {
         future^.canceled = true
     }
 
-    group_async :: proc(self: Io, group: ^mut Group, task: proc() void) Error!void {
+    group_async :: proc(self: Io, group: ^mut Group, task: proc() Error!void) Error!void {
         match self.canceled {
             true => {
                 return Error.canceled
@@ -226,7 +510,17 @@ Io :: struct {
 
         match self.mode {
             .sync => {
-                task()
+                task() catch |err| {
+                    group^.failed = true
+                    match group^.first_error {
+                        None => {
+                            group^.first_error = Some(err)
+                        }
+                        Some(_) => {}
+                    }
+                    group^.completed = group^.completed + 1
+                    return
+                }
                 group^.completed = group^.completed + 1
                 return
             }
@@ -254,6 +548,20 @@ Io :: struct {
             false => {}
         }
 
+        match group^.failed {
+            true => {
+                match group^.first_error {
+                    Some(err) => {
+                        return err
+                    }
+                    None => {
+                        return Error.unexpected
+                    }
+                }
+            }
+            false => {}
+        }
+
         return
     }
 
@@ -268,6 +576,9 @@ Reader :: protocol {
 
 Writer :: protocol {
     write :: proc(self: ^mut Self, io: Io, bytes: []u8) Error!u64
+}
+
+Flusher :: protocol {
     flush :: proc(self: ^mut Self, io: Io) Error!void
 }
 
@@ -277,7 +588,7 @@ Seekable :: protocol {
 }
 
 Closable :: protocol {
-    close :: proc(self: ^mut Self, io: Io) void
+    close :: proc(self: ^mut Self, io: Io) Error!void
 }
 
 sync :: proc() Io {
@@ -301,10 +612,82 @@ evented :: proc(alloc: Allocator) Io {
     }
 }
 
+clock_id :: proc(clock: Clock) i32 {
+    match clock {
+        .real => {
+            return time_platform.CLOCK_REALTIME
+        }
+        .awake => {
+            return time_platform.CLOCK_MONOTONIC
+        }
+        .boot => {
+            return time_platform.CLOCK_BOOTTIME
+        }
+        .cpu_process => {
+            return time_platform.CLOCK_PROCESS_CPUTIME_ID
+        }
+        .cpu_thread => {
+            return time_platform.CLOCK_THREAD_CPUTIME_ID
+        }
+    }
+}
+
+empty_timespec :: proc() time_platform.Timespec {
+    return time_platform.Timespec.{
+        seconds: 0,
+        nanoseconds: 0,
+    }
+}
+
+timespec_from_nanoseconds :: proc(nanoseconds: i64) time_platform.Timespec {
+    billion : i64 = 1000000000
+    return time_platform.Timespec.{
+        seconds: nanoseconds / billion,
+        nanoseconds: nanoseconds % billion,
+    }
+}
+
+last_error :: proc() Error {
+    err :: time_platform.errno()
+    match err == 4 {
+        true => {
+            return Error.interrupted
+        }
+        false => {}
+    }
+    match err == 11 {
+        true => {
+            return Error.would_block
+        }
+        false => {}
+    }
+    match err == 12 {
+        true => {
+            return Error.out_of_memory
+        }
+        false => {}
+    }
+    match err == 110 {
+        true => {
+            return Error.timeout
+        }
+        false => {}
+    }
+    match err == 125 {
+        true => {
+            return Error.canceled
+        }
+        false => {}
+    }
+    return Error.unexpected
+}
+
 group :: proc() Group {
     return Group.{
         canceled: false,
         completed: 0,
+        failed: false,
+        first_error: None,
     }
 }
 
@@ -332,7 +715,8 @@ read_exact :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, out: []mut u8) 
         false => {}
     }
     while keep_going {
-        count := try reader^.read(io, out[copied..])
+        try check_canceled(io)
+        count : u64 = try reader^.read(io, out[copied..])
         match count == 0 {
             true => {
                 return Error.broken_pipe
@@ -352,7 +736,6 @@ read_exact :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, out: []mut u8) 
 
 write_exact :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!void {
     try write_all(W, io, writer, bytes)
-    try writer^.flush(io)
     return
 }
 
@@ -366,7 +749,8 @@ write_all :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Err
         false => {}
     }
     while keep_going {
-        count := try writer^.write(io, bytes[copied..])
+        try check_canceled(io)
+        count : u64 = try writer^.write(io, bytes[copied..])
         match count == 0 {
             true => {
                 return Error.broken_pipe
@@ -384,10 +768,51 @@ write_all :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Err
     return
 }
 
+read_all_alloc :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, alloc: Allocator, limit: Limit) Error![]mut u8 {
+    items : []mut u8 = alloc.alloc(u8, 1)
+    used : u64 = 0
+    keep_going : bool = true
+    while keep_going {
+        try check_canceled(io)
+        match limit {
+            .limited |max| => {
+                match used == max {
+                    true => {
+                        return items[0..used]
+                    }
+                    false => {}
+                }
+            }
+            .unlimited => {}
+        }
+
+        match used == items.len {
+            true => {
+                new_len : u64 = limit_min_int(limit, items.len * 2)
+                items = alloc.realloc(items, new_len)
+            }
+            false => {}
+        }
+
+        read_end : u64 = limit_min_int(limit, items.len)
+
+        count := try reader^.read(io, items[used..read_end])
+        match count == 0 {
+            true => {
+                return items[0..used]
+            }
+            false => {}
+        }
+        used = used + count
+    }
+    return items[0..used]
+}
+
 copy :: proc(R: @conforms(Reader), W: @conforms(Writer), io: Io, reader: ^mut R, writer: ^mut W, scratch: []mut u8) Error!u64 {
     total : u64 = 0
     keep_going : bool = true
     while keep_going {
+        try check_canceled(io)
         count := try reader^.read(io, scratch)
         match count == 0 {
             true => {
@@ -406,6 +831,7 @@ discard :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, scratch: []mut u8)
     total : u64 = 0
     keep_going : bool = true
     while keep_going {
+        try check_canceled(io)
         count := try reader^.read(io, scratch)
         match count == 0 {
             true => {
@@ -419,7 +845,19 @@ discard :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, scratch: []mut u8)
     return total
 }
 
-flush :: proc(W: @conforms(Writer), io: Io, writer: ^mut W) Error!void {
+flush :: proc(W: @conforms(Flusher), io: Io, writer: ^mut W) Error!void {
+    try check_canceled(io)
     try writer^.flush(io)
     return
+}
+
+check_canceled :: proc(io: Io) Error!void {
+    match io.cancel_requested() {
+        true => {
+            return Error.canceled
+        }
+        false => {
+            return
+        }
+    }
 }

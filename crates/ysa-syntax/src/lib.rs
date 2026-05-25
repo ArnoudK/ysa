@@ -1033,10 +1033,23 @@ impl Parser {
                             )))
                         }
                         _ if !comptime => {
-                            members.push(StructMemberSyntax::Item(ItemSyntax::Const(
-                                self.parse_const(member_name, member_name_span)
-                                    .expect("const member expression"),
-                            )))
+                            match self.parse_const(member_name.clone(), member_name_span) {
+                                Some(item) => {
+                                    members.push(StructMemberSyntax::Item(ItemSyntax::Const(item)))
+                                }
+                                None => {
+                                    members.push(StructMemberSyntax::Item(ItemSyntax::Error(
+                                        ErrorSyntax {
+                                            name: member_name,
+                                            name_span: member_name_span,
+                                            note: None,
+                                            variants: Vec::new(),
+                                        },
+                                    )));
+                                    self.synchronize_brace();
+                                    break;
+                                }
+                            }
                         }
                         _ => {
                             self.error_here(
@@ -1849,10 +1862,23 @@ impl Parser {
                                     )))
                                 }
                                 _ if !comptime => {
-                                    members.push(StructMemberSyntax::Item(ItemSyntax::Const(
-                                        self.parse_const(member_name, member_name_span)
-                                            .expect("const member expression"),
-                                    )))
+                                    match self.parse_const(member_name.clone(), member_name_span) {
+                                        Some(item) => members.push(StructMemberSyntax::Item(
+                                            ItemSyntax::Const(item),
+                                        )),
+                                        None => {
+                                            members.push(StructMemberSyntax::Item(
+                                                ItemSyntax::Error(ErrorSyntax {
+                                                    name: member_name,
+                                                    name_span: member_name_span,
+                                                    note: None,
+                                                    variants: Vec::new(),
+                                                }),
+                                            ));
+                                            self.synchronize_brace();
+                                            break;
+                                        }
+                                    }
                                 }
                                 _ => {
                                     self.error_here(

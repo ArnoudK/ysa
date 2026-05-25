@@ -423,9 +423,32 @@ fn default_sysroot_from_env(target: Target) -> Option<PathBuf> {
         Target {
             arch: TargetArch::Aarch64,
             os: TargetOs::Linux,
-        } => std::env::var_os(AARCH64_SYSROOT_ENV).map(PathBuf::from),
+        } => std::env::var_os(AARCH64_SYSROOT_ENV)
+            .map(PathBuf::from)
+            .or_else(discover_aarch64_linux_sysroot),
         _ => None,
     }
+}
+
+fn discover_aarch64_linux_sysroot() -> Option<PathBuf> {
+    let gcc_sysroot = Command::new("aarch64-linux-gnu-gcc")
+        .arg("-print-sysroot")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir());
+    if gcc_sysroot.is_some() {
+        return gcc_sysroot;
+    }
+
+    ["/usr/aarch64-linux-gnu", "/usr/aarch64-linux-gnu/libc"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_dir())
 }
 
 fn resolve_runner(
@@ -504,6 +527,9 @@ fn link_native_executable(
     if let Some(sysroot) = toolchain.sysroot.as_deref() {
         command.arg(format!("--sysroot={}", sysroot.display()));
     }
+    if matches!(toolchain.target.os, TargetOs::Linux) {
+        command.arg("-no-pie");
+    }
     command.args(&toolchain.link_args);
     command.arg(shim_path);
     command.args(object_paths);
@@ -536,9 +562,9 @@ fn link_native_executable(
                 .map(|path| format!(" --sysroot={}", path.display()))
                 .unwrap_or_default(),
             if toolchain.link_args.is_empty() {
-                String::new()
+                " -no-pie".to_string()
             } else {
-                format!(" {}", toolchain.link_args.join(" "))
+                format!(" -no-pie {}", toolchain.link_args.join(" "))
             },
             shim_path.display(),
             object_paths
@@ -700,18 +726,7 @@ fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
         Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => true,
         Rvalue::GcAllocator { gc, .. } => operand_uses_alloc_runtime(gc),
         Rvalue::Collect { gc, .. } => operand_uses_alloc_runtime(gc),
-        Rvalue::Realloc {
-            ty,
-            allocator_value,
-            value,
-            count,
-            ..
-        } => {
-            ty.uses_gc_managed_refs()
-                || operand_uses_alloc_runtime(allocator_value)
-                || operand_uses_alloc_runtime(value)
-                || operand_uses_alloc_runtime(count)
-        }
+        Rvalue::Realloc { .. } => true,
         Rvalue::Free {
             allocator_value,
             value,
@@ -753,6 +768,13 @@ fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
         }
         Rvalue::Call { ty, args, .. } => {
             ty.uses_gc_managed_refs() || args.iter().any(operand_uses_alloc_runtime)
+        }
+        Rvalue::CallPtr {
+            ty, callee, args, ..
+        } => {
+            ty.uses_gc_managed_refs()
+                || operand_uses_alloc_runtime(callee)
+                || args.iter().any(operand_uses_alloc_runtime)
         }
         Rvalue::SliceIndex {
             element_ty,

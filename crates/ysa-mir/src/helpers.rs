@@ -325,7 +325,8 @@ pub(super) fn value_source_span(value: &Rvalue) -> Span {
         | Rvalue::SliceRange { source, .. }
         | Rvalue::MemCopy { source, .. }
         | Rvalue::MemSet { source, .. }
-        | Rvalue::Call { source, .. } => source.span,
+        | Rvalue::Call { source, .. }
+        | Rvalue::CallPtr { source, .. } => source.span,
     }
 }
 
@@ -349,7 +350,9 @@ pub(super) fn exhaustive_bool_switch_default(
             | Constant::F32(_)
             | Constant::F64(_)
             | Constant::String(_)
-            | Constant::Allocator(_) => return None,
+            | Constant::Allocator(_)
+            | Constant::Null(_)
+            | Constant::ProcRef { .. } => return None,
         }
     }
     true_target
@@ -1429,6 +1432,11 @@ pub(super) fn constant_from_sema_value(value: &ysa_sema::Value) -> Option<Consta
         ysa_sema::Value::Bool(value) => Some(Constant::Bool(*value)),
         ysa_sema::Value::String(value) => Some(Constant::String(value.clone())),
         ysa_sema::Value::Allocator(value) => Some(Constant::Allocator(*value)),
+        ysa_sema::Value::Null(ty) => Some(Constant::Null(ty.clone())),
+        ysa_sema::Value::ProcRef { canonical_path, ty } => Some(Constant::ProcRef {
+            symbol: canonical_path.mangle(),
+            ty: ty.clone(),
+        }),
         ysa_sema::Value::Float(_) => None,
         ysa_sema::Value::Struct(_) | ysa_sema::Value::Array(_) => None,
         ysa_sema::Value::OptionNone
@@ -1438,8 +1446,8 @@ pub(super) fn constant_from_sema_value(value: &ysa_sema::Value) -> Option<Consta
         | ysa_sema::Value::TargetArch(_)
         | ysa_sema::Value::TargetOs(_)
         | ysa_sema::Value::Builtin(_)
-        | ysa_sema::Value::ExternProc { .. }
         | ysa_sema::Value::Type(_) => None,
+        ysa_sema::Value::ExternProc { .. } => None,
     }
 }
 

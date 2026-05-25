@@ -564,6 +564,11 @@ fn rvalue_uses_gc(value: &Rvalue) -> bool {
         Rvalue::Call { ty, args, .. } => {
             ty.uses_gc_managed_refs() || args.iter().any(operand_uses_gc)
         }
+        Rvalue::CallPtr {
+            ty, callee, args, ..
+        } => {
+            ty.uses_gc_managed_refs() || operand_uses_gc(callee) || args.iter().any(operand_uses_gc)
+        }
         Rvalue::SliceIndex {
             element_ty,
             slice,
@@ -2123,6 +2128,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                 Ok(self.context.struct_type(&[len, ptr], false).into())
             }
             Type::Allocator | Type::Gc => Ok(self.allocator_struct_type().into()),
+            Type::Proc { .. } => Ok(self.context.ptr_type(AddressSpace::default()).into()),
             Type::Aggregate(aggregate) => self
                 .struct_type_for_aggregate(aggregate)
                 .map(Into::into)
@@ -2140,8 +2146,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             | Type::TargetArch
             | Type::TargetOs
             | Type::Link
-            | Type::LinkSet
-            | Type::Proc { .. } => Err(BackendError::Unsupported(
+            | Type::LinkSet => Err(BackendError::Unsupported(
                 "cannot lower compile-time-only values to LLVM".to_string(),
             )),
             Type::Module(_) => Err(BackendError::Unsupported(
@@ -2583,12 +2588,28 @@ fn debug_type_for<'ctx>(
         | Type::TargetOs
         | Type::Link
         | Type::LinkSet
-        | Type::Proc { .. }
         | Type::Module(_)
         | Type::Unknown => Err(BackendError::Unsupported(format!(
             "debug info for type `{:?}` is not supported",
             ty
         ))),
+        Type::Proc { .. } => {
+            let pointee_ty = debug
+                .builder
+                .create_basic_type("u8", 8, DW_ATE_UNSIGNED, DIFlags::PUBLIC)
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+                .as_type();
+            Ok(debug
+                .builder
+                .create_pointer_type(
+                    "proc",
+                    pointee_ty,
+                    module.target.pointer_size() * 8,
+                    0,
+                    AddressSpace::default(),
+                )
+                .as_type())
+        }
     }
 }
 
@@ -3401,7 +3422,10 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 "float `match` lowering to LLVM is not implemented yet".to_string(),
             )),
             Constant::Bool(value) => Ok(discr_ty.const_int(u64::from(*value), false)),
-            Constant::String(_) | Constant::Allocator(_) => Err(BackendError::Unsupported(
+            Constant::String(_)
+            | Constant::Allocator(_)
+            | Constant::Null(_)
+            | Constant::ProcRef { .. } => Err(BackendError::Unsupported(
                 "string `match` lowering to LLVM is not implemented yet".to_string(),
             )),
         }
@@ -3769,6 +3793,52 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                             BackendError::InvalidMir(format!(
                                 "non-unit call to `{callee}` did not produce a value"
                             ))
+                        })?;
+                        let expected_ty = self.module.lower_basic_type(ty)?;
+                        self.coerce_value_to_llvm_type(value, expected_ty)
+                    }
+                }
+            }
+            Rvalue::CallPtr {
+                ty,
+                callee,
+                params,
+                return_type,
+                args,
+                ..
+            } => {
+                let param_types = params
+                    .iter()
+                    .map(|param| self.module.lower_basic_type(&param.ty))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .map(BasicMetadataTypeEnum::from)
+                    .collect::<Vec<_>>();
+                let fn_type = match self.module.lower_return_type(return_type)? {
+                    Some(return_ty) => return_ty.fn_type(&param_types, false),
+                    None => self.context().void_type().fn_type(&param_types, false),
+                };
+                let callee_value = self.lower_operand(callee)?.into_pointer_value();
+                let llvm_args = args
+                    .iter()
+                    .zip(params.iter())
+                    .map(|(arg, param)| {
+                        let param_ty = self.module.lower_basic_type(&param.ty)?;
+                        self.lower_operand_with_llvm_type(arg, param_ty)
+                            .map(Into::into)
+                    })
+                    .collect::<Result<Vec<BasicMetadataValueEnum<'ctx>>, _>>()?;
+                let call = self
+                    .builder
+                    .build_indirect_call(fn_type, callee_value, &llvm_args, "call_ptr")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                match ty {
+                    Type::Unit => Ok(self.context().struct_type(&[], false).get_undef().into()),
+                    _ => {
+                        let value = call.try_as_basic_value().basic().ok_or_else(|| {
+                            BackendError::InvalidMir(
+                                "non-unit indirect call did not produce a value".to_string(),
+                            )
                         })?;
                         let expected_ty = self.module.lower_basic_type(ty)?;
                         self.coerce_value_to_llvm_type(value, expected_ty)
@@ -5638,6 +5708,29 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                     .into_struct_value();
                 Ok(aggregate.into())
             }
+            Constant::Null(ty) => {
+                let value_ty = self.module.lower_basic_type(ty)?;
+                match value_ty {
+                    BasicTypeEnum::PointerType(ptr_ty) => Ok(ptr_ty.const_zero().into()),
+                    other => Err(BackendError::InvalidMir(format!(
+                        "@null lowered with non-pointer LLVM type `{}`",
+                        other.print_to_string()
+                    ))),
+                }
+            }
+            Constant::ProcRef { symbol, .. } => {
+                let function = self
+                    .module
+                    .function_values
+                    .get(symbol)
+                    .copied()
+                    .ok_or_else(|| {
+                        BackendError::InvalidMir(format!(
+                            "missing declared proc reference `{symbol}`"
+                        ))
+                    })?;
+                Ok(function.as_global_value().as_pointer_value().into())
+            }
         }
     }
 
@@ -5683,6 +5776,8 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             },
             Constant::String(_) => self.lower_constant(constant, Some(&Type::String)),
             Constant::Allocator(_) => self.lower_constant(constant, Some(&Type::Allocator)),
+            Constant::Null(_) => self.lower_constant(constant, None),
+            Constant::ProcRef { .. } => self.lower_constant(constant, None),
         }
     }
 
@@ -5716,6 +5811,54 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             ) if actual_pointee == expected_pointee
                 && actual_gc_managed == expected_gc_managed
                 && actual_allocator == expected_allocator
+        ) {
+            return Ok(value);
+        }
+        if matches!(
+            (actual_ty, expected_ty),
+            (
+                Type::Slice {
+                    element: actual_element,
+                    zero_terminated: actual_zero_terminated,
+                    mutable: true,
+                    gc_managed: actual_gc_managed,
+                    allocator: actual_allocator,
+                },
+                Type::Slice {
+                    element: expected_element,
+                    zero_terminated: expected_zero_terminated,
+                    mutable: false,
+                    gc_managed: expected_gc_managed,
+                    allocator: expected_allocator,
+                },
+            ) if actual_element == expected_element
+                && actual_zero_terminated == expected_zero_terminated
+                && actual_gc_managed == expected_gc_managed
+                && actual_allocator == expected_allocator
+        ) {
+            return Ok(value);
+        }
+        if matches!(
+            (actual_ty, expected_ty),
+            (
+                Type::Slice {
+                    element: actual_element,
+                    zero_terminated: actual_zero_terminated,
+                    mutable: actual_mutable,
+                    gc_managed: actual_gc_managed,
+                    ..
+                },
+                Type::Slice {
+                    element: expected_element,
+                    zero_terminated: expected_zero_terminated,
+                    mutable: expected_mutable,
+                    gc_managed: expected_gc_managed,
+                    allocator: None,
+                },
+            ) if actual_element == expected_element
+                && actual_zero_terminated == expected_zero_terminated
+                && actual_mutable == expected_mutable
+                && actual_gc_managed == expected_gc_managed
         ) {
             return Ok(value);
         }
@@ -6059,6 +6202,8 @@ fn operand_type(
         Operand::Const(Constant::Bool(_)) => Ok(Type::Bool),
         Operand::Const(Constant::String(_)) => Ok(Type::String),
         Operand::Const(Constant::Allocator(_)) => Ok(Type::Allocator),
+        Operand::Const(Constant::Null(ty)) => Ok(ty.clone()),
+        Operand::Const(Constant::ProcRef { ty, .. }) => Ok(ty.clone()),
         Operand::Copy(place) => mir_place_type(function, place, mir),
     }
 }

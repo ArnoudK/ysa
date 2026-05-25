@@ -1,5 +1,7 @@
 debug :: @import("./debug.ysa")
 alloc :: @import("./alloc.ysa")
 mem :: @import("./mem.ysa")
+path :: @import("./path.ysa")
 io :: @import("./io.ysa")
 file :: @import("./file.ysa")
+platform :: @import("./platform.ysa")

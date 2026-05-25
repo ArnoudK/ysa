@@ -569,11 +569,12 @@ All `@...` names are compiler-reserved.
 
 That means the compiler is free to add builtins later without colliding with user code.
 
-Likely builtin categories:
+Builtin categories:
 
 - type builtins: `@Self`, `@TypeOf`
 - layout builtins: `@sizeOf`, `@alignOf`
-- diagnostics: `@compileError`
+- diagnostics: `@compileError("message")`, which stops comptime evaluation with
+  a source-located compiler error
 - reflection: `@field`, `@fieldCount`
 - construction: future type or declaration builders
 

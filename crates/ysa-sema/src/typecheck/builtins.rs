@@ -75,6 +75,54 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Allocator, Some(Value::Allocator(*allocator)), None)
         }
+        ExprKind::Builtin(name) if name == "null" => {
+            if args.len() != 1 {
+                diagnostics.push(Diagnostic::error(
+                    "@null expects 1 type argument",
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            let Some(Value::Type(target_ty)) = args[0].const_value.as_ref() else {
+                diagnostics.push(Diagnostic::error(
+                    "@null expects a pointer type",
+                    Some(args[0].span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            if !matches!(target_ty, Type::Pointer { .. } | Type::UnknownArray { .. }) {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "@null expects a pointer type but got `{}`",
+                        target_ty.display()
+                    ),
+                    Some(args[0].span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (
+                target_ty.clone(),
+                Some(Value::Null(target_ty.clone())),
+                None,
+            )
+        }
+        ExprKind::Builtin(name) if name == "compileError" => {
+            if args.len() != 1 {
+                diagnostics.push(Diagnostic::error(
+                    "@compileError expects one string argument",
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            if args[0].ty != Type::String {
+                diagnostics.push(Diagnostic::error(
+                    "@compileError expects a string argument",
+                    Some(args[0].span),
+                ));
+                return (Type::Unknown, None, None);
+            }
+            (Type::Unknown, None, None)
+        }
         ExprKind::Builtin(name) if matches!(name.as_str(), "intCast" | "truncate" | "ptrCast") => {
             if args.len() != 2 {
                 diagnostics.push(Diagnostic::error(
@@ -196,6 +244,12 @@ pub(crate) fn evaluate_builtin_call(
                     ));
                     return (Type::Unknown, None, None);
                 }
+            }
+            if let Some(diagnostic) =
+                mem_copy_overlap_diagnostic(name, dst, src, args.get(2), callee.span)
+            {
+                diagnostics.push(diagnostic);
+                return (Type::Unknown, None, None);
             }
             (Type::Unit, None, None)
         }
@@ -755,6 +809,112 @@ fn allocator_precision_can_erase(
     target == actual || target.is_none() && actual.is_some()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SliceAliasView {
+    root: String,
+    start: Option<i64>,
+    end: Option<i64>,
+}
+
+fn mem_copy_overlap_diagnostic(
+    name: &str,
+    dst: &Expr,
+    src: &Expr,
+    count: Option<&Expr>,
+    callee_span: Span,
+) -> Option<Diagnostic> {
+    let mut dst_view = slice_alias_view(dst)?;
+    let mut src_view = slice_alias_view(src)?;
+    if dst_view.root != src_view.root {
+        return None;
+    }
+
+    if let Some(count) = count.and_then(const_int_value) {
+        if count == 0 {
+            return None;
+        }
+        dst_view = view_window_with_count(dst_view, count);
+        src_view = view_window_with_count(src_view, count);
+    }
+
+    let overlaps = if dst_view == src_view {
+        true
+    } else {
+        known_ranges_overlap(&dst_view, &src_view).unwrap_or(false)
+    };
+    if !overlaps {
+        return None;
+    }
+
+    Some(Diagnostic::error(
+        format!("@{name} source and destination overlap; overlapping copies are not allowed"),
+        Some(if src.span == Span::new(0, 0) {
+            callee_span
+        } else {
+            src.span
+        }),
+    ))
+}
+
+fn slice_alias_view(expr: &Expr) -> Option<SliceAliasView> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(SliceAliasView {
+            root: name.clone(),
+            start: Some(0),
+            end: None,
+        }),
+        ExprKind::Field(base, field) => {
+            let base = slice_alias_view(base)?;
+            if base.start != Some(0) || base.end.is_some() {
+                return None;
+            }
+            Some(SliceAliasView {
+                root: format!("{}.{}", base.root, field),
+                start: Some(0),
+                end: None,
+            })
+        }
+        ExprKind::SliceRange { base, start, end } => {
+            let base = slice_alias_view(base)?;
+            let base_start = base.start?;
+            let start = const_int_value(start)?;
+            let start = base_start.checked_add(start)?;
+            let end = match end {
+                Some(end) => Some(base_start.checked_add(const_int_value(end)?)?),
+                None => base.end,
+            };
+            Some(SliceAliasView {
+                root: base.root,
+                start: Some(start),
+                end,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn const_int_value(expr: &Expr) -> Option<i64> {
+    match expr.const_value {
+        Some(Value::Int(value)) => Some(value),
+        _ => None,
+    }
+}
+
+fn view_window_with_count(mut view: SliceAliasView, count: i64) -> SliceAliasView {
+    if let Some(start) = view.start {
+        view.end = start.checked_add(count);
+    }
+    view
+}
+
+fn known_ranges_overlap(left: &SliceAliasView, right: &SliceAliasView) -> Option<bool> {
+    let left_start = left.start?;
+    let left_end = left.end?;
+    let right_start = right.start?;
+    let right_end = right.end?;
+    Some(left_start < right_end && right_start < left_end)
+}
+
 pub(crate) fn builtin_allocator_argument<'a>(
     builtin_name: &str,
     builtin_span: Span,
@@ -842,6 +1002,13 @@ pub(crate) fn extern_proc_type(callee: &Expr) -> Option<&Type> {
     match callee.const_value.as_ref() {
         Some(Value::ExternProc { ty, .. }) => Some(ty),
         _ => None,
+    }
+}
+
+pub(crate) fn proc_value_type(callee: &Expr) -> Option<&Type> {
+    match &callee.ty {
+        Type::Proc { .. } => Some(&callee.ty),
+        _ => extern_proc_type(callee),
     }
 }
 

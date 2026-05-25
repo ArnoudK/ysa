@@ -472,6 +472,64 @@ fn eval_rvalue(
                 Some(source.span),
             )
         }
+        Rvalue::CallPtr {
+            source,
+            ty,
+            callee,
+            args,
+            ..
+        } => {
+            let RuntimeValue::ProcRef(callee) = eval_operand(callee, locals, &state.heap)? else {
+                return Err(RuntimeError::message(
+                    "runtime indirect call callee is not a proc",
+                    module.source_path.clone(),
+                    Some(source.span),
+                ));
+            };
+            let function = module
+                .functions
+                .iter()
+                .find(|function| function.canonical_name == callee)
+                .ok_or_else(|| {
+                    RuntimeError::message(
+                        format!("runtime function `{callee}` not found"),
+                        module.source_path.clone(),
+                        Some(source.span),
+                    )
+                })?;
+            let mut values = Vec::with_capacity(args.len());
+            for (index, operand) in args.iter().enumerate() {
+                let value = eval_operand(operand, locals, &state.heap)?;
+                let param_ty = function
+                    .locals
+                    .get(index)
+                    .map(|local| &local.ty)
+                    .ok_or_else(|| {
+                        RuntimeError::message(
+                            format!(
+                                "runtime parameter {} missing for `{}`",
+                                index, function.name
+                            ),
+                            module.source_path.clone(),
+                            Some(source.span),
+                        )
+                    })?;
+                values.push(coerce_runtime_value(
+                    value,
+                    param_ty,
+                    module.source_path.clone(),
+                    Some(source.span),
+                )?);
+            }
+            let value = execute_function(module, function, values, state)?;
+            let effective_ty = runtime_effective_type(ty, expected_ty);
+            coerce_runtime_value(
+                value,
+                effective_ty,
+                module.source_path.clone(),
+                Some(source.span),
+            )
+        }
         Rvalue::SliceIndex {
             source,
             element_ty,
@@ -546,6 +604,10 @@ pub(crate) fn eval_operand(
         Operand::Const(Constant::Bool(value)) => Ok(RuntimeValue::Bool(*value)),
         Operand::Const(Constant::String(value)) => Ok(RuntimeValue::String(value.clone())),
         Operand::Const(Constant::Allocator(value)) => Ok(RuntimeValue::Allocator(*value)),
+        Operand::Const(Constant::Null(_)) => Ok(RuntimeValue::Null),
+        Operand::Const(Constant::ProcRef { symbol, .. }) => {
+            Ok(RuntimeValue::ProcRef(symbol.clone()))
+        }
         Operand::Copy(place) => eval_place(place, locals, heap),
     }
 }
@@ -558,6 +620,8 @@ fn runtime_value_matches_constant(value: &RuntimeValue, constant: &Constant) -> 
         (RuntimeValue::Bool(lhs), Constant::Bool(rhs)) => *lhs == *rhs,
         (RuntimeValue::String(lhs), Constant::String(rhs)) => lhs == rhs,
         (RuntimeValue::Allocator(lhs), Constant::Allocator(rhs)) => lhs == rhs,
+        (RuntimeValue::Null, Constant::Null(_)) => true,
+        (RuntimeValue::ProcRef(lhs), Constant::ProcRef { symbol, .. }) => lhs == symbol,
         _ => false,
     }
 }
@@ -1518,6 +1582,8 @@ impl RuntimeHeap {
             | RuntimeValue::F64(_)
             | RuntimeValue::Bool(_)
             | RuntimeValue::Allocator(_)
+            | RuntimeValue::Null
+            | RuntimeValue::ProcRef(_)
             | RuntimeValue::Gc
             | RuntimeValue::String(_)
             | RuntimeValue::Unit => {}

@@ -100,6 +100,17 @@ pub fn collect_decl_table<'a>(heads: impl IntoIterator<Item = &'a DeclHead>) -> 
                 });
             }
             DeclHead::Proc(item) => {
+                let ty = Type::Proc {
+                    params: item
+                        .params
+                        .iter()
+                        .map(|param| ProcTypeParam {
+                            name: param.binding.name.clone(),
+                            ty: param.binding.ty.clone(),
+                        })
+                        .collect(),
+                    return_type: Arc::new(item.return_type.clone()),
+                };
                 table.insert(DeclInfo {
                     decl_id: item.decl_id,
                     name: item.name.clone(),
@@ -107,18 +118,11 @@ pub fn collect_decl_table<'a>(heads: impl IntoIterator<Item = &'a DeclHead>) -> 
                     container_id: item.container_id,
                     definition_span: item.definition_span,
                     canonical_path: item.canonical_path.clone(),
-                    ty: Type::Proc {
-                        params: item
-                            .params
-                            .iter()
-                            .map(|param| ProcTypeParam {
-                                name: param.binding.name.clone(),
-                                ty: param.binding.ty.clone(),
-                            })
-                            .collect(),
-                        return_type: Arc::new(item.return_type.clone()),
-                    },
-                    const_value: None,
+                    ty: ty.clone(),
+                    const_value: Some(Value::ProcRef {
+                        canonical_path: item.canonical_path.clone(),
+                        ty,
+                    }),
                 });
             }
         }
@@ -211,7 +215,7 @@ fn classify_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
         ParamMode::Comptime
     } else {
         match ty {
-            Type::Type | Type::Abi | Type::Proc { .. } => ParamMode::Comptime,
+            Type::Type | Type::Abi => ParamMode::Comptime,
             _ => ParamMode::Runtime,
         }
     }

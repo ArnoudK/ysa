@@ -8,42 +8,20 @@ commit history and focused design docs, not in the TODO list.
 Goal: build `ysa lsp` on the same parse, sema, comptime, import, and MIR query
 pipeline used by build/check. There must not be an LSP-only resolver.
 
-- Implement completion on top of the semantic graph:
-  - tag values where expected.
 - Add tolerant semantic mode for incomplete editor buffers:
   - keep parse recovery stable,
   - keep unresolved names as diagnostics plus `Unknown`,
   - skip or degrade comptime only when required inputs are invalid,
   - never panic during hover/completion/diagnostic requests.
-## Compile-Time Specialization
-
-- Finish structural protocol conformance checking for `T: @conforms(P)` across
-  direct calls and imported container-member calls.
-- Support `Self` in protocol method signatures as the conforming concrete type.
-- Preserve clear provenance for specialized proc bodies in diagnostics and LSP.
-- Add coverage for multiple specializations of the same proc in one reachable
-  build graph.
-
 ## Error And Diagnostics
 
-- Make error aliases preserve identity across imports so `std.io.Error!T` and
-  local aliases behave predictably with `try`, `catch`, and `give`.
-- Improve aliasing diagnostics around copying between overlapping slices.
 - Keep all compiler diagnostics source-located and suitable for LSP display.
 
 ## IO And Platform
 
-- Move current libc declarations behind an explicit platform module such as
-  `std.platform.linux`.
-- Define target-conditioned platform selection for `std.file`.
-- Map platform errors into `std.io.Error` instead of using coarse
-  `Error.unexpected`.
-- Define EOF and short-read/short-write behavior consistently.
-- Implement `read_all_alloc`.
-- Implement buffered adapters for arbitrary `Reader` and `Writer`.
-- Decide whether `flush` belongs on every `Writer` or in a separate `Flusher`
-  protocol.
-- Add explicit process/init state for standard streams.
+- Make `std.platform.current` target-match with `@target()` once declaration
+  discovery is target-aware. Public platform facades already bind through
+  `std.platform.current`.
 
 ## Concurrency
 

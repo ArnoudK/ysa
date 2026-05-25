@@ -4,8 +4,15 @@ use std::{
     sync::Arc,
 };
 
+mod ide;
+
+pub use ide::{
+    CompletionItem, DefinitionLocation, HoverInfo, LineColumn, LocatedDiagnostic, LspWorkspace,
+    SourceRange,
+};
+use ide::{display_type, display_value, locate_diagnostic};
 use salsa::Setter;
-use ysa_diagnostics::{Diagnostic, Severity, SourceFile, Span};
+use ysa_diagnostics::{Diagnostic, SourceFile, Span};
 use ysa_midend::optimize;
 use ysa_mir::{MirModule, lower_to_mir_with_imports};
 use ysa_sema::{
@@ -29,52 +36,6 @@ pub struct SourceId(pub u32);
 pub struct QueryResult<T> {
     pub value: Arc<T>,
     pub diagnostics: Vec<Diagnostic>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HoverInfo {
-    pub ty: String,
-    pub value: Option<String>,
-    pub note: Option<String>,
-    pub definition: Option<DefinitionLocation>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DefinitionLocation {
-    pub module_key: ModuleKey,
-    pub source_path: Option<String>,
-    pub span: Span,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LineColumn {
-    pub line: usize,
-    pub column: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceRange {
-    pub start: LineColumn,
-    pub end: LineColumn,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LocatedDiagnostic {
-    pub severity: Severity,
-    pub message: String,
-    pub span: Option<Span>,
-    pub range: Option<SourceRange>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CompletionItem {
-    pub label: String,
-    pub detail: Option<String>,
-}
-
-pub struct LspWorkspace {
-    db: Database,
-    open_documents: HashMap<String, SourceId>,
 }
 
 #[salsa::input]
@@ -157,7 +118,8 @@ fn proc_body_query(db: &dyn Db, source: SourceProgram, proc_index: u32) -> Arc<P
     let parsed = parse_query(db, source);
     let elaborated = elaborated_module_query(db, source);
     let typed = typed_module_query(db, source);
-    let heads = elaborated_heads(&elaborated.module);
+    let syntax_heads = elaborated_heads(&elaborated.module);
+    let heads = semantic_module_heads(&typed.module);
     let mut struct_table = collect_struct_table_from_heads(&heads);
     let decl_table = source_module_decl_table(&typed.module);
     let module_registry = imported_module_registry_query(db, source);
@@ -172,12 +134,29 @@ fn proc_body_query(db: &dyn Db, source: SourceProgram, proc_index: u32) -> Arc<P
         DeclHead::Protocol(_) => None,
         DeclHead::Struct(_) => None,
     }) else {
-        panic!("expected proc head at index {}", proc_index);
+        return Arc::new(missing_proc_body_result(
+            proc_index,
+            None,
+            format!("internal error: expected proc head at index {proc_index}"),
+        ));
     };
-    let Some(proc_syntax) =
-        proc_syntax_for_head(&parsed.module, &elaborated.module, &heads, proc_index, head)
-    else {
-        panic!("expected proc syntax at index {}", proc_index);
+    let Some(proc_syntax) = proc_syntax_for_head(
+        &parsed.module,
+        &elaborated.module,
+        &syntax_heads,
+        proc_index,
+        head,
+    ) else {
+        return Arc::new(empty_proc_body_for_head(
+            head,
+            Diagnostic::error(
+                format!(
+                    "could not analyze proc `{}` because its syntax is incomplete",
+                    head.name
+                ),
+                Some(head.definition_span),
+            ),
+        ));
     };
     let head_refs = heads.iter().collect::<Vec<_>>();
     if !head.comptime
@@ -215,6 +194,36 @@ fn proc_body_query(db: &dyn Db, source: SourceProgram, proc_index: u32) -> Arc<P
     ))
 }
 
+fn semantic_module_heads(module: &SemanticModule) -> Vec<DeclHead> {
+    module
+        .decls
+        .iter()
+        .map(|decl| match decl {
+            Decl::Struct(item) => DeclHead::Struct(item.clone()),
+            Decl::Protocol(item) => DeclHead::Protocol(item.clone()),
+            Decl::Const(item) => DeclHead::Const(ysa_sema::ConstHead {
+                decl_id: item.decl_id,
+                container_id: item.container_id,
+                canonical_path: item.canonical_path.clone(),
+                name: item.name.clone(),
+                definition_span: item.definition_span,
+                note: item.note.clone(),
+            }),
+            Decl::Proc(item) => DeclHead::Proc(ProcHead {
+                decl_id: item.decl_id,
+                container_id: item.container_id,
+                canonical_path: item.canonical_path.clone(),
+                name: item.name.clone(),
+                definition_span: item.definition_span,
+                note: item.note.clone(),
+                comptime: item.comptime,
+                params: item.params.clone(),
+                return_type: item.return_type.clone(),
+            }),
+        })
+        .collect()
+}
+
 fn instantiated_proc_body(
     db: &dyn Db,
     source: SourceProgram,
@@ -240,12 +249,25 @@ fn instantiated_proc_body(
         DeclHead::Protocol(_) => None,
         DeclHead::Struct(_) => None,
     }) else {
-        panic!("expected proc head at index {}", proc_index);
+        return Arc::new(missing_proc_body_result(
+            proc_index,
+            None,
+            format!("internal error: expected proc head at index {proc_index}"),
+        ));
     };
     let Some(proc_syntax) =
         proc_syntax_for_head(&parsed.module, &elaborated.module, &heads, proc_index, head)
     else {
-        panic!("expected proc syntax at index {}", proc_index);
+        return Arc::new(empty_proc_body_for_head(
+            head,
+            Diagnostic::error(
+                format!(
+                    "could not analyze proc `{}` because its syntax is incomplete",
+                    head.name
+                ),
+                Some(head.definition_span),
+            ),
+        ));
     };
     let instantiated_syntax =
         instantiate_proc_syntax_with_type_args(proc_syntax, head, &type_args, head.definition_span);
@@ -259,6 +281,95 @@ fn instantiated_proc_body(
         &head_refs,
         &module_registry,
     ))
+}
+
+fn generated_proc_body(
+    db: &dyn Db,
+    location: &ProcLocation,
+    proc_syntax: &ysa_syntax::ProcSyntax,
+    canonical_path: CanonicalPath,
+    origin_source: SourceProgram,
+) -> Arc<ProcBodyResult> {
+    let owner_typed = typed_module_query(db, location.source);
+    let origin_typed = typed_module_query(db, origin_source);
+    let origin_heads = semantic_module_heads(&origin_typed.module);
+    let owner_heads = semantic_module_heads(&owner_typed.module);
+    let mut struct_table = collect_struct_table_from_heads(origin_heads.iter());
+    for info in collect_struct_table_from_heads(owner_heads.iter()).iter() {
+        struct_table.insert(info.clone());
+    }
+    let decl_table = source_module_decl_table(&origin_typed.module);
+    let module_registry = imported_module_registry_query(db, origin_source);
+    for module in module_registry.values() {
+        for info in module.structs.iter() {
+            struct_table.insert(info.clone());
+        }
+    }
+    let mut head = location.head.clone();
+    head.canonical_path = canonical_path;
+    let generated_head = DeclHead::Proc(head.clone());
+    let mut head_refs = vec![&generated_head];
+    head_refs.extend(origin_heads.iter());
+    let owner_head_refs = owner_heads.iter().collect::<Vec<_>>();
+    head_refs.extend(owner_head_refs);
+    Arc::new(analyze_proc_body(
+        proc_syntax,
+        &head,
+        &struct_table,
+        &decl_table,
+        &head_refs,
+        &module_registry,
+    ))
+}
+
+fn empty_proc_body_for_head(head: &ProcHead, diagnostic: Diagnostic) -> ProcBodyResult {
+    ProcBodyResult {
+        proc: ysa_sema::ProcDecl {
+            decl_id: head.decl_id,
+            container_id: head.container_id,
+            canonical_path: head.canonical_path.clone(),
+            name: head.name.clone(),
+            definition_span: head.definition_span,
+            note: head.note.clone(),
+            comptime: head.comptime,
+            params: head.params.clone(),
+            return_type: head.return_type.clone(),
+            body: ysa_sema::Block {
+                statements: Vec::new(),
+            },
+        },
+        expr_facts: Vec::new(),
+        diagnostics: vec![diagnostic],
+    }
+}
+
+fn missing_proc_body_result(
+    proc_index: u32,
+    span: Option<Span>,
+    message: String,
+) -> ProcBodyResult {
+    ProcBodyResult {
+        proc: ysa_sema::ProcDecl {
+            decl_id: ysa_sema::DeclId(proc_index),
+            container_id: ysa_sema::ContainerId(0),
+            canonical_path: CanonicalPath {
+                module: ModuleKey::Synthetic("missing-proc".to_string()),
+                segments: vec![format!("proc#{proc_index}")],
+                instantiation: None,
+            },
+            name: format!("proc#{proc_index}"),
+            definition_span: span.unwrap_or(Span { start: 0, end: 0 }),
+            note: None,
+            comptime: false,
+            params: Vec::new(),
+            return_type: Type::Unknown,
+            body: ysa_sema::Block {
+                statements: Vec::new(),
+            },
+        },
+        expr_facts: Vec::new(),
+        diagnostics: vec![Diagnostic::error(message, span)],
+    }
 }
 
 #[salsa::tracked]
@@ -394,6 +505,8 @@ struct ProcLocation {
     source: SourceProgram,
     decl_index: usize,
     head: ysa_sema::ProcHead,
+    generated_syntax: Option<ysa_syntax::ProcSyntax>,
+    origin_source: Option<SourceProgram>,
 }
 
 #[salsa::tracked]
@@ -408,18 +521,45 @@ fn reachable_typed_modules_query(
         .iter()
         .map(|source| (*source, typed_module_query(db, *source)))
         .collect::<Vec<_>>();
+    let elaborated_modules = sources
+        .iter()
+        .map(|source| (*source, elaborated_module_query(db, *source)))
+        .collect::<HashMap<_, _>>();
+    let source_by_module_key = headers
+        .iter()
+        .map(|(source, typed)| (typed.module.module_key.clone(), *source))
+        .collect::<HashMap<_, _>>();
     let proc_locations = headers
         .iter()
         .flat_map(|(source, typed)| {
+            let elaborated = elaborated_modules.get(source);
+            let source_by_module_key = source_by_module_key.clone();
             typed
                 .module
                 .decls
                 .iter()
                 .enumerate()
-                .filter_map(|(decl_index, decl)| match decl {
-                    Decl::Proc(proc) if !proc.comptime => Some((
-                        proc.canonical_path.clone(),
-                        ProcLocation {
+                .filter_map(move |(decl_index, decl)| match decl {
+                    Decl::Proc(proc) if !proc.comptime => {
+                        let generated = elaborated.and_then(|elaborated| {
+                            elaborated
+                                .module
+                                .generated_decls
+                                .iter()
+                                .find(|decl| decl.canonical_path == proc.canonical_path)
+                        });
+                        let generated_syntax = generated.and_then(|decl| match &decl.syntax {
+                            Some(GeneratedDeclSyntax::Proc(syntax)) => Some(syntax.clone()),
+                            Some(GeneratedDeclSyntax::Const(_)) | None => None,
+                        });
+                        let origin_source = generated.and_then(|decl| {
+                            source_by_module_key
+                                .get(&decl.provenance.origin_module_key)
+                                .copied()
+                        });
+                        Some((
+                            proc.canonical_path.clone(),
+                            ProcLocation {
                             source: *source,
                             decl_index,
                             head: ysa_sema::ProcHead {
@@ -433,8 +573,11 @@ fn reachable_typed_modules_query(
                                 params: proc.params.clone(),
                                 return_type: proc.return_type.clone(),
                             },
-                        },
-                    )),
+                                generated_syntax,
+                                origin_source,
+                            },
+                        ))
+                    }
                     Decl::Proc(_) | Decl::Const(_) | Decl::Protocol(_) | Decl::Struct(_) => None,
                 })
         })
@@ -460,11 +603,23 @@ fn reachable_typed_modules_query(
         if !reachable.insert(path.clone()) {
             continue;
         }
-        let lookup_path = canonical_path_without_instantiation(&path);
+        let lookup_path = if proc_locations.contains_key(&path) {
+            path.clone()
+        } else {
+            canonical_path_without_instantiation(&path)
+        };
         let Some(location) = proc_locations.get(&lookup_path).cloned() else {
             continue;
         };
-        let body = if path.instantiation.is_some() {
+        let body = if let Some(syntax) = location.generated_syntax.as_ref() {
+            generated_proc_body(
+                db,
+                &location,
+                syntax,
+                path.clone(),
+                location.origin_source.unwrap_or(location.source),
+            )
+        } else if path.instantiation.is_some() {
             let type_args = instantiations.get(&path).cloned().unwrap_or_default();
             instantiated_proc_body(
                 db,
@@ -656,6 +811,11 @@ fn collect_called_proc_paths_from_expr(
     queue: &mut VecDeque<CanonicalPath>,
     instantiations: &mut HashMap<CanonicalPath, Vec<(String, Type)>>,
 ) {
+    if let Some(Value::ProcRef { canonical_path, .. }) = expr.const_value.as_ref()
+        && proc_locations.contains_key(canonical_path)
+    {
+        queue.push_back(canonical_path.clone());
+    }
     match &expr.kind {
         ysa_sema::ExprKind::Call(callee, args) => {
             if let Some(path) = expr
@@ -670,8 +830,9 @@ fn collect_called_proc_paths_from_expr(
                 })
             {
                 let lookup_path = canonical_path_without_instantiation(path);
-                if proc_locations.contains_key(&lookup_path) {
+                if proc_locations.contains_key(path) || proc_locations.contains_key(&lookup_path) {
                     if path.instantiation.is_some()
+                        && !proc_locations.contains_key(path)
                         && let Some(type_args) =
                             specialization_type_args(path, args, proc_locations)
                     {
@@ -1445,8 +1606,22 @@ impl Database {
         if let Some(prefix) = builtin_prefix_at(&source_file.text, byte_offset) {
             return builtin_completions(&prefix);
         }
-        let local_prefix = identifier_prefix_at(&source_file.text, byte_offset);
         let heads = decl_heads_query(self, source);
+        if let Some(prefix) = inferred_member_prefix_at(&source_file.text, byte_offset) {
+            let typed = full_typed_module_query(self, source);
+            let module_registry = imported_module_registry_query(self, source);
+            let struct_table = completion_struct_table(heads.as_ref(), &module_registry);
+            let Some(expected_ty) = expected_type_for_inferred_member(
+                &typed.module,
+                &module_registry,
+                &struct_table,
+                byte_offset,
+            ) else {
+                return Vec::new();
+            };
+            return tag_variant_completions(&struct_table, &expected_ty, &prefix);
+        }
+        let local_prefix = identifier_prefix_at(&source_file.text, byte_offset);
         if let Some(context) = member_completion_context(&source_file.text, byte_offset) {
             for (index, head) in heads.iter().enumerate() {
                 if matches!(head, DeclHead::Proc(_)) {
@@ -1685,118 +1860,6 @@ impl Database {
     }
 }
 
-impl LspWorkspace {
-    pub fn new() -> Self {
-        let mut db = Database::new();
-        db.load_standard_library_sources();
-        Self {
-            db,
-            open_documents: HashMap::new(),
-        }
-    }
-
-    pub fn database(&self) -> &Database {
-        &self.db
-    }
-
-    pub fn open_document(&mut self, path: impl Into<String>, text: impl Into<String>) -> SourceId {
-        let path = path.into();
-        let source_id = self.upsert_source(path.clone(), text);
-        self.open_documents.insert(path, source_id);
-        source_id
-    }
-
-    pub fn change_document(&mut self, path: &str, text: impl Into<String>) -> SourceId {
-        let source_id = self.upsert_source(path.to_string(), text);
-        self.open_documents.insert(path.to_string(), source_id);
-        source_id
-    }
-
-    pub fn close_document(&mut self, path: &str) -> Option<SourceId> {
-        self.open_documents.remove(path)
-    }
-
-    pub fn source_id_for_path(&self, path: &str) -> Option<SourceId> {
-        self.open_documents
-            .get(path)
-            .copied()
-            .or_else(|| self.db.source_id_for_path(path))
-    }
-
-    pub fn diagnostics(&self, path: &str) -> Option<Vec<Diagnostic>> {
-        self.source_id_for_path(path)
-            .map(|source_id| self.db.diagnostics(source_id))
-    }
-
-    pub fn located_diagnostics(&self, path: &str) -> Option<Vec<LocatedDiagnostic>> {
-        let source_id = self.source_id_for_path(path)?;
-        Some(self.db.located_diagnostics(source_id))
-    }
-
-    pub fn mir_diagnostics(&self, path: &str) -> Option<Vec<Diagnostic>> {
-        self.source_id_for_path(path)
-            .map(|source_id| self.db.mir_diagnostics(source_id))
-    }
-
-    pub fn located_mir_diagnostics(&self, path: &str) -> Option<Vec<LocatedDiagnostic>> {
-        let source_id = self.source_id_for_path(path)?;
-        Some(self.db.located_mir_diagnostics(source_id))
-    }
-
-    pub fn hover_at(&self, path: &str, byte_offset: usize) -> Option<HoverInfo> {
-        let source_id = self.source_id_for_path(path)?;
-        self.db.hover_at(source_id, byte_offset)
-    }
-
-    pub fn definition_at(&self, path: &str, byte_offset: usize) -> Option<DefinitionLocation> {
-        let source_id = self.source_id_for_path(path)?;
-        self.db.definition_at(source_id, byte_offset)
-    }
-
-    pub fn completions_at(&self, path: &str, byte_offset: usize) -> Vec<CompletionItem> {
-        let Some(source_id) = self.source_id_for_path(path) else {
-            return Vec::new();
-        };
-        self.db.completions_at(source_id, byte_offset)
-    }
-
-    fn upsert_source(&mut self, path: String, text: impl Into<String>) -> SourceId {
-        if let Some(source_id) = self.db.source_id_for_path(&path) {
-            self.db.update_source(source_id, text);
-            source_id
-        } else {
-            self.db.insert_source(path, text)
-        }
-    }
-}
-
-impl Default for LspWorkspace {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-fn locate_diagnostic(diagnostic: Diagnostic, source: &SourceFile) -> LocatedDiagnostic {
-    let range = diagnostic.span.map(|span| SourceRange {
-        start: line_column(source, span.start),
-        end: line_column(source, span.end),
-    });
-    LocatedDiagnostic {
-        severity: diagnostic.severity,
-        message: diagnostic.message,
-        span: diagnostic.span,
-        range,
-    }
-}
-
-fn line_column(source: &SourceFile, offset: usize) -> LineColumn {
-    let location = source.line_col(offset);
-    LineColumn {
-        line: location.line,
-        column: location.column,
-    }
-}
-
 fn collect_local_completions_from_block(
     block: &ysa_sema::Block,
     byte_offset: usize,
@@ -1878,6 +1941,430 @@ fn collect_match_pattern_completion(
     }
 }
 
+fn expected_type_for_inferred_member(
+    module: &SemanticModule,
+    module_registry: &ModuleRegistry,
+    struct_table: &StructTable,
+    byte_offset: usize,
+) -> Option<Type> {
+    for decl in &module.decls {
+        let Decl::Proc(proc) = decl else {
+            continue;
+        };
+        if let Some(ty) = expected_type_for_inferred_member_in_block(
+            &proc.body,
+            &proc.return_type,
+            module,
+            module_registry,
+            struct_table,
+            byte_offset,
+        ) {
+            return Some(ty);
+        }
+    }
+    None
+}
+
+fn expected_type_for_inferred_member_in_block<'a>(
+    block: &'a ysa_sema::Block,
+    return_type: &'a Type,
+    module: &SemanticModule,
+    module_registry: &ModuleRegistry,
+    struct_table: &StructTable,
+    byte_offset: usize,
+) -> Option<Type> {
+    for statement in &block.statements {
+        match statement {
+            Stmt::Bind { binding, value, .. } => {
+                if let Some(ty) = expected_type_for_inferred_member_in_expr(
+                    value,
+                    module,
+                    module_registry,
+                    struct_table,
+                    byte_offset,
+                ) {
+                    return Some(ty);
+                }
+                if value.span.start <= byte_offset
+                    && byte_offset <= value.span.end
+                    && !matches!(binding.ty, Type::Unknown)
+                {
+                    return Some(binding.ty.clone());
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                if let Some(ty) = expected_type_for_inferred_member_in_expr(
+                    value,
+                    module,
+                    module_registry,
+                    struct_table,
+                    byte_offset,
+                ) {
+                    return Some(ty);
+                }
+                if value.span.start <= byte_offset
+                    && byte_offset <= value.span.end
+                    && !matches!(target.ty, Type::Unknown)
+                {
+                    return Some(target.ty.clone());
+                }
+            }
+            Stmt::Return {
+                value: Some(value), ..
+            } => {
+                if let Some(ty) = expected_type_for_inferred_member_in_expr(
+                    value,
+                    module,
+                    module_registry,
+                    struct_table,
+                    byte_offset,
+                ) {
+                    return Some(ty);
+                }
+                if value.span.start <= byte_offset
+                    && byte_offset <= value.span.end
+                    && !matches!(return_type, Type::Unknown)
+                {
+                    return Some(return_type.clone());
+                }
+            }
+            Stmt::For(statement) => {
+                if let Some(ty) = expected_type_for_inferred_member_in_block(
+                    &statement.body,
+                    return_type,
+                    module,
+                    module_registry,
+                    struct_table,
+                    byte_offset,
+                ) {
+                    return Some(ty);
+                }
+            }
+            Stmt::While(statement) => {
+                if let Some(ty) = expected_type_for_inferred_member_in_block(
+                    &statement.body,
+                    return_type,
+                    module,
+                    module_registry,
+                    struct_table,
+                    byte_offset,
+                ) {
+                    return Some(ty);
+                }
+            }
+            Stmt::Match { value, arms, .. } => {
+                for arm in arms {
+                    if pattern_contains_offset(&arm.pattern, byte_offset)
+                        && !matches!(value.ty, Type::Unknown)
+                    {
+                        return Some(value.ty.clone());
+                    }
+                    if let Some(ty) = expected_type_for_inferred_member_in_block(
+                        &arm.block,
+                        return_type,
+                        module,
+                        module_registry,
+                        struct_table,
+                        byte_offset,
+                    ) {
+                        return Some(ty);
+                    }
+                }
+            }
+            Stmt::Defer(block) => {
+                if let Some(ty) = expected_type_for_inferred_member_in_block(
+                    block,
+                    return_type,
+                    module,
+                    module_registry,
+                    struct_table,
+                    byte_offset,
+                ) {
+                    return Some(ty);
+                }
+            }
+            Stmt::Give { value, .. } | Stmt::Expr(value) => {
+                return expected_type_for_inferred_member_in_expr(
+                    value,
+                    module,
+                    module_registry,
+                    struct_table,
+                    byte_offset,
+                );
+            }
+            Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        }
+    }
+    None
+}
+
+fn pattern_contains_offset(pattern: &ysa_sema::MatchPattern, byte_offset: usize) -> bool {
+    match pattern {
+        ysa_sema::MatchPattern::TagVariant { span, .. }
+        | ysa_sema::MatchPattern::OptionSome { span, .. }
+        | ysa_sema::MatchPattern::Wildcard(span)
+        | ysa_sema::MatchPattern::Int(_, span)
+        | ysa_sema::MatchPattern::Bool(_, span)
+        | ysa_sema::MatchPattern::String(_, span)
+        | ysa_sema::MatchPattern::OptionNone(span) => {
+            span.start <= byte_offset && byte_offset <= span.end
+        }
+    }
+}
+
+fn expected_type_for_inferred_member_in_expr(
+    expr: &Expr,
+    module: &SemanticModule,
+    module_registry: &ModuleRegistry,
+    struct_table: &StructTable,
+    byte_offset: usize,
+) -> Option<Type> {
+    match &expr.kind {
+        ysa_sema::ExprKind::StructValueLiteral(fields) => {
+            let aggregate = match &expr.ty {
+                Type::Aggregate(aggregate) => Some(aggregate),
+                _ => None,
+            };
+            for field in fields {
+                if field.value.span.start <= byte_offset && byte_offset <= field.value.span.end {
+                    if let Some(aggregate) = aggregate
+                        && let Some(info) = struct_table.get_aggregate(aggregate)
+                        && let Some(expected_field) = info.fields.get(&field.name)
+                    {
+                        return Some(expected_field.ty.clone());
+                    }
+                    return expected_type_for_inferred_member_in_expr(
+                        &field.value,
+                        module,
+                        module_registry,
+                        struct_table,
+                        byte_offset,
+                    );
+                }
+            }
+            None
+        }
+        ysa_sema::ExprKind::Call(callee, args) => {
+            for (index, arg) in args.iter().enumerate() {
+                if arg.span.start <= byte_offset && byte_offset <= arg.span.end {
+                    if let Some(param_ty) =
+                        call_param_type(module, module_registry, expr, callee, index)
+                    {
+                        return Some(param_ty);
+                    }
+                    return expected_type_for_inferred_member_in_expr(
+                        arg,
+                        module,
+                        module_registry,
+                        struct_table,
+                        byte_offset,
+                    );
+                }
+            }
+            expected_type_for_inferred_member_in_expr(
+                callee,
+                module,
+                module_registry,
+                struct_table,
+                byte_offset,
+            )
+        }
+        ysa_sema::ExprKind::TagValueLiteral {
+            value: Some(value), ..
+        }
+        | ysa_sema::ExprKind::ErrorUnionOk(value)
+        | ysa_sema::ExprKind::ErrorUnionErr(value)
+        | ysa_sema::ExprKind::OptionSome(value)
+        | ysa_sema::ExprKind::AddressOf(value)
+        | ysa_sema::ExprKind::Not(value)
+        | ysa_sema::ExprKind::Deref(value)
+        | ysa_sema::ExprKind::Try(value)
+        | ysa_sema::ExprKind::Field(value, _) => expected_type_for_inferred_member_in_expr(
+            value,
+            module,
+            module_registry,
+            struct_table,
+            byte_offset,
+        ),
+        ysa_sema::ExprKind::SliceIndex(base, index) => expected_type_for_inferred_member_in_expr(
+            base,
+            module,
+            module_registry,
+            struct_table,
+            byte_offset,
+        )
+        .or_else(|| {
+            expected_type_for_inferred_member_in_expr(
+                index,
+                module,
+                module_registry,
+                struct_table,
+                byte_offset,
+            )
+        }),
+        ysa_sema::ExprKind::SliceRange { base, start, end } => {
+            expected_type_for_inferred_member_in_expr(
+                base,
+                module,
+                module_registry,
+                struct_table,
+                byte_offset,
+            )
+            .or_else(|| {
+                expected_type_for_inferred_member_in_expr(
+                    start,
+                    module,
+                    module_registry,
+                    struct_table,
+                    byte_offset,
+                )
+            })
+            .or_else(|| {
+                end.as_deref().and_then(|end| {
+                    expected_type_for_inferred_member_in_expr(
+                        end,
+                        module,
+                        module_registry,
+                        struct_table,
+                        byte_offset,
+                    )
+                })
+            })
+        }
+        ysa_sema::ExprKind::Binary(left, _, right)
+        | ysa_sema::ExprKind::Compare(left, _, right)
+        | ysa_sema::ExprKind::OrElse(left, right) => expected_type_for_inferred_member_in_expr(
+            left,
+            module,
+            module_registry,
+            struct_table,
+            byte_offset,
+        )
+        .or_else(|| {
+            expected_type_for_inferred_member_in_expr(
+                right,
+                module,
+                module_registry,
+                struct_table,
+                byte_offset,
+            )
+        }),
+        ysa_sema::ExprKind::Catch { expr, block, .. } => expected_type_for_inferred_member_in_expr(
+            expr,
+            module,
+            module_registry,
+            struct_table,
+            byte_offset,
+        )
+        .or_else(|| {
+            expected_type_for_inferred_member_in_block(
+                block,
+                &Type::Unknown,
+                module,
+                module_registry,
+                struct_table,
+                byte_offset,
+            )
+        }),
+        ysa_sema::ExprKind::ArrayValueLiteral(values) => values.iter().find_map(|value| {
+            expected_type_for_inferred_member_in_expr(
+                value,
+                module,
+                module_registry,
+                struct_table,
+                byte_offset,
+            )
+        }),
+        ysa_sema::ExprKind::Int(_)
+        | ysa_sema::ExprKind::Float(_)
+        | ysa_sema::ExprKind::Bool(_)
+        | ysa_sema::ExprKind::String(_)
+        | ysa_sema::ExprKind::StructTypeLiteral(_)
+        | ysa_sema::ExprKind::TagValueLiteral { value: None, .. }
+        | ysa_sema::ExprKind::OptionNone
+        | ysa_sema::ExprKind::Name(_)
+        | ysa_sema::ExprKind::InferredMember(_)
+        | ysa_sema::ExprKind::Builtin(_) => None,
+    }
+}
+
+fn call_param_type(
+    module: &SemanticModule,
+    module_registry: &ModuleRegistry,
+    call: &Expr,
+    callee: &Expr,
+    index: usize,
+) -> Option<Type> {
+    if let Type::Proc { params, .. } = &callee.ty {
+        return params.get(index).map(|param| param.ty.clone());
+    }
+    let resolved = call.resolved_to.as_ref().or(callee.resolved_to.as_ref())?;
+    if let Some(path) = &resolved.canonical_path {
+        if let Some(ty) = module_registry
+            .values()
+            .find_map(|module| module.proc_heads.get(path))
+            .and_then(|proc| proc.params.get(index))
+            .map(|param| param.binding.ty.clone())
+        {
+            return Some(ty);
+        }
+        return module
+            .decls
+            .iter()
+            .find_map(|decl| match decl {
+                Decl::Proc(proc) if &proc.canonical_path == path => proc.params.get(index),
+                _ => None,
+            })
+            .map(|param| param.binding.ty.clone());
+    }
+    module
+        .decls
+        .iter()
+        .find_map(|decl| match decl {
+            Decl::Proc(proc) if proc.definition_span == resolved.definition_span => {
+                proc.params.get(index)
+            }
+            _ => None,
+        })
+        .map(|param| param.binding.ty.clone())
+}
+
+fn completion_struct_table(heads: &[DeclHead], module_registry: &ModuleRegistry) -> StructTable {
+    let mut struct_table = collect_struct_table_from_heads(heads.iter());
+    for module in module_registry.values() {
+        for info in module.structs.iter() {
+            struct_table.insert(info.clone());
+        }
+    }
+    struct_table
+}
+
+fn tag_variant_completions(
+    struct_table: &StructTable,
+    expected_ty: &Type,
+    prefix: &str,
+) -> Vec<CompletionItem> {
+    let Type::Aggregate(aggregate) = expected_ty else {
+        return Vec::new();
+    };
+    let Some(info) = struct_table.get_aggregate(aggregate) else {
+        return Vec::new();
+    };
+    if info.kind != ysa_sema::AggregateKind::Tag {
+        return Vec::new();
+    }
+    let mut variants = info.fields.values().collect::<Vec<_>>();
+    variants.sort_by(|left, right| left.name.cmp(&right.name));
+    variants
+        .into_iter()
+        .filter(|field| field.name.starts_with(prefix))
+        .map(|field| CompletionItem {
+            label: format!(".{}", field.name),
+            detail: Some(display_type(&field.ty)),
+        })
+        .collect()
+}
+
 struct MemberCompletionContext {
     base_start: usize,
     base_end: usize,
@@ -1939,6 +2426,29 @@ fn builtin_completions(prefix: &str) -> Vec<CompletionItem> {
         detail: Some("builtin".to_string()),
     })
     .collect()
+}
+
+fn inferred_member_prefix_at(text: &str, byte_offset: usize) -> Option<String> {
+    let offset = byte_offset.min(text.len());
+    let mut prefix_start = offset;
+    while prefix_start > 0 {
+        let ch = text[..prefix_start].chars().next_back()?;
+        if !is_identifier_char(ch) {
+            break;
+        }
+        prefix_start -= ch.len_utf8();
+    }
+    if prefix_start == 0 || text[..prefix_start].chars().next_back()? != '.' {
+        return None;
+    }
+    let dot = prefix_start - '.'.len_utf8();
+    if dot > 0 {
+        let before_dot = text[..dot].chars().next_back()?;
+        if is_identifier_char(before_dot) {
+            return None;
+        }
+    }
+    Some(text[prefix_start..offset].to_string())
 }
 
 fn member_completion_context(text: &str, byte_offset: usize) -> Option<MemberCompletionContext> {
@@ -2028,121 +2538,16 @@ fn find_binding_note_in_block(block: &ysa_sema::Block, definition: Span) -> Opti
     None
 }
 
-fn display_type(ty: &Type) -> String {
-    match ty {
-        Type::Type => "type".to_string(),
-        Type::Allocator => "Allocator".to_string(),
-        Type::Gc => "GC".to_string(),
-        Type::Abi => "Abi".to_string(),
-        Type::Target => "Target".to_string(),
-        Type::TargetKind => "TargetKind".to_string(),
-        Type::TargetArch => "TargetArch".to_string(),
-        Type::TargetOs => "TargetOs".to_string(),
-        Type::Link => "Link".to_string(),
-        Type::LinkSet => "LinkSet".to_string(),
-        Type::Bool => "bool".to_string(),
-        Type::I8 => "i8".to_string(),
-        Type::I16 => "i16".to_string(),
-        Type::I32 => "i32".to_string(),
-        Type::I64 => "i64".to_string(),
-        Type::U8 => "u8".to_string(),
-        Type::U16 => "u16".to_string(),
-        Type::U32 => "u32".to_string(),
-        Type::U64 => "u64".to_string(),
-        Type::F32 => "f32".to_string(),
-        Type::F64 => "f64".to_string(),
-        Type::String => "string".to_string(),
-        Type::Slice { element, .. } => format!("[]{}", display_type(element)),
-        Type::UnknownArray {
-            element,
-            zero_terminated,
-            ..
-        } => {
-            let prefix = if *zero_terminated { "[*:0]" } else { "[*]" };
-            format!("{prefix}{}", display_type(element))
-        }
-        Type::FixedArray { element, len } => format!("[{len}]{}", display_type(element)),
-        Type::Option(inner) => format!("?{}", display_type(inner)),
-        Type::ErrorUnion { error, payload } => {
-            format!("{}!{}", display_type(error), display_type(payload))
-        }
-        Type::Pointer {
-            pointee, mutable, ..
-        } => {
-            if *mutable {
-                format!("^mut {}", display_type(pointee))
-            } else {
-                format!("^{}", display_type(pointee))
-            }
-        }
-        Type::Proc {
-            params,
-            return_type,
-        } => format!(
-            "proc({}) {}",
-            params
-                .iter()
-                .map(|param| format!("{}: {}", param.name, display_type(&param.ty)))
-                .collect::<Vec<_>>()
-                .join(", "),
-            display_type(return_type)
-        ),
-        Type::Aggregate(aggregate) => aggregate.name.clone(),
-        Type::Module(_) => "module".to_string(),
-        Type::ConstInt => "untyped int".to_string(),
-        Type::ConstFloat => "untyped float".to_string(),
-        Type::Unit => "unit".to_string(),
-        Type::Unknown => "_".to_string(),
-    }
-}
-
-fn display_value(value: &Value) -> String {
-    match value {
-        Value::Int(value) => value.to_string(),
-        Value::Float(bits) => format!("{}", f64::from_bits(*bits)),
-        Value::Bool(value) => value.to_string(),
-        Value::String(value) => format!("{value:?}"),
-        Value::Struct(fields) => format!(
-            ".{{{}}}",
-            fields
-                .iter()
-                .map(|(name, value)| format!("{name}: {}", display_value(value)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(display_value)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Value::Allocator(value) => value.display().to_string(),
-        Value::Abi(value) => value.display().to_string(),
-        Value::TargetKind(value) => value.display().to_string(),
-        Value::TargetArch(value) => value.display().to_string(),
-        Value::TargetOs(value) => value.display().to_string(),
-        Value::OptionNone => "none".to_string(),
-        Value::OptionSome(value) => format!("some({})", display_value(value)),
-        Value::Builtin(name) => format!("@{name}"),
-        Value::ExternProc { abi, symbol, ty } => {
-            format!(
-                "@extern({}, {symbol:?}, {})",
-                abi.display(),
-                display_type(ty)
-            )
-        }
-        Value::Type(ty) => display_type(ty),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use ysa_diagnostics::{Severity, Span};
     use ysa_sema::{CanonicalPath, Decl, ModuleKey, Type, Value, standard_library_source_path};
 
-    use super::{Database, DefinitionLocation, HoverInfo, LspWorkspace};
+    use super::{
+        Database, DefinitionLocation, HoverInfo, LspWorkspace, reachable_typed_modules_query,
+    };
 
     #[test]
     fn exposes_parse_sema_and_mir_queries() {
@@ -2339,6 +2744,17 @@ mod tests {
         let call_use = source.find("first(i32, values)").unwrap();
 
         assert_eq!(workspace.hover_at(path, call_use).unwrap().ty, "i32");
+        assert_eq!(
+            workspace.definition_at(path, call_use),
+            Some(DefinitionLocation {
+                module_key: ModuleKey::SourcePath(path.to_string()),
+                source_path: Some(path.to_string()),
+                span: Span::new(
+                    source.find("first :: proc").unwrap(),
+                    source.find("first :: proc").unwrap() + "first".len()
+                ),
+            })
+        );
     }
 
     #[test]
@@ -2419,6 +2835,102 @@ mod tests {
         workspace.open_document("src/math.ysa", math);
         let diagnostics = workspace.mir_diagnostics("src/main.ysa").unwrap();
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn lsp_workspace_handles_incomplete_proc_without_panicking() {
+        let source = r#"
+            main :: proc() i32 {
+                value ::
+                return value
+        "#;
+
+        let mut workspace = LspWorkspace::new();
+        workspace.open_document("src/main.ysa", source);
+
+        let diagnostics = workspace.located_diagnostics("src/main.ysa").unwrap();
+        assert!(!diagnostics.is_empty(), "{diagnostics:?}");
+
+        let offset = source.rfind("value").unwrap() + "value".len();
+        let _ = workspace.hover_at("src/main.ysa", offset);
+        let completions = workspace.completions_at("src/main.ysa", offset);
+        assert!(completions.iter().all(|item| !item.label.is_empty()));
+    }
+
+    #[test]
+    fn lsp_workspace_handles_incomplete_nested_const_without_panicking() {
+        let source = r#"
+            Box :: struct {
+                value ::
+            }
+
+            main :: proc() i32 {
+                return 0
+            }
+        "#;
+
+        let mut workspace = LspWorkspace::new();
+        workspace.open_document("src/main.ysa", source);
+
+        let diagnostics = workspace.located_diagnostics("src/main.ysa").unwrap();
+        assert!(!diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.range.is_some())
+        );
+
+        let offset = source.find("value").unwrap() + "value".len();
+        let _ = workspace.hover_at("src/main.ysa", offset);
+        let completions = workspace.completions_at("src/main.ysa", offset);
+        assert!(completions.iter().all(|item| !item.label.is_empty()));
+    }
+
+    #[test]
+    fn lsp_workspace_handles_incomplete_comptime_type_call_without_panicking() {
+        let source = r#"
+            Pair :: comptime proc(T: type) type {
+                return struct {
+                    value : T,
+                }
+            }
+
+            main :: proc(value: Pair() i32 {
+                return value.value
+            }
+        "#;
+
+        let mut workspace = LspWorkspace::new();
+        workspace.open_document("src/main.ysa", source);
+
+        let diagnostics = workspace.located_diagnostics("src/main.ysa").unwrap();
+        assert!(!diagnostics.is_empty(), "{diagnostics:?}");
+        let offset = source.find("value.value").unwrap() + "value.".len();
+        let _ = workspace.hover_at("src/main.ysa", offset);
+        let _ = workspace.completions_at("src/main.ysa", offset);
+    }
+
+    #[test]
+    fn lsp_workspace_keeps_local_completion_with_unresolved_names() {
+        let source = r#"
+            main :: proc(input: i32) i32 {
+                value :: missing_name
+                return in
+            }
+        "#;
+
+        let mut workspace = LspWorkspace::new();
+        workspace.open_document("src/main.ysa", source);
+
+        let offset = source.rfind("in").unwrap() + "in".len();
+        let completions = workspace.completions_at("src/main.ysa", offset);
+        assert_eq!(
+            completions
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["input"]
+        );
     }
 
     #[test]
@@ -2536,6 +3048,186 @@ mod tests {
                 .map(|item| item.label.as_str())
                 .collect::<Vec<_>>(),
             vec!["no", "yes"]
+        );
+    }
+
+    #[test]
+    fn lsp_workspace_completes_inferred_tag_variants_for_binding_type() {
+        let source = r#"
+            Answer :: tag {
+                no : void,
+                yes : i32,
+            }
+
+            main :: proc() Answer {
+                value : Answer = .ye
+                return value
+            }
+        "#;
+
+        let mut workspace = LspWorkspace::new();
+        workspace.open_document("src/main.ysa", source);
+        let offset = source.rfind(".ye").unwrap() + ".ye".len();
+        let completions = workspace.completions_at("src/main.ysa", offset);
+
+        assert_eq!(
+            completions
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![".yes"]
+        );
+    }
+
+    #[test]
+    fn lsp_workspace_completes_inferred_tag_variants_for_return_type() {
+        let source = r#"
+            Answer :: tag {
+                no : void,
+                yes : i32,
+            }
+
+            main :: proc() Answer {
+                return .n
+            }
+        "#;
+
+        let mut workspace = LspWorkspace::new();
+        workspace.open_document("src/main.ysa", source);
+        let offset = source.rfind(".n").unwrap() + ".n".len();
+        let completions = workspace.completions_at("src/main.ysa", offset);
+
+        assert_eq!(
+            completions
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![".no"]
+        );
+    }
+
+    #[test]
+    fn lsp_workspace_completes_inferred_tag_variants_for_assignment_value() {
+        let source = r#"
+            Answer :: tag {
+                no : void,
+                yes : i32,
+            }
+
+            main :: proc() Answer {
+                value : Answer = Answer.no
+                value = .ye
+                return value
+            }
+        "#;
+
+        let mut workspace = LspWorkspace::new();
+        workspace.open_document("src/main.ysa", source);
+        let offset = source.rfind(".ye").unwrap() + ".ye".len();
+        let completions = workspace.completions_at("src/main.ysa", offset);
+
+        assert_eq!(
+            completions
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![".yes"]
+        );
+    }
+
+    #[test]
+    fn lsp_workspace_completes_inferred_tag_variants_for_call_argument() {
+        let source = r#"
+            Answer :: tag {
+                no : void,
+                yes : i32,
+            }
+
+            take :: proc(answer: Answer) Answer {
+                return answer
+            }
+
+            main :: proc() Answer {
+                return take(.ye)
+            }
+        "#;
+
+        let mut workspace = LspWorkspace::new();
+        workspace.open_document("src/main.ysa", source);
+        let offset = source.rfind(".ye").unwrap() + ".ye".len();
+        let completions = workspace.completions_at("src/main.ysa", offset);
+
+        assert_eq!(
+            completions
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![".yes"]
+        );
+    }
+
+    #[test]
+    fn lsp_workspace_completes_inferred_tag_variants_for_struct_field_value() {
+        let source = r#"
+            Answer :: tag {
+                no : void,
+                yes : i32,
+            }
+
+            Box :: struct {
+                answer : Answer,
+            }
+
+            main :: proc() Box {
+                return Box.{ answer: .ye }
+            }
+        "#;
+
+        let mut workspace = LspWorkspace::new();
+        workspace.open_document("src/main.ysa", source);
+        let offset = source.rfind(".ye").unwrap() + ".ye".len();
+        let completions = workspace.completions_at("src/main.ysa", offset);
+
+        assert_eq!(
+            completions
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![".yes"]
+        );
+    }
+
+    #[test]
+    fn lsp_workspace_completes_inferred_tag_variants_for_match_pattern() {
+        let source = r#"
+            Answer :: tag {
+                no : void,
+                yes : i32,
+            }
+
+            main :: proc(value: Answer) i32 {
+                match value {
+                    .ye => {
+                        return 1
+                    }
+                    _ => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+
+        let mut workspace = LspWorkspace::new();
+        workspace.open_document("src/main.ysa", source);
+        let offset = source.rfind(".ye").unwrap() + ".ye".len();
+        let completions = workspace.completions_at("src/main.ysa", offset);
+
+        assert_eq!(
+            completions
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![".yes"]
         );
     }
 
@@ -2790,6 +3482,55 @@ mod tests {
     }
 
     #[test]
+    fn mir_analyzes_imported_bodies_with_resolved_header_types() {
+        let main = r#"
+            io :: @import("./io.ysa")
+            file :: @import("./file.ysa")
+
+            main :: proc() u8 {
+                io_value : io.Io = io.Io.{
+                    canceled: false,
+                }
+                item : file.File = file.File.{}
+                return item.run(io_value)
+            }
+        "#;
+        let io = r#"
+            Io :: struct {
+                canceled : bool,
+
+                cancel_requested :: proc(self: Io) bool {
+                    return self.canceled
+                }
+            }
+        "#;
+        let file = r#"
+            io :: @import("./io.ysa")
+
+            File :: struct {
+                run :: proc(self: File, io_value: io.Io) u8 {
+                    match io_value.cancel_requested() {
+                        true => {
+                            return 1
+                        }
+                        false => {
+                            return 2
+                        }
+                    }
+                }
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/io.ysa", io);
+        db.insert_source("src/file.ysa", file);
+
+        let diagnostics = db.mir_diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
     fn mir_lowers_reachable_imported_proc_bodies() {
         let main = r#"
             math :: @import("./math.ysa")
@@ -2845,6 +3586,35 @@ mod tests {
             "{diagnostics:?}"
         );
         let _ = db.mir(source_id);
+    }
+
+    #[test]
+    fn invalid_place_diagnostics_have_source_locations() {
+        let source = r#"
+            main :: proc() i32 {
+                missing = 1
+                value : i32 = 1
+                value^ = 2
+                return value
+            }
+        "#;
+
+        let (db, source_id) = Database::from_source("<test>", source);
+        let diagnostics = db.located_mir_diagnostics(source_id);
+        let missing = diagnostics
+            .iter()
+            .find(|diag| diag.message.contains("unknown binding `missing`"))
+            .unwrap_or_else(|| panic!("expected missing binding diagnostic: {diagnostics:?}"));
+        let deref = diagnostics
+            .iter()
+            .find(|diag| {
+                diag.message
+                    .contains("cannot dereference non-pointer type `i32`")
+            })
+            .unwrap_or_else(|| panic!("expected invalid dereference diagnostic: {diagnostics:?}"));
+
+        assert!(missing.range.is_some(), "{missing:?}");
+        assert!(deref.range.is_some(), "{deref:?}");
     }
 
     #[test]
@@ -3056,8 +3826,8 @@ mod tests {
         assert_eq!(
             db.hover_at(source_id, member_use),
             Some(HoverInfo {
-                ty: "_".to_string(),
-                value: None,
+                ty: "proc() i64".to_string(),
+                value: Some("Vec2.zero".to_string()),
                 note: Some("zero note".to_string()),
                 definition: Some(DefinitionLocation {
                     module_key: ModuleKey::SourcePath("<test>".to_string()),
@@ -3139,7 +3909,13 @@ mod tests {
         let ysa_sema::Stmt::Bind { value, .. } = &proc.body.statements[1] else {
             panic!("expected imported member binding");
         };
-        assert_eq!(value.ty, Type::Unknown);
+        assert_eq!(
+            value.ty,
+            Type::Proc {
+                params: Vec::new(),
+                return_type: Arc::new(Type::I64),
+            }
+        );
     }
 
     #[test]
@@ -3547,8 +4323,12 @@ mod tests {
                 return math.parse()
             }
 
+            fail :: proc() ParseError!i32 {
+                return ParseError.invalid
+            }
+
             main :: proc() i32 {
-                value := run() catch |err| {
+                value := fail() catch |err| {
                     match err {
                         .invalid => {
                             give 0
@@ -3574,6 +4354,179 @@ mod tests {
 
         let diagnostics = db.diagnostics(main_id);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        let typed = db.full_typed_module(main_id).value;
+        let run = typed
+            .module
+            .decls
+            .iter()
+            .find_map(|decl| match decl {
+                Decl::Proc(proc) if proc.name == "run" => Some(proc),
+                _ => None,
+            })
+            .unwrap();
+        let Type::ErrorUnion { error, payload } = &run.return_type else {
+            panic!("expected error union return");
+        };
+        assert!(matches!(payload.as_ref(), Type::I32));
+        assert!(
+            matches!(error.as_ref(), Type::Aggregate(aggregate)
+                if aggregate.name == "ParseError"
+                    && aggregate.module_key == Some(ModuleKey::SourcePath("src/math.ysa".to_string()))
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn validates_direct_protocol_conformance_with_self_signatures() {
+        let source = r#"
+            Equatable :: protocol {
+                same :: proc(self: Self, other: Self) bool
+            }
+
+            Point :: struct {
+                x : i32,
+
+                same :: proc(self: Point, other: Point) bool {
+                    return self.x == other.x
+                }
+            }
+
+            check :: proc(T: @conforms(Equatable), left: T, right: T) bool {
+                return left.same(right)
+            }
+
+            main :: proc() i32 {
+                left :: Point.{ x: 1 }
+                right :: Point.{ x: 1 }
+                match check(Point, left, right) {
+                    true => {
+                        return 1
+                    }
+                    false => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+
+        let (db, source_id) = Database::from_source("src/main.ysa", source);
+        let diagnostics = db.mir_diagnostics(source_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn validates_imported_container_member_protocol_conformance() {
+        let main = r#"
+            math :: @import("./math.ysa")
+
+            Equatable :: protocol {
+                same :: proc(self: Self, other: Self) bool
+            }
+
+            check :: proc(T: @conforms(Equatable), left: T, right: T) bool {
+                return left.same(right)
+            }
+
+            main :: proc() i32 {
+                left :: math.Point.{ x: 1 }
+                right :: math.Point.{ x: 2 }
+                match check(math.Point, left, right) {
+                    true => {
+                        return 1
+                    }
+                    false => {
+                        return 0
+                    }
+                }
+            }
+        "#;
+        let math = r#"
+            Point :: struct {
+                x : i32,
+
+                same :: proc(self: Point, other: Point) bool {
+                    return self.x == other.x
+                }
+            }
+        "#;
+
+        let mut db = Database::new();
+        let main_id = db.insert_source("src/main.ysa", main);
+        db.insert_source("src/math.ysa", math);
+
+        let diagnostics = db.mir_diagnostics(main_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn reachable_graph_keeps_multiple_specializations_of_same_proc() {
+        let source = r#"
+            identity :: proc(T: type, value: T) T {
+                return value
+            }
+
+            main :: proc() i32 {
+                left :: identity(i32, 20)
+                right :: identity(u64, 22)
+                return left + @intCast(i32, right)
+            }
+        "#;
+
+        let (db, source_id) = Database::from_source("src/main.ysa", source);
+        let diagnostics = db.mir_diagnostics(source_id);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        let reachable = reachable_typed_modules_query(&db, db.lookup_source(source_id));
+        let module = reachable
+            .iter()
+            .find(|module| module.source == db.lookup_source(source_id))
+            .unwrap();
+        let mut instantiated = module
+            .typed
+            .module
+            .decls
+            .iter()
+            .filter_map(|decl| match decl {
+                Decl::Proc(proc)
+                    if proc.name == "identity" && proc.canonical_path.instantiation.is_some() =>
+                {
+                    Some(proc.return_type.display())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        instantiated.sort();
+
+        assert_eq!(instantiated, vec!["i32", "u64"]);
+    }
+
+    #[test]
+    fn specialized_proc_body_diagnostics_point_to_generic_source() {
+        let source = r#"
+            bad :: proc(T: type, value: T) T {
+                return true
+            }
+
+            main :: proc() i32 {
+                return bad(i32, 1)
+            }
+        "#;
+
+        let (db, source_id) = Database::from_source("src/main.ysa", source);
+        let diagnostics = db.located_mir_diagnostics(source_id);
+        let diagnostic = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.message.contains("Return type mismatch."))
+            .unwrap_or_else(|| panic!("expected specialized return diagnostic: {diagnostics:?}"));
+        let true_expr = source.find("true").unwrap();
+
+        assert_eq!(
+            diagnostic.span,
+            Some(Span::new(true_expr, true_expr + "true".len()))
+        );
+        assert_eq!(diagnostic.range.as_ref().unwrap().start.line, 3);
     }
 
     #[test]

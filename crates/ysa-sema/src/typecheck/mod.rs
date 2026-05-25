@@ -85,8 +85,7 @@ fn classify_runtime_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
             | Type::TargetArch
             | Type::TargetOs
             | Type::Link
-            | Type::LinkSet
-            | Type::Proc { .. } => ParamMode::Comptime,
+            | Type::LinkSet => ParamMode::Comptime,
             _ => ParamMode::Runtime,
         }
     }

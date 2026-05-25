@@ -1,7 +1,7 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::{Command, ExitCode, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -28,11 +28,143 @@ fn run() -> Result<(), String> {
     match args.next().as_deref() {
         Some("e2e") => run_e2e(args.collect()),
         Some("e2e-matrix") => run_e2e_matrix(args.collect()),
+        Some("test-all-platforms") => run_test_all_platforms(args.collect()),
         _ => {
             print_usage();
             Ok(())
         }
     }
+}
+
+fn run_test_all_platforms(args: Vec<String>) -> Result<(), String> {
+    let options = parse_test_all_platforms_options(args)?;
+    require_command("cargo")?;
+    require_command("clang")?;
+    require_command("aarch64-linux-gnu-gcc")?;
+    require_command("qemu-aarch64")?;
+    let aarch64_sysroot = options
+        .aarch64_sysroot
+        .map(validate_aarch64_sysroot)
+        .unwrap_or_else(resolve_aarch64_sysroot)?;
+
+    println!("==> host workspace tests");
+    run_command(
+        Command::new("cargo")
+            .arg("test")
+            .arg("-q")
+            .stdin(Stdio::inherit()),
+    )?;
+
+    println!("==> aarch64-linux native e2e tests via qemu-aarch64");
+    run_command(
+        Command::new("cargo")
+            .arg("test")
+            .arg("-q")
+            .arg("-p")
+            .arg("ysa-driver")
+            .env("YSA_NATIVE_E2E_TARGET", "aarch64-linux")
+            .env("YSA_AARCH64_LINUX_SYSROOT", &aarch64_sysroot)
+            .stdin(Stdio::inherit()),
+    )?;
+
+    println!("all platform tests passed");
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct TestAllPlatformsOptions {
+    aarch64_sysroot: Option<PathBuf>,
+}
+
+fn parse_test_all_platforms_options(args: Vec<String>) -> Result<TestAllPlatformsOptions, String> {
+    let mut options = TestAllPlatformsOptions::default();
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--aarch64-sysroot" | "--sysroot" => {
+                let Some(value) = iter.next() else {
+                    return Err(format!("missing value after `{arg}`"));
+                };
+                options.aarch64_sysroot = Some(PathBuf::from(value));
+            }
+            "--help" | "-h" => {
+                print_usage();
+                return Ok(options);
+            }
+            other => return Err(format!("unknown test-all-platforms option `{other}`")),
+        }
+    }
+    Ok(options)
+}
+
+fn require_command(name: &str) -> Result<(), String> {
+    Command::new(name)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| format!("missing required command `{name}`: {error}"))
+        .and_then(|status| {
+            status
+                .success()
+                .then_some(())
+                .ok_or_else(|| format!("required command `{name}` failed --version"))
+        })
+}
+
+fn resolve_aarch64_sysroot() -> Result<PathBuf, String> {
+    if let Some(value) = env::var_os("YSA_AARCH64_LINUX_SYSROOT") {
+        return validate_aarch64_sysroot(PathBuf::from(value));
+    }
+
+    let output = Command::new("aarch64-linux-gnu-gcc")
+        .arg("-print-sysroot")
+        .output()
+        .map_err(|error| format!("failed to query aarch64-linux-gnu-gcc sysroot: {error}"))?;
+    if output.status.success() {
+        let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !value.is_empty() {
+            let path = PathBuf::from(value);
+            if path.is_dir() {
+                return Ok(path);
+            }
+        }
+    }
+
+    ["/usr/aarch64-linux-gnu", "/usr/aarch64-linux-gnu/libc"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_dir())
+        .ok_or_else(|| {
+            "could not resolve an aarch64 Linux sysroot; pass --aarch64-sysroot or set YSA_AARCH64_LINUX_SYSROOT".to_string()
+        })
+}
+
+fn validate_aarch64_sysroot(path: PathBuf) -> Result<PathBuf, String> {
+    path.is_dir()
+        .then_some(path.clone())
+        .ok_or_else(|| format!("aarch64 sysroot does not exist: {}", path.display()))
+}
+
+fn run_command(command: &mut Command) -> Result<(), String> {
+    let rendered = format_command(command);
+    let status = command
+        .status()
+        .map_err(|error| format!("failed to run `{rendered}`: {error}"))?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("command failed: `{rendered}`"))
+}
+
+fn format_command(command: &Command) -> String {
+    let mut parts = vec![command.get_program().to_string_lossy().into_owned()];
+    parts.extend(
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned()),
+    );
+    parts.join(" ")
 }
 
 fn run_e2e(args: Vec<String>) -> Result<(), String> {
@@ -467,6 +599,7 @@ fn print_usage() {
     println!(
         "  cargo run -p xtask -- e2e-matrix [--target <x86_64-linux|aarch64-linux>] [--sysroot <path>] [--runner <cmd...>] [--release] [--list]"
     );
+    println!("  cargo run -p xtask -- test-all-platforms [--aarch64-sysroot <path>]");
     println!();
     println!("notes:");
     println!(

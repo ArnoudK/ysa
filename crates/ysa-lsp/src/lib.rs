@@ -800,6 +800,31 @@ mod tests {
     }
 
     #[test]
+    fn completion_response_lists_inferred_tag_variants() {
+        let source = "Answer :: tag {\n    no : void,\n    yes : i32,\n}\n\nmain :: proc() Answer {\n    return .ye\n}\n";
+        let input = framed_messages([
+            did_open_message("src/main.ysa", source),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "textDocument/completion",
+                "params": {
+                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "position": { "line": 6, "character": 14 },
+                },
+            })
+            .to_string(),
+        ]);
+        let mut output = Vec::new();
+
+        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+
+        let response = String::from_utf8(output).unwrap();
+        assert!(response.contains("\"id\":12"));
+        assert!(response.contains("\"label\":\".yes\""));
+    }
+
+    #[test]
     fn completion_response_lists_local_bindings() {
         let source = "main :: proc(input: i32) i32 {\n    inner :: 2\n    return in\n}\n";
         let input = framed_messages([

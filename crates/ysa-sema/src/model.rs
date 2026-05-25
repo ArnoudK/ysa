@@ -554,6 +554,7 @@ pub enum Value {
     Struct(Vec<(String, Value)>),
     Array(Vec<Value>),
     Allocator(AllocatorKind),
+    Null(Type),
     Abi(AbiKind),
     TargetKind(TargetKindValue),
     TargetArch(TargetArchValue),
@@ -564,6 +565,10 @@ pub enum Value {
     ExternProc {
         abi: AbiKind,
         symbol: String,
+        ty: Type,
+    },
+    ProcRef {
+        canonical_path: CanonicalPath,
         ty: Type,
     },
     Type(Type),
@@ -1165,11 +1170,11 @@ impl TargetOsValue {
 
 impl PartialEq for AggregateType {
     fn eq(&self, other: &Self) -> bool {
+        if self.is_resolved() && other.is_resolved() {
+            return self.module_key == other.module_key && self.decl_id == other.decl_id;
+        }
         self.name == other.name
-            && ((self.name.contains('(')
-                && self.module_key.is_some()
-                && other.module_key.is_some())
-                || (self.module_key == other.module_key && self.decl_id == other.decl_id)
+            && (self.name.contains('(')
                 || !self.is_resolved()
                 || !other.is_resolved())
     }
@@ -1312,7 +1317,7 @@ impl CanonicalPath {
         Self {
             module: self.module.clone(),
             segments,
-            instantiation: None,
+            instantiation: self.instantiation.clone(),
         }
     }
 

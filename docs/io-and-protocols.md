@@ -33,6 +33,9 @@ Reader :: protocol {
 
 Writer :: protocol {
     write :: proc(self: ^mut Self, io: Io, bytes: []u8) Error!u64
+}
+
+Flusher :: protocol {
     flush :: proc(self: ^mut Self, io: Io) Error!void
 }
 ```
@@ -123,6 +126,7 @@ The first standard IO surface should be small:
 ```ysa
 Error :: error {
     unsupported,
+    interrupted,
     canceled,
     timeout,
     would_block,
@@ -144,6 +148,30 @@ Timeout :: tag {
 }
 ```
 
+`Limit` is the standard way to bound operations that can consume an arbitrary
+amount of input. `std.io` provides helpers for constructing, comparing, slicing,
+and subtracting limits:
+
+- `limit_unlimited`
+- `limit_limited`
+- `limit_min`
+- `limit_min_int`
+- `limit_to_int`
+- `limit_subtract`
+- `limit_slice`
+- `limit_slice_mut`
+
+Reader and writer calls use explicit short-operation semantics:
+
+- `read` may return fewer bytes than requested.
+- `read` returns `0` only for EOF when no bytes were read.
+- `read_exact` treats EOF before the destination is full as `Error.broken_pipe`.
+- `read_all_alloc` reads until EOF or `Limit.limited(n)`, grows with the
+  caller-provided `Allocator`, and returns the initialized byte prefix.
+- `write` may accept fewer bytes than provided.
+- `write_all` keeps writing until all bytes are accepted.
+- `write_all` treats a zero-byte write before completion as `Error.broken_pipe`.
+
 Core protocols:
 
 ```ysa
@@ -153,6 +181,9 @@ Reader :: protocol {
 
 Writer :: protocol {
     write :: proc(self: ^mut Self, io: Io, bytes: []u8) Error!u64
+}
+
+Flusher :: protocol {
     flush :: proc(self: ^mut Self, io: Io) Error!void
 }
 
@@ -162,7 +193,7 @@ Seekable :: protocol {
 }
 
 Closable :: protocol {
-    close :: proc(self: ^mut Self, io: Io) void
+    close :: proc(self: ^mut Self, io: Io) Error!void
 }
 ```
 
@@ -205,9 +236,13 @@ io :: @import("./io.ysa")
 Dir :: struct {
     handle : DirHandle,
 
-    open :: proc(self: ^mut Dir, io_value: io.Io, path: []u8, flags: OpenFlags) io.Error!File
-    create :: proc(self: ^mut Dir, io_value: io.Io, path: []u8, flags: CreateFlags) io.Error!File
-    close :: proc(self: ^mut Dir, io_value: io.Io) void
+    open :: proc(self: ^mut Dir, io_value: io.Io, path: string, flags: OpenFlags) io.Error!File
+    create :: proc(self: ^mut Dir, io_value: io.Io, path: string, flags: CreateFlags) io.Error!File
+    open_dir :: proc(self: ^mut Dir, io_value: io.Io, path: string) io.Error!Dir
+    make_dir :: proc(self: ^mut Dir, io_value: io.Io, path: string) io.Error!void
+    stat_path :: proc(self: ^mut Dir, io_value: io.Io, path: string) io.Error!Stat
+    iterate :: proc(self: ^mut Dir, buffer: []mut u8) DirIterator
+    close :: proc(self: ^mut Dir, io_value: io.Io) io.Error!void
 }
 
 File :: struct {
@@ -216,9 +251,34 @@ File :: struct {
     read :: proc(self: ^mut File, io_value: io.Io, out: []mut u8) io.Error!u64
     write :: proc(self: ^mut File, io_value: io.Io, bytes: []u8) io.Error!u64
     flush :: proc(self: ^mut File, io_value: io.Io) io.Error!void
-    close :: proc(self: ^mut File, io_value: io.Io) void
+    stat :: proc(self: ^mut File, io_value: io.Io) io.Error!Stat
+    close :: proc(self: ^mut File, io_value: io.Io) io.Error!void
 }
 ```
+
+Directory iteration is explicit-buffer based. `Dir.iterate(buffer)` creates a
+`DirIterator` over an open directory handle. `DirIterator.next(io, scratch)`
+returns `Error!Entry`; `Entry.name` points into caller-provided `scratch`, and
+`Entry.eof` marks end of stream. No allocation is hidden in iteration.
+
+`std.file.process()` returns explicit process IO state with `stdin`, `stdout`,
+and `stderr` file handles. Standard streams are not hidden globals; code that
+uses them asks for process state and still passes `std.io.Io` to blocking
+operations.
+
+`std.file.File` is part of the `std.io` protocol surface. It conforms to
+`Reader`, `Writer`, `Flusher`, `Seekable`, and `Closable`, so generic helpers
+such as `std.io.read_exact`, `std.io.write_all`, and `std.io.flush` work on
+files without a file-specific duplicate API. File methods check cancellation
+before blocking platform calls and report `Error.closed` for closed handles
+before making platform calls. `close` is not idempotent: closing an already
+closed file or owned directory returns `Error.closed`, and platform close
+failures are reported instead of being discarded.
+
+`std.path` owns pure path operations that do not touch the filesystem:
+`basename`, `dirname`, `extension`, and `join_needs_separator`. These operate on
+byte slices so they can work with string literals and allocated path buffers
+without introducing an owning string type.
 
 Buffered readers and writers should be concrete adapters, not hidden global
 state:
@@ -259,13 +319,20 @@ Futures, cancellation, groups, timeouts, and clocks belong in `std.io`:
 ```ysa
 io.cancel_requested() bool
 io.sleep(timeout) Error!void
-io.async(task) Error!Future
+io.async(task: proc() Error!void) Error!Future
 io.await(future) Error!void
 io.cancel(future) void
-io.group_async(group, task) Error!void
+io.group_async(group, task: proc() Error!void) Error!void
 io.group_wait(group) Error!void
 io.group_cancel(group) void
 ```
+
+In sync mode, `async` executes the task immediately and stores completion plus
+the first task error in the returned `Future`. `await` returns `Error.canceled`
+for canceled futures, propagates the stored task error for failed futures, and
+returns normally for completed successful futures. `group_async` records task
+completion and preserves the first task error in the group; `group_wait`
+propagates that first error.
 
 This should come after static protocols. The first implementation can start with
 sync IO while preserving the `Io` parameter in every blocking signature. The
@@ -275,16 +342,38 @@ implementation still belongs in `std`, using explicit platform declarations.
 
 The platform boundary should be small and visible. `std.io` and `std.file`
 should be written in YSA on top of explicit low-level declarations, for example
-extern C calls or a future explicit syscall builtin. There should not be a
+extern C calls or a future explicit syscall builtin. Concrete OS declarations
+live under modules such as `std.platform.linux`; higher std code depends on
+selected platform surfaces such as `std.platform.file`. There should not be a
 hidden compiler or runtime implementation of `std.io`.
 
-Platform-specific files should provide the primitive operations:
+Platform selection is a compile-time module boundary. Public surface modules
+such as `std.platform.file`, `std.platform.time`, `std.platform.thread`, and
+`std.platform.event` bind through `std.platform.current`, which currently
+selects the Linux backend modules because the implemented native targets are
+Linux `x86_64` and Linux `aarch64`. Once declaration discovery is target-aware,
+`std.platform.current` should contain the `@target()` match and unsupported
+targets must produce a compile-time diagnostic with `@compileError`; it must
+not silently choose another platform.
+
+OS-specific declarations are split by capability under modules such as
+`std.platform.linux.file`, `std.platform.linux.time`,
+`std.platform.linux.thread`, and `std.platform.linux.event`. This keeps the
+raw platform ABI narrow: `std.file` does not import thread declarations, and
+`std.io` time code does not import file syscalls.
+
+Platform-specific files provide the current primitive operations:
 
 - open, close, read, write, seek, and flush for `std.file`,
 - monotonic/realtime clock reads,
-- sleep or wait primitives,
-- thread creation and joining,
-- event polling for evented IO.
+- sleep primitives,
+- current-thread identity, thread equality, raw pthread create/join
+  declarations,
+- `poll` declarations and a typed `std.platform.event.poll` wrapper.
+
+The raw thread declarations are platform boundary pieces, not a scheduler.
+`std.io.threaded` still needs YSA-owned task storage, cancellation propagation,
+and joining semantics before it can use them.
 
 Everything above those primitives, including buffering, futures, groups,
 cancellation, copy loops, `read_exact`, `write_all`, and scheduler policy, is
@@ -297,85 +386,41 @@ platform primitives. The compiler should not know how IO works.
 
 Compiler features needed:
 
-- Finish compile-time specialization hardening: preserve provenance for
-  specialized proc bodies, and cover multiple specializations of the same proc
-  in one reachable build graph.
-- Finish structural protocol conformance checking for `T: @conforms(P)` across
-  direct calls and imported container-member calls.
+- Let target-selected module values participate in early declaration discovery,
+  so `std.platform.current` can use `@target()` for backend selection.
 - Add `@protocol(P)` dynamic protocol object types only after static protocol
   calls work.
 - Lower dynamic protocol values as object pointer plus method table.
-- Support `Self` in protocol method signatures as the conforming concrete type.
 - Support generic return types for futures, eventually `Future(T)`, so async
   tasks can return values instead of only signaling completion.
-- Support function values with captures or an explicit closure/task type.
-  Current `proc() void` tasks are too small for real schedulers.
-- Support a clean way to store task result/error state inside `Future`.
-- Improve aliasing diagnostics around copying between overlapping slices.
-- Make error aliases preserve identity across imports so `std.io.Error!T` and
-  local aliases behave predictably with `try`.
+- Support function values with captures or an explicit closure/task type. Plain
+  top-level `proc(...)` values can already be passed and called, but real
+  schedulers need task state.
+- Support payload result storage for generic `Future(T)`.
 
 Platform boundary needed:
 
-- Define one explicit low-level platform module layout, for example
-  `std/platform/linux.ysa`.
-- Add platform declarations for open, close, read, write, seek, flush/fsync,
-  clock, sleep/wait, thread spawn/join, and event polling.
-- Decide whether platform calls use `@extern(.c, ...)` first or a dedicated
-  explicit syscall builtin later.
-- Add target-conditioned imports or comptime target selection so `std.file`
-  chooses the right platform file.
-- Map platform errors into `std.io.Error` in YSA code.
 - Keep platform handles opaque but typed, so `std.file.FileHandle` and
   `std.file.DirHandle` cannot be mixed accidentally.
+- Use `@null(T)` only at explicit platform/FFI boundaries that require a null
+  pointer value.
 
 `std.io` work needed:
 
-- Replace `Error.unsupported` in `now` with platform clock calls.
-- Replace non-zero `sleep` with platform sleep/wait calls.
-- Implement `read_all_alloc`.
-- Implement buffered adapters for arbitrary `Reader` and `Writer`, not only
-  in-memory buffers.
-- Make cancellation observable by long-running helpers.
-- Define precise short-read and short-write semantics.
-- Define EOF representation. Either use `0` byte reads like POSIX-style APIs or
-  add a distinct `end_of_stream` error; choose one rule and use it everywhere.
-- Decide whether `flush` is required on every `Writer` or split it into a
-  separate `Flusher` protocol.
-
-`std.file` work needed:
-
-- Move the current libc declarations behind an explicit platform module such as
-  `std.platform.linux`.
-- Replace coarse `Error.unexpected` syscall failures with explicit errno
-  mapping.
-- Re-enable cooperative cancellation checks once imported value-method and
-  imported field resolution are reliable inside nested std modules.
-- Make `std.file.File` satisfy `std.io.Reader` and `std.io.Writer` when reached
-  through nested imports such as `std.file.File`.
-- Add process-provided standard streams without hidden globals. They should come
-  from explicit process/init state.
-- Add path handling in `std.file` or a separate `std.path`.
-- Make close idempotence and ownership rules explicit.
+- Implement buffered adapters for arbitrary `Reader` and `Writer` types after
+  generated generic method bodies resolve imported type functions reliably.
 
 Concurrency work needed:
 
 - Implement `threaded(alloc)` as a YSA scheduler over platform threads.
 - Implement `evented(alloc)` as a YSA event loop over platform polling APIs.
-- Define how `Future` stores completion, cancellation, and errors.
-- Define `Group` as owned task aggregation, including cancellation and first
-  error behavior.
-- Define whether cancellation is cooperative only. If it is, every blocking std
-  helper must check it at well-defined points.
-- Add tests for sync-mode `async`, `await`, group completion, and cancellation.
-- Add tests for scheduler behavior once platform thread primitives exist.
+- Extend `Group` into owned task aggregation once platform schedulers can keep
+  task handles.
+- Add tests for scheduler behavior once `std.io.threaded` and `std.io.evented`
+  own real scheduler state.
 
 Verification work needed:
 
-- Add positive std examples that compile and run buffer IO.
-- Add positive std examples that compile and run sync file IO.
-- Add positive examples for `write_all`, `copy`, `read_all_alloc`, and
-  cancellation.
 - Add LSP/diagnostic checks for failed protocol conformance with source spans
   and fix suggestions.
 - Keep negative tests focused on compiler diagnostics, not on documenting

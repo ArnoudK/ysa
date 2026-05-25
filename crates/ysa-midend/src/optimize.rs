@@ -220,6 +220,12 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut HashSet<LocalId>) {
                 collect_operand_uses(arg, locals);
             }
         }
+        Rvalue::CallPtr { callee, args, .. } => {
+            collect_operand_uses(callee, locals);
+            for arg in args {
+                collect_operand_uses(arg, locals);
+            }
+        }
     }
 }
 
@@ -242,6 +248,7 @@ fn rvalue_is_pure(value: &Rvalue) -> bool {
     !matches!(
         value,
         Rvalue::Call { .. }
+            | Rvalue::CallPtr { .. }
             | Rvalue::Alloc { .. }
             | Rvalue::Collect { .. }
             | Rvalue::Realloc { .. }
@@ -476,6 +483,24 @@ fn remap_rvalue(value: Rvalue, remap: &HashMap<LocalId, LocalId>) -> Rvalue {
             callee,
             abi,
             safepoint,
+            args: args
+                .into_iter()
+                .map(|arg| remap_operand(arg, remap))
+                .collect(),
+        },
+        Rvalue::CallPtr {
+            source,
+            ty,
+            callee,
+            params,
+            return_type,
+            args,
+        } => Rvalue::CallPtr {
+            source,
+            ty,
+            callee: remap_operand(callee, remap),
+            params,
+            return_type,
             args: args
                 .into_iter()
                 .map(|arg| remap_operand(arg, remap))

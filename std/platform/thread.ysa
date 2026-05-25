@@ -1,0 +1,23 @@
+current :: @import("./current.ysa")
+backend :: current.thread
+
+ThreadHandle :: struct {
+    id : u64,
+}
+
+self :: proc() ThreadHandle {
+    return ThreadHandle.{
+        id: backend.pthread_self(),
+    }
+}
+
+equal :: proc(left: ThreadHandle, right: ThreadHandle) bool {
+    match backend.pthread_equal(left.id, right.id) == 0 {
+        true => {
+            return false
+        }
+        false => {
+            return true
+        }
+    }
+}
