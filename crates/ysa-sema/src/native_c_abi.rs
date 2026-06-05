@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use ysa_target::Target;
 
 use crate::{AggregateType, ProcTypeParam, Type};
@@ -59,7 +60,7 @@ where
         &mut pieces,
     )
     .map_err(|message| format!("extern C aggregate ABI for `{}` {message}", aggregate.name))?;
-    classify_sysv_x86_64_aggregate(aggregate.name.as_str(), layout, &pieces, target)
+    classify_sysv_x86_64_aggregate(aggregate.name.as_ref(), layout, &pieces, target)
 }
 
 pub fn classify_native_c_aggregate_fields_pass_mode(
@@ -89,7 +90,7 @@ where
         return Err("extern proc value must carry proc type".to_string());
     };
 
-    for ProcTypeParam { ty, .. } in params {
+    for ProcTypeParam { ty, .. } in params.iter() {
         validate_native_c_extern_type_support(ty, target, lookup_fields)?;
     }
     validate_native_c_extern_type_support(return_type, target, lookup_fields)
@@ -164,7 +165,7 @@ fn classify_sysv_x86_64_aggregate(
             .iter()
             .copied()
             .filter(|piece| piece.offset >= start && piece.offset + piece.size <= start + 8)
-            .collect::<Vec<_>>();
+            .collect::<SmallVec<[_; 4]>>();
         let Some(reg) = classify_eightbyte(size, start, &chunk_pieces) else {
             return Err(format!(
                 "for `{aggregate_name}` is not supported yet; unsupported x86_64 register classification in byte range {}..{}",
@@ -214,7 +215,7 @@ fn classify_sse_eightbyte(
     let mut rel = pieces
         .iter()
         .map(|piece| (piece.offset - base_offset, piece.kind))
-        .collect::<Vec<_>>();
+        .collect::<SmallVec<[_; 4]>>();
     rel.sort_unstable_by_key(|(offset, _)| *offset);
     match rel.as_slice() {
         [(0, ScalarPieceKind::Float32)] => Some(NativeCAbiRegisterKind::Float32),
@@ -249,7 +250,7 @@ where
         Type::I16 | Type::U16 => scalar_layout(base_offset, 2, 2, ScalarPieceKind::Integer, pieces),
         Type::I32 | Type::U32 => scalar_layout(base_offset, 4, 4, ScalarPieceKind::Integer, pieces),
         Type::I64 | Type::U64 => scalar_layout(base_offset, 8, 8, ScalarPieceKind::Integer, pieces),
-        Type::Pointer { .. } | Type::UnknownArray { .. } => {
+        Type::Pointer { .. } | Type::UnknownArray { .. } | Type::Proc { .. } => {
             let size = target.pointer_size();
             scalar_layout(base_offset, size, size, ScalarPieceKind::Integer, pieces)
         }

@@ -21,22 +21,22 @@ pub fn lower_to_mir_with_imports<'a>(
     module: &'a SemanticModule,
     imported_modules: impl IntoIterator<Item = &'a SemanticModule>,
 ) -> MirModule {
-    let imported_modules = imported_modules.into_iter().collect::<Vec<_>>();
-    let struct_info =
-        build_struct_lowering_info(std::iter::once(module).chain(imported_modules.iter().copied()));
-    let gc_enabled_procs =
-        collect_gc_enabled_procs(std::iter::once(module).chain(imported_modules.iter().copied()));
-    let proc_param_types =
-        collect_proc_param_types(std::iter::once(module).chain(imported_modules.iter().copied()));
+    let modules = std::iter::once(module)
+        .chain(imported_modules)
+        .collect::<Vec<_>>();
+    let struct_info = build_struct_lowering_info(modules.iter().copied());
+    let gc_enabled_procs = collect_gc_enabled_procs(modules.iter().copied());
+    let proc_param_types = collect_proc_param_types(modules.iter().copied());
     MirModule {
         source_path: match &module.module_key {
-            ysa_sema::ModuleKey::SourcePath(path) => Some(path.clone()),
+            ysa_sema::ModuleKey::SourcePath(path) => Some(path.to_string()),
             _ => None,
         },
         line_starts: vec![0],
         structs: build_struct_shapes(&struct_info),
-        functions: std::iter::once(module)
-            .chain(imported_modules.iter().copied())
+        functions: modules
+            .iter()
+            .copied()
             .flat_map(|module| module.decls.iter())
             .filter_map(|decl| match decl {
                 Decl::Proc(proc) if proc_is_runtime_lowerable(proc) => Some(proc),
@@ -52,6 +52,27 @@ pub fn lower_to_mir_with_imports<'a>(
     }
 }
 
+fn proc_ref_constant_from_expr(expr: &Expr) -> Option<Constant> {
+    match expr.const_value.as_ref()? {
+        ysa_sema::Value::ProcRef { canonical_path, ty } => Some(Constant::ProcRef {
+            symbol: canonical_path.mangle(),
+            ty: ty.clone(),
+        }),
+        _ => None,
+    }
+}
+
+fn place_with_projection(mut place: Place, projection: Projection) -> Place {
+    place.projections.push(projection);
+    place
+}
+
+fn place_clone_with_projection(place: &Place, projection: Projection) -> Place {
+    let mut place = place.clone();
+    place.projections.push(projection);
+    place
+}
+
 #[derive(Clone, Debug)]
 struct BasicBlockDraft {
     statements: Vec<Statement>,
@@ -62,9 +83,9 @@ struct BasicBlockDraft {
 struct StructLoweringInfo {
     name: String,
     kind: AggregateKind,
-    field_order: Vec<String>,
+    field_names: Vec<String>,
+    field_types: Vec<Type>,
     field_indices: HashMap<String, u32>,
-    field_types: HashMap<String, Type>,
 }
 
 struct FunctionLowerer<'a> {
@@ -227,7 +248,7 @@ impl FunctionLowerer<'_> {
                         source: SourceInfo { span: *span },
                         target: Place {
                             local: local_id,
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         },
                         value,
                     },
@@ -329,7 +350,7 @@ impl FunctionLowerer<'_> {
                         },
                         target: Place {
                             local: target_local,
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         },
                         value,
                     },
@@ -366,14 +387,14 @@ impl FunctionLowerer<'_> {
                             },
                             target: Place {
                                 local: ok_local,
-                                projections: Vec::new(),
+                                projections: PlaceProjections::new(),
                             },
                             value: variant,
                         },
                     );
                     Some(Operand::Copy(Place {
                         local: ok_local,
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     }))
                 } else {
                     value
@@ -398,7 +419,7 @@ impl FunctionLowerer<'_> {
                             }),
                             target: Place {
                                 local: return_local,
-                                projections: Vec::new(),
+                                projections: PlaceProjections::new(),
                             },
                             value: Rvalue::Use {
                                 source: span.map(|span| SourceInfo { span }).unwrap_or(
@@ -413,7 +434,7 @@ impl FunctionLowerer<'_> {
                     );
                     Operand::Copy(Place {
                         local: return_local,
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     })
                 });
                 current = self.lower_defers_from(current, local_ids, 0);
@@ -548,14 +569,11 @@ impl FunctionLowerer<'_> {
         let Operand::Copy(option_place) = discr_operand else {
             panic!("option match discr must lower to a place-backed operand");
         };
-        let discr = Operand::Copy(Place {
-            local: option_place.local,
-            projections: [option_place.projections.clone(), vec![Projection::Field(0)]].concat(),
-        });
-        let payload_place = Place {
-            local: option_place.local,
-            projections: [option_place.projections, vec![Projection::Field(1)]].concat(),
-        };
+        let discr = Operand::Copy(place_clone_with_projection(
+            &option_place,
+            Projection::Field(0),
+        ));
+        let payload_place = place_with_projection(option_place, Projection::Field(1));
         let mut join = None;
         let mut switch_arms = Vec::new();
         let mut otherwise = None;
@@ -582,7 +600,7 @@ impl FunctionLowerer<'_> {
                         source: SourceInfo { span },
                         target: Place {
                             local: local_id,
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         },
                         value: Rvalue::Use {
                             source: SourceInfo { span },
@@ -632,10 +650,10 @@ impl FunctionLowerer<'_> {
         let Operand::Copy(tag_place) = discr_operand else {
             panic!("tag match discr must lower to a place-backed operand");
         };
-        let discr = Operand::Copy(Place {
-            local: tag_place.local,
-            projections: [tag_place.projections.clone(), vec![Projection::Field(0)]].concat(),
-        });
+        let discr = Operand::Copy(place_clone_with_projection(
+            &tag_place,
+            Projection::Field(0),
+        ));
         let mut join = None;
         let mut switch_arms = Vec::new();
         let mut otherwise = None;
@@ -664,19 +682,15 @@ impl FunctionLowerer<'_> {
                         source: SourceInfo { span },
                         target: Place {
                             local: local_id,
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         },
                         value: Rvalue::Use {
                             source: SourceInfo { span },
                             ty: binding.ty.clone(),
-                            operand: Operand::Copy(Place {
-                                local: tag_place.local,
-                                projections: [
-                                    tag_place.projections.clone(),
-                                    vec![Projection::Field(payload_index)],
-                                ]
-                                .concat(),
-                            }),
+                            operand: Operand::Copy(place_clone_with_projection(
+                                &tag_place,
+                                Projection::Field(payload_index),
+                            )),
                         },
                     },
                 );
@@ -828,7 +842,7 @@ impl FunctionLowerer<'_> {
                 },
                 target: Place {
                     local: loop_local,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 },
                 value: Rvalue::Use {
                     source: SourceInfo {
@@ -849,7 +863,7 @@ impl FunctionLowerer<'_> {
                 },
                 target: Place {
                     local: end_local,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 },
                 value: Rvalue::Use {
                     source: SourceInfo {
@@ -881,7 +895,7 @@ impl FunctionLowerer<'_> {
                 },
                 target: Place {
                     local: cond_local,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 },
                 value: Rvalue::Compare {
                     source: SourceInfo {
@@ -890,7 +904,7 @@ impl FunctionLowerer<'_> {
                     ty: ty.clone(),
                     lhs: Operand::Copy(Place {
                         local: loop_local,
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     }),
                     op: if inclusive {
                         CompareOp::Le
@@ -899,7 +913,7 @@ impl FunctionLowerer<'_> {
                     },
                     rhs: Operand::Copy(Place {
                         local: end_local,
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     }),
                 },
             },
@@ -912,7 +926,7 @@ impl FunctionLowerer<'_> {
                 },
                 discr: Operand::Copy(Place {
                     local: cond_local,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 }),
                 arms: vec![(Constant::Bool(true), body_block)],
                 otherwise: Some(join_block),
@@ -946,7 +960,7 @@ impl FunctionLowerer<'_> {
                     },
                     target: Place {
                         local: cond_local,
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     },
                     value: Rvalue::Compare {
                         source: SourceInfo {
@@ -955,12 +969,12 @@ impl FunctionLowerer<'_> {
                         ty: ty.clone(),
                         lhs: Operand::Copy(Place {
                             local: loop_local,
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         }),
                         op: CompareOp::Lt,
                         rhs: Operand::Copy(Place {
                             local: end_local,
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         }),
                     },
                 },
@@ -973,7 +987,7 @@ impl FunctionLowerer<'_> {
                     },
                     discr: Operand::Copy(Place {
                         local: cond_local,
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     }),
                     arms: vec![(Constant::Bool(true), increment_block)],
                     otherwise: Some(join_block),
@@ -987,7 +1001,7 @@ impl FunctionLowerer<'_> {
                     },
                     target: Place {
                         local: loop_local,
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     },
                     value: Rvalue::Binary {
                         source: SourceInfo {
@@ -996,7 +1010,7 @@ impl FunctionLowerer<'_> {
                         ty: ty.clone(),
                         lhs: Operand::Copy(Place {
                             local: loop_local,
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         }),
                         op: BinaryOp::AddWrap,
                         rhs: Operand::Const(Constant::Int(1)),
@@ -1018,7 +1032,7 @@ impl FunctionLowerer<'_> {
                     },
                     target: Place {
                         local: loop_local,
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     },
                     value: Rvalue::Binary {
                         source: SourceInfo {
@@ -1027,7 +1041,7 @@ impl FunctionLowerer<'_> {
                         ty: ty.clone(),
                         lhs: Operand::Copy(Place {
                             local: loop_local,
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         }),
                         op: BinaryOp::AddWrap,
                         rhs: Operand::Const(Constant::Int(1)),
@@ -1082,7 +1096,7 @@ impl FunctionLowerer<'_> {
                 },
                 target: Place {
                     local: index_local,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 },
                 value: Rvalue::Use {
                     source: SourceInfo {
@@ -1126,7 +1140,7 @@ impl FunctionLowerer<'_> {
                 },
                 target: Place {
                     local: cond_local,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 },
                 value: Rvalue::Compare {
                     source: SourceInfo {
@@ -1135,14 +1149,13 @@ impl FunctionLowerer<'_> {
                     ty: Type::U64,
                     lhs: Operand::Copy(Place {
                         local: index_local,
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     }),
                     op: CompareOp::Lt,
-                    rhs: Operand::Copy(Place {
-                        local: slice_place.local,
-                        projections: [slice_place.projections.clone(), vec![Projection::Field(0)]]
-                            .concat(),
-                    }),
+                    rhs: Operand::Copy(place_clone_with_projection(
+                        &slice_place,
+                        Projection::Field(0),
+                    )),
                 },
             },
         );
@@ -1154,7 +1167,7 @@ impl FunctionLowerer<'_> {
                 },
                 discr: Operand::Copy(Place {
                     local: cond_local,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 }),
                 arms: vec![(Constant::Bool(true), body_block)],
                 otherwise: Some(join_block),
@@ -1168,7 +1181,7 @@ impl FunctionLowerer<'_> {
                 },
                 target: Place {
                     local: item_local,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 },
                 value: Rvalue::SliceIndex {
                     source: SourceInfo {
@@ -1178,7 +1191,7 @@ impl FunctionLowerer<'_> {
                     slice: Operand::Copy(slice_place.clone()),
                     index: Operand::Copy(Place {
                         local: index_local,
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     }),
                 },
             },
@@ -1213,7 +1226,7 @@ impl FunctionLowerer<'_> {
                 },
                 target: Place {
                     local: index_local,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 },
                 value: Rvalue::Binary {
                     source: SourceInfo {
@@ -1222,7 +1235,7 @@ impl FunctionLowerer<'_> {
                     ty: Type::U64,
                     lhs: Operand::Copy(Place {
                         local: index_local,
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     }),
                     op: BinaryOp::AddWrap,
                     rhs: Operand::Const(Constant::Int(1)),
@@ -1272,7 +1285,7 @@ impl FunctionLowerer<'_> {
         let local = *local_ids
             .get(place.root.as_str())
             .unwrap_or_else(|| panic!("TODO: MIR local `{}` not found", place.root));
-        let mut projections = Vec::new();
+        let mut projections = PlaceProjections::new();
         let mut current_ty = self.locals[local.0 as usize].ty.clone();
 
         for projection in &place.projections {
@@ -1330,7 +1343,7 @@ impl FunctionLowerer<'_> {
                         source: SourceInfo { span: expr.span },
                         target: Place {
                             local,
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         },
                         value: Rvalue::Use {
                             source: SourceInfo { span: expr.span },
@@ -1355,7 +1368,7 @@ impl FunctionLowerer<'_> {
                 local: *local_ids
                     .get(name)
                     .unwrap_or_else(|| panic!("TODO: MIR local `{name}` not found")),
-                projections: Vec::new(),
+                projections: PlaceProjections::new(),
             },
             ExprKind::Deref(base) => {
                 let mut place = self.lower_expr_place(base, current, local_ids);
@@ -1394,6 +1407,9 @@ impl FunctionLowerer<'_> {
         current: &mut BasicBlockId,
         local_ids: &HashMap<String, LocalId>,
     ) -> Operand {
+        if let Some(constant) = constant_from_expr_with_hint(expr, expected_ty) {
+            return Operand::Const(constant);
+        }
         if expr_can_lower_to_operand(expr) {
             return lower_simple_operand_with_hint(
                 expr,
@@ -1423,6 +1439,9 @@ impl FunctionLowerer<'_> {
         current: &mut BasicBlockId,
         local_ids: &HashMap<String, LocalId>,
     ) -> Operand {
+        if let Some(constant) = proc_ref_constant_from_expr(expr) {
+            return Operand::Const(constant);
+        }
         if expr_can_lower_to_operand(expr) {
             return lower_simple_operand_with_hint(
                 expr,
@@ -1484,14 +1503,14 @@ impl FunctionLowerer<'_> {
                 source: SourceInfo { span: expr.span },
                 target: Place {
                     local: local_id,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 },
                 value,
             },
         );
         Operand::Copy(Place {
             local: local_id,
-            projections: Vec::new(),
+            projections: PlaceProjections::new(),
         })
     }
 
@@ -1519,6 +1538,13 @@ impl FunctionLowerer<'_> {
         current: &mut BasicBlockId,
         local_ids: &HashMap<String, LocalId>,
     ) -> Rvalue {
+        if let Some(constant) = proc_ref_constant_from_expr(expr) {
+            return Rvalue::Use {
+                source: SourceInfo { span: expr.span },
+                ty: contextual_operand_type(expr, expected_ty),
+                operand: Operand::Const(constant),
+            };
+        }
         match &expr.kind {
             ExprKind::Binary(lhs, op, rhs) => Rvalue::Binary {
                 source: SourceInfo { span: expr.span },
@@ -1677,35 +1703,63 @@ impl FunctionLowerer<'_> {
                     .as_ref()
                     .map(|end| self.lower_expr_operand(end, current, local_ids)),
             },
-            ExprKind::Call(callee, _args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "withGC") => {
+            ExprKind::Call(callee, _args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::WithGc)
+                ) =>
+            {
                 Rvalue::GcEnable {
                     source: SourceInfo { span: expr.span },
                 }
             }
-            ExprKind::Call(callee, _args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "createGC") => {
+            ExprKind::Call(callee, _args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::CreateGc)
+                ) =>
+            {
                 Rvalue::InitGc {
                     source: SourceInfo { span: expr.span },
                 }
             }
-            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "$gc.allocator") => {
+            ExprKind::Call(callee, args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::GcAllocator)
+                ) =>
+            {
                 Rvalue::GcAllocator {
                     source: SourceInfo { span: expr.span },
                     gc: self.lower_expr_operand(&args[0], current, local_ids),
                 }
             }
-            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "createAlloc") => {
+            ExprKind::Call(callee, args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::CreateAlloc)
+                ) =>
+            {
                 Rvalue::Use {
                     source: SourceInfo { span: expr.span },
                     ty: expr.ty.clone(),
                     operand: self.lower_expr_operand(&args[0], current, local_ids),
                 }
             }
-            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "intCast" || name == "truncate" || name == "ptrCast") =>
+            ExprKind::Call(callee, args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(
+                        ysa_syntax::BuiltinKind::IntCast
+                            | ysa_syntax::BuiltinKind::Truncate
+                            | ysa_syntax::BuiltinKind::PtrCast
+                    )
+                ) =>
             {
                 let kind = match &callee.kind {
-                    ExprKind::Builtin(name) if name == "intCast" => CastKind::Int,
-                    ExprKind::Builtin(name) if name == "truncate" => CastKind::Truncate,
-                    ExprKind::Builtin(name) if name == "ptrCast" => CastKind::Ptr,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::IntCast) => CastKind::Int,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::Truncate) => CastKind::Truncate,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::PtrCast) => CastKind::Ptr,
                     _ => unreachable!("matched cast builtin"),
                 };
                 Rvalue::Cast {
@@ -1716,7 +1770,14 @@ impl FunctionLowerer<'_> {
                     value: self.lower_expr_operand(&args[1], current, local_ids),
                 }
             }
-            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "memCopy" || name == "memCopyN") => {
+            ExprKind::Call(callee, args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(
+                        ysa_syntax::BuiltinKind::MemCopy | ysa_syntax::BuiltinKind::MemCopyN
+                    )
+                ) =>
+            {
                 Rvalue::MemCopy {
                     source: SourceInfo { span: expr.span },
                     dst: self.lower_expr_operand(&args[0], current, local_ids),
@@ -1726,7 +1787,11 @@ impl FunctionLowerer<'_> {
                         .map(|count| self.lower_expr_operand(count, current, local_ids)),
                 }
             }
-            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "memSet") =>
+            ExprKind::Call(callee, args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::MemSet)
+                ) =>
             {
                 let value_ty = match &args[0].ty {
                     Type::Slice { element, .. } => Some(element.as_ref()),
@@ -1738,7 +1803,11 @@ impl FunctionLowerer<'_> {
                     value: self.lower_value_operand_as(&args[1], value_ty, current, local_ids),
                 }
             }
-            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "$allocator.create") =>
+            ExprKind::Call(callee, args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::AllocatorCreate)
+                ) =>
             {
                 let allocator_value = self.lower_expr_operand(&args[0], current, local_ids);
                 Rvalue::Alloc {
@@ -1749,7 +1818,11 @@ impl FunctionLowerer<'_> {
                     count: Operand::Const(Constant::Int(1)),
                 }
             }
-            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "$allocator.alloc") =>
+            ExprKind::Call(callee, args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::AllocatorAlloc)
+                ) =>
             {
                 let allocator_value = self.lower_expr_operand(&args[0], current, local_ids);
                 Rvalue::Alloc {
@@ -1760,13 +1833,22 @@ impl FunctionLowerer<'_> {
                     count: self.lower_expr_operand(&args[2], current, local_ids),
                 }
             }
-            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "$gc.collect") => {
+            ExprKind::Call(callee, args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::GcCollect)
+                ) =>
+            {
                 Rvalue::Collect {
                     source: SourceInfo { span: expr.span },
                     gc: self.lower_expr_operand(&args[0], current, local_ids),
                 }
             }
-            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "$allocator.realloc") =>
+            ExprKind::Call(callee, args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::AllocatorRealloc)
+                ) =>
             {
                 let allocator_value = self.lower_expr_operand(&args[0], current, local_ids);
                 Rvalue::Realloc {
@@ -1777,11 +1859,33 @@ impl FunctionLowerer<'_> {
                     count: self.lower_expr_operand(&args[2], current, local_ids),
                 }
             }
-            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Builtin(name) if name == "$allocator.free") => {
+            ExprKind::Call(callee, args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::AllocatorFree)
+                ) =>
+            {
                 Rvalue::Free {
                     source: SourceInfo { span: expr.span },
                     allocator_value: self.lower_expr_operand(&args[0], current, local_ids),
                     value: self.lower_expr_operand(&args[1], current, local_ids),
+                }
+            }
+            ExprKind::Call(callee, args)
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Builtin(ysa_syntax::BuiltinKind::Null)
+                ) =>
+            {
+                let Some(ysa_sema::Value::Type(target_ty)) =
+                    args.first().and_then(|arg| arg.const_value.as_ref())
+                else {
+                    unreachable!("sema requires @null to receive a type argument");
+                };
+                Rvalue::Use {
+                    source: SourceInfo { span: expr.span },
+                    ty: target_ty.clone(),
+                    operand: Operand::Const(Constant::Null(target_ty.clone())),
                 }
             }
             ExprKind::Call(callee, args) => {
@@ -1890,6 +1994,58 @@ impl FunctionLowerer<'_> {
         }
     }
 
+    fn lower_payload_switch(
+        &mut self,
+        span: Span,
+        source: &Expr,
+        payload_ty: Type,
+        payload_field: u32,
+        source_description: &str,
+        current: &mut BasicBlockId,
+        local_ids: &HashMap<String, LocalId>,
+    ) -> (Place, LocalId, BasicBlockId, BasicBlockId) {
+        let source = self.lower_expr_operand(source, current, local_ids);
+        let Operand::Copy(source_place) = source else {
+            panic!("{source_description} source must lower to a place-backed operand");
+        };
+        let result_local = self.alloc_temp_local(payload_ty.clone());
+        let success_block = self.alloc_block();
+        let fallback_block = self.alloc_block();
+        let join_block = self.alloc_block();
+        self.set_terminator(
+            *current,
+            Terminator::Switch {
+                source: SourceInfo { span },
+                discr: Operand::Copy(place_clone_with_projection(
+                    &source_place,
+                    Projection::Field(0),
+                )),
+                arms: vec![(Constant::Bool(true), success_block)],
+                otherwise: Some(fallback_block),
+            },
+        );
+        self.push_statement(
+            success_block,
+            Statement::Assign {
+                source: SourceInfo { span },
+                target: Place {
+                    local: result_local,
+                    projections: PlaceProjections::new(),
+                },
+                value: Rvalue::Use {
+                    source: SourceInfo { span },
+                    ty: payload_ty,
+                    operand: Operand::Copy(place_clone_with_projection(
+                        &source_place,
+                        Projection::Field(payload_field),
+                    )),
+                },
+            },
+        );
+        self.set_terminator(success_block, Terminator::Goto { target: join_block });
+        (source_place, result_local, fallback_block, join_block)
+    }
+
     fn lower_try_operand(
         &mut self,
         span: Span,
@@ -1898,47 +2054,15 @@ impl FunctionLowerer<'_> {
         current: &mut BasicBlockId,
         local_ids: &HashMap<String, LocalId>,
     ) -> Operand {
-        let source = self.lower_expr_operand(inner, current, local_ids);
-        let Operand::Copy(source_place) = source else {
-            panic!("error union `try` source must lower to a place-backed operand");
-        };
-        let result_local = self.alloc_temp_local(payload_ty.clone());
-        let ok_block = self.alloc_block();
-        let err_block = self.alloc_block();
-        let join_block = self.alloc_block();
-        self.set_terminator(
-            *current,
-            Terminator::Switch {
-                source: SourceInfo { span },
-                discr: Operand::Copy(Place {
-                    local: source_place.local,
-                    projections: [source_place.projections.clone(), vec![Projection::Field(0)]]
-                        .concat(),
-                }),
-                arms: vec![(Constant::Bool(true), ok_block)],
-                otherwise: Some(err_block),
-            },
+        let (source_place, result_local, err_block, join_block) = self.lower_payload_switch(
+            span,
+            inner,
+            payload_ty,
+            2,
+            "error union `try`",
+            current,
+            local_ids,
         );
-        self.push_statement(
-            ok_block,
-            Statement::Assign {
-                source: SourceInfo { span },
-                target: Place {
-                    local: result_local,
-                    projections: Vec::new(),
-                },
-                value: Rvalue::Use {
-                    source: SourceInfo { span },
-                    ty: payload_ty,
-                    operand: Operand::Copy(Place {
-                        local: source_place.local,
-                        projections: [source_place.projections.clone(), vec![Projection::Field(2)]]
-                            .concat(),
-                    }),
-                },
-            },
-        );
-        self.set_terminator(ok_block, Terminator::Goto { target: join_block });
 
         let return_local = self.alloc_temp_local(self.return_type.clone());
         self.push_statement(
@@ -1947,17 +2071,16 @@ impl FunctionLowerer<'_> {
                 source: SourceInfo { span },
                 target: Place {
                     local: return_local,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 },
                 value: Rvalue::Variant {
                     source: SourceInfo { span },
                     ty: self.return_type.clone(),
                     variant_index: 0,
-                    payload: Some(Operand::Copy(Place {
-                        local: source_place.local,
-                        projections: [source_place.projections, vec![Projection::Field(1)]]
-                            .concat(),
-                    })),
+                    payload: Some(Operand::Copy(place_with_projection(
+                        source_place,
+                        Projection::Field(1),
+                    ))),
                 },
             },
         );
@@ -1967,14 +2090,14 @@ impl FunctionLowerer<'_> {
                 source: Some(SourceInfo { span }),
                 value: Some(Operand::Copy(Place {
                     local: return_local,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 })),
             },
         );
         *current = join_block;
         Operand::Copy(Place {
             local: result_local,
-            projections: Vec::new(),
+            projections: PlaceProjections::new(),
         })
     }
 
@@ -1988,47 +2111,15 @@ impl FunctionLowerer<'_> {
         current: &mut BasicBlockId,
         local_ids: &HashMap<String, LocalId>,
     ) -> Operand {
-        let source = self.lower_expr_operand(source, current, local_ids);
-        let Operand::Copy(source_place) = source else {
-            panic!("error union `catch` source must lower to a place-backed operand");
-        };
-        let result_local = self.alloc_temp_local(payload_ty.clone());
-        let ok_block = self.alloc_block();
-        let err_block = self.alloc_block();
-        let join_block = self.alloc_block();
-        self.set_terminator(
-            *current,
-            Terminator::Switch {
-                source: SourceInfo { span },
-                discr: Operand::Copy(Place {
-                    local: source_place.local,
-                    projections: [source_place.projections.clone(), vec![Projection::Field(0)]]
-                        .concat(),
-                }),
-                arms: vec![(Constant::Bool(true), ok_block)],
-                otherwise: Some(err_block),
-            },
+        let (source_place, result_local, err_block, join_block) = self.lower_payload_switch(
+            span,
+            source,
+            payload_ty,
+            2,
+            "error union `catch`",
+            current,
+            local_ids,
         );
-        self.push_statement(
-            ok_block,
-            Statement::Assign {
-                source: SourceInfo { span },
-                target: Place {
-                    local: result_local,
-                    projections: Vec::new(),
-                },
-                value: Rvalue::Use {
-                    source: SourceInfo { span },
-                    ty: payload_ty,
-                    operand: Operand::Copy(Place {
-                        local: source_place.local,
-                        projections: [source_place.projections.clone(), vec![Projection::Field(2)]]
-                            .concat(),
-                    }),
-                },
-            },
-        );
-        self.set_terminator(ok_block, Terminator::Goto { target: join_block });
 
         let mut err_locals = local_ids.clone();
         if let Some(binding) = binding {
@@ -2046,16 +2137,15 @@ impl FunctionLowerer<'_> {
                     source: SourceInfo { span },
                     target: Place {
                         local: local_id,
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     },
                     value: Rvalue::Use {
                         source: SourceInfo { span },
                         ty: binding.ty.clone(),
-                        operand: Operand::Copy(Place {
-                            local: source_place.local,
-                            projections: [source_place.projections, vec![Projection::Field(1)]]
-                                .concat(),
-                        }),
+                        operand: Operand::Copy(place_with_projection(
+                            source_place,
+                            Projection::Field(1),
+                        )),
                     },
                 },
             );
@@ -2076,7 +2166,7 @@ impl FunctionLowerer<'_> {
         *current = join_block;
         Operand::Copy(Place {
             local: result_local,
-            projections: Vec::new(),
+            projections: PlaceProjections::new(),
         })
     }
 
@@ -2089,47 +2179,15 @@ impl FunctionLowerer<'_> {
         current: &mut BasicBlockId,
         local_ids: &HashMap<String, LocalId>,
     ) -> Operand {
-        let source = self.lower_expr_operand(source, current, local_ids);
-        let Operand::Copy(source_place) = source else {
-            panic!("option `orelse` source must lower to a place-backed operand");
-        };
-        let result_local = self.alloc_temp_local(payload_ty.clone());
-        let some_block = self.alloc_block();
-        let none_block = self.alloc_block();
-        let join_block = self.alloc_block();
-        self.set_terminator(
-            *current,
-            Terminator::Switch {
-                source: SourceInfo { span },
-                discr: Operand::Copy(Place {
-                    local: source_place.local,
-                    projections: [source_place.projections.clone(), vec![Projection::Field(0)]]
-                        .concat(),
-                }),
-                arms: vec![(Constant::Bool(true), some_block)],
-                otherwise: Some(none_block),
-            },
+        let (_source_place, result_local, none_block, join_block) = self.lower_payload_switch(
+            span,
+            source,
+            payload_ty.clone(),
+            1,
+            "option `orelse`",
+            current,
+            local_ids,
         );
-        self.push_statement(
-            some_block,
-            Statement::Assign {
-                source: SourceInfo { span },
-                target: Place {
-                    local: result_local,
-                    projections: Vec::new(),
-                },
-                value: Rvalue::Use {
-                    source: SourceInfo { span },
-                    ty: payload_ty.clone(),
-                    operand: Operand::Copy(Place {
-                        local: source_place.local,
-                        projections: [source_place.projections.clone(), vec![Projection::Field(1)]]
-                            .concat(),
-                    }),
-                },
-            },
-        );
-        self.set_terminator(some_block, Terminator::Goto { target: join_block });
 
         let mut none_current = none_block;
         let fallback_value =
@@ -2140,7 +2198,7 @@ impl FunctionLowerer<'_> {
                 source: SourceInfo { span },
                 target: Place {
                     local: result_local,
-                    projections: Vec::new(),
+                    projections: PlaceProjections::new(),
                 },
                 value: fallback_value,
             },
@@ -2151,7 +2209,7 @@ impl FunctionLowerer<'_> {
         *current = join_block;
         Operand::Copy(Place {
             local: result_local,
-            projections: Vec::new(),
+            projections: PlaceProjections::new(),
         })
     }
 }

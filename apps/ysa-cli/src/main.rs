@@ -9,10 +9,14 @@ use std::{
 use ysa_diagnostics::Diagnostic;
 use ysa_driver::{
     BuildProfile, NativeBuildError, NativeBuildOptions, NativeToolchainOptions,
-    build_defaults_for_input, build_native_executable, compile_path, compile_text,
-    parse_backend_name, parse_profile_name, parse_target_name,
+    alloc_metrics::CountingAllocator, build_defaults_for_input, build_native_executable,
+    compile_path, compile_text, parse_backend_name, parse_profile_name, parse_target_name,
 };
 use ysa_format::{FormatError, format_source};
+
+#[global_allocator]
+static GLOBAL_ALLOCATOR: CountingAllocator<std::alloc::System> =
+    CountingAllocator::new(std::alloc::System);
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);

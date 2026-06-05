@@ -109,6 +109,11 @@ impl LspWorkspace {
         Some(self.db.located_mir_diagnostics(source_id))
     }
 
+    pub fn located_full_diagnostics(&self, path: &str) -> Option<Vec<LocatedDiagnostic>> {
+        let source_id = self.source_id_for_path(path)?;
+        Some(self.db.located_full_diagnostics(source_id))
+    }
+
     pub fn hover_at(&self, path: &str, byte_offset: usize) -> Option<HoverInfo> {
         let source_id = self.source_id_for_path(path)?;
         self.db.hover_at(source_id, byte_offset)
@@ -213,16 +218,21 @@ pub(crate) fn display_type(ty: &Type) -> String {
         Type::Proc {
             params,
             return_type,
-        } => format!(
-            "proc({}) {}",
-            params
-                .iter()
-                .map(|param| format!("{}: {}", param.name, display_type(&param.ty)))
-                .collect::<Vec<_>>()
-                .join(", "),
-            display_type(return_type)
-        ),
-        Type::Aggregate(aggregate) => aggregate.name.clone(),
+        } => {
+            let mut display = String::from("proc(");
+            for (index, param) in params.iter().enumerate() {
+                if index > 0 {
+                    display.push_str(", ");
+                }
+                display.push_str(&param.name);
+                display.push_str(": ");
+                display.push_str(&display_type(&param.ty));
+            }
+            display.push_str(") ");
+            display.push_str(&display_type(return_type));
+            display
+        }
+        Type::Aggregate(aggregate) => aggregate.name.to_string(),
         Type::Module(_) => "module".to_string(),
         Type::ConstInt => "untyped int".to_string(),
         Type::ConstFloat => "untyped float".to_string(),
@@ -237,22 +247,30 @@ pub(crate) fn display_value(value: &Value) -> String {
         Value::Float(bits) => format!("{}", f64::from_bits(*bits)),
         Value::Bool(value) => value.to_string(),
         Value::String(value) => format!("{value:?}"),
-        Value::Struct(fields) => format!(
-            ".{{{}}}",
-            fields
-                .iter()
-                .map(|(name, value)| format!("{name}: {}", display_value(value)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(display_value)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        Value::Struct(fields) => {
+            let mut display = String::from(".{");
+            for (index, (name, value)) in fields.iter().enumerate() {
+                if index > 0 {
+                    display.push_str(", ");
+                }
+                display.push_str(name);
+                display.push_str(": ");
+                display.push_str(&display_value(value));
+            }
+            display.push('}');
+            display
+        }
+        Value::Array(values) => {
+            let mut display = String::from("[");
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 {
+                    display.push_str(", ");
+                }
+                display.push_str(&display_value(value));
+            }
+            display.push(']');
+            display
+        }
         Value::Allocator(value) => value.display().to_string(),
         Value::Null(ty) => format!("@null({})", display_type(ty)),
         Value::Abi(value) => value.display().to_string(),
@@ -261,7 +279,7 @@ pub(crate) fn display_value(value: &Value) -> String {
         Value::TargetOs(value) => value.display().to_string(),
         Value::OptionNone => "none".to_string(),
         Value::OptionSome(value) => format!("some({})", display_value(value)),
-        Value::Builtin(name) => format!("@{name}"),
+        Value::Builtin(kind) => format!("@{}", kind.name()),
         Value::ExternProc { abi, symbol, ty } => {
             format!(
                 "@extern({}, {symbol:?}, {})",
@@ -269,7 +287,9 @@ pub(crate) fn display_value(value: &Value) -> String {
                 display_type(ty)
             )
         }
-        Value::ProcRef { canonical_path, .. } => canonical_path.segments.join("."),
+        Value::ProcRef { canonical_path, .. } => {
+            ysa_sema::display_path_segments(&canonical_path.segments, ".")
+        }
         Value::Type(ty) => display_type(ty),
     }
 }

@@ -8,6 +8,8 @@ mod elaboration;
 mod layout;
 mod model;
 mod native_c_abi;
+mod specialization;
+mod syntax_visit;
 mod typecheck;
 
 pub use builtins::{
@@ -16,6 +18,7 @@ pub use builtins::{
 };
 pub use comptime::{
     ComptimeModuleInput, collect_link_directives_with_modules, collect_registration_requests,
+    collect_registration_requests_for_proc_with_modules,
     collect_registration_requests_with_modules, instantiate_proc_syntax_with_type_args,
 };
 pub use decls::{collect_containers, collect_decl_heads, collect_decl_table, normalize_decl_heads};
@@ -33,13 +36,18 @@ pub use native_c_abi::{
     classify_native_c_aggregate_pass_mode, validate_native_c_extern_proc_signature,
     validate_native_c_extern_type_support,
 };
+pub use specialization::{
+    instantiate_proc_head_with_type_args, specialization_key_from_type_args,
+    specialization_registration_request,
+};
 pub use typecheck::{
     analyze_proc_body, collect_type_references, collect_type_references_with_heads,
-    format_type_syntax, typecheck_elaborated_module, typecheck_elaborated_module_headers,
+    format_type_syntax, resolve_proc_head_syntax_types, typecheck_elaborated_module,
+    typecheck_elaborated_module_headers,
 };
 
 pub fn analyze(module: &syntax::ModuleSyntax) -> AnalysisResult {
-    analyze_with_module_key(module, ModuleKey::SourcePath("<memory>".to_string()))
+    analyze_with_module_key(module, ModuleKey::SourcePath("<memory>".to_string().into()))
 }
 
 pub fn analyze_with_module_key(

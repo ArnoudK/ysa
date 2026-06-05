@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -16,10 +16,11 @@ pub(crate) fn resolve_import_target(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<ModuleKey> {
     match target {
-        "std" => Some(ModuleKey::SourcePath(standard_library_source_path())),
-        "builtin" => Some(ModuleKey::Builtin("builtin:builtin".to_string())),
+        "std" => Some(ModuleKey::SourcePath(standard_library_source_path().into())),
+        "builtin" => Some(ModuleKey::Builtin("builtin:builtin".to_string().into())),
         other if other.starts_with('.') && other.ends_with(".ysa") => {
-            normalize_import_path(current_module, other).map(ModuleKey::SourcePath)
+            normalize_import_path(current_module, other)
+                .map(|path| ModuleKey::SourcePath(path.into()))
         }
         _ => {
             diagnostics.push(Diagnostic::error(
@@ -44,7 +45,7 @@ fn normalize_import_path(current_module: &ModuleKey, target: &str) -> Option<Str
     let ModuleKey::SourcePath(current_path) = current_module else {
         return Some(target.to_string());
     };
-    let base_dir = Path::new(current_path)
+    let base_dir = Path::new(current_path.as_ref())
         .parent()
         .unwrap_or_else(|| Path::new(""));
     let joined = base_dir.join(target);
@@ -73,20 +74,19 @@ pub fn builtin_module_registry() -> ModuleRegistry {
 
 fn load_standard_library_registry() -> ModuleRegistry {
     let mut registry = ModuleRegistry::new();
-    let mut visited = HashMap::<String, ()>::new();
+    let mut visited = HashSet::<String>::new();
     load_standard_library_module(&standard_library_source_path(), &mut visited, &mut registry);
     registry
 }
 
 fn load_standard_library_module(
     path: &str,
-    visited: &mut HashMap<String, ()>,
+    visited: &mut HashSet<String>,
     registry: &mut ModuleRegistry,
 ) {
-    if visited.contains_key(path) {
+    if !visited.insert(path.to_string()) {
         return;
     }
-    visited.insert(path.to_string(), ());
 
     let source = fs::read_to_string(path)
         .unwrap_or_else(|error| panic!("failed to read standard library module `{path}`: {error}"));
@@ -97,7 +97,7 @@ fn load_standard_library_module(
             parsed.diagnostics
         );
     }
-    let module_key = ModuleKey::SourcePath(path.to_string());
+    let module_key = ModuleKey::SourcePath(path.to_string().into());
 
     let imports = collect_std_import_module_keys(&parsed.module, &module_key);
     for import in &imports {
@@ -304,11 +304,11 @@ pub fn source_module_members(module: &SemanticModule) -> DeclTable {
                 let aggregate = Type::Aggregate(AggregateType {
                     decl_id: item.decl_id,
                     module_key: Some(item.canonical_path.module.clone()),
-                    name: item.name.clone(),
+                    name: item.name.clone().into(),
                 });
                 members.insert(DeclInfo {
                     decl_id: item.decl_id,
-                    name: item.name.clone(),
+                    name: item.name.clone().into(),
                     owner_container_id: module.root_container,
                     container_id: item.container_id,
                     definition_span: item.definition_span,
@@ -320,7 +320,7 @@ pub fn source_module_members(module: &SemanticModule) -> DeclTable {
             Decl::Const(item) if item.container_id == module.root_container => {
                 members.insert(DeclInfo {
                     decl_id: item.decl_id,
-                    name: item.name.clone(),
+                    name: item.name.clone().into(),
                     owner_container_id: module.root_container,
                     container_id: item.container_id,
                     definition_span: item.definition_span,
@@ -332,7 +332,7 @@ pub fn source_module_members(module: &SemanticModule) -> DeclTable {
             Decl::Proc(item) if item.container_id == module.root_container => {
                 members.insert(DeclInfo {
                     decl_id: item.decl_id,
-                    name: item.name.clone(),
+                    name: item.name.clone().into(),
                     owner_container_id: module.root_container,
                     container_id: item.container_id,
                     definition_span: item.definition_span,
@@ -359,11 +359,11 @@ pub fn source_module_decl_table(module: &SemanticModule) -> DeclTable {
                 let aggregate = Type::Aggregate(AggregateType {
                     decl_id: item.decl_id,
                     module_key: Some(item.canonical_path.module.clone()),
-                    name: item.name.clone(),
+                    name: item.name.clone().into(),
                 });
                 table.insert(DeclInfo {
                     decl_id: item.decl_id,
-                    name: item.name.clone(),
+                    name: item.name.clone().into(),
                     owner_container_id: item.parent_container_id,
                     container_id: item.container_id,
                     definition_span: item.definition_span,
@@ -509,7 +509,7 @@ fn source_module_members_from_decls(
                 let aggregate = Type::Aggregate(AggregateType {
                     decl_id: item.decl_id,
                     module_key: Some(item.canonical_path.module.clone()),
-                    name: item.name.clone(),
+                    name: item.name.clone().into(),
                 });
                 members.insert(DeclInfo {
                     decl_id: item.decl_id,

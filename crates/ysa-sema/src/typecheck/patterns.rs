@@ -405,8 +405,8 @@ pub(crate) fn tagged_variant_payload_type<'a>(
         Type::Aggregate(tag) => match struct_table.get_aggregate(tag) {
             Some(info) if matches!(info.kind, AggregateKind::Tag) => {
                 match info.fields.get(variant_name) {
-                    Some(field) => Ok(Some((&field.ty, tag.name.as_str()))),
-                    None => Err(tag.name.as_str()),
+                    Some(field) => Ok(Some((&field.ty, tag.name.as_ref()))),
+                    None => Err(tag.name.as_ref()),
                 }
             }
             _ => Ok(None),

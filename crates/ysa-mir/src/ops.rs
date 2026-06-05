@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use ysa_diagnostics::Span;
 use ysa_sema::{AllocatorKind, BinaryOp, Type};
 
@@ -47,8 +48,11 @@ pub enum Terminator {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     pub local: LocalId,
-    pub projections: Vec<Projection>,
+    pub projections: PlaceProjections,
 }
+
+pub type PlaceProjections = SmallVec<[Projection; 2]>;
+pub type CallOperands = SmallVec<[Operand; 4]>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Projection {
@@ -174,15 +178,15 @@ pub enum Rvalue {
         callee: String,
         abi: CallAbi,
         safepoint: bool,
-        args: Vec<Operand>,
+        args: CallOperands,
     },
     CallPtr {
         source: SourceInfo,
         ty: Type,
         callee: Operand,
-        params: Vec<ysa_sema::ProcTypeParam>,
+        params: ysa_sema::ProcTypeParams,
         return_type: Type,
-        args: Vec<Operand>,
+        args: CallOperands,
     },
 }
 

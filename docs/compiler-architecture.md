@@ -611,6 +611,51 @@ Suggested provenance fields:
 - `generated_in_decl: DeclId`
 - `instantiation_key`
 
+## Generic Specialization Pipeline
+
+Runtime-reachable generic procedures must be specialized before final body
+typechecking of the caller is considered complete. Specialization is not a MIR
+concern and not a backend concern.
+
+The pipeline is:
+
+1. **Declared** collects source declarations and explicit signatures only.
+   Generic source procedures keep their comptime parameters in the source head,
+   but they are not runtime-lowerable bodies yet.
+2. **Elaboration** evaluates compile-time type expressions and type-returning
+   calls that affect declaration identity. It also records specialization
+   requests for every runtime call whose callee has comptime parameters.
+3. **Specialization Reification** turns each request into a canonical generated
+   procedure declaration:
+   - the canonical path is the source procedure path plus a deterministic
+     instantiation key,
+   - comptime parameters are removed from the runtime ABI,
+   - all parameter, return, local, and nested type references are substituted
+     with concrete semantic types,
+   - generated type calls in the specialized signature are reified into the
+     same elaborated declaration graph before the body is typechecked.
+4. **Typed** typechecks bodies against the frozen elaborated graph. A call to a
+   generic procedure resolves directly to the specialized generated procedure.
+   The expression type is the substituted concrete return type.
+5. **MIR** lowers only concrete runtime procedures. It never discovers new
+   specializations and never lowers an unspecialized runtime generic body.
+
+This gives a single source of truth for:
+
+- generic return types such as `FutureValue(T)`,
+- imported generic procedures,
+- generated types used by specialized signatures,
+- diagnostics provenance for generic source bodies,
+- LSP hover, completion, and go-to-definition for specialized calls.
+
+Ad hoc alternatives are invalid:
+
+- MIR must not instantiate generic procedures while walking the call graph.
+- Typechecking must not pretend `FutureValue(T)` is assignable to
+  `FutureValue(u8)`.
+- Standard-library APIs must not avoid generic return types just because an
+  imported specialization is missing from the semantic graph.
+
 ## LSP Integration
 
 The LSP must be built on top of the final semantic graph, not on raw syntax and not on a simplified type checker.

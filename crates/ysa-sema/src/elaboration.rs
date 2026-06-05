@@ -204,6 +204,95 @@ fn apply_registration_request(
                 provenance,
             );
         }
+        RegistrationRequest::Specialization {
+            source,
+            head,
+            syntax,
+            type_args,
+            provenance,
+        } => {
+            let Some(instantiation_key) = provenance
+                .instantiation_key
+                .as_ref()
+                .map(|key| key.0.as_str())
+            else {
+                diagnostics.push(Diagnostic::error(
+                    "generated specialization is missing an instantiation key",
+                    Some(provenance.origin_span),
+                ));
+                return;
+            };
+            let expected_path = source.with_instantiation(instantiation_key);
+            if head.canonical_path != expected_path {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "generated specialization path `{}` does not match expected path `{}`",
+                        head.canonical_path.mangle(),
+                        expected_path.mangle()
+                    ),
+                    Some(provenance.origin_span),
+                ));
+                return;
+            }
+            if head
+                .params
+                .iter()
+                .any(|param| param.mode == ParamMode::Comptime)
+            {
+                diagnostics.push(Diagnostic::error(
+                    "generated specialization cannot keep comptime-only parameters",
+                    Some(provenance.origin_span),
+                ));
+                return;
+            }
+            if specialization_head_contains_type_args(&head, &type_args) {
+                diagnostics.push(Diagnostic::error(
+                    "generated specialization contains unsubstituted generic type parameters",
+                    Some(provenance.origin_span),
+                ));
+                return;
+            }
+            if let Some(existing) = module
+                .generated_decls
+                .iter()
+                .find(|decl| decl.canonical_path == head.canonical_path)
+            {
+                if existing.head == DeclHead::Proc(head) {
+                    return;
+                }
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "generated specialization `{}` conflicts with an existing generated declaration",
+                        expected_path.mangle()
+                    ),
+                    Some(provenance.origin_span),
+                ));
+                return;
+            }
+            if has_canonical_path_conflict(module, &head.canonical_path) {
+                diagnostics.push(Diagnostic::error(
+                    format!(
+                        "generated specialization `{}` conflicts with an existing canonical path",
+                        head.canonical_path.mangle()
+                    ),
+                    Some(provenance.origin_span),
+                ));
+                return;
+            }
+            if has_decl_id_conflict(module, head.decl_id) {
+                diagnostics.push(Diagnostic::error(
+                    "generated specialization conflicts with an existing declaration id",
+                    Some(provenance.origin_span),
+                ));
+                return;
+            }
+            register_generated_decl(
+                module,
+                DeclHead::Proc(head),
+                Some(GeneratedDeclSyntax::Proc(syntax)),
+                provenance,
+            );
+        }
         RegistrationRequest::ContainerMember {
             container_id,
             member_decl_id,
@@ -219,6 +308,39 @@ fn apply_registration_request(
                 ));
             }
         }
+    }
+}
+
+fn specialization_head_contains_type_args(head: &ProcHead, type_args: &[(String, Type)]) -> bool {
+    head.params
+        .iter()
+        .any(|param| type_contains_type_args(&param.binding.ty, type_args))
+        || type_contains_type_args(&head.return_type, type_args)
+}
+
+fn type_contains_type_args(ty: &Type, type_args: &[(String, Type)]) -> bool {
+    match ty {
+        Type::Aggregate(aggregate) if aggregate.module_key.is_none() => type_args
+            .iter()
+            .any(|(name, _)| name.as_str() == aggregate.name.as_ref()),
+        Type::Slice { element, .. }
+        | Type::UnknownArray { element, .. }
+        | Type::FixedArray { element, .. } => type_contains_type_args(element, type_args),
+        Type::Pointer { pointee, .. } => type_contains_type_args(pointee, type_args),
+        Type::Option(inner) => type_contains_type_args(inner, type_args),
+        Type::ErrorUnion { error, payload } => {
+            type_contains_type_args(error, type_args) || type_contains_type_args(payload, type_args)
+        }
+        Type::Proc {
+            params,
+            return_type,
+        } => {
+            params
+                .iter()
+                .any(|param| type_contains_type_args(&param.ty, type_args))
+                || type_contains_type_args(return_type, type_args)
+        }
+        _ => false,
     }
 }
 

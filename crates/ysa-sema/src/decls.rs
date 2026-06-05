@@ -1,6 +1,6 @@
 use ysa_syntax as syntax;
 
-use crate::{typecheck::lower_type, *};
+use crate::{syntax_visit::SyntaxVisitor, typecheck::lower_type, *};
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -38,7 +38,7 @@ pub fn collect_decl_table<'a>(heads: impl IntoIterator<Item = &'a DeclHead>) -> 
                 let aggregate = Type::Aggregate(AggregateType {
                     decl_id: item.decl_id,
                     module_key: Some(item.canonical_path.module.clone()),
-                    name: item.name.clone(),
+                    name: item.name.clone().into(),
                 });
                 table.register_container_parent(item.container_id, Some(item.parent_container_id));
                 table.insert(DeclInfo {
@@ -139,7 +139,7 @@ pub fn collect_containers(heads: &[DeclHead], module_path: CanonicalPath) -> Vec
         decl_id: None,
         parent_container_id: None,
         canonical_path: module_path,
-        members: Vec::new(),
+        members: ContainerMembers::new(),
     });
 
     for head in heads {
@@ -156,7 +156,7 @@ pub fn collect_containers(heads: &[DeclHead], module_path: CanonicalPath) -> Vec
                     decl_id: Some(item.decl_id),
                     parent_container_id: Some(item.parent_container_id),
                     canonical_path: item.canonical_path.clone(),
-                    members: Vec::new(),
+                    members: ContainerMembers::new(),
                 });
             }
             DeclHead::Protocol(item) => {
@@ -202,11 +202,10 @@ fn push_container_member(
         name: None,
         decl_id: None,
         parent_container_id: None,
-        canonical_path: CanonicalPath::new(ModuleKey::Synthetic(format!(
-            "pending-container-{}",
-            container_id.0
-        ))),
-        members: vec![decl_id],
+        canonical_path: CanonicalPath::new(ModuleKey::Synthetic(
+            format!("pending-container-{}", container_id.0).into(),
+        )),
+        members: smallvec::smallvec![decl_id],
     });
 }
 
@@ -222,60 +221,34 @@ fn classify_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
 }
 
 pub(crate) fn collect_proc_syntaxes(module: &syntax::ModuleSyntax) -> Vec<&syntax::ProcSyntax> {
-    let mut procs = Vec::new();
-    collect_proc_syntaxes_from_items(&module.items, &mut procs);
-    procs
+    let mut visitor = ProcSyntaxCollector { procs: Vec::new() };
+    visitor.visit_module(module);
+    visitor.procs
 }
 
-pub(crate) fn collect_proc_syntaxes_from_items<'a>(
-    items: &'a [syntax::ItemSyntax],
-    procs: &mut Vec<&'a syntax::ProcSyntax>,
-) {
-    for item in items {
-        match item {
-            syntax::ItemSyntax::Directive(_) => {}
-            syntax::ItemSyntax::Proc(proc) => procs.push(proc),
-            syntax::ItemSyntax::Struct(item) => {
-                for member in &item.members {
-                    if let syntax::StructMemberSyntax::Item(item) = member {
-                        collect_proc_syntaxes_from_items(std::slice::from_ref(item), procs);
-                    }
-                }
-            }
-            syntax::ItemSyntax::Tag(_)
-            | syntax::ItemSyntax::Error(_)
-            | syntax::ItemSyntax::Protocol(_)
-            | syntax::ItemSyntax::Const(_) => {}
-        }
+struct ProcSyntaxCollector<'a> {
+    procs: Vec<&'a syntax::ProcSyntax>,
+}
+
+impl<'a> SyntaxVisitor<'a> for ProcSyntaxCollector<'a> {
+    fn visit_proc(&mut self, proc: &'a syntax::ProcSyntax) {
+        self.procs.push(proc);
     }
 }
 
 pub(crate) fn collect_const_syntaxes(module: &syntax::ModuleSyntax) -> Vec<&syntax::ConstSyntax> {
-    let mut consts = Vec::new();
-    collect_const_syntaxes_from_items(&module.items, &mut consts);
-    consts
+    let mut visitor = ConstSyntaxCollector { consts: Vec::new() };
+    visitor.visit_module(module);
+    visitor.consts
 }
 
-pub(crate) fn collect_const_syntaxes_from_items<'a>(
-    items: &'a [syntax::ItemSyntax],
-    consts: &mut Vec<&'a syntax::ConstSyntax>,
-) {
-    for item in items {
-        match item {
-            syntax::ItemSyntax::Directive(_) => {}
-            syntax::ItemSyntax::Const(item) => consts.push(item),
-            syntax::ItemSyntax::Struct(item) => {
-                for member in &item.members {
-                    if let syntax::StructMemberSyntax::Item(item) = member {
-                        collect_const_syntaxes_from_items(std::slice::from_ref(item), consts);
-                    }
-                }
-            }
-            syntax::ItemSyntax::Proc(_)
-            | syntax::ItemSyntax::Tag(_)
-            | syntax::ItemSyntax::Protocol(_)
-            | syntax::ItemSyntax::Error(_) => {}
-        }
+struct ConstSyntaxCollector<'a> {
+    consts: Vec<&'a syntax::ConstSyntax>,
+}
+
+impl<'a> SyntaxVisitor<'a> for ConstSyntaxCollector<'a> {
+    fn visit_const(&mut self, item: &'a syntax::ConstSyntax) {
+        self.consts.push(item);
     }
 }
 
@@ -356,7 +329,7 @@ impl DeclCollector<'_> {
                 }),
                 syntax::StructMemberSyntax::Item(_) => None,
             })
-            .collect::<Vec<_>>();
+            .collect::<StructFields>();
         self.heads.push(DeclHead::Struct(StructDecl {
             decl_id,
             container_id,
@@ -394,7 +367,7 @@ impl DeclCollector<'_> {
                 mutable: false,
                 ty: lower_type(&variant.ty),
             })
-            .collect::<Vec<_>>();
+            .collect::<StructFields>();
         self.heads.push(DeclHead::Struct(StructDecl {
             decl_id,
             container_id,
@@ -426,7 +399,7 @@ impl DeclCollector<'_> {
                 mutable: false,
                 ty: Type::Unit,
             })
-            .collect::<Vec<_>>();
+            .collect::<StructFields>();
         self.heads.push(DeclHead::Struct(StructDecl {
             decl_id,
             container_id,
@@ -598,7 +571,7 @@ impl AggregateResolver {
                             AggregateType {
                                 decl_id: item.decl_id,
                                 module_key: Some(item.canonical_path.module.clone()),
-                                name: item.name.clone(),
+                                name: item.name.clone().into(),
                             },
                         );
                 }
@@ -662,12 +635,12 @@ fn normalize_decl_head(head: &mut DeclHead, resolver: &AggregateResolver) {
     }
 }
 
-fn protocol_constraints_from_type(ty: &syntax::TypeSyntax) -> Vec<ProtocolConstraint> {
+fn protocol_constraints_from_type(ty: &syntax::TypeSyntax) -> ProtocolConstraints {
     let syntax::TypeSyntax::BuiltinCall { builtin, args, .. } = ty else {
-        return Vec::new();
+        return ProtocolConstraints::new();
     };
     if builtin.name != "conforms" {
-        return Vec::new();
+        return ProtocolConstraints::new();
     }
     args.iter()
         .filter_map(|arg| {
@@ -676,14 +649,16 @@ fn protocol_constraints_from_type(ty: &syntax::TypeSyntax) -> Vec<ProtocolConstr
             };
             let (protocol_name, protocol_span) = match protocol {
                 syntax::TypeSyntax::Named { name, span } => (name.clone(), *span),
-                syntax::TypeSyntax::Path { segments, span } => (
-                    segments
-                        .iter()
-                        .map(|segment| segment.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join("."),
-                    *span,
-                ),
+                syntax::TypeSyntax::Path { segments, span } => {
+                    let mut protocol_name = String::new();
+                    for (index, segment) in segments.iter().enumerate() {
+                        if index > 0 {
+                            protocol_name.push('.');
+                        }
+                        protocol_name.push_str(&segment.name);
+                    }
+                    (protocol_name, *span)
+                }
                 _ => return None,
             };
             Some(ProtocolConstraint {

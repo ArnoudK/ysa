@@ -1,5 +1,3 @@
-use std::collections::{HashMap, HashSet};
-
 use ysa_mir::{
     BasicBlock, LocalId, MirFunction, MirModule, Operand, Place, PlaceIndex, Projection, Rvalue,
     Statement, Terminator,
@@ -36,7 +34,7 @@ fn remove_dead_pure_assignments(function: &mut MirFunction) {
                     Statement::Assign { target, value, .. }
                         if target.projections.is_empty()
                             && target.local.0 as usize >= function.param_count
-                            && !used.contains(&target.local)
+                            && !local_set_contains(&used, target.local)
                             && rvalue_is_pure(value)
                 )
             });
@@ -52,14 +50,14 @@ fn remove_dead_pure_assignments(function: &mut MirFunction) {
 fn compact_locals(function: MirFunction) -> MirFunction {
     let kept = kept_locals(&function);
     let mut next = function.param_count as u32;
-    let mut remap = HashMap::new();
+    let mut remap = vec![None; function.locals.len()];
 
     for index in 0..function.locals.len() {
         let local = LocalId(index as u32);
         if index < function.param_count {
-            remap.insert(local, local);
-        } else if kept.contains(&local) {
-            remap.insert(local, LocalId(next));
+            remap[index] = Some(local);
+        } else if local_set_contains(&kept, local) {
+            remap[index] = Some(LocalId(next));
             next += 1;
         }
     }
@@ -68,7 +66,7 @@ fn compact_locals(function: MirFunction) -> MirFunction {
         .locals
         .into_iter()
         .enumerate()
-        .filter_map(|(index, local)| remap.contains_key(&LocalId(index as u32)).then_some(local))
+        .filter_map(|(index, local)| remap[index].is_some().then_some(local))
         .collect();
 
     MirFunction {
@@ -82,8 +80,8 @@ fn compact_locals(function: MirFunction) -> MirFunction {
     }
 }
 
-fn used_locals(function: &MirFunction) -> HashSet<LocalId> {
-    let mut used = HashSet::new();
+fn used_locals(function: &MirFunction) -> Vec<bool> {
+    let mut used = local_set(function.locals.len());
     for block in &function.blocks {
         for statement in &block.statements {
             match statement {
@@ -109,10 +107,11 @@ fn used_locals(function: &MirFunction) -> HashSet<LocalId> {
     used
 }
 
-fn kept_locals(function: &MirFunction) -> HashSet<LocalId> {
-    let mut kept = (0..function.param_count)
-        .map(|index| LocalId(index as u32))
-        .collect::<HashSet<_>>();
+fn kept_locals(function: &MirFunction) -> Vec<bool> {
+    let mut kept = local_set(function.locals.len());
+    for index in 0..function.param_count {
+        mark_local(&mut kept, LocalId(index as u32));
+    }
 
     for block in &function.blocks {
         for statement in &block.statements {
@@ -136,7 +135,7 @@ fn kept_locals(function: &MirFunction) -> HashSet<LocalId> {
     kept
 }
 
-fn collect_rvalue_uses(value: &Rvalue, locals: &mut HashSet<LocalId>) {
+fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
     match value {
         Rvalue::Use { operand, .. } => collect_operand_uses(operand, locals),
         Rvalue::Binary { lhs, rhs, .. } => {
@@ -229,19 +228,33 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut HashSet<LocalId>) {
     }
 }
 
-fn collect_operand_uses(operand: &Operand, locals: &mut HashSet<LocalId>) {
+fn collect_operand_uses(operand: &Operand, locals: &mut [bool]) {
     if let Operand::Copy(place) = operand {
         collect_place_locals(place, locals);
     }
 }
 
-fn collect_place_locals(place: &Place, locals: &mut HashSet<LocalId>) {
-    locals.insert(place.local);
+fn collect_place_locals(place: &Place, locals: &mut [bool]) {
+    mark_local(locals, place.local);
     for projection in &place.projections {
         if let Projection::Index(PlaceIndex::Local(local)) = projection {
-            locals.insert(*local);
+            mark_local(locals, *local);
         }
     }
+}
+
+fn local_set(len: usize) -> Vec<bool> {
+    vec![false; len]
+}
+
+fn mark_local(locals: &mut [bool], local: LocalId) {
+    if let Some(slot) = locals.get_mut(local.0 as usize) {
+        *slot = true;
+    }
+}
+
+fn local_set_contains(locals: &[bool], local: LocalId) -> bool {
+    locals.get(local.0 as usize).copied().unwrap_or(false)
 }
 
 fn rvalue_is_pure(value: &Rvalue) -> bool {
@@ -256,7 +269,7 @@ fn rvalue_is_pure(value: &Rvalue) -> bool {
     )
 }
 
-fn remap_block(block: BasicBlock, remap: &HashMap<LocalId, LocalId>) -> BasicBlock {
+fn remap_block(block: BasicBlock, remap: &[Option<LocalId>]) -> BasicBlock {
     BasicBlock {
         id: block.id,
         statements: block
@@ -268,7 +281,7 @@ fn remap_block(block: BasicBlock, remap: &HashMap<LocalId, LocalId>) -> BasicBlo
     }
 }
 
-fn remap_statement(statement: Statement, remap: &HashMap<LocalId, LocalId>) -> Statement {
+fn remap_statement(statement: Statement, remap: &[Option<LocalId>]) -> Statement {
     match statement {
         Statement::Assign {
             source,
@@ -286,7 +299,7 @@ fn remap_statement(statement: Statement, remap: &HashMap<LocalId, LocalId>) -> S
     }
 }
 
-fn remap_terminator(terminator: Terminator, remap: &HashMap<LocalId, LocalId>) -> Terminator {
+fn remap_terminator(terminator: Terminator, remap: &[Option<LocalId>]) -> Terminator {
     match terminator {
         Terminator::Return { source, value } => Terminator::Return {
             source,
@@ -307,7 +320,7 @@ fn remap_terminator(terminator: Terminator, remap: &HashMap<LocalId, LocalId>) -
     }
 }
 
-fn remap_rvalue(value: Rvalue, remap: &HashMap<LocalId, LocalId>) -> Rvalue {
+fn remap_rvalue(value: Rvalue, remap: &[Option<LocalId>]) -> Rvalue {
     match value {
         Rvalue::Use {
             source,
@@ -509,18 +522,16 @@ fn remap_rvalue(value: Rvalue, remap: &HashMap<LocalId, LocalId>) -> Rvalue {
     }
 }
 
-fn remap_operand(operand: Operand, remap: &HashMap<LocalId, LocalId>) -> Operand {
+fn remap_operand(operand: Operand, remap: &[Option<LocalId>]) -> Operand {
     match operand {
         Operand::Const(_) => operand,
         Operand::Copy(place) => Operand::Copy(remap_place(place, remap)),
     }
 }
 
-fn remap_place(place: Place, remap: &HashMap<LocalId, LocalId>) -> Place {
+fn remap_place(place: Place, remap: &[Option<LocalId>]) -> Place {
     Place {
-        local: *remap
-            .get(&place.local)
-            .unwrap_or_else(|| panic!("missing local remap for `{}`", place.local.0)),
+        local: remap_local(place.local, remap),
         projections: place
             .projections
             .into_iter()
@@ -531,13 +542,16 @@ fn remap_place(place: Place, remap: &HashMap<LocalId, LocalId>) -> Place {
                     Projection::Index(PlaceIndex::Const(index))
                 }
                 Projection::Index(PlaceIndex::Local(local)) => {
-                    Projection::Index(PlaceIndex::Local(
-                        *remap
-                            .get(&local)
-                            .unwrap_or_else(|| panic!("missing local remap for `{}`", local.0)),
-                    ))
+                    Projection::Index(PlaceIndex::Local(remap_local(local, remap)))
                 }
             })
             .collect(),
     }
+}
+
+fn remap_local(local: LocalId, remap: &[Option<LocalId>]) -> LocalId {
+    remap
+        .get(local.0 as usize)
+        .and_then(|local| *local)
+        .unwrap_or_else(|| panic!("missing local remap for `{}`", local.0))
 }

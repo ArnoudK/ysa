@@ -208,7 +208,10 @@ protocols:
 - `discard`
 - `flush`
 
-They should not be compiler builtins.
+They should not be compiler builtins. Helpers that can loop or block check
+`Io` cancellation before each operation attempt and return
+`std.io.Error.canceled` without performing more work once cancellation is
+requested.
 
 `std.io` also provides buffer-backed stream types that are useful for tests,
 parsers, encoders, and in-memory adapters:
@@ -320,23 +323,49 @@ Futures, cancellation, groups, timeouts, and clocks belong in `std.io`:
 io.cancel_requested() bool
 io.sleep(timeout) Error!void
 io.async(task: proc() Error!void) Error!Future
+io.async_value(T, task: proc() Error!T, out: ^mut FutureValue(T)) Error!Future
 io.await(future) Error!void
+io.await_value(T, future, out: ^mut FutureValue(T)) Error!void
 io.cancel(future) void
 io.group_async(group, task: proc() Error!void) Error!void
 io.group_wait(group) Error!void
 io.group_cancel(group) void
 ```
 
-In sync mode, `async` executes the task immediately and stores completion plus
-the first task error in the returned `Future`. `await` returns `Error.canceled`
-for canceled futures, propagates the stored task error for failed futures, and
-returns normally for completed successful futures. `group_async` records task
-completion and preserves the first task error in the group; `group_wait`
-propagates that first error.
+`Future` is the completion handle. `FutureValue(T)` is caller-owned typed
+payload storage for `async_value`: it stores completion state plus optional
+typed value and error pointers. The scheduler allocates the value or error cell
+from the `Io` allocator and writes it into the supplied storage. `Future` still
+tracks scheduling state, cancellation, and joins; `FutureValue(T)` carries only
+the typed result state.
 
-This should come after static protocols. The first implementation can start with
-sync IO while preserving the `Io` parameter in every blocking signature. The
-implementation still belongs in `std`, using explicit platform declarations.
+In sync mode, `async` and `async_value` execute the task immediately and store
+completion plus the first task error in the returned `Future`. `await` returns
+`Error.canceled` for canceled futures, propagates the stored task error for
+failed futures, and returns normally for completed successful futures.
+`await_value` first applies those same `Future` rules, then validates the typed
+payload storage and propagates its stored error when present. `group_async`
+records task completion and preserves the first task error in the group;
+`group_wait` propagates that first error.
+
+In threaded mode, `async` and `async_value` allocate task state with the
+allocator passed to `std.io.threaded(alloc)`, spawn a platform thread, and
+record completion plus the first task error in shared future state. Typed tasks
+also fill their supplied `FutureValue(T)`. `await` joins the platform thread
+once, copies the shared state into the public `Future`, and then applies the
+same cancellation and error propagation rules as sync mode. `group_async`
+links task states into the `Group`; `group_wait` joins each unjoined task once,
+updates completion count, preserves the first task error, and then applies the
+same cancellation and error propagation rules as sync mode.
+
+In evented mode, `async` and `async_value` allocate task state with the
+allocator passed to `std.io.evented(alloc)` and queue the task in a YSA-owned
+event loop. Typed tasks fill their supplied `FutureValue(T)` when the queued
+task runs. `await` drives the loop through the platform event poll surface
+until the requested future is complete. `group_async` links queued task states
+into the `Group`; `group_wait` drives the same loop until each group task
+completes, updates completion count, preserves the first task error, and then
+applies the same cancellation and error propagation rules as sync mode.
 
 ## Platform Boundary
 
@@ -372,8 +401,8 @@ Platform-specific files provide the current primitive operations:
 - `poll` declarations and a typed `std.platform.event.poll` wrapper.
 
 The raw thread declarations are platform boundary pieces, not a scheduler.
-`std.io.threaded` still needs YSA-owned task storage, cancellation propagation,
-and joining semantics before it can use them.
+`std.io.threaded` owns its task storage, cancellation state, and joining
+semantics in YSA code on top of those declarations.
 
 Everything above those primitives, including buffering, futures, groups,
 cancellation, copy loops, `read_exact`, `write_all`, and scheduler policy, is
@@ -391,12 +420,11 @@ Compiler features needed:
 - Add `@protocol(P)` dynamic protocol object types only after static protocol
   calls work.
 - Lower dynamic protocol values as object pointer plus method table.
-- Support generic return types for futures, eventually `Future(T)`, so async
-  tasks can return values instead of only signaling completion.
 - Support function values with captures or an explicit closure/task type. Plain
   top-level `proc(...)` values can already be passed and called, but real
   schedulers need task state.
-- Support payload result storage for generic `Future(T)`.
+- Allow generated cross-module structs to contain imported aggregate fields by
+  making layout validation include imported struct heads.
 
 Platform boundary needed:
 
@@ -405,19 +433,10 @@ Platform boundary needed:
 - Use `@null(T)` only at explicit platform/FFI boundaries that require a null
   pointer value.
 
-`std.io` work needed:
-
-- Implement buffered adapters for arbitrary `Reader` and `Writer` types after
-  generated generic method bodies resolve imported type functions reliably.
-
 Concurrency work needed:
 
-- Implement `threaded(alloc)` as a YSA scheduler over platform threads.
-- Implement `evented(alloc)` as a YSA event loop over platform polling APIs.
-- Extend `Group` into owned task aggregation once platform schedulers can keep
-  task handles.
-- Add tests for scheduler behavior once `std.io.threaded` and `std.io.evented`
-  own real scheduler state.
+- Extend evented scheduling from queued tasks to file-descriptor readiness once
+  std networking or nonblocking file descriptors exist.
 
 Verification work needed:
 

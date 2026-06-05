@@ -4,14 +4,16 @@ use ysa_syntax::parse;
 
 use super::{
     AbiKind, AllocatorKind, CanonicalPath, Container, ContainerId, ContainerKind, Decl, DeclHead,
-    ForSource, MatchPattern, ModuleKey, NativeCAbiRegisterKind, NativeCAggregatePassMode,
-    ParamMode, ProcHead, Provenance, RegistrationRequest, Stmt, Type, Value, analyze,
-    analyze_proc_body, analyze_with_module_key, build_declared_module, builtin_module_registry,
-    classify_native_c_aggregate_fields_pass_mode, collect_decl_heads, collect_decl_table,
-    collect_registration_requests, collect_struct_table, collect_type_references,
-    default_target_layout, elaborate_declared_module_with_requests, layout_of_type,
+    DeclId, ForSource, MatchPattern, ModuleKey, NativeCAbiRegisterKind, NativeCAggregatePassMode,
+    ParamMode, ProcHead, ProcParam, ProcParams, ProtocolConstraints, Provenance,
+    RegistrationRequest, Stmt, Type, Value, analyze, analyze_proc_body, analyze_with_module_key,
+    build_declared_module, builtin_module_registry, classify_native_c_aggregate_fields_pass_mode,
+    collect_decl_heads, collect_decl_table, collect_registration_requests, collect_struct_table,
+    collect_type_references, default_target_layout, elaborate_declared_module_with_requests,
+    instantiate_proc_head_with_type_args, layout_of_type, specialization_registration_request,
     standard_library_source_path, typecheck_elaborated_module, validate_struct_layouts_from_heads,
 };
+use crate::Binding;
 use ysa_target::Target;
 
 fn aggregate(name: &str) -> Type {
@@ -35,7 +37,7 @@ fn marks_mutable_parameters_and_const_values() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -58,7 +60,7 @@ fn marks_mutable_parameters_and_const_values() {
     assert_eq!(analyzed.module.root_container, ContainerId(0));
     assert_eq!(
         analyzed.module.canonical_path,
-        CanonicalPath::new(ModuleKey::SourcePath("src/main.ysa".to_string()))
+        CanonicalPath::new(ModuleKey::SourcePath("src/main.ysa".to_string().into()))
     );
     assert_eq!(
         match &analyzed.module.decls[0] {
@@ -84,7 +86,7 @@ fn resolves_this_inside_struct_containers_only() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -116,7 +118,7 @@ fn resolves_this_inside_module_containers() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -138,7 +140,7 @@ fn extern_builtin_produces_typed_extern_proc_value() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -181,7 +183,7 @@ fn target_and_link_builtins_typecheck_inside_comptime_proc_matches() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -235,7 +237,7 @@ fn resolves_container_const_values() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -314,7 +316,7 @@ fn resolves_top_level_this_alias() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -328,7 +330,7 @@ fn resolves_top_level_this_alias() {
     assert_eq!(
         item.value.const_value,
         Some(Value::Type(Type::Module(CanonicalPath::new(
-            ModuleKey::SourcePath("src/main.ysa".to_string(),)
+            ModuleKey::SourcePath("src/main.ysa".to_string().into(),)
         ))))
     );
 }
@@ -346,7 +348,7 @@ fn rejects_compile_time_only_expression_statements_in_runtime_procs() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diag| diag
@@ -368,7 +370,7 @@ fn rejects_top_level_struct_named_main() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed
@@ -395,7 +397,7 @@ fn rejects_multiple_top_level_main_procs() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed
@@ -422,7 +424,7 @@ fn rejects_comptime_top_level_main_proc() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diag| diag
@@ -459,7 +461,7 @@ fn analyzes_proc_body_from_decl_head() {
     let struct_table = collect_struct_table(&parsed.module);
     let heads = collect_decl_heads(
         &parsed.module,
-        &ModuleKey::SourcePath("src/test.ysa".to_string()),
+        &ModuleKey::SourcePath("src/test.ysa".to_string().into()),
     );
     let DeclHead::Proc(head) = &heads[1] else {
         panic!("expected proc head");
@@ -510,7 +512,7 @@ fn allows_field_assignment_through_mutable_struct_root() {
     let struct_table = collect_struct_table(&parsed.module);
     let heads = collect_decl_heads(
         &parsed.module,
-        &ModuleKey::SourcePath("src/test.ysa".to_string()),
+        &ModuleKey::SourcePath("src/test.ysa".to_string().into()),
     );
     let DeclHead::Proc(head) = &heads[1] else {
         panic!("expected proc head");
@@ -550,7 +552,7 @@ fn non_reassignable_bindings_suggest_reassignable_binding_syntax() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diag| {
@@ -581,7 +583,7 @@ fn reassignable_typed_bindings_do_not_allow_field_assignment() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed
@@ -606,7 +608,7 @@ fn reassignable_typed_bindings_allow_root_assignment() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -624,7 +626,7 @@ fn rejects_field_assignment_through_immutable_pointer_to_struct() {
             }
 
             main :: proc () {
-                pair : Pair = Pair.{
+                pair : mut Pair = Pair.{
                     left: 1,
                     right: 2,
                 }
@@ -637,7 +639,7 @@ fn rejects_field_assignment_through_immutable_pointer_to_struct() {
     let struct_table = collect_struct_table(&parsed.module);
     let heads = collect_decl_heads(
         &parsed.module,
-        &ModuleKey::SourcePath("src/test.ysa".to_string()),
+        &ModuleKey::SourcePath("src/test.ysa".to_string().into()),
     );
     let DeclHead::Proc(head) = &heads[1] else {
         panic!("expected proc head");
@@ -684,7 +686,7 @@ fn rejects_assignment_to_tag_variant_field_projection() {
     let struct_table = collect_struct_table(&parsed.module);
     let heads = collect_decl_heads(
         &parsed.module,
-        &ModuleKey::SourcePath("src/test.ysa".to_string()),
+        &ModuleKey::SourcePath("src/test.ysa".to_string().into()),
     );
     let DeclHead::Proc(head) = &heads[1] else {
         panic!("expected proc head");
@@ -754,7 +756,7 @@ fn builds_canonical_paths_for_nested_items_and_instantiations() {
     let parsed = parse(source);
     let heads = collect_decl_heads(
         &parsed.module,
-        &ModuleKey::SourcePath("src/math.ysa".to_string()),
+        &ModuleKey::SourcePath("src/math.ysa".to_string().into()),
     );
     let DeclHead::Struct(struct_head) = &heads[0] else {
         panic!("expected struct");
@@ -794,7 +796,7 @@ fn resolves_nested_container_members_lexically() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -836,7 +838,7 @@ fn resolves_value_receiver_methods_on_structs() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -876,7 +878,7 @@ fn resolves_imported_value_receiver_methods_on_structs() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -907,12 +909,15 @@ fn resolves_relative_imported_value_receiver_methods_on_structs() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath(format!(
-            "{}/std/file-test.ysa",
-            env!("CARGO_MANIFEST_DIR")
-                .strip_suffix("/crates/ysa-sema")
-                .unwrap_or(env!("CARGO_MANIFEST_DIR"))
-        )),
+        ModuleKey::SourcePath(
+            format!(
+                "{}/std/file-test.ysa",
+                env!("CARGO_MANIFEST_DIR")
+                    .strip_suffix("/crates/ysa-sema")
+                    .unwrap_or(env!("CARGO_MANIFEST_DIR"))
+            )
+            .into(),
+        ),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -936,7 +941,7 @@ fn resolves_pointer_receiver_methods_on_structs() {
             }
 
             main :: proc() i32 {
-                pair : Pair = Pair.{
+                pair : mut Pair = Pair.{
                     left: 10,
                     right: 32,
                 }
@@ -948,7 +953,7 @@ fn resolves_pointer_receiver_methods_on_structs() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -969,7 +974,7 @@ fn resolves_builtin_imports_to_canonical_module_paths() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -985,7 +990,7 @@ fn resolves_builtin_imports_to_canonical_module_paths() {
     assert_eq!(
         value.ty,
         Type::Module(CanonicalPath::new(ModuleKey::SourcePath(
-            standard_library_source_path()
+            standard_library_source_path().into()
         )))
     );
 }
@@ -1006,7 +1011,7 @@ fn resolves_allocator_builtins() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1068,7 +1073,7 @@ fn resolves_allocator_methods_on_allocator_values() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1119,7 +1124,7 @@ fn create_alloc_makes_allocator_handles_explicit() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1144,7 +1149,7 @@ fn rejects_free_when_allocator_value_does_not_match_allocated_value() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| diagnostic
@@ -1165,7 +1170,7 @@ fn accepts_unknown_length_array_types() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1201,7 +1206,7 @@ fn accepts_free_for_c_alloc_values() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1228,7 +1233,7 @@ fn accepts_realloc_for_c_and_gc_slices() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1250,7 +1255,7 @@ fn rejects_realloc_for_arena_slices() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     let messages: Vec<&str> = analyzed
         .diagnostics
@@ -1285,7 +1290,7 @@ fn rejects_stack_allocator_in_struct_fields_and_proc_signatures() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     let messages: Vec<&str> = analyzed
         .diagnostics
@@ -1321,7 +1326,7 @@ fn rejects_free_for_non_c_alloc_values() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     let messages: Vec<&str> = analyzed
         .diagnostics
@@ -1354,7 +1359,7 @@ fn accepts_relative_dot_ysa_imports() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1370,7 +1375,7 @@ fn accepts_relative_dot_ysa_imports() {
     assert_eq!(
         value.ty,
         Type::Module(CanonicalPath::new(ModuleKey::SourcePath(
-            "src/math.ysa".to_string()
+            "src/math.ysa".to_string().into()
         )))
     );
 }
@@ -1386,7 +1391,7 @@ fn rejects_non_builtin_imports_without_dot_and_ysa() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diag| diag
@@ -1416,7 +1421,7 @@ fn resolves_slice_pointer_and_string_types() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1437,7 +1442,7 @@ fn coerces_negative_const_ints_without_truncation() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1460,7 +1465,7 @@ fn typechecks_checked_wrapping_and_bitwise_binary_ops() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1481,7 +1486,7 @@ fn typechecks_explicit_float_operators() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1502,7 +1507,7 @@ fn rejects_plain_float_operators() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| diagnostic
@@ -1533,7 +1538,7 @@ fn rejects_float_operators_for_integers() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| diagnostic
@@ -1560,7 +1565,7 @@ fn typecheck_consumes_generated_heads_from_elaboration() {
         "#;
 
     let parsed = parse(source);
-    let module_key = ModuleKey::SourcePath("src/generated.ysa".to_string());
+    let module_key = ModuleKey::SourcePath("src/generated.ysa".to_string().into());
     let declared = build_declared_module(&parsed.module, module_key.clone());
     let generated_container = Container {
         container_id: ContainerId(1),
@@ -1569,7 +1574,7 @@ fn typecheck_consumes_generated_heads_from_elaboration() {
         decl_id: Some(super::DeclId(1)),
         parent_container_id: Some(ContainerId(0)),
         canonical_path: CanonicalPath::new(module_key.clone()).child("Generated"),
-        members: Vec::new(),
+        members: super::ContainerMembers::new(),
     };
     let provenance = Provenance {
         origin_module_key: module_key.clone(),
@@ -1591,7 +1596,7 @@ fn typecheck_consumes_generated_heads_from_elaboration() {
                     kind: super::AggregateKind::Struct,
                     definition_span: ysa_diagnostics::Span::new(0, 0),
                     note: None,
-                    fields: Vec::new(),
+                    fields: super::StructFields::new(),
                 },
                 container: generated_container.clone(),
                 provenance: provenance.clone(),
@@ -1605,7 +1610,7 @@ fn typecheck_consumes_generated_heads_from_elaboration() {
                     definition_span: ysa_diagnostics::Span::new(0, 0),
                     note: None,
                     comptime: false,
-                    params: Vec::new(),
+                    params: ProcParams::new(),
                     return_type: Type::I64,
                 },
                 syntax: None,
@@ -1652,7 +1657,7 @@ fn elaboration_rejects_conflicting_generated_structs() {
         "#;
 
     let parsed = parse(source);
-    let module_key = ModuleKey::SourcePath("src/generated.ysa".to_string());
+    let module_key = ModuleKey::SourcePath("src/generated.ysa".to_string().into());
     let declared = build_declared_module(&parsed.module, module_key.clone());
     let generated_container = Container {
         container_id: ContainerId(1),
@@ -1661,7 +1666,7 @@ fn elaboration_rejects_conflicting_generated_structs() {
         decl_id: Some(super::DeclId(1)),
         parent_container_id: Some(ContainerId(0)),
         canonical_path: CanonicalPath::new(module_key.clone()).child("main"),
-        members: Vec::new(),
+        members: super::ContainerMembers::new(),
     };
     let provenance = Provenance {
         origin_module_key: module_key,
@@ -1683,7 +1688,7 @@ fn elaboration_rejects_conflicting_generated_structs() {
                 kind: super::AggregateKind::Struct,
                 definition_span: ysa_diagnostics::Span::new(0, 0),
                 note: None,
-                fields: Vec::new(),
+                fields: super::StructFields::new(),
             },
             container: generated_container,
             provenance,
@@ -1695,6 +1700,262 @@ fn elaboration_rejects_conflicting_generated_structs() {
             .message
             .contains("conflicts with an existing canonical path")
     }));
+}
+
+#[test]
+fn elaboration_registers_specialization_as_generated_proc() {
+    let source = r#"
+            identity :: proc(T: type, value: T) T {
+                return value
+            }
+        "#;
+    let parsed = parse(source);
+    let module_key = ModuleKey::SourcePath("src/generated.ysa".to_string().into());
+    let declared = build_declared_module(&parsed.module, module_key.clone());
+    let DeclHead::Proc(source_head) = &declared.source_heads[0] else {
+        panic!("expected proc head");
+    };
+    let source_syntax = parsed
+        .module
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ysa_syntax::ItemSyntax::Proc(proc) => Some(proc),
+            _ => None,
+        })
+        .expect("identity proc syntax");
+    let request = specialization_registration_request(
+        source_head,
+        source_syntax,
+        vec![("T".to_string(), Type::I32)],
+        DeclId(99),
+        source_head.definition_span,
+    );
+    let DeclHead::Proc(specialized_head) = (match &request {
+        RegistrationRequest::Specialization { head, .. } => DeclHead::Proc(head.clone()),
+        _ => panic!("expected specialization request"),
+    }) else {
+        panic!("expected proc head");
+    };
+
+    let elaborated = elaborate_declared_module_with_requests(&declared, vec![request]);
+
+    assert!(
+        elaborated.diagnostics.is_empty(),
+        "{:?}",
+        elaborated.diagnostics
+    );
+    assert!(
+        elaborated.module.generated_decls.iter().any(
+            |decl| matches!(&decl.head, DeclHead::Proc(proc)
+                if proc.canonical_path == specialized_head.canonical_path
+                    && proc.params.len() == 1
+                    && proc.params[0].binding.ty == Type::I32
+                    && proc.return_type == Type::I32)
+        ),
+        "{:?}",
+        elaborated.module.generated_decls
+    );
+}
+
+#[test]
+fn elaboration_reuses_duplicate_specialization_request() {
+    let source = r#"
+            identity :: proc(T: type, value: T) T {
+                return value
+            }
+        "#;
+    let parsed = parse(source);
+    let module_key = ModuleKey::SourcePath("src/generated.ysa".to_string().into());
+    let declared = build_declared_module(&parsed.module, module_key);
+    let DeclHead::Proc(source_head) = &declared.source_heads[0] else {
+        panic!("expected proc head");
+    };
+    let source_syntax = parsed
+        .module
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ysa_syntax::ItemSyntax::Proc(proc) => Some(proc),
+            _ => None,
+        })
+        .expect("identity proc syntax");
+    let request = specialization_registration_request(
+        source_head,
+        source_syntax,
+        vec![("T".to_string(), Type::I32)],
+        DeclId(99),
+        source_head.definition_span,
+    );
+
+    let elaborated =
+        elaborate_declared_module_with_requests(&declared, vec![request.clone(), request]);
+
+    assert!(
+        elaborated.diagnostics.is_empty(),
+        "{:?}",
+        elaborated.diagnostics
+    );
+    assert_eq!(elaborated.module.generated_decls.len(), 1);
+}
+
+#[test]
+fn elaboration_rejects_unsubstituted_specialization_type_args() {
+    let source = r#"
+            identity :: proc(T: type, value: T) T {
+                return value
+            }
+        "#;
+    let parsed = parse(source);
+    let module_key = ModuleKey::SourcePath("src/generated.ysa".to_string().into());
+    let declared = build_declared_module(&parsed.module, module_key);
+    let DeclHead::Proc(source_head) = &declared.source_heads[0] else {
+        panic!("expected proc head");
+    };
+    let source_syntax = parsed
+        .module
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ysa_syntax::ItemSyntax::Proc(proc) => Some(proc),
+            _ => None,
+        })
+        .expect("identity proc syntax");
+    let mut request = specialization_registration_request(
+        source_head,
+        source_syntax,
+        vec![("T".to_string(), Type::I32)],
+        DeclId(99),
+        source_head.definition_span,
+    );
+    let RegistrationRequest::Specialization { head, .. } = &mut request else {
+        panic!("expected specialization request");
+    };
+    head.return_type = aggregate("T");
+
+    let elaborated = elaborate_declared_module_with_requests(&declared, vec![request]);
+
+    assert!(elaborated.module.generated_decls.is_empty());
+    assert!(
+        elaborated
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("unsubstituted generic")),
+        "{:?}",
+        elaborated.diagnostics
+    );
+}
+
+#[test]
+fn specialization_instantiates_runtime_proc_head() {
+    let span = ysa_diagnostics::Span::new(0, 0);
+    let module_key = ModuleKey::SourcePath("src/generic.ysa".to_string().into());
+    let path = CanonicalPath::new(module_key).child("box_value");
+    let source_head = ProcHead {
+        decl_id: DeclId(4),
+        container_id: ContainerId(0),
+        canonical_path: path.clone(),
+        name: "box_value".to_string(),
+        definition_span: span,
+        note: None,
+        comptime: false,
+        params: vec![
+            ProcParam {
+                binding: Binding {
+                    name: "T".to_string(),
+                    definition_span: span,
+                    note: None,
+                    ty: Type::Type,
+                    reassignable: false,
+                    mutable: false,
+                },
+                mode: ParamMode::Comptime,
+                constraints: ProtocolConstraints::new(),
+            },
+            ProcParam {
+                binding: Binding {
+                    name: "value".to_string(),
+                    definition_span: span,
+                    note: None,
+                    ty: aggregate("T"),
+                    reassignable: false,
+                    mutable: false,
+                },
+                mode: ParamMode::Runtime,
+                constraints: ProtocolConstraints::new(),
+            },
+        ]
+        .into(),
+        return_type: Type::Option(Arc::new(aggregate("T"))),
+    };
+
+    let instantiated = instantiate_proc_head_with_type_args(
+        &source_head,
+        path.with_instantiation("u64"),
+        &[("T".to_string(), Type::U64)],
+    );
+
+    assert!(!instantiated.comptime);
+    assert_eq!(instantiated.params.len(), 1);
+    assert_eq!(instantiated.params[0].binding.name, "value");
+    assert_eq!(instantiated.params[0].binding.ty, Type::U64);
+    assert_eq!(instantiated.return_type, Type::Option(Arc::new(Type::U64)));
+}
+
+#[test]
+fn proc_body_records_runtime_generic_specialization_uses() {
+    let source = r#"
+            identity :: proc(T: type, value: T) T {
+                return value
+            }
+
+            main :: proc() i32 {
+                return identity(i32, 1)
+            }
+        "#;
+
+    let parsed = parse(source);
+    let module_key = ModuleKey::SourcePath("src/generic.ysa".to_string().into());
+    let struct_table = collect_struct_table(&parsed.module);
+    let heads = collect_decl_heads(&parsed.module, &module_key);
+    let DeclHead::Proc(head) = &heads[1] else {
+        panic!("expected main proc head");
+    };
+    let proc_syntax = match &parsed.module.items[1] {
+        ysa_syntax::ItemSyntax::Proc(proc) => proc,
+        _ => panic!("expected main proc syntax"),
+    };
+    let decl_table = collect_decl_table(&heads);
+    let module_registry = builtin_module_registry();
+    let head_refs = heads.iter().collect::<Vec<_>>();
+    let analyzed = analyze_proc_body(
+        proc_syntax,
+        head,
+        &struct_table,
+        &decl_table,
+        &head_refs,
+        &module_registry,
+    );
+
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert_eq!(analyzed.specialization_uses.len(), 1);
+    let specialization_use = &analyzed.specialization_uses[0];
+    assert_eq!(
+        specialization_use.source,
+        CanonicalPath::new(module_key).child("identity")
+    );
+    assert_eq!(
+        specialization_use.instantiated,
+        specialization_use.source.with_instantiation("i32")
+    );
+    assert_eq!(
+        specialization_use.type_args,
+        vec![("T".to_string(), Type::I32)]
+    );
 }
 
 #[test]
@@ -1715,7 +1976,7 @@ fn comptime_type_calls_feed_elaboration_without_hidden_runtime_filtering() {
         "#;
 
     let parsed = parse(source);
-    let module_key = ModuleKey::SourcePath("src/generated.ysa".to_string());
+    let module_key = ModuleKey::SourcePath("src/generated.ysa".to_string().into());
     let declared = build_declared_module(&parsed.module, module_key.clone());
     let collected = collect_registration_requests(&parsed.module, &declared);
     assert!(
@@ -1764,7 +2025,7 @@ fn type_functions_generate_structs_for_type_positions() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/generated.ysa".to_string()),
+        ModuleKey::SourcePath("src/generated.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1783,7 +2044,7 @@ fn type_functions_generate_structs_for_type_positions() {
     };
     assert_eq!(main.params[0].mode, ParamMode::Runtime);
     assert!(
-        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name == "ArrayList(i32)")
+        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == "ArrayList(i32)")
     );
 }
 
@@ -1798,7 +2059,7 @@ fn classifies_proc_parameter_modes_explicitly() {
     let parsed = parse(source);
     let heads = collect_decl_heads(
         &parsed.module,
-        &ModuleKey::SourcePath("src/main.ysa".to_string()),
+        &ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     let DeclHead::Proc(proc) = &heads[0] else {
         panic!("expected proc head");
@@ -1829,7 +2090,7 @@ fn type_functions_can_return_locally_bound_struct_types() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/generated.ysa".to_string()),
+        ModuleKey::SourcePath("src/generated.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1871,7 +2132,7 @@ fn type_functions_can_chain_nested_type_function_calls() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/generated.ysa".to_string()),
+        ModuleKey::SourcePath("src/generated.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1896,7 +2157,7 @@ fn type_functions_can_chain_nested_type_function_calls() {
     };
     assert!(matches!(
         array_list.fields[0].ty,
-        Type::Slice { ref element, .. } if matches!(element.as_ref(), Type::Aggregate(aggregate) if aggregate.name == "Pair(i32)")
+        Type::Slice { ref element, .. } if matches!(element.as_ref(), Type::Aggregate(aggregate) if aggregate.name.as_ref() == "Pair(i32)")
     ));
 }
 
@@ -1918,7 +2179,7 @@ fn comptime_proc_type_calls_accept_mixed_type_and_value_arguments() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/generated.ysa".to_string()),
+        ModuleKey::SourcePath("src/generated.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1936,7 +2197,7 @@ fn comptime_proc_type_calls_accept_mixed_type_and_value_arguments() {
         panic!("expected proc");
     };
     assert!(
-        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name == "Array(i32, 4)")
+        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == "Array(i32, 4)")
     );
 }
 
@@ -1958,7 +2219,7 @@ fn comptime_proc_type_calls_accept_allocator_arguments() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/generated.ysa".to_string()),
+        ModuleKey::SourcePath("src/generated.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -1974,7 +2235,7 @@ fn comptime_proc_type_calls_accept_allocator_arguments() {
         panic!("expected proc");
     };
     assert!(
-        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name == "ArrayList(i32, .c_alloc)")
+        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == "ArrayList(i32, .c_alloc)")
     );
 }
 
@@ -1999,7 +2260,7 @@ fn local_struct_aliases_can_be_reused_in_later_local_type_fields() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/generated.ysa".to_string()),
+        ModuleKey::SourcePath("src/generated.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -2016,7 +2277,7 @@ fn local_struct_aliases_can_be_reused_in_later_local_type_fields() {
         unreachable!();
     };
     assert!(
-        matches!(wrap.fields[0].ty, Type::Aggregate(ref aggregate) if aggregate.name == "Wrap(i32)::Inner")
+        matches!(wrap.fields[0].ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == "Wrap(i32)::Inner")
     );
 }
 
@@ -2125,7 +2386,7 @@ fn reports_recursive_struct_layouts_as_diagnostics() {
     let parsed = parse(source);
     let heads = collect_decl_heads(
         &parsed.module,
-        &ModuleKey::SourcePath("src/main.ysa".to_string()),
+        &ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     let diagnostics = validate_struct_layouts_from_heads(heads.iter());
 
@@ -2147,7 +2408,7 @@ fn allows_recursive_structs_through_pointer_fields() {
     let parsed = parse(source);
     let heads = collect_decl_heads(
         &parsed.module,
-        &ModuleKey::SourcePath("src/main.ysa".to_string()),
+        &ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     let diagnostics = validate_struct_layouts_from_heads(heads.iter());
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -2392,7 +2653,7 @@ fn analyzes_option_types_and_some_match_bindings() {
     assert!(matches!(
         node.fields[1].ty,
         Type::Option(ref inner)
-            if matches!(inner.as_ref(), Type::Pointer { pointee, mutable: false, .. } if matches!(pointee.as_ref(), Type::Aggregate(aggregate) if aggregate.name == "Node"))
+            if matches!(inner.as_ref(), Type::Pointer { pointee, mutable: false, .. } if matches!(pointee.as_ref(), Type::Aggregate(aggregate) if aggregate.name.as_ref() == "Node"))
     ));
 
     let Decl::Proc(main) = &analyzed.module.decls[1] else {
@@ -2407,7 +2668,7 @@ fn analyzes_option_types_and_some_match_bindings() {
         MatchPattern::OptionSome {
             binding: Some(ref binding),
             ..
-        } if matches!(&binding.ty, Type::Pointer { pointee, mutable: false, .. } if matches!(pointee.as_ref(), Type::Aggregate(aggregate) if aggregate.name == "Node"))
+        } if matches!(&binding.ty, Type::Pointer { pointee, mutable: false, .. } if matches!(pointee.as_ref(), Type::Aggregate(aggregate) if aggregate.name.as_ref() == "Node"))
     ));
     let Stmt::Return {
         value: Some(return_value),
@@ -3108,7 +3369,7 @@ fn generated_struct_methods_resolve_receiver_and_binding_types() {
     let parsed = parse(source);
     let declared = build_declared_module(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     let collected = collect_registration_requests(&parsed.module, &declared);
     assert!(
@@ -3175,7 +3436,7 @@ fn slice_index_expressions_use_element_type() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -3205,7 +3466,7 @@ fn slice_index_assignment_targets_use_element_type() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -3239,7 +3500,7 @@ fn unknown_length_array_index_expressions_use_element_type() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -3269,7 +3530,7 @@ fn unknown_length_array_fields_are_not_available() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| diagnostic
@@ -3298,7 +3559,7 @@ fn ptr_cast_converts_slice_to_unknown_length_array() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -3324,7 +3585,7 @@ fn rejects_implicit_slice_to_unknown_length_array() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| diagnostic
@@ -3347,7 +3608,7 @@ fn mutable_unknown_length_array_views_allow_index_assignment() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -3368,7 +3629,7 @@ fn readonly_unknown_length_array_views_reject_index_assignment() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| diagnostic
@@ -3391,7 +3652,7 @@ fn readonly_unknown_length_array_view_diagnostic_mentions_mut_view() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| diagnostic
@@ -3415,7 +3676,7 @@ fn fixed_array_literals_and_indexes_use_element_type() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -3457,7 +3718,7 @@ fn mutable_fixed_array_bindings_allow_index_assignment() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -3479,7 +3740,7 @@ fn readonly_fixed_array_bindings_reject_index_assignment() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| diagnostic
@@ -3501,7 +3762,7 @@ fn can_take_address_of_slice_index_places() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -3546,7 +3807,7 @@ fn analyzes_logical_not_and_rotate_operators() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -3648,7 +3909,7 @@ fn mutable_slice_views_allow_index_assignment() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),
@@ -3669,7 +3930,7 @@ fn readonly_slice_views_reject_index_assignment() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string()),
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| diagnostic

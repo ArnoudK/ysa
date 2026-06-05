@@ -8,6 +8,7 @@ pub(crate) fn resolve_type_reference(
     current_container_id: ContainerId,
 ) -> Option<TypeReference> {
     match ty {
+        syntax::TypeSyntax::Builtin { .. } => None,
         syntax::TypeSyntax::Call {
             callee,
             callee_span,

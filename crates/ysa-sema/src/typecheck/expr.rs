@@ -358,7 +358,9 @@ impl Analyzer {
                                 definition_module: heads
                                     .first()
                                     .map(|head| head.canonical_module_key())
-                                    .unwrap_or_else(|| ModuleKey::Synthetic("<empty>".to_string())),
+                                    .unwrap_or_else(|| {
+                                        ModuleKey::Synthetic("<empty>".to_string().into())
+                                    }),
                                 definition_span: binding.definition_span,
                                 kind: ResolvedKind::Local,
                                 canonical_path: None,
@@ -469,7 +471,7 @@ impl Analyzer {
             syntax::ExprSyntax::Type(ty) => Expr {
                 expr_id,
                 span: syntax_expr_span(&syntax::ExprSyntax::Type(ty.clone())),
-                kind: ExprKind::Builtin("__type_expr".to_string()),
+                kind: ExprKind::Builtin(syntax::BuiltinKind::InternalTypeExpr),
                 ty: Type::Type,
                 const_value: Some(Value::Type(lower_type_in_scope(
                     ty,
@@ -483,9 +485,9 @@ impl Analyzer {
             syntax::ExprSyntax::Builtin(name) => Expr {
                 expr_id,
                 span: name.span,
-                kind: ExprKind::Builtin(name.name.clone()),
+                kind: ExprKind::Builtin(name.kind.clone()),
                 ty: Type::Unknown,
-                const_value: Some(Value::Builtin(name.name.clone())),
+                const_value: Some(Value::Builtin(name.kind.clone())),
                 resolved_to: None,
             },
             syntax::ExprSyntax::AddressOf(inner, span) => {
@@ -590,7 +592,7 @@ impl Analyzer {
                         expr_id,
                         span: field.span,
                         kind: ExprKind::TagValueLiteral {
-                            tag_name: tag.name.clone(),
+                            tag_name: tag.name.to_string(),
                             variant_name: field.name.clone(),
                             value: None,
                         },
@@ -898,7 +900,7 @@ impl Analyzer {
                         expr_id,
                         span: *span,
                         kind: ExprKind::TagValueLiteral {
-                            tag_name: tag.name.clone(),
+                            tag_name: tag.name.to_string(),
                             variant_name: field_name.name.clone(),
                             value,
                         },
@@ -1024,9 +1026,17 @@ impl Analyzer {
                     .enumerate()
                     .map(|(index, arg)| {
                         if ((index == 2
-                                && matches!(&callee.kind, ExprKind::Builtin(name) if name == "extern"))
+                            && matches!(&callee.kind, ExprKind::Builtin(syntax::BuiltinKind::Extern)))
                             || (index == 0
-                                && matches!(&callee.kind, ExprKind::Builtin(name) if matches!(name.as_str(), "intCast" | "truncate" | "ptrCast"))))
+                            && matches!(
+                                &callee.kind,
+                                ExprKind::Builtin(
+                                    syntax::BuiltinKind::IntCast
+                                        | syntax::BuiltinKind::Truncate
+                                        | syntax::BuiltinKind::PtrCast
+                                        | syntax::BuiltinKind::Null
+                                )
+                            )))
                             && let Some(type_expr) = self.analyze_type_argument_expr(
                                 arg,
                                 current_container_id,
@@ -1037,7 +1047,7 @@ impl Analyzer {
                         {
                             type_expr
                         } else if index == 0
-                            && matches!(&callee.kind, ExprKind::Builtin(name) if name == "createAlloc")
+                            && matches!(&callee.kind, ExprKind::Builtin(syntax::BuiltinKind::CreateAlloc))
                             && let syntax::ExprSyntax::InferredMember(member) = arg
                             && let Some(allocator) = allocator_kind_for_member(&member.name)
                         {
@@ -1092,7 +1102,7 @@ impl Analyzer {
                         *arg = self.contextualize_expr_type(expr, &param.binding.ty);
                     }
                 } else if let Some(Type::Proc { params, .. }) = proc_value_type(&callee) {
-                    for (arg, param) in args.iter_mut().zip(params) {
+                    for (arg, param) in args.iter_mut().zip(params.iter()) {
                         let expr = std::mem::replace(
                             arg,
                             Expr {
@@ -1126,7 +1136,17 @@ impl Analyzer {
                         &current_module_key(heads),
                         &mut self.diagnostics,
                     ) {
-                        resolved_call
+                        if let Some(specialization_use) = resolved_call.specialization_use {
+                            self.specialization_uses.push(specialization_use);
+                        }
+                        return self.finish_expr(Expr {
+                            expr_id,
+                            span: callee.span,
+                            kind: ExprKind::Call(Box::new(callee), args),
+                            ty: resolved_call.ty,
+                            const_value: resolved_call.const_value,
+                            resolved_to: resolved_call.resolved_to,
+                        });
                     } else if let Some(Type::Proc { return_type, .. }) = proc_value_type(&callee) {
                         (return_type.as_ref().clone(), resolved_to)
                     } else {

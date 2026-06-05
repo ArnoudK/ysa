@@ -3,7 +3,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use ysa_backend_llvm::{
@@ -13,12 +13,13 @@ use ysa_db::Database;
 use ysa_diagnostics::Diagnostic;
 use ysa_mir::{MirModule, Rvalue, Statement};
 use ysa_sema::{
-    AbiKind, ComptimeModuleInput, LinkDirective, LinkDirectiveKind, Value,
+    AbiKind, AllocatorKind, ComptimeModuleInput, LinkDirective, LinkDirectiveKind, Value,
     collect_link_directives_with_modules, validate_native_c_extern_proc_signature,
 };
 use ysa_target::{Target, TargetArch, TargetOs};
 
 use crate::{
+    alloc_metrics::allocation_metrics,
     config::{
         load_project_config_for_input, merge_llvm_options, merge_toolchain_options,
         resolve_llvm_target_options, target_config_key,
@@ -26,26 +27,35 @@ use crate::{
     entry::{build_entry_shim, validate_native_entry},
     source::{load_source_graph, normalize_path},
     types::{
-        AARCH64_SYSROOT_ENV, BackendKind, BuildProfile, CompileOutput, NativeBuildArtifact,
-        NativeBuildDefaults, NativeBuildError, NativeBuildOptions, NativeRunner, NativeToolchain,
-        NativeToolchainOptions,
+        AARCH64_SYSROOT_ENV, BackendKind, BuildProfile, CompileMetrics, CompileOutput,
+        NativeBuildArtifact, NativeBuildDefaults, NativeBuildError, NativeBuildMetrics,
+        NativeBuildOptions, NativeRunner, NativeToolchain, NativeToolchainOptions,
     },
 };
 
 pub fn compile_text(path: impl Into<String>, text: impl Into<String>) -> CompileOutput {
+    let allocation_started = allocation_metrics();
     let (db, source_id) = Database::from_source(path, text);
     let source_ids = db.all_source_ids();
     let source = db.source(source_id).clone();
     let syntax = db.parse(source_id).value;
     let typed = db.typed_module(source_id).value;
     let mut diagnostics = db.diagnostics(source_id);
+    let mut metrics = CompileMetrics::default();
     let mir = if diagnostics.is_empty() {
+        let mir_pipeline_started = Instant::now();
         let result = db.mir(source_id);
+        metrics.mir_pipeline_duration = Some(mir_pipeline_started.elapsed());
         diagnostics = result.diagnostics;
-        diagnostics.is_empty().then_some(result.value)
+        diagnostics.is_empty().then(|| {
+            metrics.mir_stats = Some(result.value.stats());
+            result.value
+        })
     } else {
         None
     };
+
+    metrics.allocations = allocation_metrics().delta_since(allocation_started);
 
     CompileOutput {
         db,
@@ -55,11 +65,13 @@ pub fn compile_text(path: impl Into<String>, text: impl Into<String>) -> Compile
         syntax,
         typed,
         mir,
+        metrics,
         diagnostics,
     }
 }
 
 pub fn compile_path(path: impl Into<String>) -> Result<CompileOutput, std::io::Error> {
+    let allocation_started = allocation_metrics();
     let path = path.into();
     let root_path = normalize_path(Path::new(&path));
     let mut db = Database::new();
@@ -73,17 +85,25 @@ pub fn compile_path(path: impl Into<String>) -> Result<CompileOutput, std::io::E
         .iter()
         .flat_map(|source_id| db.diagnostics(*source_id))
         .collect::<Vec<_>>();
+    let mut metrics = CompileMetrics::default();
     let mir = if diagnostics.is_empty() {
+        let mir_pipeline_started = Instant::now();
         let mir_diagnostics = db.mir_diagnostics(source_id);
         diagnostics.extend(mir_diagnostics);
         if diagnostics.is_empty() {
-            Some(db.mir(source_id).value)
+            let mir = db.mir(source_id).value;
+            metrics.mir_pipeline_duration = Some(mir_pipeline_started.elapsed());
+            metrics.mir_stats = Some(mir.stats());
+            Some(mir)
         } else {
+            metrics.mir_pipeline_duration = Some(mir_pipeline_started.elapsed());
             None
         }
     } else {
         None
     };
+
+    metrics.allocations = allocation_metrics().delta_since(allocation_started);
 
     Ok(CompileOutput {
         db,
@@ -93,6 +113,7 @@ pub fn compile_path(path: impl Into<String>) -> Result<CompileOutput, std::io::E
         syntax,
         typed,
         mir,
+        metrics,
         diagnostics,
     })
 }
@@ -208,6 +229,7 @@ pub fn build_native_executable(
         None
     };
     let mut object_paths = Vec::with_capacity(output.source_ids.len());
+    let object_emission_started = Instant::now();
     for source_id in &output.source_ids {
         let mir = output.db.mir(*source_id).value;
         let source_path = output.db.source(*source_id).path.clone();
@@ -238,7 +260,9 @@ pub fn build_native_executable(
         fs::write(&object_output_path, object)?;
         object_paths.push(object_output_path);
     }
+    let object_emission_duration = object_emission_started.elapsed();
 
+    let link_started = Instant::now();
     link_native_executable(
         &toolchain,
         &object_paths,
@@ -247,11 +271,18 @@ pub fn build_native_executable(
         &shim_path,
         &executable_path,
     )?;
+    let link_duration = link_started.elapsed();
 
     Ok(NativeBuildArtifact {
         execution_plan: build_execution_plan(&toolchain, &executable_path),
         executable_path,
         object_path,
+        metrics: NativeBuildMetrics {
+            compile: output.metrics,
+            object_emission_duration,
+            link_duration,
+            object_count: object_paths.len(),
+        },
     })
 }
 
@@ -762,7 +793,7 @@ fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
             ..
         } => {
             ty.uses_gc_managed_refs()
-                || operand_uses_alloc_runtime(allocator_value)
+                || alloc_value_uses_alloc_runtime(allocator_value)
                 || element_ty.uses_gc_managed_refs()
                 || operand_uses_alloc_runtime(count)
         }
@@ -793,6 +824,16 @@ fn operand_uses_alloc_runtime(operand: &ysa_mir::Operand) -> bool {
     match operand {
         ysa_mir::Operand::Const(_) => false,
         ysa_mir::Operand::Copy(_) => false,
+    }
+}
+
+fn alloc_value_uses_alloc_runtime(operand: &ysa_mir::Operand) -> bool {
+    match operand {
+        ysa_mir::Operand::Const(ysa_mir::Constant::Allocator(kind)) => {
+            matches!(kind, AllocatorKind::Arena | AllocatorKind::Gc)
+        }
+        ysa_mir::Operand::Const(_) => false,
+        ysa_mir::Operand::Copy(_) => true,
     }
 }
 

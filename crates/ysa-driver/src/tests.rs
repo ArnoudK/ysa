@@ -108,7 +108,7 @@ fn aarch64_toolchain_uses_qemu_with_explicit_sysroot() {
         toolchain.runner,
         NativeRunner::Command {
             program: "qemu-aarch64".to_string(),
-            args: vec!["-L".to_string(), temp_dir.to_string_lossy().into_owned()],
+            args: vec!["-L".to_string(), temp_dir.to_string_lossy().into_owned()].into(),
         }
     );
 }
@@ -180,6 +180,58 @@ fn links_alloc_runtime_for_realloc() {
                         },
                         value: Operand::Const(Constant::Int(0)),
                         count: Operand::Const(Constant::Int(2)),
+                    },
+                }],
+                terminator: Terminator::Return {
+                    source: None,
+                    value: Some(Operand::Const(Constant::Int(0))),
+                },
+            }],
+            return_type: Type::I32,
+        }],
+    };
+
+    assert!(module_uses_alloc_runtime(&module));
+}
+
+#[test]
+fn links_alloc_runtime_for_runtime_allocator_values() {
+    let source = SourceInfo {
+        span: Span::new(0, 0),
+    };
+    let module = MirModule {
+        source_path: Some("demo.ysa".to_string()),
+        line_starts: vec![0],
+        structs: std::collections::HashMap::new(),
+        functions: vec![MirFunction {
+            name: "main".to_string(),
+            canonical_name: "demo.ysa::main".to_string(),
+            gc_enabled: false,
+            param_count: 0,
+            locals: vec![ysa_mir::Local {
+                name: "alloc".to_string(),
+                definition_span: Some(Span::new(0, 0)),
+                ty: Type::Allocator,
+                mutable: false,
+            }],
+            blocks: vec![BasicBlock {
+                id: BasicBlockId(0),
+                statements: vec![Statement::Eval {
+                    source,
+                    value: Rvalue::Alloc {
+                        source,
+                        allocator_value: Operand::Copy(ysa_mir::Place {
+                            local: ysa_mir::LocalId(0),
+                            projections: ysa_mir::PlaceProjections::new(),
+                        }),
+                        ty: Type::Pointer {
+                            pointee: Arc::new(Type::U8),
+                            mutable: true,
+                            gc_managed: false,
+                            allocator: None,
+                        },
+                        element_ty: Type::U8,
+                        count: Operand::Const(Constant::Int(1)),
                     },
                 }],
                 terminator: Terminator::Return {
@@ -307,7 +359,7 @@ fn namespaced_target_config_merges_with_cli_and_build_defaults() {
         link: ProjectLinkConfig {
             linker: Some(PathBuf::from("/project/linker")),
             sysroot: Some(PathBuf::from("/project/sysroot")),
-            args: vec!["-fuse-ld=lld".to_string()],
+            args: vec!["-fuse-ld=lld".to_string()].into(),
         },
         runtime: ProjectRuntimeConfig {
             runner: Some(vec!["project-runner".to_string()]),
@@ -352,6 +404,8 @@ fn compiles_imported_std_array_list_gc_init_only() {
 
     let output = crate::build::compile_path(source_path.to_str().unwrap()).unwrap();
     assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+    assert!(output.metrics.allocations.allocation_count > 0);
+    assert!(output.metrics.allocations.allocated_bytes > 0);
 }
 
 #[test]
@@ -1179,7 +1233,7 @@ fn builds_and_runs_imported_std_io_buffer_reader() {
                     src[1] = 5
                     src[2] = 9
                     io_value :: std.io.sync()
-                    reader := std.io.buffer_reader(src)
+                    reader : mut std.io.BufferReader = std.io.buffer_reader(src)
                     copied := reader.read(io_value, dst) catch |err| {
                         return 1
                     }
@@ -1232,7 +1286,7 @@ fn builds_and_runs_imported_std_io_buffer_writer() {
                     src[1] = 7
                     src[2] = 9
                     io_value :: std.io.sync()
-                    writer := std.io.buffer_writer(dst)
+                    writer : mut std.io.BufferWriter = std.io.buffer_writer(dst)
                     copied := writer.write(io_value, src) catch |err| {
                         return 1
                     }
@@ -1828,26 +1882,147 @@ fn builds_and_runs_imported_std_io_helper_cancellation() {
         r#"
                 std :: @import("std")
 
-                main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    data :: alloc.alloc(u8, 3)
-                    out :: alloc.alloc(u8, 3)
-                    io_value : std.io.Io = std.io.Io.{
-                        mode: std.io.Mode.sync{},
-                        canceled: true,
-                    }
-                    reader : mut std.io.BufferReader = std.io.buffer_reader(data)
-                    std.io.read_exact(std.io.BufferReader, io_value, ^reader, out) catch |err| {
+                check_read_exact :: proc(io_value: std.io.Io, reader: ^mut std.io.BufferReader, out: []mut u8) u8 {
+                    std.io.read_exact(std.io.BufferReader, io_value, reader, out) catch |err| {
                         match err {
                             .canceled => {
-                                return 7
+                                return 0
                             }
                             _ => {
                                 return 1
                             }
                         }
                     }
-                    return 2
+                    return 9
+                }
+
+                check_write_all :: proc(io_value: std.io.Io, writer: ^mut std.io.BufferWriter, data: []u8) u8 {
+                    std.io.write_all(std.io.BufferWriter, io_value, writer, data) catch |err| {
+                        match err {
+                            .canceled => {
+                                return 0
+                            }
+                            _ => {
+                                return 2
+                            }
+                        }
+                    }
+                    return 9
+                }
+
+                check_read_all_alloc :: proc(io_value: std.io.Io, reader: ^mut std.io.BufferReader, alloc: Allocator) u8 {
+                    std.io.read_all_alloc(std.io.BufferReader, io_value, reader, alloc, std.io.Limit.limited{3}) catch |err| {
+                        match err {
+                            .canceled => {
+                                return 0
+                            }
+                            _ => {
+                                return 3
+                            }
+                        }
+                    }
+                    return 9
+                }
+
+                check_copy :: proc(io_value: std.io.Io, reader: ^mut std.io.BufferReader, writer: ^mut std.io.BufferWriter, scratch: []mut u8) u8 {
+                    std.io.copy(std.io.BufferReader, std.io.BufferWriter, io_value, reader, writer, scratch) catch |err| {
+                        match err {
+                            .canceled => {
+                                return 0
+                            }
+                            _ => {
+                                return 4
+                            }
+                        }
+                    }
+                    return 9
+                }
+
+                check_discard :: proc(io_value: std.io.Io, reader: ^mut std.io.BufferReader, scratch: []mut u8) u8 {
+                    std.io.discard(std.io.BufferReader, io_value, reader, scratch) catch |err| {
+                        match err {
+                            .canceled => {
+                                return 0
+                            }
+                            _ => {
+                                return 5
+                            }
+                        }
+                    }
+                    return 9
+                }
+
+                check_flush :: proc(io_value: std.io.Io, writer: ^mut std.io.BufferWriter) u8 {
+                    std.io.flush(std.io.BufferWriter, io_value, writer) catch |err| {
+                        match err {
+                            .canceled => {
+                                return 0
+                            }
+                            _ => {
+                                return 6
+                            }
+                        }
+                    }
+                    return 9
+                }
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    data :: alloc.alloc(u8, 3)
+                    out :: alloc.alloc(u8, 3)
+                    scratch :: alloc.alloc(u8, 3)
+                    io_value : std.io.Io = std.io.Io.{
+                        mode: std.io.Mode.sync{},
+                        canceled: true,
+                        alloc: alloc,
+                        event_loop: None,
+                    }
+                    reader : mut std.io.BufferReader = std.io.buffer_reader(data)
+                    writer : mut std.io.BufferWriter = std.io.buffer_writer(out)
+                    read_result :: check_read_exact(io_value, ^reader, out)
+                    match read_result == 0 {
+                        true => {}
+                        false => {
+                            return read_result
+                        }
+                    }
+                    write_result :: check_write_all(io_value, ^writer, data)
+                    match write_result == 0 {
+                        true => {}
+                        false => {
+                            return write_result
+                        }
+                    }
+                    read_all_result :: check_read_all_alloc(io_value, ^reader, alloc)
+                    match read_all_result == 0 {
+                        true => {}
+                        false => {
+                            return read_all_result
+                        }
+                    }
+                    copy_result :: check_copy(io_value, ^reader, ^writer, scratch)
+                    match copy_result == 0 {
+                        true => {}
+                        false => {
+                            return copy_result
+                        }
+                    }
+                    discard_result :: check_discard(io_value, ^reader, scratch)
+                    match discard_result == 0 {
+                        true => {}
+                        false => {
+                            return discard_result
+                        }
+                    }
+                    flush_result :: check_flush(io_value, ^writer)
+                    match flush_result == 0 {
+                        true => {
+                            return 7
+                        }
+                        false => {
+                            return flush_result
+                        }
+                    }
                 }
             "#,
     )
@@ -1908,6 +2083,191 @@ fn builds_and_runs_imported_std_io_sync_future_and_group_tasks() {
                             return 5
                         }
                     }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_typed_future_value_storage() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-typed-future-value-storage-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    value : mut ^mut u8 = alloc.create(u8)
+                    value^ = 7
+                    future : std.io.FutureValue(u8) = std.io.FutureValue(u8).{
+                        done: true,
+                        canceled: false,
+                        failed: false,
+                        failure: None,
+                        value: Some(value),
+                    }
+                    match future.done {
+                        true => {}
+                        false => {
+                            return 1
+                        }
+                    }
+                    match future.value {
+                        Some(value) => {
+                            return value^
+                        }
+                        None => {
+                            return 2
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_sync_typed_future_task() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-typed-future-task-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                produce :: proc() std.io.Error!u8 {
+                    return 7
+                }
+
+                main :: proc() u8 {
+                    io_value :: std.io.sync()
+                    value : mut std.io.FutureValue(u8) = std.io.FutureValue(u8).{
+                        done: false,
+                        canceled: false,
+                        failed: false,
+                        failure: None,
+                        value: None,
+                    }
+                    future : mut std.io.Future = io_value.async_value(u8, produce, ^value) catch |err| {
+                        return 1
+                    }
+                    io_value.await_value(u8, ^future, ^value) catch |err| {
+                        return 2
+                    }
+                    match value.value {
+                        Some(result) => {
+                            return result^
+                        }
+                        None => {
+                            return 3
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_sync_typed_future_task_errors() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-typed-future-task-errors-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                fail_task :: proc() std.io.Error!u8 {
+                    return std.io.Error.timeout
+                }
+
+                main :: proc() u8 {
+                    io_value :: std.io.sync()
+                    value : mut std.io.FutureValue(u8) = std.io.FutureValue(u8).{
+                        done: false,
+                        canceled: false,
+                        failed: false,
+                        failure: None,
+                        value: None,
+                    }
+                    future : mut std.io.Future = io_value.async_value(u8, fail_task, ^value) catch |err| {
+                        return 1
+                    }
+                    io_value.await_value(u8, ^future, ^value) catch |err| {
+                        match err {
+                            .timeout => {
+                                match value.failed {
+                                    true => {
+                                        return 7
+                                    }
+                                    false => {
+                                        return 3
+                                    }
+                                }
+                            }
+                            _ => {
+                                return 2
+                            }
+                        }
+                    }
+                    return 4
                 }
             "#,
     )
@@ -2107,6 +2467,570 @@ fn builds_and_runs_imported_std_platform_thread_identity() {
                             return 1
                         }
                     }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_threaded_future_task() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-future-task-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                noop :: proc() std.io.Error!void {
+                    return
+                }
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.threaded(alloc)
+                    future : mut std.io.Future = io_value.async(noop) catch |err| {
+                        return 1
+                    }
+                    io_value.await(^future) catch |err| {
+                        return 2
+                    }
+                    return 7
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_threaded_future_task_errors() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-future-task-errors-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                fail_task :: proc() std.io.Error!void {
+                    return std.io.Error.timeout
+                }
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.threaded(alloc)
+                    future : mut std.io.Future = io_value.async(fail_task) catch |err| {
+                        return 1
+                    }
+                    io_value.await(^future) catch |err| {
+                        match err {
+                            .timeout => {
+                                return 7
+                            }
+                            _ => {
+                                return 2
+                            }
+                        }
+                    }
+                    return 3
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_threaded_typed_future_task() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-typed-future-task-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                produce :: proc() std.io.Error!u8 {
+                    return 7
+                }
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.threaded(alloc)
+                    value : mut std.io.FutureValue(u8) = std.io.FutureValue(u8).{
+                        done: false,
+                        canceled: false,
+                        failed: false,
+                        failure: None,
+                        value: None,
+                    }
+                    future : mut std.io.Future = io_value.async_value(u8, produce, ^value) catch |err| {
+                        return 1
+                    }
+                    io_value.await_value(u8, ^future, ^value) catch |err| {
+                        return 2
+                    }
+                    match value.value {
+                        Some(result) => {
+                            return result^
+                        }
+                        None => {
+                            return 3
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_threaded_group_tasks() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-group-tasks-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                noop :: proc() std.io.Error!void {
+                    return
+                }
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.threaded(alloc)
+                    group : mut std.io.Group = std.io.group()
+                    io_value.group_async(^group, noop) catch |err| {
+                        return 1
+                    }
+                    io_value.group_async(^group, noop) catch |err| {
+                        return 2
+                    }
+                    io_value.group_wait(^group) catch |err| {
+                        return 3
+                    }
+                    match group.completed == 2 {
+                        true => {
+                            return 7
+                        }
+                        false => {
+                            return 4
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_threaded_group_task_errors() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-group-task-errors-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                fail_task :: proc() std.io.Error!void {
+                    return std.io.Error.timeout
+                }
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.threaded(alloc)
+                    group : mut std.io.Group = std.io.group()
+                    io_value.group_async(^group, fail_task) catch |err| {
+                        return 1
+                    }
+                    io_value.group_wait(^group) catch |err| {
+                        match err {
+                            .timeout => {
+                                match group.completed == 1 {
+                                    true => {
+                                        return 7
+                                    }
+                                    false => {
+                                        return 4
+                                    }
+                                }
+                            }
+                            _ => {
+                                return 2
+                            }
+                        }
+                    }
+                    return 3
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_evented_future_task() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-future-task-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                noop :: proc() std.io.Error!void {
+                    return
+                }
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.evented(alloc)
+                    future : mut std.io.Future = io_value.async(noop) catch |err| {
+                        return 1
+                    }
+                    io_value.await(^future) catch |err| {
+                        return 2
+                    }
+                    return 7
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_evented_future_task_errors() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-future-task-errors-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                fail_task :: proc() std.io.Error!void {
+                    return std.io.Error.timeout
+                }
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.evented(alloc)
+                    future : mut std.io.Future = io_value.async(fail_task) catch |err| {
+                        return 1
+                    }
+                    io_value.await(^future) catch |err| {
+                        match err {
+                            .timeout => {
+                                return 7
+                            }
+                            _ => {
+                                return 2
+                            }
+                        }
+                    }
+                    return 3
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_evented_typed_future_task() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-typed-future-task-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                produce :: proc() std.io.Error!u8 {
+                    return 7
+                }
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.evented(alloc)
+                    value : mut std.io.FutureValue(u8) = std.io.FutureValue(u8).{
+                        done: false,
+                        canceled: false,
+                        failed: false,
+                        failure: None,
+                        value: None,
+                    }
+                    future : mut std.io.Future = io_value.async_value(u8, produce, ^value) catch |err| {
+                        return 1
+                    }
+                    io_value.await_value(u8, ^future, ^value) catch |err| {
+                        return 2
+                    }
+                    match value.value {
+                        Some(result) => {
+                            return result^
+                        }
+                        None => {
+                            return 3
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_evented_group_tasks() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-group-tasks-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                noop :: proc() std.io.Error!void {
+                    return
+                }
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.evented(alloc)
+                    group : mut std.io.Group = std.io.group()
+                    io_value.group_async(^group, noop) catch |err| {
+                        return 1
+                    }
+                    io_value.group_async(^group, noop) catch |err| {
+                        return 2
+                    }
+                    io_value.group_wait(^group) catch |err| {
+                        return 3
+                    }
+                    match group.completed == 2 {
+                        true => {
+                            return 7
+                        }
+                        false => {
+                            return 4
+                        }
+                    }
+                }
+            "#,
+    )
+    .unwrap();
+
+    let artifact = build_native_executable(
+        source_path.to_str().unwrap(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .unwrap();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_imported_std_io_evented_group_task_errors() {
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-group-task-errors-test");
+    fs::create_dir_all(&temp_dir).unwrap();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                fail_task :: proc() std.io.Error!void {
+                    return std.io.Error.timeout
+                }
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.evented(alloc)
+                    group : mut std.io.Group = std.io.group()
+                    io_value.group_async(^group, fail_task) catch |err| {
+                        return 1
+                    }
+                    io_value.group_wait(^group) catch |err| {
+                        match err {
+                            .timeout => {
+                                match group.completed == 1 {
+                                    true => {
+                                        return 7
+                                    }
+                                    false => {
+                                        return 4
+                                    }
+                                }
+                            }
+                            _ => {
+                                return 2
+                            }
+                        }
+                    }
+                    return 3
                 }
             "#,
     )
@@ -2379,6 +3303,8 @@ fn builds_and_runs_imported_std_file_stat_flags_and_errors() {
                     canceled_io : std.io.Io = std.io.Io.{{
                         mode: std.io.Mode.sync{{}},
                         canceled: true,
+                        alloc: alloc,
+                        event_loop: None,
                     }}
                     dir : mut std.file.Dir = std.file.cwd()
                     created : mut std.file.File = dir.create(io_value, "{}", std.file.create_read_write_truncate()) catch |err| {{
@@ -3608,7 +4534,7 @@ fn builds_and_runs_a_native_host_executable_with_pointer_length_struct_abi() {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             toolchain: NativeToolchainOptions {
-                link_args: vec![object_path.to_string_lossy().into_owned()],
+                link_args: vec![object_path.to_string_lossy().into_owned()].into(),
                 ..NativeToolchainOptions::default()
             },
             ..NativeBuildOptions::default()
@@ -3688,7 +4614,7 @@ fn builds_and_runs_a_native_host_executable_with_bool_struct_abi() {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             toolchain: NativeToolchainOptions {
-                link_args: vec![object_path.to_string_lossy().into_owned()],
+                link_args: vec![object_path.to_string_lossy().into_owned()].into(),
                 ..NativeToolchainOptions::default()
             },
             ..NativeBuildOptions::default()
@@ -3768,7 +4694,7 @@ fn builds_and_runs_a_native_host_executable_with_nested_struct_abi() {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             toolchain: NativeToolchainOptions {
-                link_args: vec![object_path.to_string_lossy().into_owned()],
+                link_args: vec![object_path.to_string_lossy().into_owned()].into(),
                 ..NativeToolchainOptions::default()
             },
             ..NativeBuildOptions::default()
@@ -3850,7 +4776,7 @@ fn builds_and_runs_a_native_host_executable_with_mixed_float_plain_struct_abi() 
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             toolchain: NativeToolchainOptions {
-                link_args: vec![object_path.to_string_lossy().into_owned()],
+                link_args: vec![object_path.to_string_lossy().into_owned()].into(),
                 ..NativeToolchainOptions::default()
             },
             ..NativeBuildOptions::default()

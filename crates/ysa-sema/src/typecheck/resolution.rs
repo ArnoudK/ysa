@@ -7,7 +7,7 @@ pub(crate) fn current_module_key(heads: &[&DeclHead]) -> ModuleKey {
     heads
         .first()
         .map(|head| head.canonical_module_key())
-        .unwrap_or_else(|| ModuleKey::Synthetic("<empty>".to_string()))
+        .unwrap_or_else(|| ModuleKey::Synthetic("<empty>".to_string().into()))
 }
 
 pub(crate) fn can_resolve_container_member(base: &Expr) -> bool {
@@ -58,7 +58,7 @@ pub(crate) fn resolve_container_member(
     let base_name = if aggregate.name.is_empty() {
         fallback_base_name
     } else {
-        aggregate.name.as_str()
+        aggregate.name.as_ref()
     };
     let lookup_module = aggregate.module_key.as_ref().or_else(|| {
         base.resolved_to
@@ -164,6 +164,13 @@ pub(crate) fn resolve_module_member(
     (Type::Unknown, None, None)
 }
 
+pub(crate) struct ResolvedCall {
+    pub ty: Type,
+    pub const_value: Option<Value>,
+    pub resolved_to: Option<Arc<ResolvedName>>,
+    pub specialization_use: Option<SpecializationUse>,
+}
+
 pub(crate) fn resolve_direct_call(
     callee: &Expr,
     args: &[Expr],
@@ -172,7 +179,7 @@ pub(crate) fn resolve_direct_call(
     module_registry: &ModuleRegistry,
     current_module: &ModuleKey,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Option<(Type, Option<Arc<ResolvedName>>)> {
+) -> Option<ResolvedCall> {
     if let Some(Value::ExternProc { ty, .. }) = callee.const_value.as_ref() {
         let Type::Proc {
             params,
@@ -190,10 +197,15 @@ pub(crate) fn resolve_direct_call(
                 ),
                 Some(callee.span),
             ));
-            return Some((return_type.as_ref().clone(), None));
+            return Some(ResolvedCall {
+                ty: return_type.as_ref().clone(),
+                const_value: None,
+                resolved_to: None,
+                specialization_use: None,
+            });
         }
 
-        for (arg, param) in args.iter().zip(params) {
+        for (arg, param) in args.iter().zip(params.iter()) {
             if arg.ty != Type::Unknown
                 && !types_compatible_with_value(&param.ty, &arg.ty, arg.const_value.as_ref())
             {
@@ -215,9 +227,17 @@ pub(crate) fn resolve_direct_call(
             }
         }
 
-        return Some((return_type.as_ref().clone(), None));
+        return Some(ResolvedCall {
+            ty: return_type.as_ref().clone(),
+            const_value: None,
+            resolved_to: None,
+            specialization_use: None,
+        });
     }
     let proc = find_called_proc_head(callee, heads, module_registry, current_module)?;
+    if let Some(proc_ref) = resolve_generic_proc_ref_call(proc, callee, args) {
+        return Some(proc_ref);
+    }
     if proc.params.len() != args.len() {
         diagnostics.push(Diagnostic::error(
             format!(
@@ -228,7 +248,12 @@ pub(crate) fn resolve_direct_call(
             ),
             Some(callee.span),
         ));
-        return Some((proc.return_type.clone(), callee.resolved_to.clone()));
+        return Some(ResolvedCall {
+            ty: proc.return_type.clone(),
+            const_value: None,
+            resolved_to: callee.resolved_to.clone(),
+            specialization_use: None,
+        });
     }
     let specialization_type_args = specialization_type_args(proc, args);
     for (arg, param) in args.iter().zip(&proc.params) {
@@ -272,8 +297,7 @@ pub(crate) fn resolve_direct_call(
             .iter()
             .any(|param| param.mode == ParamMode::Comptime)
     {
-        let Some(instantiation) = specialization_key_from_type_args(&specialization_type_args)
-        else {
+        let Some(type_args) = specialization_type_args.as_ref() else {
             diagnostics.push(Diagnostic::error(
                 format!(
                     "generic proc `{}` is runtime-reachable and requires concrete compile-time type arguments",
@@ -281,8 +305,16 @@ pub(crate) fn resolve_direct_call(
                 ),
                 Some(callee.span),
             ));
-            return Some((proc.return_type.clone(), callee.resolved_to.clone()));
+            return Some(ResolvedCall {
+                ty: proc.return_type.clone(),
+                const_value: None,
+                resolved_to: callee.resolved_to.clone(),
+                specialization_use: None,
+            });
         };
+        let instantiation = crate::specialization_key_from_type_args(type_args);
+        let source_path = proc.canonical_path.clone();
+        let instantiated_path = source_path.with_instantiation(instantiation.clone());
         let resolved_to = callee.resolved_to.as_ref().map(|resolved| {
             let mut resolved = resolved.as_ref().clone();
             if let Some(path) = resolved.canonical_path.as_ref() {
@@ -294,10 +326,73 @@ pub(crate) fn resolve_direct_call(
             .as_ref()
             .map(|type_args| substitute_type_args(&proc.return_type, type_args))
             .unwrap_or_else(|| proc.return_type.clone());
-        return Some((return_type, resolved_to));
+        return Some(ResolvedCall {
+            ty: return_type,
+            const_value: None,
+            resolved_to,
+            specialization_use: Some(SpecializationUse {
+                source: source_path,
+                instantiated: instantiated_path,
+                type_args: type_args.clone(),
+                call_span: callee.span,
+            }),
+        });
     }
 
-    Some((proc.return_type.clone(), callee.resolved_to.clone()))
+    Some(ResolvedCall {
+        ty: proc.return_type.clone(),
+        const_value: None,
+        resolved_to: callee.resolved_to.clone(),
+        specialization_use: None,
+    })
+}
+
+fn resolve_generic_proc_ref_call(
+    proc: &ProcHead,
+    callee: &Expr,
+    args: &[Expr],
+) -> Option<ResolvedCall> {
+    if proc.comptime {
+        return None;
+    }
+    let comptime_prefix_len = proc
+        .params
+        .iter()
+        .take_while(|param| param.mode == ParamMode::Comptime)
+        .count();
+    if comptime_prefix_len == 0 || args.len() != comptime_prefix_len {
+        return None;
+    }
+    let type_args = specialization_type_args(proc, args)?;
+    let instantiation = crate::specialization_key_from_type_args(&type_args);
+    let source_path = proc.canonical_path.clone();
+    let instantiated_path = source_path.with_instantiation(instantiation);
+    let proc_ty = Type::Proc {
+        params: proc
+            .params
+            .iter()
+            .skip(comptime_prefix_len)
+            .map(|param| ProcTypeParam {
+                name: param.binding.name.clone(),
+                ty: substitute_type_args(&param.binding.ty, &type_args),
+            })
+            .collect(),
+        return_type: Arc::new(substitute_type_args(&proc.return_type, &type_args)),
+    };
+    Some(ResolvedCall {
+        ty: proc_ty.clone(),
+        const_value: Some(Value::ProcRef {
+            canonical_path: instantiated_path.clone(),
+            ty: proc_ty,
+        }),
+        resolved_to: None,
+        specialization_use: Some(SpecializationUse {
+            source: source_path,
+            instantiated: instantiated_path,
+            type_args,
+            call_span: callee.span,
+        }),
+    })
 }
 
 fn specialization_type_args(proc: &ProcHead, args: &[Expr]) -> Option<Vec<(String, Type)>> {
@@ -312,17 +407,6 @@ fn specialization_type_args(proc: &ProcHead, args: &[Expr]) -> Option<Vec<(Strin
         type_args.push((param.binding.name.clone(), ty.clone()));
     }
     Some(type_args)
-}
-
-fn specialization_key_from_type_args(type_args: &Option<Vec<(String, Type)>>) -> Option<String> {
-    Some(
-        type_args
-            .as_ref()?
-            .iter()
-            .map(|(_, ty)| specialization_key_for_type(ty))
-            .collect::<Vec<_>>()
-            .join(","),
-    )
 }
 
 fn validate_protocol_argument(
@@ -475,7 +559,7 @@ fn protocol_method_signature_matches(
 
 fn substitute_protocol_self(ty: &Type, actual_ty: &Type) -> Type {
     match ty {
-        Type::Aggregate(aggregate) if aggregate.name == "Self" => actual_ty.clone(),
+        Type::Aggregate(aggregate) if aggregate.name.as_ref() == "Self" => actual_ty.clone(),
         Type::Slice {
             element,
             zero_terminated,
@@ -573,14 +657,40 @@ pub(crate) fn find_called_proc_head<'a>(
 pub(crate) fn find_method_proc_head<'a>(
     base: &Expr,
     method_name: &str,
+    current_proc_decl_id: DeclId,
     current_module: &ModuleKey,
     decl_table: &DeclTable,
     module_registry: &'a ModuleRegistry,
     heads: &'a [&'a DeclHead],
-) -> Option<(&'a ProcHead, Arc<ResolvedName>)> {
+) -> Option<(ProcHead, Arc<ResolvedName>)> {
     let Type::Aggregate(aggregate) = &base.ty else {
         return None;
     };
+
+    if aggregate.module_key.is_none()
+        && let Some(current_proc) = heads.iter().find_map(|head| match *head {
+            DeclHead::Proc(proc) if proc.decl_id == current_proc_decl_id => Some(proc),
+            _ => None,
+        })
+        && let Some(method) = find_protocol_method_for_type_parameter(
+            aggregate,
+            method_name,
+            current_proc,
+            current_module,
+            heads,
+            module_registry,
+        )
+    {
+        let resolved_to = Arc::new(ResolvedName {
+            name: method_name.to_string(),
+            definition_module: method.canonical_path.module.clone(),
+            definition_span: method.definition_span,
+            kind: ResolvedKind::ContainerMember,
+            canonical_path: Some(method.canonical_path.clone()),
+        });
+        return Some((method, resolved_to));
+    }
+
     let lookup_module = aggregate.module_key.as_ref().or_else(|| {
         base.resolved_to
             .as_ref()
@@ -605,7 +715,7 @@ pub(crate) fn find_method_proc_head<'a>(
         proc_heads?.get(&member_decl.canonical_path)?
     };
     Some((
-        proc,
+        proc.clone(),
         Arc::new(ResolvedName {
             name: method_name.to_string(),
             definition_module: member_decl.canonical_path.module.clone(),
@@ -614,4 +724,41 @@ pub(crate) fn find_method_proc_head<'a>(
             canonical_path: Some(member_decl.canonical_path.clone()),
         }),
     ))
+}
+
+fn find_protocol_method_for_type_parameter(
+    aggregate: &AggregateType,
+    method_name: &str,
+    current_proc: &ProcHead,
+    current_module: &ModuleKey,
+    heads: &[&DeclHead],
+    module_registry: &ModuleRegistry,
+) -> Option<ProcHead> {
+    let param = current_proc.params.iter().find(|param| {
+        param.binding.name.as_str() == aggregate.name.as_ref() && !param.constraints.is_empty()
+    })?;
+
+    for constraint in &param.constraints {
+        let protocol = find_protocol_for_constraint(
+            constraint,
+            &current_proc.canonical_path.module,
+            heads,
+            module_registry,
+            current_module,
+        )?;
+        let method = protocol
+            .methods
+            .iter()
+            .find(|method| method.name == method_name)?;
+        let actual_ty = Type::Aggregate(aggregate.clone());
+        let mut specialized = method.clone();
+        for method_param in &mut specialized.params {
+            method_param.binding.ty =
+                substitute_protocol_self(&method_param.binding.ty, &actual_ty);
+        }
+        specialized.return_type = substitute_protocol_self(&specialized.return_type, &actual_ty);
+        return Some(specialized);
+    }
+
+    None
 }

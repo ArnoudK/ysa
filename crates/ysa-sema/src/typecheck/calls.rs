@@ -30,8 +30,10 @@ impl Analyzer {
             let mut analyzed_args = Vec::with_capacity(arg_syntaxes.len() + 1);
             analyzed_args.push(base.clone());
             for (index, arg_syntax) in arg_syntaxes.iter().enumerate() {
-                let arg = if matches!(builtin_name, "$allocator.create" | "$allocator.alloc")
-                    && index == 0
+                let arg = if matches!(
+                    builtin_name,
+                    syntax::BuiltinKind::AllocatorCreate | syntax::BuiltinKind::AllocatorAlloc
+                ) && index == 0
                 {
                     self.analyze_type_argument_expr(
                         arg_syntax,
@@ -57,9 +59,9 @@ impl Analyzer {
             let callee = Expr {
                 expr_id,
                 span: member_name.span,
-                kind: ExprKind::Builtin(builtin_name.to_string()),
+                kind: ExprKind::Builtin(builtin_name.clone()),
                 ty: Type::Unknown,
-                const_value: Some(Value::Builtin(builtin_name.to_string())),
+                const_value: Some(Value::Builtin(builtin_name.clone())),
                 resolved_to: None,
             };
             let (ty, const_value, resolved_to) = evaluate_builtin_call(
@@ -83,6 +85,7 @@ impl Analyzer {
         let (proc, resolved_to) = find_method_proc_head(
             &base,
             &member_name.name,
+            current_proc_decl_id,
             &current_module_key(heads),
             decl_table,
             module_registry,
@@ -136,16 +139,26 @@ impl Analyzer {
         let mut args = Vec::with_capacity(arg_syntaxes.len() + 1);
         args.push(receiver);
         for (arg_syntax, param) in arg_syntaxes.iter().zip(proc.params.iter().skip(1)) {
-            let arg = self.analyze_expr(
-                arg_syntax,
-                struct_table,
-                decl_table,
-                heads,
-                module_registry,
-                current_container_id,
-                current_proc_decl_id,
-                env,
-            );
+            let arg = if param.mode == ParamMode::Comptime && param.binding.ty == Type::Type {
+                self.analyze_type_argument_expr(
+                    arg_syntax,
+                    current_container_id,
+                    heads,
+                    decl_table,
+                    module_registry,
+                )?
+            } else {
+                self.analyze_expr(
+                    arg_syntax,
+                    struct_table,
+                    decl_table,
+                    heads,
+                    module_registry,
+                    current_container_id,
+                    current_proc_decl_id,
+                    env,
+                )
+            };
             args.push(self.contextualize_expr_type(arg, &param.binding.ty));
         }
 
@@ -157,13 +170,29 @@ impl Analyzer {
             const_value: None,
             resolved_to: Some(resolved_to.clone()),
         };
+        let (ty, resolved_to) = if let Some(resolved_call) = resolve_direct_call(
+            &callee,
+            &args,
+            decl_table,
+            heads,
+            module_registry,
+            &current_module_key(heads),
+            &mut self.diagnostics,
+        ) {
+            if let Some(specialization_use) = resolved_call.specialization_use {
+                self.specialization_uses.push(specialization_use);
+            }
+            (resolved_call.ty, resolved_call.resolved_to)
+        } else {
+            (proc.return_type.clone(), Some(resolved_to.clone()))
+        };
         Some(Expr {
             expr_id,
             span: member_name.span,
             kind: ExprKind::Call(Box::new(callee), args),
-            ty: proc.return_type.clone(),
+            ty,
             const_value: None,
-            resolved_to: Some(resolved_to),
+            resolved_to,
         })
     }
 
@@ -283,7 +312,7 @@ impl Analyzer {
                     .iter()
                     .any(|param| param.mode == ParamMode::Comptime)
             {
-                resolve_direct_call(
+                if let Some(resolved_call) = resolve_direct_call(
                     &callee,
                     &args,
                     decl_table,
@@ -291,8 +320,14 @@ impl Analyzer {
                     module_registry,
                     &current_module_key(heads),
                     &mut self.diagnostics,
-                )
-                .unwrap_or_else(|| (proc.return_type.clone(), callee.resolved_to.clone()))
+                ) {
+                    if let Some(specialization_use) = resolved_call.specialization_use {
+                        self.specialization_uses.push(specialization_use);
+                    }
+                    (resolved_call.ty, resolved_call.resolved_to)
+                } else {
+                    (proc.return_type.clone(), callee.resolved_to.clone())
+                }
             } else {
                 (proc.return_type.clone(), callee.resolved_to.clone())
             };
@@ -313,7 +348,7 @@ impl Analyzer {
             else {
                 panic!("extern proc value must carry proc type");
             };
-            for (arg, param) in args.iter_mut().zip(params) {
+            for (arg, param) in args.iter_mut().zip(params.iter()) {
                 let expr = std::mem::replace(
                     arg,
                     Expr {

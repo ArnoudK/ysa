@@ -11,7 +11,6 @@ pub(crate) fn is_compile_time_only_type(ty: &Type) -> bool {
         | Type::TargetOs
         | Type::Link
         | Type::LinkSet
-        | Type::Proc { .. }
         | Type::Module(_) => true,
         Type::Option(inner) => is_compile_time_only_type(inner),
         Type::ErrorUnion { error, payload } => {
@@ -490,7 +489,7 @@ pub(crate) fn types_compatible_with_value(
             expected_params.len() == actual_params.len()
                 && expected_params
                     .iter()
-                    .zip(actual_params)
+                    .zip(actual_params.iter())
                     .all(|(expected, actual)| {
                         types_compatible_with_value(&expected.ty, &actual.ty, None)
                     })
@@ -801,6 +800,31 @@ pub(crate) fn resolve_for_range_type(
 
 pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
     match ty {
+        syntax::TypeSyntax::Builtin { kind, .. } => match kind {
+            syntax::BuiltinTypeSyntax::Type => Type::Type,
+            syntax::BuiltinTypeSyntax::Allocator => Type::Allocator,
+            syntax::BuiltinTypeSyntax::Gc => Type::Gc,
+            syntax::BuiltinTypeSyntax::Abi => Type::Abi,
+            syntax::BuiltinTypeSyntax::Target => Type::Target,
+            syntax::BuiltinTypeSyntax::TargetKind => Type::TargetKind,
+            syntax::BuiltinTypeSyntax::TargetArch => Type::TargetArch,
+            syntax::BuiltinTypeSyntax::TargetOs => Type::TargetOs,
+            syntax::BuiltinTypeSyntax::Link => Type::Link,
+            syntax::BuiltinTypeSyntax::LinkSet => Type::LinkSet,
+            syntax::BuiltinTypeSyntax::Bool => Type::Bool,
+            syntax::BuiltinTypeSyntax::I8 => Type::I8,
+            syntax::BuiltinTypeSyntax::I16 => Type::I16,
+            syntax::BuiltinTypeSyntax::I32 => Type::I32,
+            syntax::BuiltinTypeSyntax::I64 => Type::I64,
+            syntax::BuiltinTypeSyntax::U8 => Type::U8,
+            syntax::BuiltinTypeSyntax::U16 => Type::U16,
+            syntax::BuiltinTypeSyntax::U32 => Type::U32,
+            syntax::BuiltinTypeSyntax::U64 => Type::U64,
+            syntax::BuiltinTypeSyntax::F32 => Type::F32,
+            syntax::BuiltinTypeSyntax::F64 => Type::F64,
+            syntax::BuiltinTypeSyntax::String => Type::String,
+            syntax::BuiltinTypeSyntax::Unit => Type::Unit,
+        },
         syntax::TypeSyntax::Named { name, .. } if name == "type" => Type::Type,
         syntax::TypeSyntax::Named { name, .. } if name == "Allocator" => Type::Allocator,
         syntax::TypeSyntax::Named { name, .. } if name == "GC" => Type::Gc,
@@ -838,7 +862,7 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
             Type::Aggregate(AggregateType::unresolved(format_type_syntax(ty)))
         }
         syntax::TypeSyntax::BuiltinCall { builtin, args, .. } => {
-            lower_builtin_type_syntax(&builtin.name, args)
+            lower_builtin_type_syntax(&builtin.kind, args)
         }
         syntax::TypeSyntax::Slice {
             element,
@@ -925,6 +949,7 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
 
 pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
     match ty {
+        syntax::TypeSyntax::Builtin { kind, .. } => kind.name().to_string(),
         syntax::TypeSyntax::Named { name, .. } => name.clone(),
         syntax::TypeSyntax::Path { segments, .. } => segments
             .iter()

@@ -2,7 +2,7 @@ use ysa_diagnostics::Diagnostic;
 use ysa_syntax::{
     BinaryOpSyntax, BindingSyntax, BlockSyntax, ConstSyntax, DirectiveSyntax, ErrorSyntax,
     ExprSyntax, FieldSyntax, ForSourceSyntax, ForSyntax, ItemSyntax, MatchPatternSyntax,
-    MatchSyntax, ModuleSyntax, ParamSyntax, PlaceProjectionSyntax, PlaceSyntax, ProcSyntax,
+    MatchSyntax, ModuleSyntax, Note, ParamSyntax, PlaceProjectionSyntax, PlaceSyntax, ProcSyntax,
     ProtocolSyntax, StmtSyntax, StructMemberSyntax, StructSyntax, StructValueFieldSyntax,
     TagSyntax, TypeSyntax, WhileSyntax, parse,
 };
@@ -610,6 +610,7 @@ fn format_struct_value_field(out: &mut String, field: &StructValueFieldSyntax) {
 
 fn format_type(out: &mut String, ty: &TypeSyntax) {
     match ty {
+        TypeSyntax::Builtin { kind, .. } => out.push_str(kind.name()),
         TypeSyntax::Named { name, .. } => out.push_str(name),
         TypeSyntax::Path { segments, .. } => {
             for (index, segment) in segments.iter().enumerate() {
@@ -739,7 +740,7 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
     }
 }
 
-fn format_note(out: &mut String, note: &Option<Vec<String>>, indent: usize) {
+fn format_note(out: &mut String, note: &Option<Note>, indent: usize) {
     let Some(note) = note else {
         return;
     };

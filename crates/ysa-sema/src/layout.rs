@@ -6,27 +6,24 @@ use ysa_syntax as syntax;
 use crate::*;
 
 pub fn collect_struct_table(module: &syntax::ModuleSyntax) -> StructTable {
-    let heads = collect_decl_heads(module, &ModuleKey::SourcePath("<memory>".to_string()));
+    let heads = collect_decl_heads(
+        module,
+        &ModuleKey::SourcePath("<memory>".to_string().into()),
+    );
     collect_struct_table_from_heads(heads.iter())
 }
 
 pub fn collect_struct_table_from_heads<'a>(
     heads: impl IntoIterator<Item = &'a DeclHead>,
 ) -> StructTable {
-    let struct_decls = heads
-        .into_iter()
-        .filter_map(|head| match head {
-            DeclHead::Struct(item) => Some((item.decl_id, item.clone())),
-            DeclHead::Protocol(_) | DeclHead::Const(_) | DeclHead::Proc(_) => None,
-        })
-        .collect::<HashMap<_, _>>();
+    let struct_decls = collect_struct_decls(heads);
     let mut layouts = HashMap::new();
     let mut visiting = Vec::new();
 
     let mut table = StructTable::default();
-    for (decl_id, item) in &struct_decls {
+    for (key, item) in &struct_decls {
         let layout = compute_struct_layout(
-            *decl_id,
+            key,
             &struct_decls,
             &mut layouts,
             &mut visiting,
@@ -58,20 +55,14 @@ pub fn collect_struct_table_from_heads<'a>(
 pub fn validate_struct_layouts_from_heads<'a>(
     heads: impl IntoIterator<Item = &'a DeclHead>,
 ) -> Vec<Diagnostic> {
-    let struct_decls = heads
-        .into_iter()
-        .filter_map(|head| match head {
-            DeclHead::Struct(item) => Some((item.decl_id, item.clone())),
-            DeclHead::Protocol(_) | DeclHead::Const(_) | DeclHead::Proc(_) => None,
-        })
-        .collect::<HashMap<_, _>>();
+    let struct_decls = collect_struct_decls(heads);
     let mut layouts = HashMap::new();
     let mut visiting = Vec::new();
     let mut diagnostics = Vec::new();
 
-    for (decl_id, decl) in &struct_decls {
+    for (key, decl) in &struct_decls {
         if let Err(error) = compute_struct_layout(
-            *decl_id,
+            key,
             &struct_decls,
             &mut layouts,
             &mut visiting,
@@ -82,6 +73,21 @@ pub fn validate_struct_layouts_from_heads<'a>(
     }
 
     diagnostics
+}
+
+fn collect_struct_decls<'a>(
+    heads: impl IntoIterator<Item = &'a DeclHead>,
+) -> HashMap<(ModuleKey, DeclId), StructDecl> {
+    heads
+        .into_iter()
+        .filter_map(|head| match head {
+            DeclHead::Struct(item) => Some((
+                (item.canonical_path.module.clone(), item.decl_id),
+                item.clone(),
+            )),
+            DeclHead::Protocol(_) | DeclHead::Const(_) | DeclHead::Proc(_) => None,
+        })
+        .collect()
 }
 
 pub fn elaborated_heads(module: &ElaboratedModule) -> Vec<DeclHead> {
@@ -114,7 +120,6 @@ pub fn layout_of_type(
         | Type::TargetOs
         | Type::Link
         | Type::LinkSet
-        | Type::Proc { .. }
         | Type::Module(_)
         | Type::ConstInt
         | Type::ConstFloat
@@ -149,6 +154,10 @@ pub fn layout_of_type(
             size: target.pointer_size,
             align: target.pointer_align,
         }),
+        Type::Proc { .. } => Some(TypeLayout {
+            size: target.pointer_size,
+            align: target.pointer_align,
+        }),
         Type::UnknownArray { .. } => Some(TypeLayout {
             size: target.pointer_size,
             align: target.pointer_align,
@@ -176,28 +185,28 @@ pub fn layout_of_type(
 }
 
 fn compute_struct_layout(
-    decl_id: DeclId,
-    decls: &HashMap<DeclId, StructDecl>,
-    layouts: &mut HashMap<DeclId, StructLayout>,
-    visiting: &mut Vec<DeclId>,
+    key: &(ModuleKey, DeclId),
+    decls: &HashMap<(ModuleKey, DeclId), StructDecl>,
+    layouts: &mut HashMap<(ModuleKey, DeclId), StructLayout>,
+    visiting: &mut Vec<(ModuleKey, DeclId)>,
     target: TargetLayout,
 ) -> Result<StructLayout, LayoutError> {
-    if let Some(layout) = layouts.get(&decl_id) {
+    if let Some(layout) = layouts.get(key) {
         return Ok(layout.clone());
     }
-    if visiting.contains(&decl_id) {
+    if visiting.contains(key) {
         let struct_name = decls
-            .get(&decl_id)
+            .get(key)
             .map(|decl| decl.name.clone())
-            .unwrap_or_else(|| format!("<decl:{}>", decl_id.0));
+            .unwrap_or_else(|| display_layout_key(key));
         return Err(LayoutError::Recursive { struct_name });
     }
-    let Some(decl) = decls.get(&decl_id) else {
+    let Some(decl) = decls.get(key) else {
         return Err(LayoutError::MissingDecl {
-            struct_name: format!("<decl:{}>", decl_id.0),
+            struct_name: display_layout_key(key),
         });
     };
-    visiting.push(decl_id);
+    visiting.push(key.clone());
 
     let mut offset = 0u64;
     let mut max_align = 1u64;
@@ -250,21 +259,26 @@ fn compute_struct_layout(
         align: max_align,
         fields: field_layouts,
     };
-    layouts.insert(decl_id, layout.clone());
+    layouts.insert(key.clone(), layout.clone());
     Ok(layout)
 }
 
 fn compute_type_layout_from_decls(
     ty: &Type,
-    decls: &HashMap<DeclId, StructDecl>,
-    layouts: &mut HashMap<DeclId, StructLayout>,
-    visiting: &mut Vec<DeclId>,
+    decls: &HashMap<(ModuleKey, DeclId), StructDecl>,
+    layouts: &mut HashMap<(ModuleKey, DeclId), StructLayout>,
+    visiting: &mut Vec<(ModuleKey, DeclId)>,
     target: TargetLayout,
 ) -> Result<Option<TypeLayout>, LayoutError> {
     match ty {
         Type::Aggregate(aggregate) => {
-            let layout =
-                compute_struct_layout(aggregate.decl_id, decls, layouts, visiting, target)?;
+            let Some(module_key) = aggregate.module_key.clone() else {
+                return Err(LayoutError::MissingDecl {
+                    struct_name: aggregate.name.to_string(),
+                });
+            };
+            let key = (module_key, aggregate.decl_id);
+            let layout = compute_struct_layout(&key, decls, layouts, visiting, target)?;
             Ok(Some(TypeLayout {
                 size: layout.size,
                 align: layout.align,
@@ -300,6 +314,10 @@ fn compute_type_layout_from_decls(
         }
         other => Ok(layout_of_type(other, &StructTable::default(), target)),
     }
+}
+
+fn display_layout_key(key: &(ModuleKey, DeclId)) -> String {
+    format!("{}::<decl:{}>", key.0.display(), key.1.0)
 }
 
 fn align_to(value: u64, align: u64) -> u64 {

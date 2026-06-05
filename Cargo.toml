@@ -30,6 +30,7 @@ llvm-sys = "221.0.0"
 salsa = "0.26.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
+smallvec = "1.15.1"
 toml = "0.8.23"
 ysa-backend-llvm = { path = "crates/ysa-backend-llvm" }
 ysa-db = { path = "crates/ysa-db" }

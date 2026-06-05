@@ -1,6 +1,7 @@
+use smallvec::SmallVec;
 use ysa_diagnostics::{Diagnostic, Span};
 
-pub type Note = Vec<String>;
+pub type Note = SmallVec<[String; 2]>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleSyntax {
@@ -302,11 +303,173 @@ pub struct NameExprSyntax {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltinExprSyntax {
     pub name: String,
+    pub kind: BuiltinKind,
     pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinKind {
+    WithGc,
+    CreateGc,
+    GcAllocator,
+    GcCollect,
+    CreateAlloc,
+    Null,
+    CompileError,
+    IntCast,
+    Truncate,
+    PtrCast,
+    MemCopy,
+    MemCopyN,
+    MemSet,
+    AllocatorCreate,
+    AllocatorAlloc,
+    AllocatorRealloc,
+    AllocatorFree,
+    Extern,
+    Target,
+    SystemLibrary,
+    JsModule,
+    LinkSet,
+    This,
+    Import,
+    Conforms,
+    InternalTypeExpr,
+    InternalTypeArg,
+    Unknown(String),
+}
+
+impl BuiltinKind {
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "withGC" => Self::WithGc,
+            "createGC" => Self::CreateGc,
+            "$gc.allocator" => Self::GcAllocator,
+            "$gc.collect" => Self::GcCollect,
+            "createAlloc" => Self::CreateAlloc,
+            "null" => Self::Null,
+            "compileError" => Self::CompileError,
+            "intCast" => Self::IntCast,
+            "truncate" => Self::Truncate,
+            "ptrCast" => Self::PtrCast,
+            "memCopy" => Self::MemCopy,
+            "memCopyN" => Self::MemCopyN,
+            "memSet" => Self::MemSet,
+            "$allocator.create" => Self::AllocatorCreate,
+            "$allocator.alloc" => Self::AllocatorAlloc,
+            "$allocator.realloc" => Self::AllocatorRealloc,
+            "$allocator.free" => Self::AllocatorFree,
+            "extern" => Self::Extern,
+            "target" => Self::Target,
+            "systemLibrary" => Self::SystemLibrary,
+            "jsModule" => Self::JsModule,
+            "linkSet" => Self::LinkSet,
+            "This" => Self::This,
+            "import" => Self::Import,
+            "conforms" => Self::Conforms,
+            "__type_expr" => Self::InternalTypeExpr,
+            "__type_arg" => Self::InternalTypeArg,
+            _ => Self::Unknown(name.to_string()),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::WithGc => "withGC",
+            Self::CreateGc => "createGC",
+            Self::GcAllocator => "$gc.allocator",
+            Self::GcCollect => "$gc.collect",
+            Self::CreateAlloc => "createAlloc",
+            Self::Null => "null",
+            Self::CompileError => "compileError",
+            Self::IntCast => "intCast",
+            Self::Truncate => "truncate",
+            Self::PtrCast => "ptrCast",
+            Self::MemCopy => "memCopy",
+            Self::MemCopyN => "memCopyN",
+            Self::MemSet => "memSet",
+            Self::AllocatorCreate => "$allocator.create",
+            Self::AllocatorAlloc => "$allocator.alloc",
+            Self::AllocatorRealloc => "$allocator.realloc",
+            Self::AllocatorFree => "$allocator.free",
+            Self::Extern => "extern",
+            Self::Target => "target",
+            Self::SystemLibrary => "systemLibrary",
+            Self::JsModule => "jsModule",
+            Self::LinkSet => "linkSet",
+            Self::This => "This",
+            Self::Import => "import",
+            Self::Conforms => "conforms",
+            Self::InternalTypeExpr => "__type_expr",
+            Self::InternalTypeArg => "__type_arg",
+            Self::Unknown(name) => name,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuiltinTypeSyntax {
+    Type,
+    Allocator,
+    Gc,
+    Abi,
+    Target,
+    TargetKind,
+    TargetArch,
+    TargetOs,
+    Link,
+    LinkSet,
+    Bool,
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    F32,
+    F64,
+    String,
+    Unit,
+}
+
+impl BuiltinTypeSyntax {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Type => "type",
+            Self::Allocator => "Allocator",
+            Self::Gc => "GC",
+            Self::Abi => "Abi",
+            Self::Target => "Target",
+            Self::TargetKind => "TargetKind",
+            Self::TargetArch => "TargetArch",
+            Self::TargetOs => "TargetOs",
+            Self::Link => "Link",
+            Self::LinkSet => "LinkSet",
+            Self::Bool => "bool",
+            Self::I8 => "i8",
+            Self::I16 => "i16",
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::U8 => "u8",
+            Self::U16 => "u16",
+            Self::U32 => "u32",
+            Self::U64 => "u64",
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+            Self::String => "string",
+            Self::Unit => "void",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TypeSyntax {
+    Builtin {
+        kind: BuiltinTypeSyntax,
+        span: Span,
+    },
     Named {
         name: String,
         span: Span,
@@ -853,6 +1016,14 @@ struct Parser {
     tokens: Vec<Token>,
     index: usize,
     diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Clone, Copy)]
+enum BinaryPrecedence {
+    Compare,
+    Bitwise,
+    Add,
+    Mul,
 }
 
 impl Parser {
@@ -1628,44 +1799,58 @@ impl Parser {
     }
 
     fn parse_compare_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
-        let mut expr = self.parse_bitwise_expr(allow_tag_value)?;
-        while let Some(op) = self.current_compare_op() {
-            self.bump();
-            let rhs = self.parse_bitwise_expr(allow_tag_value)?;
-            let span = Span::new(syntax_expr_span(&expr).start, syntax_expr_span(&rhs).end);
-            expr = ExprSyntax::Binary(Box::new(expr), op, Box::new(rhs), span);
-        }
-        Some(expr)
+        self.parse_binary_expr(
+            allow_tag_value,
+            Self::parse_bitwise_expr,
+            BinaryPrecedence::Compare,
+            true,
+        )
     }
 
     fn parse_bitwise_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
-        let mut expr = self.parse_add_expr(allow_tag_value)?;
-        while let Some(op) = self.current_bitwise_op() {
-            let span = self.current_span();
-            self.bump();
-            let rhs = self.parse_add_expr(allow_tag_value)?;
-            expr = ExprSyntax::Binary(Box::new(expr), op, Box::new(rhs), span);
-        }
-        Some(expr)
+        self.parse_binary_expr(
+            allow_tag_value,
+            Self::parse_add_expr,
+            BinaryPrecedence::Bitwise,
+            false,
+        )
     }
 
     fn parse_add_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
-        let mut expr = self.parse_mul_expr(allow_tag_value)?;
-        while let Some(op) = self.current_add_op() {
-            let span = self.current_span();
-            self.bump();
-            let rhs = self.parse_mul_expr(allow_tag_value)?;
-            expr = ExprSyntax::Binary(Box::new(expr), op, Box::new(rhs), span);
-        }
-        Some(expr)
+        self.parse_binary_expr(
+            allow_tag_value,
+            Self::parse_mul_expr,
+            BinaryPrecedence::Add,
+            false,
+        )
     }
 
     fn parse_mul_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
-        let mut expr = self.parse_unary_expr(allow_tag_value)?;
-        while let Some(op) = self.current_mul_op() {
-            let span = self.current_span();
+        self.parse_binary_expr(
+            allow_tag_value,
+            Self::parse_unary_expr,
+            BinaryPrecedence::Mul,
+            false,
+        )
+    }
+
+    fn parse_binary_expr(
+        &mut self,
+        allow_tag_value: bool,
+        parse_operand: fn(&mut Self, bool) -> Option<ExprSyntax>,
+        precedence: BinaryPrecedence,
+        whole_expr_span: bool,
+    ) -> Option<ExprSyntax> {
+        let mut expr = parse_operand(self, allow_tag_value)?;
+        while let Some(op) = self.current_binary_op(precedence) {
+            let operator_span = self.current_span();
             self.bump();
-            let rhs = self.parse_unary_expr(allow_tag_value)?;
+            let rhs = parse_operand(self, allow_tag_value)?;
+            let span = if whole_expr_span {
+                Span::new(syntax_expr_span(&expr).start, syntax_expr_span(&rhs).end)
+            } else {
+                operator_span
+            };
             expr = ExprSyntax::Binary(Box::new(expr), op, Box::new(rhs), span);
         }
         Some(expr)
@@ -1766,9 +1951,10 @@ impl Parser {
             }
             TokenKind::Builtin(name) => {
                 let name = name.clone();
+                let kind = BuiltinKind::from_name(&name);
                 let span = self.current_span();
                 self.bump();
-                ExprSyntax::Builtin(BuiltinExprSyntax { name, span })
+                ExprSyntax::Builtin(BuiltinExprSyntax { name, kind, span })
             }
             TokenKind::Dot => {
                 let start = self.current_span().start;
@@ -1974,7 +2160,16 @@ impl Parser {
                 self.skip_newlines();
                 while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
                     if args.is_empty()
-                        && matches!(&expr, ExprSyntax::Builtin(builtin) if matches!(builtin.name.as_str(), "intCast" | "truncate" | "ptrCast"))
+                        && matches!(
+                            &expr,
+                            ExprSyntax::Builtin(BuiltinExprSyntax {
+                                kind: BuiltinKind::IntCast
+                                    | BuiltinKind::Truncate
+                                    | BuiltinKind::PtrCast
+                                    | BuiltinKind::Null,
+                                ..
+                            })
+                        )
                     {
                         args.push(ExprSyntax::Type(self.parse_type()));
                     } else {
@@ -2096,56 +2291,40 @@ impl Parser {
         ))
     }
 
-    fn current_add_op(&self) -> Option<BinaryOpSyntax> {
-        match self.current_kind() {
-            TokenKind::Plus => Some(BinaryOpSyntax::Add),
-            TokenKind::Minus => Some(BinaryOpSyntax::Sub),
-            TokenKind::PlusDot => Some(BinaryOpSyntax::FloatAdd),
-            TokenKind::MinusDot => Some(BinaryOpSyntax::FloatSub),
-            TokenKind::PlusWrap => Some(BinaryOpSyntax::AddWrap),
-            TokenKind::MinusWrap => Some(BinaryOpSyntax::SubWrap),
-            _ => None,
-        }
-    }
-
-    fn current_compare_op(&self) -> Option<BinaryOpSyntax> {
-        match self.current_kind() {
-            TokenKind::EqualEqual => Some(BinaryOpSyntax::Eq),
-            TokenKind::Less => Some(BinaryOpSyntax::Lt),
-            TokenKind::LessEqual => Some(BinaryOpSyntax::Le),
-            TokenKind::Greater => Some(BinaryOpSyntax::Gt),
-            TokenKind::GreaterEqual => Some(BinaryOpSyntax::Ge),
-            TokenKind::EqualEqualDot => Some(BinaryOpSyntax::FloatEq),
-            TokenKind::LessDot => Some(BinaryOpSyntax::FloatLt),
-            TokenKind::LessEqualDot => Some(BinaryOpSyntax::FloatLe),
-            TokenKind::GreaterDot => Some(BinaryOpSyntax::FloatGt),
-            TokenKind::GreaterEqualDot => Some(BinaryOpSyntax::FloatGe),
-            _ => None,
-        }
-    }
-
-    fn current_mul_op(&self) -> Option<BinaryOpSyntax> {
-        match self.current_kind() {
-            TokenKind::Star => Some(BinaryOpSyntax::Mul),
-            TokenKind::Slash => Some(BinaryOpSyntax::Div),
-            TokenKind::Percent => Some(BinaryOpSyntax::Rem),
-            TokenKind::StarDot => Some(BinaryOpSyntax::FloatMul),
-            TokenKind::SlashDot => Some(BinaryOpSyntax::FloatDiv),
-            TokenKind::PercentDot => Some(BinaryOpSyntax::FloatRem),
-            TokenKind::StarWrap => Some(BinaryOpSyntax::MulWrap),
-            _ => None,
-        }
-    }
-
-    fn current_bitwise_op(&self) -> Option<BinaryOpSyntax> {
-        match self.current_kind() {
-            TokenKind::BAnd => Some(BinaryOpSyntax::BitAnd),
-            TokenKind::BOr => Some(BinaryOpSyntax::BitOr),
-            TokenKind::BXor => Some(BinaryOpSyntax::BitXor),
-            TokenKind::BShl => Some(BinaryOpSyntax::BitShl),
-            TokenKind::BShr => Some(BinaryOpSyntax::BitShr),
-            TokenKind::BRotL => Some(BinaryOpSyntax::BitRotL),
-            TokenKind::BRotR => Some(BinaryOpSyntax::BitRotR),
+    fn current_binary_op(&self, precedence: BinaryPrecedence) -> Option<BinaryOpSyntax> {
+        match (precedence, self.current_kind()) {
+            (BinaryPrecedence::Compare, TokenKind::EqualEqual) => Some(BinaryOpSyntax::Eq),
+            (BinaryPrecedence::Compare, TokenKind::Less) => Some(BinaryOpSyntax::Lt),
+            (BinaryPrecedence::Compare, TokenKind::LessEqual) => Some(BinaryOpSyntax::Le),
+            (BinaryPrecedence::Compare, TokenKind::Greater) => Some(BinaryOpSyntax::Gt),
+            (BinaryPrecedence::Compare, TokenKind::GreaterEqual) => Some(BinaryOpSyntax::Ge),
+            (BinaryPrecedence::Compare, TokenKind::EqualEqualDot) => Some(BinaryOpSyntax::FloatEq),
+            (BinaryPrecedence::Compare, TokenKind::LessDot) => Some(BinaryOpSyntax::FloatLt),
+            (BinaryPrecedence::Compare, TokenKind::LessEqualDot) => Some(BinaryOpSyntax::FloatLe),
+            (BinaryPrecedence::Compare, TokenKind::GreaterDot) => Some(BinaryOpSyntax::FloatGt),
+            (BinaryPrecedence::Compare, TokenKind::GreaterEqualDot) => {
+                Some(BinaryOpSyntax::FloatGe)
+            }
+            (BinaryPrecedence::Bitwise, TokenKind::BAnd) => Some(BinaryOpSyntax::BitAnd),
+            (BinaryPrecedence::Bitwise, TokenKind::BOr) => Some(BinaryOpSyntax::BitOr),
+            (BinaryPrecedence::Bitwise, TokenKind::BXor) => Some(BinaryOpSyntax::BitXor),
+            (BinaryPrecedence::Bitwise, TokenKind::BShl) => Some(BinaryOpSyntax::BitShl),
+            (BinaryPrecedence::Bitwise, TokenKind::BShr) => Some(BinaryOpSyntax::BitShr),
+            (BinaryPrecedence::Bitwise, TokenKind::BRotL) => Some(BinaryOpSyntax::BitRotL),
+            (BinaryPrecedence::Bitwise, TokenKind::BRotR) => Some(BinaryOpSyntax::BitRotR),
+            (BinaryPrecedence::Add, TokenKind::Plus) => Some(BinaryOpSyntax::Add),
+            (BinaryPrecedence::Add, TokenKind::Minus) => Some(BinaryOpSyntax::Sub),
+            (BinaryPrecedence::Add, TokenKind::PlusDot) => Some(BinaryOpSyntax::FloatAdd),
+            (BinaryPrecedence::Add, TokenKind::MinusDot) => Some(BinaryOpSyntax::FloatSub),
+            (BinaryPrecedence::Add, TokenKind::PlusWrap) => Some(BinaryOpSyntax::AddWrap),
+            (BinaryPrecedence::Add, TokenKind::MinusWrap) => Some(BinaryOpSyntax::SubWrap),
+            (BinaryPrecedence::Mul, TokenKind::Star) => Some(BinaryOpSyntax::Mul),
+            (BinaryPrecedence::Mul, TokenKind::Slash) => Some(BinaryOpSyntax::Div),
+            (BinaryPrecedence::Mul, TokenKind::Percent) => Some(BinaryOpSyntax::Rem),
+            (BinaryPrecedence::Mul, TokenKind::StarDot) => Some(BinaryOpSyntax::FloatMul),
+            (BinaryPrecedence::Mul, TokenKind::SlashDot) => Some(BinaryOpSyntax::FloatDiv),
+            (BinaryPrecedence::Mul, TokenKind::PercentDot) => Some(BinaryOpSyntax::FloatRem),
+            (BinaryPrecedence::Mul, TokenKind::StarWrap) => Some(BinaryOpSyntax::MulWrap),
             _ => None,
         }
     }
@@ -2278,8 +2457,10 @@ impl Parser {
             let (name, builtin_span) = self
                 .expect_builtin_with_span("expected builtin type constructor")
                 .unwrap_or_else(|| ("_".to_string(), Span::new(0, 0)));
+            let kind = BuiltinKind::from_name(&name);
             let builtin = BuiltinExprSyntax {
                 name,
+                kind,
                 span: builtin_span,
             };
             let start = builtin_span.start;
@@ -2290,7 +2471,7 @@ impl Parser {
             let mut args = Vec::new();
             self.skip_newlines();
             while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-                if builtin.name == "conforms" && self.at_type_start() {
+                if builtin.kind == BuiltinKind::Conforms && self.at_type_start() {
                     args.push(ExprSyntax::Type(self.parse_type()));
                 } else {
                     args.push(self.parse_expr().unwrap_or_else(|| {
@@ -2712,30 +2893,15 @@ fn annotate_block_notes(source: &str, block: &mut BlockSyntax) {
 }
 
 fn extract_note_before(source: &str, span: Span) -> Option<Note> {
-    let lines = source.lines().collect::<Vec<_>>();
-    let mut starts = Vec::with_capacity(lines.len());
-    let mut offset = 0usize;
-    for line in &lines {
-        starts.push(offset);
-        offset += line.len() + 1;
-    }
+    let mut note = Note::new();
+    let line_start = source[..span.start.min(source.len())]
+        .rfind('\n')
+        .map(|offset| offset + 1)
+        .unwrap_or(0);
+    let previous_lines = &source[..line_start.saturating_sub(1)];
 
-    let line_index = starts
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, start)| **start <= span.start)
-        .map(|(index, _)| index)?;
-
-    if line_index == 0 {
-        return None;
-    }
-
-    let mut note = Vec::new();
-    let mut index = line_index;
-    while index > 0 {
-        index -= 1;
-        let trimmed = lines[index].trim_start();
+    for line in previous_lines.lines().rev() {
+        let trimmed = line.trim_start();
         if let Some(comment) = trimmed.strip_prefix(';') {
             let comment = comment.strip_prefix(' ').unwrap_or(comment).to_string();
             note.push(comment);
@@ -2754,6 +2920,7 @@ fn extract_note_before(source: &str, span: Span) -> Option<Note> {
 
 fn type_span(ty: &TypeSyntax) -> Span {
     match ty {
+        TypeSyntax::Builtin { span, .. } => *span,
         TypeSyntax::Named { span, .. } => *span,
         TypeSyntax::Path { span, .. } => *span,
         TypeSyntax::Call { span, .. } => *span,
@@ -2800,1166 +2967,4 @@ fn syntax_expr_span(expr: &ExprSyntax) -> Span {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{ItemSyntax, StructMemberSyntax, parse};
-
-    #[test]
-    fn parses_name_first_items_and_bindings() {
-        let source = r#"
-            ; a comment
-            Vec2 :: struct {
-                x : i64,
-                y : i64,
-            }
-
-            main :: proc (input: mut Vec2,) i64 {
-                point : Vec2 = input
-                value :: 1
-                typed : i64 = value
-                counter := 1
-                counter = 2
-                self_ty :: @This()
-                point.x = value
-                return value
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        assert_eq!(result.module.items.len(), 2);
-        match &result.module.items[0] {
-            ItemSyntax::Struct(item) => {
-                assert_eq!(item.note, Some(vec!["a comment".to_string()]));
-                assert_eq!(item.members.len(), 2);
-            }
-            _ => panic!("expected struct"),
-        }
-        match &result.module.items[1] {
-            ItemSyntax::Proc(proc) => {
-                assert!(proc.params[0].mutable);
-                assert!(proc.params_trailing_comma);
-                assert_eq!(proc.note, None);
-                match &proc.body.statements[0] {
-                    super::StmtSyntax::Binding(binding) => {
-                        assert_eq!(binding.note, None);
-                        assert!(binding.reassignable);
-                        assert!(!binding.mutable);
-                    }
-                    _ => panic!("expected binding"),
-                }
-                match &proc.body.statements[3] {
-                    super::StmtSyntax::Binding(binding) => {
-                        assert!(binding.reassignable);
-                        assert!(!binding.mutable);
-                    }
-                    _ => panic!("expected typed reassignable binding"),
-                }
-            }
-            _ => panic!("expected proc"),
-        }
-    }
-
-    #[test]
-    fn parses_mutable_typed_binding_separately_from_reassignable_binding() {
-        let source = r#"
-            main :: proc() {
-                owned : mut Vec2 = input
-                reassignable : Vec2 = input
-                readonly : Vec2 : input
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        let bindings = proc
-            .body
-            .statements
-            .iter()
-            .map(|statement| match statement {
-                super::StmtSyntax::Binding(binding) => binding,
-                _ => panic!("expected binding"),
-            })
-            .collect::<Vec<_>>();
-
-        assert!(bindings[0].reassignable);
-        assert!(bindings[0].mutable);
-        assert!(bindings[1].reassignable);
-        assert!(!bindings[1].mutable);
-        assert!(!bindings[2].reassignable);
-        assert!(!bindings[2].mutable);
-    }
-
-    #[test]
-    fn attaches_leading_comment_blocks_to_bindings() {
-        let source = r#"
-            main :: proc () {
-                ; first
-                ; second
-                value :: 1
-            }
-        "#;
-
-        let result = parse(source);
-        match &result.module.items[0] {
-            ItemSyntax::Proc(proc) => match &proc.body.statements[0] {
-                super::StmtSyntax::Binding(binding) => {
-                    assert_eq!(
-                        binding.note,
-                        Some(vec!["first".to_string(), "second".to_string()])
-                    );
-                }
-                _ => panic!("expected binding"),
-            },
-            _ => panic!("expected proc"),
-        }
-    }
-
-    #[test]
-    fn parses_nested_struct_members() {
-        let source = r#"
-            Vec2 :: struct {
-                x : i64,
-                zero :: proc() Vec2 {
-                    return value
-                }
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        match &result.module.items[0] {
-            ItemSyntax::Struct(item) => {
-                assert!(matches!(item.members[0], StructMemberSyntax::Field(_)));
-                assert!(matches!(
-                    item.members[1],
-                    StructMemberSyntax::Item(ItemSyntax::Proc(_))
-                ));
-            }
-            _ => panic!("expected struct"),
-        }
-    }
-
-    #[test]
-    fn parses_nested_tag_members() {
-        let source = r#"
-            Node :: struct {
-                Kind :: tag {
-                    leaf : void,
-                }
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        match &result.module.items[0] {
-            ItemSyntax::Struct(item) => {
-                assert!(matches!(
-                    item.members[0],
-                    StructMemberSyntax::Item(ItemSyntax::Tag(_))
-                ));
-            }
-            _ => panic!("expected struct"),
-        }
-    }
-
-    #[test]
-    fn parses_const_items_and_nested_const_members() {
-        let source = r#"
-            Name :: @This()
-
-            Bar :: struct {
-                Foo :: 42
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        assert!(matches!(result.module.items[0], ItemSyntax::Const(_)));
-        match &result.module.items[1] {
-            ItemSyntax::Struct(item) => {
-                assert!(matches!(
-                    item.members[0],
-                    StructMemberSyntax::Item(ItemSyntax::Const(_))
-                ));
-            }
-            _ => panic!("expected struct"),
-        }
-    }
-
-    #[test]
-    fn parses_import_calls_and_string_literals() {
-        let source = r#"
-            main :: proc() {
-                std :: @import("std")
-                debug :: std.debug
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        match &result.module.items[0] {
-            ItemSyntax::Proc(proc) => match &proc.body.statements[0] {
-                super::StmtSyntax::Binding(binding) => match &binding.value {
-                    super::ExprSyntax::Call(callee, args) => {
-                        assert!(matches!(callee.as_ref(), super::ExprSyntax::Builtin(_)));
-                        assert!(matches!(args[0], super::ExprSyntax::String(_, _)));
-                    }
-                    _ => panic!("expected call"),
-                },
-                _ => panic!("expected binding"),
-            },
-            _ => panic!("expected proc"),
-        }
-    }
-
-    #[test]
-    fn parses_slice_and_pointer_types() {
-        let source = r#"
-            Buf :: struct {
-                bytes : []u8,
-                inline : [4]u8,
-                head : ^i32,
-            }
-
-            main :: proc(
-                input: []i64,
-                unknown: [*]mut u8,
-                inline: [3]i32,
-                ptr: ^f32,
-            ) string {
-                view : []u8 : input
-                values : [3]i32 : [1, 2, 3]
-                return "ok"
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-    }
-
-    #[test]
-    fn parses_negative_integer_literals() {
-        let source = r#"
-            main :: proc() i32 {
-                value : i32 : -12
-                return value
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-    }
-
-    #[test]
-    fn parses_binary_operators_with_precedence() {
-        let source = r#"
-            main :: proc() i32 {
-                value : i32 : 1 + 2 * 3
-                same : bool : value == 7
-                mask : i32 : value bAnd 7
-                wrap : i32 : value +% 1
-                return value
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-    }
-
-    #[test]
-    fn parses_type_calls_and_anonymous_struct_type_exprs() {
-        let source = r#"
-            ArrayList :: comptime proc(T: type) type {
-                return struct {
-                    items: []T,
-                    len: u64,
-                }
-            }
-
-            main :: proc(list: ArrayList(i32)) u64 {
-                return list.len
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(type_proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        assert!(type_proc.comptime);
-        assert!(matches!(
-            type_proc.params[0].ty,
-            super::TypeSyntax::Named { ref name, .. } if name == "type"
-        ));
-        assert!(matches!(
-            type_proc.return_type,
-            Some(super::TypeSyntax::Named { ref name, .. }) if name == "type"
-        ));
-        let super::StmtSyntax::Return(Some(super::ExprSyntax::StructType(members, _))) =
-            &type_proc.body.statements[0]
-        else {
-            panic!("expected anonymous struct return");
-        };
-        assert_eq!(members.len(), 2);
-
-        let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
-            panic!("expected proc");
-        };
-        assert!(matches!(
-            main_proc.params[0].ty,
-            super::TypeSyntax::Call { ref callee, ref args, .. }
-                if callee.len() == 1 && callee[0].name == "ArrayList" && args.len() == 1
-        ));
-    }
-
-    #[test]
-    fn parses_proc_members_in_anonymous_struct_type_exprs() {
-        let source = r#"
-            ArrayList :: comptime proc(T: type) type {
-                return struct {
-                    size: u64,
-                    items: []T,
-                    first :: proc(self: ArrayList(T)) T {
-                        return self.items.ptr[0]
-                    }
-                }
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(type_proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Return(Some(super::ExprSyntax::StructType(members, _))) =
-            &type_proc.body.statements[0]
-        else {
-            panic!("expected anonymous struct return");
-        };
-        assert!(matches!(
-            members[2],
-            StructMemberSyntax::Item(ItemSyntax::Proc(_))
-        ));
-    }
-
-    #[test]
-    fn parses_slice_index_expressions() {
-        let source = r#"
-            main :: proc(items: []i32) i32 {
-                return items[0]
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Return(Some(super::ExprSyntax::Index(_, _, _))) =
-            &proc.body.statements[0]
-        else {
-            panic!("expected index expression");
-        };
-    }
-
-    #[test]
-    fn parses_comptime_proc_modifier() {
-        let source = r#"
-            Builder :: comptime proc(T: type, size: i32) type {
-                return T
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        assert!(proc.comptime);
-        assert_eq!(proc.params.len(), 2);
-    }
-
-    #[test]
-    fn parses_type_calls_with_mixed_comptime_arguments() {
-        let source = r#"
-            main :: proc(list: Array(i32, 4)) u64 {
-                return list.len
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        let super::TypeSyntax::Call {
-            ref callee,
-            ref args,
-            ..
-        } = proc.params[0].ty
-        else {
-            panic!("expected type call");
-        };
-        assert_eq!(callee.len(), 1);
-        assert_eq!(callee[0].name, "Array");
-        assert_eq!(args.len(), 2);
-        assert!(matches!(args[0], super::ExprSyntax::Name(_)));
-        assert!(matches!(args[1], super::ExprSyntax::Int(4, _)));
-    }
-
-    #[test]
-    fn parses_qualified_type_calls() {
-        let source = r#"
-            main :: proc(pair: math.Pair(i32)) i32 {
-                return pair.left
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        let super::TypeSyntax::Call {
-            ref callee,
-            ref args,
-            ..
-        } = proc.params[0].ty
-        else {
-            panic!("expected qualified type call");
-        };
-        assert_eq!(callee.len(), 2);
-        assert_eq!(callee[0].name, "math");
-        assert_eq!(callee[1].name, "Pair");
-        assert_eq!(args.len(), 1);
-    }
-
-    #[test]
-    fn parses_builtin_allocator_aware_type_constructors() {
-        let source = r#"
-            main :: proc(items: [](.c_alloc)mut i32, ptr: ^(.c_alloc)i32, text: [:0]u8, bytes: ^mut (.stack)u8) void {
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        assert!(matches!(
-            proc.params[0].ty,
-            super::TypeSyntax::Slice {
-                allocator: Some(_),
-                zero_terminated: false,
-                mutable: true,
-                ..
-            }
-        ));
-        assert!(matches!(
-            proc.params[1].ty,
-            super::TypeSyntax::Pointer {
-                allocator: Some(_),
-                ..
-            }
-        ));
-        assert!(matches!(
-            proc.params[2].ty,
-            super::TypeSyntax::Slice {
-                allocator: None,
-                zero_terminated: true,
-                ..
-            }
-        ));
-        assert!(matches!(
-            proc.params[3].ty,
-            super::TypeSyntax::Pointer {
-                allocator: Some(_),
-                mutable: true,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn parses_qualified_type_paths_and_wrappers() {
-        let source = r#"
-            main :: proc(
-                node: ^math.List.Node,
-                maybe: ?math.List.Node,
-                result: math.ParseError!i32,
-            ) void {
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        assert!(matches!(
-            proc.params[0].ty,
-            super::TypeSyntax::Pointer { ref pointee, .. }
-                if matches!(
-                    pointee.as_ref(),
-                    super::TypeSyntax::Path { segments, .. }
-                        if segments.iter().map(|segment| segment.name.as_str()).collect::<Vec<_>>()
-                            == vec!["math", "List", "Node"]
-                )
-        ));
-        assert!(matches!(
-            proc.params[1].ty,
-            super::TypeSyntax::Option { ref inner, .. }
-                if matches!(
-                    inner.as_ref(),
-                    super::TypeSyntax::Path { segments, .. }
-                        if segments.iter().map(|segment| segment.name.as_str()).collect::<Vec<_>>()
-                            == vec!["math", "List", "Node"]
-                )
-        ));
-        assert!(matches!(
-            proc.params[2].ty,
-            super::TypeSyntax::ErrorUnion { ref error, ref payload, .. }
-                if matches!(
-                    error.as_ref(),
-                    super::TypeSyntax::Path { segments, .. }
-                        if segments.iter().map(|segment| segment.name.as_str()).collect::<Vec<_>>()
-                            == vec!["math", "ParseError"]
-                ) && matches!(payload.as_ref(), super::TypeSyntax::Named { name, .. } if name == "i32")
-        ));
-    }
-
-    #[test]
-    fn parses_typed_struct_value_literals() {
-        let source = r#"
-            Vec2 :: struct {
-                x : i32,
-                y : i32,
-            }
-
-            main :: proc() i32 {
-                point : Vec2 : Vec2.{
-                    y: 2,
-                    x: 1,
-                }
-                return point.x
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Binding(binding) = &main_proc.body.statements[0] else {
-            panic!("expected binding");
-        };
-        let super::ExprSyntax::StructValue(
-            super::TypeSyntax::Named { ref name, .. },
-            ref fields,
-            _,
-        ) = binding.value
-        else {
-            panic!("expected struct value literal");
-        };
-        assert_eq!(name, "Vec2");
-        assert_eq!(fields.len(), 2);
-        assert_eq!(fields[0].name, "y");
-        assert_eq!(fields[1].name, "x");
-    }
-
-    #[test]
-    fn parses_match_statements() {
-        let source = r#"
-            main :: proc(value: bool) i32 {
-                match value {
-                    true => {
-                        return 1
-                    }
-                    _ => {
-                        return 0
-                    }
-                }
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(main_proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Match(match_stmt) = &main_proc.body.statements[0] else {
-            panic!("expected match statement");
-        };
-        assert_eq!(match_stmt.arms.len(), 2);
-        assert!(matches!(
-            match_stmt.arms[0].pattern,
-            super::MatchPatternSyntax::Bool(true, _)
-        ));
-        assert!(matches!(
-            match_stmt.arms[1].pattern,
-            super::MatchPatternSyntax::Wildcard(_)
-        ));
-    }
-
-    #[test]
-    fn parses_for_range_and_slice_statements() {
-        let source = r#"
-            main :: proc(items: []string) i32 {
-                for 0..<10 |index| {
-                    value := index
-                }
-                for items |index, item| {
-                    match item {
-                        "x" => {
-                            return 1
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                return 0
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(main_proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::For(range_for) = &main_proc.body.statements[0] else {
-            panic!("expected for statement");
-        };
-        assert!(matches!(
-            range_for.source,
-            super::ForSourceSyntax::Range {
-                inclusive: false,
-                ..
-            }
-        ));
-        assert_eq!(range_for.bindings.len(), 1);
-
-        let super::StmtSyntax::For(slice_for) = &main_proc.body.statements[1] else {
-            panic!("expected slice for statement");
-        };
-        assert!(matches!(
-            slice_for.source,
-            super::ForSourceSyntax::Expr(super::ExprSyntax::Name(_))
-        ));
-        assert_eq!(slice_for.bindings.len(), 2);
-    }
-
-    #[test]
-    fn parses_while_statements() {
-        let source = r#"
-            main :: proc() i32 {
-                keep_going : bool = true
-                while keep_going {
-                    keep_going = false
-                }
-                return 0
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(main_proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::While(while_stmt) = &main_proc.body.statements[1] else {
-            panic!("expected while statement");
-        };
-        assert!(matches!(while_stmt.condition, super::ExprSyntax::Name(_)));
-    }
-
-    #[test]
-    fn parses_defer_blocks() {
-        let source = r#"
-            main :: proc() void {
-                value : mut i32 = 1
-                defer {
-                    value = 2
-                }
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(main_proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Defer(block) = &main_proc.body.statements[1] else {
-            panic!("expected defer statement");
-        };
-        assert_eq!(block.statements.len(), 1);
-    }
-
-    #[test]
-    fn parses_break_and_continue() {
-        let source = r#"
-            main :: proc() void {
-                while true {
-                    continue
-                    break
-                }
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(main_proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::While(while_stmt) = &main_proc.body.statements[0] else {
-            panic!("expected while statement");
-        };
-        assert!(matches!(
-            while_stmt.body.statements[0],
-            super::StmtSyntax::Continue(_)
-        ));
-        assert!(matches!(
-            while_stmt.body.statements[1],
-            super::StmtSyntax::Break(_)
-        ));
-    }
-
-    #[test]
-    fn parses_option_types_and_match_patterns() {
-        let source = r#"
-            Node :: struct {
-                next : ?^Node,
-            }
-
-            main :: proc(value: ?i32) i32 {
-                match value {
-                    Some(item) => {
-                        return item
-                    }
-                    None => {
-                        return 0
-                    }
-                }
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Struct(node) = &result.module.items[0] else {
-            panic!("expected struct");
-        };
-        assert!(matches!(
-            node.members[0],
-            StructMemberSyntax::Field(super::FieldSyntax {
-                ty: super::TypeSyntax::Option { .. },
-                ..
-            })
-        ));
-
-        let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
-            panic!("expected proc");
-        };
-        assert!(matches!(
-            main_proc.params[0].ty,
-            super::TypeSyntax::Option { .. }
-        ));
-        let super::StmtSyntax::Match(match_stmt) = &main_proc.body.statements[0] else {
-            panic!("expected match");
-        };
-        assert!(matches!(
-            match_stmt.arms[0].pattern,
-            super::MatchPatternSyntax::OptionSome {
-                binding: super::OptionPatternBindingSyntax::Name(_, _),
-                ..
-            }
-        ));
-        assert!(matches!(
-            match_stmt.arms[1].pattern,
-            super::MatchPatternSyntax::OptionNone(_)
-        ));
-    }
-
-    #[test]
-    fn parses_tag_declarations_constructors_and_patterns() {
-        let source = r#"
-            MyTag :: tag {
-                num : i32,
-                float : f32,
-            }
-
-            main :: proc() i32 {
-                value : MyTag = MyTag.num{7}
-                match value {
-                    .num |item| => {
-                        return item
-                    }
-                    .float |_| => {
-                        return 0
-                    }
-                }
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Tag(tag) = &result.module.items[0] else {
-            panic!("expected tag");
-        };
-        assert_eq!(tag.variants.len(), 2);
-        let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Binding(binding) = &main_proc.body.statements[0] else {
-            panic!("expected binding");
-        };
-        assert!(matches!(
-            binding.value,
-            super::ExprSyntax::TagValue(_, _, _)
-        ));
-        let super::StmtSyntax::Match(match_stmt) = &main_proc.body.statements[1] else {
-            panic!("expected match");
-        };
-        assert!(matches!(
-            match_stmt.arms[0].pattern,
-            super::MatchPatternSyntax::TagVariant { ref name, binding: Some(_), .. } if name == "num"
-        ));
-        assert!(matches!(
-            match_stmt.arms[1].pattern,
-            super::MatchPatternSyntax::TagVariant { ref name, binding: Some(_), .. } if name == "float"
-        ));
-    }
-
-    #[test]
-    fn parses_empty_tag_variant_construction_and_pattern() {
-        let source = r#"
-            MyTag :: tag {
-                empty : void,
-                int : i32,
-            }
-
-            main :: proc() i32 {
-                value : MyTag = MyTag.empty{}
-                match value {
-                    .empty => {
-                        return 0
-                    }
-                    .int |item| => {
-                        return item
-                    }
-                }
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Binding(binding) = &main_proc.body.statements[0] else {
-            panic!("expected binding");
-        };
-        assert!(matches!(
-            binding.value,
-            super::ExprSyntax::TagValue(_, None, _)
-        ));
-        let super::StmtSyntax::Match(match_stmt) = &main_proc.body.statements[1] else {
-            panic!("expected match");
-        };
-        assert!(matches!(
-            match_stmt.arms[0].pattern,
-            super::MatchPatternSyntax::TagVariant { ref name, binding: None, .. } if name == "empty"
-        ));
-    }
-
-    #[test]
-    fn parses_error_declarations_and_bare_variant_values() {
-        let source = r#"
-            MyError :: error {
-                not_found,
-                bad_input,
-            }
-
-            main :: proc() MyError {
-                return MyError.not_found
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Error(error) = &result.module.items[0] else {
-            panic!("expected error item");
-        };
-        assert_eq!(error.variants.len(), 2);
-        let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Return(Some(super::ExprSyntax::Field(_, field))) =
-            &main_proc.body.statements[0]
-        else {
-            panic!("expected bare error variant field expression");
-        };
-        assert_eq!(field.name, "not_found");
-    }
-
-    #[test]
-    fn parses_protocol_declarations() {
-        let result = parse(
-            r#"
-            Writer :: protocol {
-                write :: proc(bytes: []u8) u64
-                flush :: proc() void
-            }
-
-            copy :: proc(T: @conforms(Writer)) void {
-            }
-            "#,
-        );
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Protocol(protocol) = &result.module.items[0] else {
-            panic!("expected protocol");
-        };
-        assert_eq!(protocol.name, "Writer");
-        assert_eq!(protocol.methods.len(), 2);
-        assert_eq!(protocol.methods[0].name, "write");
-        assert_eq!(protocol.methods[0].params.len(), 1);
-        assert!(protocol.methods[0].body.statements.is_empty());
-        assert_eq!(protocol.methods[1].name, "flush");
-        let ItemSyntax::Proc(proc) = &result.module.items[1] else {
-            panic!("expected proc");
-        };
-        assert!(matches!(
-            proc.params[0].ty,
-            super::TypeSyntax::BuiltinCall { .. }
-        ));
-    }
-
-    #[test]
-    fn parses_direct_tag_constructors_in_match_scrutinees() {
-        let source = r#"
-            MyTag :: tag {
-                num : i32,
-                empty : void,
-            }
-
-            main :: proc() i32 {
-                match MyTag.num{7} {
-                    .num |item| => {
-                        return item
-                    }
-                    .empty => {
-                        return 0
-                    }
-                }
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(main_proc) = &result.module.items[1] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Match(match_stmt) = &main_proc.body.statements[0] else {
-            panic!("expected match");
-        };
-        assert!(matches!(
-            match_stmt.value,
-            super::ExprSyntax::TagValue(_, _, _)
-        ));
-    }
-
-    #[test]
-    fn parses_error_union_types() {
-        let source = r#"
-            MyError :: error {
-                not_found,
-            }
-
-            parse :: proc() MyError!i32 {
-                return 0
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(proc) = &result.module.items[1] else {
-            panic!("expected proc");
-        };
-        assert!(matches!(
-            proc.return_type,
-            Some(super::TypeSyntax::ErrorUnion { .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_old_typed_mutable_binding_syntax() {
-        let source = r#"
-            main :: proc() {
-                count : mut i32 : 0
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(!result.diagnostics.is_empty());
-    }
-
-    #[test]
-    fn parses_try_catch_and_give() {
-        let source = r#"
-            MyError :: error {
-                not_found,
-            }
-
-            main :: proc() i32 {
-                value := try parse()
-                other := parse() catch |err| {
-                    match err {
-                        .not_found => {
-                            give 2
-                        }
-                    }
-                }
-                return other
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(proc) = &result.module.items[1] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Binding(first) = &proc.body.statements[0] else {
-            panic!("expected binding");
-        };
-        assert!(matches!(first.value, super::ExprSyntax::Try(_, _)));
-        let super::StmtSyntax::Binding(second) = &proc.body.statements[1] else {
-            panic!("expected binding");
-        };
-        let super::ExprSyntax::Catch { block, .. } = &second.value else {
-            panic!("expected catch");
-        };
-        assert!(matches!(block.statements[0], super::StmtSyntax::Match(_)));
-    }
-
-    #[test]
-    fn parses_orelse() {
-        let source = r#"
-            main :: proc() i32 {
-                maybe : ?i32 = None
-                value := maybe orelse 2
-                return value
-            }
-        "#;
-
-        let result = parse(source);
-        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Binding(binding) = &proc.body.statements[1] else {
-            panic!("expected binding");
-        };
-        assert!(matches!(binding.value, super::ExprSyntax::OrElse(_, _, _)));
-    }
-
-    #[test]
-    fn parses_indexed_assignment_targets() {
-        let source = "main :: proc() { items[0] = 1 }";
-        let parsed = parse(source);
-        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        let super::ItemSyntax::Proc(proc) = &parsed.module.items[0] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Assign(assign) = &proc.body.statements[0] else {
-            panic!("expected assignment");
-        };
-        assert!(matches!(
-            assign.target.projections.as_slice(),
-            [super::PlaceProjectionSyntax::Index(
-                super::ExprSyntax::Int(0, _),
-                _
-            )]
-        ));
-    }
-
-    #[test]
-    fn parses_not_and_rotate_operators() {
-        let source = "main :: proc() { value := not false bRotL 1 }";
-        let parsed = parse(source);
-        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-    }
-
-    #[test]
-    fn parses_float_literals_and_ordered_comparisons() {
-        let source = r#"
-            main :: proc() {
-                edge : bool = 1.0 <. 2.0
-                sum : f32 = 0.5 +. 1.5 *. 2.0
-            }
-        "#;
-        let parsed = parse(source);
-        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        let ItemSyntax::Proc(proc) = &parsed.module.items[0] else {
-            panic!("expected proc");
-        };
-        let super::StmtSyntax::Binding(first) = &proc.body.statements[0] else {
-            panic!("expected first binding");
-        };
-        assert!(matches!(
-            first.value,
-            super::ExprSyntax::Binary(_, super::BinaryOpSyntax::FloatLt, _, _)
-        ));
-        let super::StmtSyntax::Binding(second) = &proc.body.statements[1] else {
-            panic!("expected second binding");
-        };
-        assert!(matches!(
-            second.value,
-            super::ExprSyntax::Binary(_, super::BinaryOpSyntax::FloatAdd, _, _)
-        ));
-    }
-
-    #[test]
-    fn parses_extern_proc_signature_type() {
-        let source = r#"puts :: @extern(.c, "puts", proc(value: ^u8) i32)"#;
-        let parsed = parse(source);
-        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        let ItemSyntax::Const(item) = &parsed.module.items[0] else {
-            panic!("expected const");
-        };
-        let super::ExprSyntax::Call(_, args) = &item.value else {
-            panic!("expected call");
-        };
-        assert!(matches!(
-            args[2],
-            super::ExprSyntax::Type(super::TypeSyntax::Proc { .. })
-        ));
-    }
-
-    #[test]
-    fn parses_cast_builtin_type_argument() {
-        let source = r#"value :: @ptrCast([*]mut i32, items)"#;
-        let parsed = parse(source);
-        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        let ItemSyntax::Const(item) = &parsed.module.items[0] else {
-            panic!("expected const");
-        };
-        let super::ExprSyntax::Call(_, args) = &item.value else {
-            panic!("expected call");
-        };
-        assert!(matches!(
-            args[0],
-            super::ExprSyntax::Type(super::TypeSyntax::UnknownArray { .. })
-        ));
-    }
-
-    #[test]
-    fn parses_top_level_builtin_directive_item() {
-        let source = r#"@linkSystemLibrary(.linux, "m")"#;
-        let parsed = parse(source);
-        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        assert!(matches!(
-            parsed.module.items[0],
-            super::ItemSyntax::Directive(super::DirectiveSyntax { .. })
-        ));
-    }
-}
+mod tests;

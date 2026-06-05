@@ -305,7 +305,7 @@ fn eval_rvalue(
         ),
         Rvalue::AddressOf { place, .. } => Ok(RuntimeValue::Pointer(RuntimePointer::Local {
             local: place.local,
-            projections: place.projections.clone(),
+            projections: place.projections.to_vec(),
         })),
         Rvalue::Cast {
             source,
@@ -590,6 +590,52 @@ fn is_runtime_integer_type(ty: &Type) -> bool {
             | Type::U64
             | Type::ConstInt
     )
+}
+
+fn runtime_usize(
+    module: &MirModule,
+    span: Span,
+    value: RuntimeValue,
+    integer_message: &'static str,
+    negative_message: &'static str,
+) -> Result<usize, RuntimeError> {
+    let RuntimeValue::Int(value) = value else {
+        return Err(RuntimeError::message(
+            integer_message,
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    usize::try_from(value).map_err(|_| {
+        RuntimeError::message(negative_message, module.source_path.clone(), Some(span))
+    })
+}
+
+fn require_slice_value(
+    module: &MirModule,
+    span: Span,
+    value: RuntimeValue,
+    message: &'static str,
+) -> Result<RuntimeSlice, RuntimeError> {
+    let RuntimeValue::Slice(slice) = value else {
+        return Err(RuntimeError::message(
+            message,
+            module.source_path.clone(),
+            Some(span),
+        ));
+    };
+    Ok(slice)
+}
+
+fn require_slice_allocation(
+    module: &MirModule,
+    span: Span,
+    slice: &RuntimeSlice,
+    message: &'static str,
+) -> Result<RuntimeAllocationId, RuntimeError> {
+    slice
+        .allocation
+        .ok_or_else(|| RuntimeError::message(message, module.source_path.clone(), Some(span)))
 }
 
 pub(crate) fn eval_operand(
@@ -878,20 +924,13 @@ fn eval_slice_index(
     expected_ty: Option<&Type>,
     state: &RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
-    let RuntimeValue::Int(index) = index else {
-        return Err(RuntimeError::message(
-            "runtime indexing requires an integer index",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
-    let index = usize::try_from(index).map_err(|_| {
-        RuntimeError::message(
-            "runtime index must be non-negative",
-            module.source_path.clone(),
-            Some(span),
-        )
-    })?;
+    let index = runtime_usize(
+        module,
+        span,
+        index,
+        "runtime indexing requires an integer index",
+        "runtime index must be non-negative",
+    )?;
 
     let value = match slice {
         RuntimeValue::Slice(slice) => {
@@ -986,42 +1025,27 @@ fn eval_slice_range(
     start: RuntimeValue,
     end: Option<RuntimeValue>,
 ) -> Result<RuntimeValue, RuntimeError> {
-    let RuntimeValue::Slice(slice) = slice else {
-        return Err(RuntimeError::message(
-            "runtime slice range requires a slice value",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
-    let RuntimeValue::Int(start) = start else {
-        return Err(RuntimeError::message(
-            "runtime slice range start requires an integer value",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
-    let start = usize::try_from(start).map_err(|_| {
-        RuntimeError::message(
-            "runtime slice range start must be non-negative",
-            module.source_path.clone(),
-            Some(span),
-        )
-    })?;
+    let slice = require_slice_value(
+        module,
+        span,
+        slice,
+        "runtime slice range requires a slice value",
+    )?;
+    let start = runtime_usize(
+        module,
+        span,
+        start,
+        "runtime slice range start requires an integer value",
+        "runtime slice range start must be non-negative",
+    )?;
     let end = match end {
-        Some(RuntimeValue::Int(end)) => usize::try_from(end).map_err(|_| {
-            RuntimeError::message(
-                "runtime slice range end must be non-negative",
-                module.source_path.clone(),
-                Some(span),
-            )
-        })?,
-        Some(_) => {
-            return Err(RuntimeError::message(
-                "runtime slice range end requires an integer value",
-                module.source_path.clone(),
-                Some(span),
-            ));
-        }
+        Some(end) => runtime_usize(
+            module,
+            span,
+            end,
+            "runtime slice range end requires an integer value",
+            "runtime slice range end must be non-negative",
+        )?,
         None => slice.len,
     };
     if start > end || end > slice.len {
@@ -1049,20 +1073,13 @@ fn eval_alloc(
 ) -> Result<RuntimeValue, RuntimeError> {
     let allocator = require_allocator_value(module, span, allocator_value)?;
     require_allocator_result_type(module, span, allocator, result_ty)?;
-    let RuntimeValue::Int(count) = count else {
-        return Err(RuntimeError::message(
-            "runtime allocation requires an integer count",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
-    let count = usize::try_from(count).map_err(|_| {
-        RuntimeError::message(
-            "runtime allocation count must be non-negative",
-            module.source_path.clone(),
-            Some(span),
-        )
-    })?;
+    let count = runtime_usize(
+        module,
+        span,
+        count,
+        "runtime allocation requires an integer count",
+        "runtime allocation count must be non-negative",
+    )?;
     if matches!(allocator, AllocatorKind::Gc) && !state.current_frame_gc_enabled() {
         return Err(RuntimeError::message(
             "GC allocation requires a GC-enabled procedure",
@@ -1156,20 +1173,13 @@ fn eval_realloc(
             Some(span),
         ));
     }
-    let RuntimeValue::Int(count) = count else {
-        return Err(RuntimeError::message(
-            "runtime reallocation requires an integer count",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
-    let new_len = usize::try_from(count).map_err(|_| {
-        RuntimeError::message(
-            "runtime reallocation count must be non-negative",
-            module.source_path.clone(),
-            Some(span),
-        )
-    })?;
+    let new_len = runtime_usize(
+        module,
+        span,
+        count,
+        "runtime reallocation requires an integer count",
+        "runtime reallocation count must be non-negative",
+    )?;
     if matches!(allocator, AllocatorKind::Gc) && !state.current_frame_gc_enabled() {
         return Err(RuntimeError::message(
             "GC reallocation requires a GC-enabled procedure",
@@ -1177,20 +1187,18 @@ fn eval_realloc(
             Some(span),
         ));
     }
-    let RuntimeValue::Slice(slice) = value else {
-        return Err(RuntimeError::message(
-            "allocator.realloc expects a slice value",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
-    let Some(old_allocation) = slice.allocation else {
-        return Err(RuntimeError::message(
-            "allocator.realloc expects a heap-backed slice",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
+    let slice = require_slice_value(
+        module,
+        span,
+        value,
+        "allocator.realloc expects a slice value",
+    )?;
+    let old_allocation = require_slice_allocation(
+        module,
+        span,
+        &slice,
+        "allocator.realloc expects a heap-backed slice",
+    )?;
     let old_elements = state.heap.clone_elements_for_realloc(
         old_allocation,
         allocator,
@@ -1289,35 +1297,16 @@ fn eval_mem_copy(
     count: Option<RuntimeValue>,
     state: &mut RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
-    let RuntimeValue::Slice(dst) = dst else {
-        return Err(RuntimeError::message(
-            "@memCopy destination must be a slice",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
-    let RuntimeValue::Slice(src) = src else {
-        return Err(RuntimeError::message(
-            "@memCopy source must be a slice",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
+    let dst = require_slice_value(module, span, dst, "@memCopy destination must be a slice")?;
+    let src = require_slice_value(module, span, src, "@memCopy source must be a slice")?;
     let count = match count {
-        Some(RuntimeValue::Int(count)) => usize::try_from(count).map_err(|_| {
-            RuntimeError::message(
-                "@memCopyN count must be non-negative",
-                module.source_path.clone(),
-                Some(span),
-            )
-        })?,
-        Some(_) => {
-            return Err(RuntimeError::message(
-                "@memCopyN count must be an integer",
-                module.source_path.clone(),
-                Some(span),
-            ));
-        }
+        Some(count) => runtime_usize(
+            module,
+            span,
+            count,
+            "@memCopyN count must be an integer",
+            "@memCopyN count must be non-negative",
+        )?,
         None => src.len,
     };
     if src.len < count {
@@ -1340,20 +1329,18 @@ fn eval_mem_copy(
             Some(span),
         ));
     }
-    let Some(dst_allocation) = dst.allocation else {
-        return Err(RuntimeError::message(
-            "@memCopy destination must have a backing allocation",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
-    let Some(src_allocation) = src.allocation else {
-        return Err(RuntimeError::message(
-            "@memCopy source must have a backing allocation",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
+    let dst_allocation = require_slice_allocation(
+        module,
+        span,
+        &dst,
+        "@memCopy destination must have a backing allocation",
+    )?;
+    let src_allocation = require_slice_allocation(
+        module,
+        span,
+        &src,
+        "@memCopy source must have a backing allocation",
+    )?;
     if dst_allocation == src_allocation && count != 0 {
         return Err(RuntimeError::message(
             "@memCopy does not allow overlapping slices; use @memMove when overlap is intended",
@@ -1411,20 +1398,13 @@ fn eval_mem_set(
     value: RuntimeValue,
     state: &mut RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
-    let RuntimeValue::Slice(dst) = dst else {
-        return Err(RuntimeError::message(
-            "@memSet destination must be a slice",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
-    let Some(dst_allocation) = dst.allocation else {
-        return Err(RuntimeError::message(
-            "@memSet destination must have a backing allocation",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    };
+    let dst = require_slice_value(module, span, dst, "@memSet destination must be a slice")?;
+    let dst_allocation = require_slice_allocation(
+        module,
+        span,
+        &dst,
+        "@memSet destination must have a backing allocation",
+    )?;
     let dst_record = state
         .heap
         .allocations

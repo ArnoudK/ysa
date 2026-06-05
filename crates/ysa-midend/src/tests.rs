@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use ysa_diagnostics::Span;
 use ysa_mir::{
     BasicBlock, BasicBlockId, Constant, Local, LocalId, MirFunction, MirModule, Operand, Place,
-    PlaceIndex, Projection, Rvalue, Statement, Terminator,
+    PlaceIndex, PlaceProjections, Projection, Rvalue, Statement, Terminator,
 };
 use ysa_sema::Type;
 
@@ -43,7 +43,7 @@ fn removes_dead_pure_assignments_and_compacts_locals() {
                         },
                         target: Place {
                             local: LocalId(0),
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         },
                         value: Rvalue::Use {
                             source: ysa_mir::SourceInfo {
@@ -59,7 +59,7 @@ fn removes_dead_pure_assignments_and_compacts_locals() {
                         },
                         target: Place {
                             local: LocalId(1),
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         },
                         value: Rvalue::Use {
                             source: ysa_mir::SourceInfo {
@@ -74,7 +74,7 @@ fn removes_dead_pure_assignments_and_compacts_locals() {
                     source: None,
                     value: Some(Operand::Copy(Place {
                         local: LocalId(0),
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     })),
                 },
             }],
@@ -132,7 +132,7 @@ fn keeps_calls_assigned_to_dead_locals() {
                         },
                         target: Place {
                             local: LocalId(0),
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         },
                         value: Rvalue::Call {
                             source: ysa_mir::SourceInfo {
@@ -142,7 +142,7 @@ fn keeps_calls_assigned_to_dead_locals() {
                             callee: "demo.ysa::callee".to_string(),
                             abi: ysa_mir::CallAbi::Ysa,
                             safepoint: false,
-                            args: Vec::new(),
+                            args: ysa_mir::CallOperands::new(),
                         },
                     }],
                     terminator: Terminator::Return {
@@ -192,7 +192,7 @@ fn keeps_dead_gc_alloc_assignments() {
                     },
                     target: Place {
                         local: LocalId(0),
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     },
                     value: Rvalue::Alloc {
                         source: ysa_mir::SourceInfo {
@@ -274,7 +274,7 @@ fn keeps_locals_used_only_in_index_projections() {
                         },
                         target: Place {
                             local: LocalId(1),
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         },
                         value: Rvalue::Use {
                             source: ysa_mir::SourceInfo {
@@ -290,7 +290,8 @@ fn keeps_locals_used_only_in_index_projections() {
                         },
                         target: Place {
                             local: LocalId(0),
-                            projections: vec![Projection::Index(PlaceIndex::Local(LocalId(1)))],
+                            projections: vec![Projection::Index(PlaceIndex::Local(LocalId(1)))]
+                                .into(),
                         },
                         value: Rvalue::Use {
                             source: ysa_mir::SourceInfo {
@@ -364,7 +365,7 @@ fn preserves_deref_projections_when_compacting_locals() {
                     },
                     target: Place {
                         local: LocalId(1),
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     },
                     value: Rvalue::Use {
                         source: ysa_mir::SourceInfo {
@@ -373,7 +374,7 @@ fn preserves_deref_projections_when_compacting_locals() {
                         ty: Type::I32,
                         operand: Operand::Copy(Place {
                             local: LocalId(0),
-                            projections: vec![Projection::Deref],
+                            projections: vec![Projection::Deref].into(),
                         }),
                     },
                 }],
@@ -381,7 +382,7 @@ fn preserves_deref_projections_when_compacting_locals() {
                     source: None,
                     value: Some(Operand::Copy(Place {
                         local: LocalId(1),
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     })),
                 },
             }],
@@ -402,7 +403,7 @@ fn preserves_deref_projections_when_compacting_locals() {
     };
 
     assert_eq!(place.local, LocalId(0));
-    assert_eq!(place.projections, vec![Projection::Deref]);
+    assert_eq!(place.projections.as_slice(), &[Projection::Deref]);
 }
 
 #[test]
@@ -444,7 +445,7 @@ fn keeps_pointer_bindings_used_only_through_projection_targets() {
                         },
                         target: Place {
                             local: LocalId(0),
-                            projections: Vec::new(),
+                            projections: PlaceProjections::new(),
                         },
                         value: Rvalue::AddressOf {
                             source: ysa_mir::SourceInfo {
@@ -458,7 +459,7 @@ fn keeps_pointer_bindings_used_only_through_projection_targets() {
                             },
                             place: Place {
                                 local: LocalId(1),
-                                projections: Vec::new(),
+                                projections: PlaceProjections::new(),
                             },
                         },
                     },
@@ -468,7 +469,7 @@ fn keeps_pointer_bindings_used_only_through_projection_targets() {
                         },
                         target: Place {
                             local: LocalId(0),
-                            projections: vec![Projection::Deref],
+                            projections: vec![Projection::Deref].into(),
                         },
                         value: Rvalue::Use {
                             source: ysa_mir::SourceInfo {
@@ -483,7 +484,7 @@ fn keeps_pointer_bindings_used_only_through_projection_targets() {
                     source: None,
                     value: Some(Operand::Copy(Place {
                         local: LocalId(1),
-                        projections: Vec::new(),
+                        projections: PlaceProjections::new(),
                     })),
                 },
             }],

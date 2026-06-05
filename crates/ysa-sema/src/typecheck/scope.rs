@@ -22,7 +22,8 @@ pub(crate) fn syntax_expr_span(expr: &syntax::ExprSyntax) -> Span {
         | syntax::ExprSyntax::Neg(_, span)
         | syntax::ExprSyntax::Binary(_, _, _, span) => *span,
         syntax::ExprSyntax::Type(ty) => match ty {
-            syntax::TypeSyntax::Named { span, .. }
+            syntax::TypeSyntax::Builtin { span, .. }
+            | syntax::TypeSyntax::Named { span, .. }
             | syntax::TypeSyntax::Path { span, .. }
             | syntax::TypeSyntax::Call { span, .. }
             | syntax::TypeSyntax::BuiltinCall { span, .. }

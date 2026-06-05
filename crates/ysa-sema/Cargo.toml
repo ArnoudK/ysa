@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+smallvec.workspace = true
 ysa-diagnostics.workspace = true
 ysa-syntax.workspace = true
 ysa-target.workspace = true

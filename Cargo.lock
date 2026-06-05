@@ -695,6 +695,7 @@ dependencies = [
 name = "ysa-mir"
 version = "0.1.0"
 dependencies = [
+ "smallvec",
  "ysa-diagnostics",
  "ysa-sema",
  "ysa-syntax",
@@ -714,6 +715,7 @@ dependencies = [
 name = "ysa-sema"
 version = "0.1.0"
 dependencies = [
+ "smallvec",
  "ysa-diagnostics",
  "ysa-syntax",
  "ysa-target",
@@ -723,6 +725,7 @@ dependencies = [
 name = "ysa-syntax"
 version = "0.1.0"
 dependencies = [
+ "smallvec",
  "ysa-diagnostics",
 ]
 

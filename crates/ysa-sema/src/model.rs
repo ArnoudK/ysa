@@ -1,5 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
+use smallvec::SmallVec;
 use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax as syntax;
 
@@ -83,17 +84,19 @@ pub struct ExprId(pub u32);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ModuleKey {
-    SourcePath(String),
-    Builtin(String),
-    Synthetic(String),
+    SourcePath(Arc<str>),
+    Builtin(Arc<str>),
+    Synthetic(Arc<str>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CanonicalPath {
     pub module: ModuleKey,
-    pub segments: Vec<String>,
-    pub instantiation: Option<String>,
+    pub segments: CanonicalPathSegments,
+    pub instantiation: Option<Arc<str>>,
 }
+
+pub type CanonicalPathSegments = SmallVec<[Arc<str>; 4]>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SemanticModule {
@@ -114,8 +117,10 @@ pub struct Container {
     pub decl_id: Option<DeclId>,
     pub parent_container_id: Option<ContainerId>,
     pub canonical_path: CanonicalPath,
-    pub members: Vec<DeclId>,
+    pub members: ContainerMembers,
 }
+
+pub type ContainerMembers = SmallVec<[DeclId; 8]>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContainerKind {
@@ -151,8 +156,10 @@ pub struct StructDecl {
     pub kind: AggregateKind,
     pub definition_span: Span,
     pub note: Option<syntax::Note>,
-    pub fields: Vec<FieldDecl>,
+    pub fields: StructFields,
 }
+
+pub type StructFields = SmallVec<[FieldDecl; 4]>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AggregateKind {
@@ -169,7 +176,7 @@ pub struct ProcHead {
     pub definition_span: Span,
     pub note: Option<syntax::Note>,
     pub comptime: bool,
-    pub params: Vec<ProcParam>,
+    pub params: ProcParams,
     pub return_type: Type,
 }
 
@@ -182,7 +189,7 @@ pub struct ProcDecl {
     pub definition_span: Span,
     pub note: Option<syntax::Note>,
     pub comptime: bool,
-    pub params: Vec<ProcParam>,
+    pub params: ProcParams,
     pub return_type: Type,
     pub body: Block,
 }
@@ -225,8 +232,11 @@ pub struct ConstDecl {
 pub struct ProcParam {
     pub binding: Binding,
     pub mode: ParamMode,
-    pub constraints: Vec<ProtocolConstraint>,
+    pub constraints: ProtocolConstraints,
 }
+
+pub type ProcParams = SmallVec<[ProcParam; 4]>;
+pub type ProtocolConstraints = SmallVec<[ProtocolConstraint; 1]>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProtocolConstraint {
@@ -245,7 +255,16 @@ pub enum ParamMode {
 pub struct ProcBodyResult {
     pub proc: ProcDecl,
     pub expr_facts: Vec<ExprFact>,
+    pub specialization_uses: Vec<SpecializationUse>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecializationUse {
+    pub source: CanonicalPath,
+    pub instantiated: CanonicalPath,
+    pub type_args: Vec<(String, Type)>,
+    pub call_span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -403,9 +422,11 @@ pub enum Stmt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     pub root: String,
-    pub projections: Vec<PlaceProjection>,
+    pub projections: PlaceProjections,
     pub ty: Type,
 }
+
+pub type PlaceProjections = SmallVec<[PlaceProjection; 2]>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlaceProjection {
@@ -444,7 +465,7 @@ pub enum ExprKind {
     OptionSome(Box<Expr>),
     Name(String),
     InferredMember(String),
-    Builtin(String),
+    Builtin(syntax::BuiltinKind),
     AddressOf(Box<Expr>),
     Not(Box<Expr>),
     Deref(Box<Expr>),
@@ -521,7 +542,7 @@ pub enum Type {
         allocator: Option<AllocatorKind>,
     },
     Proc {
-        params: Vec<ProcTypeParam>,
+        params: ProcTypeParams,
         return_type: Arc<Type>,
     },
     Aggregate(AggregateType),
@@ -536,7 +557,7 @@ pub enum Type {
 pub struct AggregateType {
     pub decl_id: DeclId,
     pub module_key: Option<ModuleKey>,
-    pub name: String,
+    pub name: Arc<str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -544,6 +565,8 @@ pub struct ProcTypeParam {
     pub name: String,
     pub ty: Type,
 }
+
+pub type ProcTypeParams = Arc<[ProcTypeParam]>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
@@ -561,7 +584,7 @@ pub enum Value {
     TargetOs(TargetOsValue),
     OptionNone,
     OptionSome(Box<Value>),
-    Builtin(String),
+    Builtin(syntax::BuiltinKind),
     ExternProc {
         abi: AbiKind,
         symbol: String,
@@ -650,6 +673,13 @@ pub enum RegistrationRequest {
         syntax: Option<syntax::ProcSyntax>,
         provenance: Provenance,
     },
+    Specialization {
+        source: CanonicalPath,
+        head: ProcHead,
+        syntax: syntax::ProcSyntax,
+        type_args: Vec<(String, Type)>,
+        provenance: Provenance,
+    },
     ContainerMember {
         container_id: ContainerId,
         member_decl_id: DeclId,
@@ -710,9 +740,14 @@ pub struct StructTable {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct DeclTable {
     by_name: HashMap<String, DeclId>,
-    by_id: HashMap<DeclId, DeclInfo>,
+    by_id: DeclInfoById,
     by_owner_container: HashMap<ContainerId, HashMap<String, DeclId>>,
     container_parents: HashMap<ContainerId, Option<ContainerId>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+struct DeclInfoById {
+    entries: Vec<Option<DeclInfo>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -880,16 +915,21 @@ impl Type {
             Type::Proc {
                 params,
                 return_type,
-            } => format!(
-                "proc({}) {}",
-                params
-                    .iter()
-                    .map(|param| format!("{}: {}", param.name, param.ty.display()))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                return_type.display()
-            ),
-            Type::Aggregate(aggregate) => aggregate.name.clone(),
+            } => {
+                let mut display = String::from("proc(");
+                for (index, param) in params.iter().enumerate() {
+                    if index > 0 {
+                        display.push_str(", ");
+                    }
+                    display.push_str(&param.name);
+                    display.push_str(": ");
+                    display.push_str(&param.ty.display());
+                }
+                display.push_str(") ");
+                display.push_str(&return_type.display());
+                display
+            }
+            Type::Aggregate(aggregate) => aggregate.name.to_string(),
             Type::Module(_) => "module".to_string(),
             Type::ConstInt => "untyped int".to_string(),
             Type::ConstFloat => "untyped float".to_string(),
@@ -902,7 +942,9 @@ impl Type {
 pub fn substitute_type_args(ty: &Type, type_args: &[(String, Type)]) -> Type {
     if let Type::Aggregate(aggregate) = ty
         && aggregate.module_key.is_none()
-        && let Some((_, replacement)) = type_args.iter().find(|(name, _)| name == &aggregate.name)
+        && let Some((_, replacement)) = type_args
+            .iter()
+            .find(|(name, _)| name.as_str() == aggregate.name.as_ref())
     {
         return replacement.clone();
     }
@@ -966,6 +1008,24 @@ pub fn substitute_type_args(ty: &Type, type_args: &[(String, Type)]) -> Type {
                 .collect(),
             return_type: Arc::new(substitute_type_args(return_type, type_args)),
         },
+        Type::Aggregate(aggregate) if aggregate.module_key.is_none() => {
+            let mut name = aggregate.name.to_string();
+            for (arg_name, replacement) in type_args {
+                name = name.replace(
+                    &format!("({arg_name})"),
+                    &format!("({})", replacement.display()),
+                );
+                name = name.replace(
+                    &format!(", {arg_name}"),
+                    &format!(", {}", replacement.display()),
+                );
+            }
+            Type::Aggregate(AggregateType {
+                decl_id: aggregate.decl_id,
+                module_key: None,
+                name: name.into(),
+            })
+        }
         _ => ty.clone(),
     }
 }
@@ -1030,15 +1090,20 @@ pub fn specialization_key_for_type(ty: &Type) -> String {
         Type::Proc {
             params,
             return_type,
-        } => format!(
-            "proc({}){}",
-            params
-                .iter()
-                .map(|param| format!("{}:{}", param.name, specialization_key_for_type(&param.ty)))
-                .collect::<Vec<_>>()
-                .join(","),
-            specialization_key_for_type(return_type)
-        ),
+        } => {
+            let mut key = String::from("proc(");
+            for (index, param) in params.iter().enumerate() {
+                if index > 0 {
+                    key.push(',');
+                }
+                key.push_str(&param.name);
+                key.push(':');
+                key.push_str(&specialization_key_for_type(&param.ty));
+            }
+            key.push(')');
+            key.push_str(&specialization_key_for_type(return_type));
+            key
+        }
         Type::Aggregate(aggregate) => match &aggregate.module_key {
             Some(module_key) => format!(
                 "aggregate({:?},decl:{},name:{})",
@@ -1064,11 +1129,11 @@ impl ModuleKey {
 impl AggregateType {
     pub const UNRESOLVED_DECL_ID: DeclId = DeclId(u32::MAX);
 
-    pub fn unresolved(name: String) -> Self {
+    pub fn unresolved(name: impl Into<Arc<str>>) -> Self {
         Self {
             decl_id: Self::UNRESOLVED_DECL_ID,
             module_key: None,
-            name,
+            name: name.into(),
         }
     }
 
@@ -1173,10 +1238,7 @@ impl PartialEq for AggregateType {
         if self.is_resolved() && other.is_resolved() {
             return self.module_key == other.module_key && self.decl_id == other.decl_id;
         }
-        self.name == other.name
-            && (self.name.contains('(')
-                || !self.is_resolved()
-                || !other.is_resolved())
+        self.name == other.name && (!self.is_resolved() || !other.is_resolved())
     }
 }
 
@@ -1211,12 +1273,34 @@ impl StructTable {
         Some(AggregateType {
             decl_id: info.decl_id,
             module_key: Some(info.canonical_path.module.clone()),
-            name: info.name.clone(),
+            name: info.name.clone().into(),
         })
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &StructInfo> {
         self.infos.values()
+    }
+}
+
+impl DeclInfoById {
+    fn insert(&mut self, decl_id: DeclId, info: DeclInfo) {
+        let index = decl_id.0 as usize;
+        if self.entries.len() <= index {
+            self.entries.resize_with(index + 1, || None);
+        }
+        self.entries[index] = Some(info);
+    }
+
+    fn get(&self, decl_id: DeclId) -> Option<&DeclInfo> {
+        self.entries.get(decl_id.0 as usize)?.as_ref()
+    }
+
+    fn get_mut(&mut self, decl_id: DeclId) -> Option<&mut DeclInfo> {
+        self.entries.get_mut(decl_id.0 as usize)?.as_mut()
+    }
+
+    fn values(&self) -> impl Iterator<Item = &DeclInfo> {
+        self.entries.iter().filter_map(Option::as_ref)
     }
 }
 
@@ -1244,16 +1328,16 @@ impl DeclTable {
     }
 
     pub fn get(&self, name: &str) -> Option<&DeclInfo> {
-        let decl_id = self.by_name.get(name)?;
+        let decl_id = *self.by_name.get(name)?;
         self.by_id.get(decl_id)
     }
 
     pub fn get_by_id(&self, decl_id: DeclId) -> Option<&DeclInfo> {
-        self.by_id.get(&decl_id)
+        self.by_id.get(decl_id)
     }
 
     pub fn update_value(&mut self, decl_id: DeclId, ty: Type, const_value: Option<Value>) {
-        let Some(info) = self.by_id.get_mut(&decl_id) else {
+        let Some(info) = self.by_id.get_mut(decl_id) else {
             return;
         };
         info.ty = ty;
@@ -1268,7 +1352,7 @@ impl DeclTable {
                 .get(&scope)
                 .and_then(|members| members.get(name))
             {
-                return self.by_id.get(decl_id);
+                return self.by_id.get(*decl_id);
             }
             current = self.container_parents.get(&scope).copied().flatten();
         }
@@ -1280,19 +1364,7 @@ impl DeclTable {
             .by_owner_container
             .get(&container_id)
             .and_then(|members| members.get(name))?;
-        self.by_id.get(decl_id)
-    }
-
-    pub fn members_of(&self, container_id: ContainerId) -> Vec<&DeclInfo> {
-        let Some(members) = self.by_owner_container.get(&container_id) else {
-            return Vec::new();
-        };
-        let mut infos = members
-            .values()
-            .filter_map(|decl_id| self.by_id.get(decl_id))
-            .collect::<Vec<_>>();
-        infos.sort_by(|left, right| left.name.cmp(&right.name));
-        infos
+        self.by_id.get(*decl_id)
     }
 
     pub fn all(&self) -> Vec<&DeclInfo> {
@@ -1306,14 +1378,14 @@ impl CanonicalPath {
     pub fn new(module: ModuleKey) -> Self {
         Self {
             module,
-            segments: Vec::new(),
+            segments: CanonicalPathSegments::new(),
             instantiation: None,
         }
     }
 
-    pub fn child(&self, name: impl Into<String>) -> Self {
+    pub fn child(&self, name: impl AsRef<str>) -> Self {
         let mut segments = self.segments.clone();
-        segments.push(name.into());
+        segments.push(Arc::from(name.as_ref()));
         Self {
             module: self.module.clone(),
             segments,
@@ -1323,7 +1395,7 @@ impl CanonicalPath {
 
     pub fn with_instantiation(&self, instantiation: impl Into<String>) -> Self {
         let mut path = self.clone();
-        path.instantiation = Some(instantiation.into());
+        path.instantiation = Some(Arc::from(instantiation.into()));
         path
     }
 
@@ -1331,12 +1403,27 @@ impl CanonicalPath {
         let mut out = self.module.display().replace("::", "_");
         if !self.segments.is_empty() {
             out.push_str("::");
-            out.push_str(&self.segments.join("::"));
+            push_path_segments(&mut out, &self.segments, "::");
         }
         if let Some(instantiation) = &self.instantiation {
             out.push_str("::");
             out.push_str(instantiation);
         }
         out
+    }
+}
+
+pub fn display_path_segments(segments: &[Arc<str>], separator: &str) -> String {
+    let mut out = String::new();
+    push_path_segments(&mut out, segments, separator);
+    out
+}
+
+fn push_path_segments(out: &mut String, segments: &[Arc<str>], separator: &str) {
+    for (index, segment) in segments.iter().enumerate() {
+        if index > 0 {
+            out.push_str(separator);
+        }
+        out.push_str(segment);
     }
 }

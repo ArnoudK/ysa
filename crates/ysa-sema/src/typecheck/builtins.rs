@@ -9,8 +9,10 @@ pub(crate) fn evaluate_builtin_call(
     _module_registry: &ModuleRegistry,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    use syntax::BuiltinKind;
+
     match &callee.kind {
-        ExprKind::Builtin(name) if name == "withGC" => {
+        ExprKind::Builtin(BuiltinKind::WithGc) => {
             if !args.is_empty() {
                 diagnostics.push(Diagnostic::error(
                     "@withGC expects no arguments",
@@ -20,7 +22,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Unit, None, None)
         }
-        ExprKind::Builtin(name) if name == "createGC" => {
+        ExprKind::Builtin(BuiltinKind::CreateGc) => {
             if !args.is_empty() {
                 diagnostics.push(Diagnostic::error(
                     "@createGC expects no arguments",
@@ -30,7 +32,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Gc, None, None)
         }
-        ExprKind::Builtin(name) if name == "$gc.allocator" => {
+        ExprKind::Builtin(BuiltinKind::GcAllocator) => {
             if args.len() != 1 {
                 diagnostics.push(Diagnostic::error(
                     "gc.allocator expects no arguments",
@@ -51,7 +53,7 @@ pub(crate) fn evaluate_builtin_call(
                 None,
             )
         }
-        ExprKind::Builtin(name) if name == "createAlloc" => {
+        ExprKind::Builtin(BuiltinKind::CreateAlloc) => {
             if args.len() != 1 {
                 diagnostics.push(Diagnostic::error(
                     "@createAlloc expects 1 argument",
@@ -75,7 +77,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Allocator, Some(Value::Allocator(*allocator)), None)
         }
-        ExprKind::Builtin(name) if name == "null" => {
+        ExprKind::Builtin(BuiltinKind::Null) => {
             if args.len() != 1 {
                 diagnostics.push(Diagnostic::error(
                     "@null expects 1 type argument",
@@ -106,7 +108,7 @@ pub(crate) fn evaluate_builtin_call(
                 None,
             )
         }
-        ExprKind::Builtin(name) if name == "compileError" => {
+        ExprKind::Builtin(BuiltinKind::CompileError) => {
             if args.len() != 1 {
                 diagnostics.push(Diagnostic::error(
                     "@compileError expects one string argument",
@@ -123,7 +125,10 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Unknown, None, None)
         }
-        ExprKind::Builtin(name) if matches!(name.as_str(), "intCast" | "truncate" | "ptrCast") => {
+        ExprKind::Builtin(
+            kind @ (BuiltinKind::IntCast | BuiltinKind::Truncate | BuiltinKind::PtrCast),
+        ) => {
+            let name = kind.name();
             if args.len() != 2 {
                 diagnostics.push(Diagnostic::error(
                     format!("@{name} expects 2 arguments"),
@@ -139,10 +144,12 @@ pub(crate) fn evaluate_builtin_call(
                 return (Type::Unknown, None, None);
             };
             let value = &args[1];
-            let valid = match name.as_str() {
-                "intCast" => int_cast_allowed(target_ty, &value.ty, value.const_value.as_ref()),
-                "truncate" => truncate_allowed(target_ty, &value.ty),
-                "ptrCast" => ptr_cast_allowed(target_ty, &value.ty),
+            let valid = match kind {
+                BuiltinKind::IntCast => {
+                    int_cast_allowed(target_ty, &value.ty, value.const_value.as_ref())
+                }
+                BuiltinKind::Truncate => truncate_allowed(target_ty, &value.ty),
+                BuiltinKind::PtrCast => ptr_cast_allowed(target_ty, &value.ty),
                 _ => unreachable!("matched cast builtin"),
             };
             if !valid {
@@ -158,8 +165,13 @@ pub(crate) fn evaluate_builtin_call(
             }
             (target_ty.clone(), None, None)
         }
-        ExprKind::Builtin(name) if name == "memCopy" || name == "memCopyN" => {
-            let expected_args = if name == "memCopyN" { 3 } else { 2 };
+        ExprKind::Builtin(kind @ (BuiltinKind::MemCopy | BuiltinKind::MemCopyN)) => {
+            let name = kind.name();
+            let expected_args = if matches!(kind, BuiltinKind::MemCopyN) {
+                3
+            } else {
+                2
+            };
             if args.len() != expected_args {
                 diagnostics.push(Diagnostic::error(
                     format!("@{name} expects {expected_args} arguments"),
@@ -225,7 +237,7 @@ pub(crate) fn evaluate_builtin_call(
                 ));
                 return (Type::Unknown, None, None);
             }
-            if name == "memCopyN" {
+            if matches!(kind, BuiltinKind::MemCopyN) {
                 let count = &args[2];
                 if !gc_length_argument_valid(count) {
                     diagnostics.push(Diagnostic::error(
@@ -253,7 +265,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Unit, None, None)
         }
-        ExprKind::Builtin(name) if name == "memSet" => {
+        ExprKind::Builtin(BuiltinKind::MemSet) => {
             if args.len() != 2 {
                 diagnostics.push(Diagnostic::error(
                     "@memSet expects 2 arguments",
@@ -298,7 +310,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Unit, None, None)
         }
-        ExprKind::Builtin(name) if name == "$allocator.create" => {
+        ExprKind::Builtin(BuiltinKind::AllocatorCreate) => {
             let Some(allocator_value) =
                 builtin_allocator_argument("allocator.create", callee.span, args, 2, diagnostics)
             else {
@@ -336,7 +348,7 @@ pub(crate) fn evaluate_builtin_call(
                 None,
             )
         }
-        ExprKind::Builtin(name) if name == "$allocator.alloc" => {
+        ExprKind::Builtin(BuiltinKind::AllocatorAlloc) => {
             let Some(allocator_value) =
                 builtin_allocator_argument("allocator.alloc", callee.span, args, 3, diagnostics)
             else {
@@ -393,7 +405,7 @@ pub(crate) fn evaluate_builtin_call(
                 None,
             )
         }
-        ExprKind::Builtin(name) if name == "$gc.collect" => {
+        ExprKind::Builtin(BuiltinKind::GcCollect) => {
             if args.len() != 1 {
                 diagnostics.push(Diagnostic::error(
                     "gc.collect expects no arguments",
@@ -410,7 +422,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::U64, None, None)
         }
-        ExprKind::Builtin(name) if name == "$allocator.realloc" => {
+        ExprKind::Builtin(BuiltinKind::AllocatorRealloc) => {
             let Some(allocator_value) =
                 builtin_allocator_argument("allocator.realloc", callee.span, args, 3, diagnostics)
             else {
@@ -485,7 +497,7 @@ pub(crate) fn evaluate_builtin_call(
                 None,
             )
         }
-        ExprKind::Builtin(name) if name == "$allocator.free" => {
+        ExprKind::Builtin(BuiltinKind::AllocatorFree) => {
             let Some(allocator_value) =
                 builtin_allocator_argument("allocator.free", callee.span, args, 2, diagnostics)
             else {
@@ -525,7 +537,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Unit, None, None)
         }
-        ExprKind::Builtin(name) if name == "extern" => {
+        ExprKind::Builtin(BuiltinKind::Extern) => {
             if args.len() != 3 {
                 diagnostics.push(Diagnostic::error(
                     "@extern expects 3 arguments",
@@ -571,7 +583,7 @@ pub(crate) fn evaluate_builtin_call(
                 None,
             )
         }
-        ExprKind::Builtin(name) if name == "target" => {
+        ExprKind::Builtin(BuiltinKind::Target) => {
             if !args.is_empty() {
                 diagnostics.push(Diagnostic::error(
                     "@target expects no arguments",
@@ -581,7 +593,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Target, None, None)
         }
-        ExprKind::Builtin(name) if name == "systemLibrary" => {
+        ExprKind::Builtin(BuiltinKind::SystemLibrary) => {
             let Some(arg) = args.first() else {
                 diagnostics.push(Diagnostic::error(
                     "@systemLibrary expects one string argument",
@@ -598,7 +610,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Link, None, None)
         }
-        ExprKind::Builtin(name) if name == "jsModule" => {
+        ExprKind::Builtin(BuiltinKind::JsModule) => {
             let Some(arg) = args.first() else {
                 diagnostics.push(Diagnostic::error(
                     "@jsModule expects one string argument",
@@ -615,7 +627,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::Link, None, None)
         }
-        ExprKind::Builtin(name) if name == "linkSet" => {
+        ExprKind::Builtin(BuiltinKind::LinkSet) => {
             for arg in args {
                 if !matches!(arg.ty, Type::Link | Type::LinkSet | Type::Unknown) {
                     diagnostics.push(Diagnostic::error(
@@ -630,7 +642,7 @@ pub(crate) fn evaluate_builtin_call(
             }
             (Type::LinkSet, None, None)
         }
-        ExprKind::Builtin(name) if name == "This" => {
+        ExprKind::Builtin(BuiltinKind::This) => {
             if !args.is_empty() {
                 diagnostics.push(Diagnostic::error(
                     "@This expects no arguments",
@@ -643,7 +655,7 @@ pub(crate) fn evaluate_builtin_call(
                     Some(Type::Aggregate(AggregateType {
                         decl_id: item.decl_id,
                         module_key: Some(item.canonical_path.module.clone()),
-                        name: item.name.clone(),
+                        name: item.name.clone().into(),
                     }))
                 }
                 DeclHead::Const(_) => None,
@@ -667,7 +679,7 @@ pub(crate) fn evaluate_builtin_call(
                 }
             }
         }
-        ExprKind::Builtin(name) if name == "import" => {
+        ExprKind::Builtin(BuiltinKind::Import) => {
             let Some(arg) = args.first() else {
                 diagnostics.push(Diagnostic::error(
                     "@import expects one string argument",
@@ -746,7 +758,9 @@ fn ptr_cast_allowed(target: &Type, actual: &Type) -> bool {
             (!*expected_mutable || *actual_mutable)
                 && expected_gc_managed == actual_gc_managed
                 && allocator_precision_can_erase(*expected_allocator, *actual_allocator)
-                && types_compatible_with_value(expected_pointee, actual_pointee, None)
+                && (types_compatible_with_value(expected_pointee, actual_pointee, None)
+                    || matches!(expected_pointee.as_ref(), Type::U8)
+                    || matches!(actual_pointee.as_ref(), Type::U8))
         }
         (
             Type::UnknownArray {
@@ -940,14 +954,17 @@ pub(crate) fn builtin_allocator_argument<'a>(
     Some(allocator_value)
 }
 
-pub(crate) fn builtin_method_name_for_receiver(ty: &Type, name: &str) -> Option<&'static str> {
+pub(crate) fn builtin_method_name_for_receiver(
+    ty: &Type,
+    name: &str,
+) -> Option<syntax::BuiltinKind> {
     match (ty, name) {
-        (Type::Allocator, "create") => Some("$allocator.create"),
-        (Type::Allocator, "alloc") => Some("$allocator.alloc"),
-        (Type::Allocator, "realloc") => Some("$allocator.realloc"),
-        (Type::Allocator, "free") => Some("$allocator.free"),
-        (Type::Gc, "allocator") => Some("$gc.allocator"),
-        (Type::Gc, "collect") => Some("$gc.collect"),
+        (Type::Allocator, "create") => Some(syntax::BuiltinKind::AllocatorCreate),
+        (Type::Allocator, "alloc") => Some(syntax::BuiltinKind::AllocatorAlloc),
+        (Type::Allocator, "realloc") => Some(syntax::BuiltinKind::AllocatorRealloc),
+        (Type::Allocator, "free") => Some(syntax::BuiltinKind::AllocatorFree),
+        (Type::Gc, "allocator") => Some(syntax::BuiltinKind::GcAllocator),
+        (Type::Gc, "collect") => Some(syntax::BuiltinKind::GcCollect),
         _ => None,
     }
 }

@@ -6,26 +6,25 @@ pub(super) fn collect_gc_enabled_procs<'a>(
         .into_iter()
         .flat_map(|module| module.decls.iter())
         .filter_map(|decl| match decl {
-            ysa_sema::Decl::Proc(proc) => Some(proc),
+            ysa_sema::Decl::Proc(proc) => Some((proc.canonical_path.mangle(), proc)),
             _ => None,
         })
         .collect::<Vec<_>>();
 
     let mut gc_enabled = procs
         .iter()
-        .map(|proc| (proc.canonical_path.mangle(), proc_uses_gc_directly(proc)))
+        .map(|(canonical_name, proc)| (canonical_name.clone(), proc_uses_gc_directly(proc)))
         .collect::<HashMap<_, _>>();
 
     let mut changed = true;
     while changed {
         changed = false;
-        for proc in &procs {
-            let canonical_name = proc.canonical_path.mangle();
-            if gc_enabled.get(&canonical_name).copied().unwrap_or(false) {
+        for (canonical_name, proc) in &procs {
+            if gc_enabled.get(canonical_name).copied().unwrap_or(false) {
                 continue;
             }
             if block_calls_gc_enabled(&proc.body, &gc_enabled) {
-                gc_enabled.insert(canonical_name, true);
+                gc_enabled.insert(canonical_name.clone(), true);
                 changed = true;
             }
         }
@@ -257,14 +256,17 @@ pub(super) fn expr_calls_gc_enabled(expr: &Expr, gc_enabled: &HashMap<String, bo
 }
 
 pub(super) fn builtin_call_uses_gc_directly(callee: &Expr, args: &[Expr]) -> bool {
-    let ExprKind::Builtin(name) = &callee.kind else {
+    let ExprKind::Builtin(kind) = &callee.kind else {
         return false;
     };
-    match name.as_str() {
-        "withGC" => true,
-        "createGC" => true,
-        "allocator" | "collect" => true,
-        "create" | "alloc" | "realloc" => args
+    match kind {
+        ysa_syntax::BuiltinKind::WithGc
+        | ysa_syntax::BuiltinKind::CreateGc
+        | ysa_syntax::BuiltinKind::GcAllocator
+        | ysa_syntax::BuiltinKind::GcCollect => true,
+        ysa_syntax::BuiltinKind::AllocatorCreate
+        | ysa_syntax::BuiltinKind::AllocatorAlloc
+        | ysa_syntax::BuiltinKind::AllocatorRealloc => args
             .first()
             .and_then(|allocator| allocator.const_value.as_ref())
             .is_some_and(|value| matches!(value, ysa_sema::Value::Allocator(AllocatorKind::Gc))),
@@ -450,12 +452,12 @@ mod tests {
         else {
             panic!("expected projected copy operand");
         };
-        assert_eq!(place.projections, vec![Projection::Field(0)]);
+        assert_eq!(place.projections.as_slice(), &[Projection::Field(0)]);
 
         let Statement::Assign { target, .. } = &block.statements[2] else {
             panic!("expected field assignment");
         };
-        assert_eq!(target.projections, vec![Projection::Field(0)]);
+        assert_eq!(target.projections.as_slice(), &[Projection::Field(0)]);
     }
 
     #[test]
@@ -585,7 +587,7 @@ mod tests {
         assert_eq!(callee, "<memory>::add_one");
         assert_eq!(*abi, crate::CallAbi::Ysa);
         assert!(!safepoint);
-        assert_eq!(args, &vec![Operand::Const(super::Constant::Int(4))]);
+        assert_eq!(args.as_slice(), &[Operand::Const(super::Constant::Int(4))]);
     }
 
     #[test]
@@ -619,7 +621,7 @@ mod tests {
         assert_eq!(callee, "abs");
         assert_eq!(*abi, crate::CallAbi::NativeC);
         assert!(!safepoint);
-        assert_eq!(args, &vec![Operand::Const(super::Constant::Int(-7))]);
+        assert_eq!(args.as_slice(), &[Operand::Const(super::Constant::Int(-7))]);
     }
 
     #[test]
@@ -1152,7 +1154,7 @@ mod tests {
         let parsed = parse(source);
         let analysis = analyze_with_module_key(
             &parsed.module,
-            ModuleKey::SourcePath("src/main.ysa".to_string()),
+            ModuleKey::SourcePath("src/main.ysa".to_string().into()),
         );
         assert!(
             analysis.diagnostics.is_empty(),
@@ -1324,13 +1326,16 @@ pub(super) fn lower_simple_operand_with_hint(
             local: *local_ids
                 .get(name)
                 .unwrap_or_else(|| panic!("TODO: MIR local `{name}` not found")),
-            projections: Vec::new(),
+            projections: PlaceProjections::new(),
         }),
         ExprKind::InferredMember(name) => {
             unreachable!("compile-time-only inferred member `.{name}` must not lower into MIR")
         }
-        ExprKind::Builtin(name) => {
-            unreachable!("compile-time-only builtin `@{name}` must not lower into MIR")
+        ExprKind::Builtin(kind) => {
+            unreachable!(
+                "compile-time-only builtin `@{}` must not lower into MIR",
+                kind.name()
+            )
         }
         ExprKind::AddressOf(_) => {
             panic!("TODO: MIR address-of operands must lower through Rvalue::AddressOf")
@@ -1462,7 +1467,7 @@ pub(super) fn lower_expr_place(
             local: *local_ids
                 .get(name)
                 .unwrap_or_else(|| panic!("TODO: MIR local `{name}` not found")),
-            projections: Vec::new(),
+            projections: PlaceProjections::new(),
         },
         ExprKind::Deref(base) => {
             let mut place = lower_expr_place(base, struct_info, local_ids, locals);
@@ -1485,9 +1490,12 @@ pub(super) fn current_field_type(
     struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
 ) -> Type {
     match ty {
-        Type::Aggregate(aggregate) => struct_info
-            .get(&aggregate_key(aggregate))
-            .and_then(|info| info.field_types.get(field))
+        Type::Aggregate(aggregate) => aggregate_info_by_type(aggregate, struct_info)
+            .and_then(|info| {
+                info.field_indices
+                    .get(field)
+                    .and_then(|index| info.field_types.get(*index as usize))
+            })
             .cloned()
             .unwrap_or_else(|| {
                 panic!(
@@ -1539,14 +1547,23 @@ pub(super) fn aggregate_key(aggregate: &AggregateType) -> (ModuleKey, DeclId) {
     )
 }
 
+fn aggregate_info_by_type<'a>(
+    aggregate: &AggregateType,
+    struct_info: &'a HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
+) -> Option<&'a StructLoweringInfo> {
+    aggregate
+        .module_key
+        .as_ref()
+        .and_then(|_| struct_info.get(&aggregate_key(aggregate)))
+}
+
 pub(super) fn field_projection_index(
     ty: &Type,
     field: &str,
     struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
 ) -> u32 {
     match ty {
-        Type::Aggregate(aggregate) => struct_info
-            .get(&aggregate_key(aggregate))
+        Type::Aggregate(aggregate) => aggregate_info_by_type(aggregate, struct_info)
             .and_then(|info| info.field_indices.get(field))
             .copied()
             .unwrap_or_else(|| {
@@ -1576,17 +1593,13 @@ pub(super) fn build_struct_lowering_info<'a>(
                 StructLoweringInfo {
                     name: item.name.clone(),
                     kind: item.kind,
-                    field_order: item.fields.iter().map(|field| field.name.clone()).collect(),
+                    field_names: item.fields.iter().map(|field| field.name.clone()).collect(),
+                    field_types: item.fields.iter().map(|field| field.ty.clone()).collect(),
                     field_indices: item
                         .fields
                         .iter()
                         .enumerate()
                         .map(|(index, field)| (field.name.clone(), index as u32))
-                        .collect(),
-                    field_types: item
-                        .fields
-                        .iter()
-                        .map(|field| (field.name.clone(), field.ty.clone()))
                         .collect(),
                 },
             )),
@@ -1652,34 +1665,16 @@ pub(super) fn build_struct_shapes(
         .map(|(decl_id, info)| {
             let (field_names, field_types, kind) = match info.kind {
                 AggregateKind::Struct => (
-                    info.field_order.clone(),
-                    info.field_order
-                        .iter()
-                        .map(|field| {
-                            info.field_types.get(field).cloned().unwrap_or_else(|| {
-                                panic!("TODO: MIR field type missing for `{}.{field}`", info.name)
-                            })
-                        })
-                        .collect(),
+                    info.field_names.clone(),
+                    info.field_types.clone(),
                     MirAggregateKind::Struct,
                 ),
                 AggregateKind::Tag => {
                     let mut field_names = vec!["$tag".to_string()];
-                    field_names.extend(info.field_order.clone());
-                    let mut field_types = vec![tag_discriminant_type(info.field_order.len())];
-                    field_types.extend(
-                        info.field_order
-                            .iter()
-                            .map(|field| {
-                                info.field_types.get(field).cloned().unwrap_or_else(|| {
-                                    panic!(
-                                        "TODO: MIR field type missing for `{}.{field}`",
-                                        info.name
-                                    )
-                                })
-                            })
-                            .collect::<Vec<_>>(),
-                    );
+                    field_names.extend(info.field_names.clone());
+                    let mut field_types = Vec::with_capacity(info.field_types.len() + 1);
+                    field_types.push(tag_discriminant_type(info.field_names.len()));
+                    field_types.extend(info.field_types.clone());
                     (field_names, field_types, MirAggregateKind::Tag)
                 }
             };
@@ -1712,10 +1707,10 @@ pub(super) fn struct_field_order<'a>(
     struct_info: &'a HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
     aggregate: &AggregateType,
 ) -> &'a [String] {
-    let Some(fields) = struct_info.get(&aggregate_key(aggregate)) else {
+    let Some(fields) = aggregate_info_by_type(aggregate, struct_info) else {
         panic!("TODO: MIR struct shape missing for `{}`", aggregate.name);
     };
-    &fields.field_order
+    &fields.field_names
 }
 
 pub(super) fn type_is_tag(
@@ -1723,8 +1718,7 @@ pub(super) fn type_is_tag(
     struct_info: &HashMap<(ModuleKey, DeclId), StructLoweringInfo>,
 ) -> bool {
     match ty {
-        Type::Aggregate(aggregate) => struct_info
-            .get(&aggregate_key(aggregate))
+        Type::Aggregate(aggregate) => aggregate_info_by_type(aggregate, struct_info)
             .map(|info| matches!(info.kind, AggregateKind::Tag))
             .unwrap_or(false),
         _ => false,
@@ -1753,8 +1747,7 @@ pub(super) fn tag_variant_index_from_type(
     let Type::Aggregate(aggregate) = ty else {
         panic!("TODO: MIR tag variant index requires tag type");
     };
-    struct_info
-        .get(&aggregate_key(aggregate))
+    aggregate_info_by_type(aggregate, struct_info)
         .and_then(|info| info.field_indices.get(variant_name))
         .copied()
         .unwrap_or_else(|| {

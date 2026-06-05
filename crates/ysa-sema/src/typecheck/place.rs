@@ -65,7 +65,7 @@ impl Analyzer {
         } else {
             Some(AssignFailure::NonMutableRoot)
         };
-        let mut analyzed_projections = Vec::with_capacity(place.projections.len());
+        let mut analyzed_projections = PlaceProjections::new();
         for projection in &place.projections {
             match projection {
                 syntax::PlaceProjectionSyntax::Deref(span) => {

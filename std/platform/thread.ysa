@@ -21,3 +21,11 @@ equal :: proc(left: ThreadHandle, right: ThreadHandle) bool {
         }
     }
 }
+
+spawn :: proc(start: proc(arg: ^mut u8) ^mut u8, arg: ^mut u8, out: ^mut u64) i32 {
+    return backend.pthread_create(out, @null(^u8), start, arg)
+}
+
+join :: proc(handle: ThreadHandle) i32 {
+    return backend.pthread_join(handle.id, @null(^mut ^mut u8))
+}

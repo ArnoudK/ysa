@@ -94,7 +94,7 @@ impl<W: Write> LspServer<W> {
     fn publish_diagnostics(&mut self, path: &str) -> io::Result<()> {
         let diagnostics = self
             .workspace
-            .located_mir_diagnostics(path)
+            .located_full_diagnostics(path)
             .unwrap_or_default()
             .into_iter()
             .map(lsp_diagnostic)
@@ -472,6 +472,54 @@ mod tests {
         let response = String::from_utf8(output).unwrap();
         assert!(response.contains("textDocument/publishDiagnostics"));
         assert!(response.contains("Return type mismatch."));
+    }
+
+    #[test]
+    fn did_open_incomplete_buffer_publishes_tolerant_diagnostics() {
+        let source = "main :: proc() i32 {\n    value :: \n";
+        let input = framed_messages([did_open_message("src/main.ysa", source)]);
+        let mut output = Vec::new();
+
+        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+
+        let response = String::from_utf8(output).unwrap();
+        assert!(response.contains("textDocument/publishDiagnostics"));
+        assert!(response.contains("diagnostics"));
+    }
+
+    #[test]
+    fn incomplete_buffer_hover_and_completion_do_not_panic() {
+        let source = "main :: proc() i32 {\n    value :: \n    return va\n";
+        let input = framed_messages([
+            did_open_message("src/main.ysa", source),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "textDocument/hover",
+                "params": {
+                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "position": { "line": 2, "character": 13 },
+                },
+            })
+            .to_string(),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 22,
+                "method": "textDocument/completion",
+                "params": {
+                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "position": { "line": 2, "character": 13 },
+                },
+            })
+            .to_string(),
+        ]);
+        let mut output = Vec::new();
+
+        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+
+        let response = String::from_utf8(output).unwrap();
+        assert!(response.contains("\"id\":21"));
+        assert!(response.contains("\"id\":22"));
     }
 
     #[test]

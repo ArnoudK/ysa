@@ -13,8 +13,8 @@ use crate::{RuntimeError, RuntimeValue, run_main};
 fn aggregate(name: &str) -> Type {
     Type::Aggregate(AggregateType {
         decl_id: DeclId(1),
-        module_key: Some(ModuleKey::SourcePath("runtime-test".to_string())),
-        name: name.to_string(),
+        module_key: Some(ModuleKey::SourcePath("runtime-test".to_string().into())),
+        name: name.into(),
     })
 }
 
@@ -431,7 +431,10 @@ fn run_main_reports_divide_by_zero_with_location() {
 fn run_main_executes_struct_aggregate_and_field_projection() {
     let mut structs = HashMap::new();
     structs.insert(
-        (ModuleKey::SourcePath("runtime-test".to_string()), DeclId(1)),
+        (
+            ModuleKey::SourcePath("runtime-test".to_string().into()),
+            DeclId(1),
+        ),
         MirStruct {
             name: "Vec2".to_string(),
             kind: ysa_mir::MirAggregateKind::Struct,
@@ -471,7 +474,7 @@ fn run_main_executes_struct_aggregate_and_field_projection() {
                         },
                         target: Place {
                             local: LocalId(0),
-                            projections: Vec::new(),
+                            projections: ysa_mir::PlaceProjections::new(),
                         },
                         value: Rvalue::AggregateStruct {
                             source: SourceInfo {
@@ -490,7 +493,7 @@ fn run_main_executes_struct_aggregate_and_field_projection() {
                         },
                         target: Place {
                             local: LocalId(0),
-                            projections: vec![Projection::Field(1)],
+                            projections: vec![Projection::Field(1)].into(),
                         },
                         value: Rvalue::Use {
                             source: SourceInfo {
@@ -506,7 +509,7 @@ fn run_main_executes_struct_aggregate_and_field_projection() {
                         },
                         target: Place {
                             local: LocalId(1),
-                            projections: Vec::new(),
+                            projections: ysa_mir::PlaceProjections::new(),
                         },
                         value: Rvalue::Use {
                             source: SourceInfo {
@@ -515,7 +518,7 @@ fn run_main_executes_struct_aggregate_and_field_projection() {
                             ty: Type::I32,
                             operand: Operand::Copy(Place {
                                 local: LocalId(0),
-                                projections: vec![Projection::Field(1)],
+                                projections: vec![Projection::Field(1)].into(),
                             }),
                         },
                     },
@@ -524,7 +527,7 @@ fn run_main_executes_struct_aggregate_and_field_projection() {
                     source: None,
                     value: Some(Operand::Copy(Place {
                         local: LocalId(1),
-                        projections: Vec::new(),
+                        projections: ysa_mir::PlaceProjections::new(),
                     })),
                 },
             }],

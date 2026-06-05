@@ -1,4 +1,4 @@
-use std::{collections::HashMap, io, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, io, path::PathBuf, sync::Arc, time::Duration};
 
 use serde::Deserialize;
 use ysa_backend_llvm::{
@@ -6,10 +6,12 @@ use ysa_backend_llvm::{
 };
 use ysa_db::{Database, SourceId};
 use ysa_diagnostics::{Diagnostic, SourceFile};
-use ysa_mir::MirModule;
+use ysa_mir::{MirModule, MirStats};
 use ysa_sema::TypedModule;
 use ysa_syntax::ModuleSyntax;
 use ysa_target::Target;
+
+use crate::alloc_metrics::AllocationMetrics;
 
 pub const AARCH64_SYSROOT_ENV: &str = "YSA_AARCH64_LINUX_SYSROOT";
 pub const PROJECT_CONFIG_FILE: &str = "ysa.toml";
@@ -22,7 +24,15 @@ pub struct CompileOutput {
     pub syntax: Arc<ModuleSyntax>,
     pub typed: Arc<TypedModule>,
     pub mir: Option<Arc<MirModule>>,
+    pub metrics: CompileMetrics,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CompileMetrics {
+    pub mir_pipeline_duration: Option<Duration>,
+    pub mir_stats: Option<MirStats>,
+    pub allocations: AllocationMetrics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +70,15 @@ pub struct NativeBuildArtifact {
     pub executable_path: PathBuf,
     pub object_path: PathBuf,
     pub execution_plan: ExecutionPlan,
+    pub metrics: NativeBuildMetrics,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NativeBuildMetrics {
+    pub compile: CompileMetrics,
+    pub object_emission_duration: Duration,
+    pub link_duration: Duration,
+    pub object_count: usize,
 }
 
 #[derive(Clone, Debug, Default)]

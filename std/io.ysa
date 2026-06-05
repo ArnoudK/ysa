@@ -1,4 +1,8 @@
 time_platform :: @import("./platform/time.ysa")
+thread_platform :: @import("./platform/thread.ysa")
+event_platform :: @import("./platform/event.ysa")
+
+Event :: event_platform.Event
 
 Error :: error {
     unsupported,
@@ -140,6 +144,59 @@ Group :: struct {
     completed : u64,
     failed : bool,
     first_error : ?Error,
+    head : ?^mut FutureState,
+    tail : ?^mut FutureState,
+}
+
+FutureState :: struct {
+    done : bool,
+    canceled : bool,
+    failed : bool,
+    failure : ?Error,
+    joined : bool,
+    threaded : bool,
+    handle : u64,
+    next : ?^mut FutureState,
+}
+
+ThreadTask :: struct {
+    task : proc() Error!void,
+    state : ^mut FutureState,
+}
+
+EventTask :: struct {
+    run : proc(arg: ^mut u8) void,
+    arg : ^mut u8,
+    next : ?^mut EventTask,
+}
+
+EventVoidTask :: struct {
+    task : proc() Error!void,
+    state : ^mut FutureState,
+}
+
+ThreadValueTask :: comptime proc(T: type) type {
+    return struct {
+        task : proc() Error!T,
+        state : ^mut FutureState,
+        out : ^mut FutureValue(T),
+        alloc : Allocator,
+    }
+}
+
+EventValueTask :: comptime proc(T: type) type {
+    return struct {
+        task : proc() Error!T,
+        state : ^mut FutureState,
+        out : ^mut FutureValue(T),
+        alloc : Allocator,
+    }
+}
+
+EventLoop :: struct {
+    head : ?^mut EventTask,
+    tail : ?^mut EventTask,
+    events : []mut Event,
 }
 
 Future :: struct {
@@ -147,6 +204,17 @@ Future :: struct {
     canceled : bool,
     failed : bool,
     failure : ?Error,
+    state : ?^mut FutureState,
+}
+
+FutureValue :: comptime proc(T: type) type {
+    return struct {
+        done : bool,
+        canceled : bool,
+        failed : bool,
+        failure : ?^mut Error,
+        value : ?^mut T,
+    }
 }
 
 BufferReader :: struct {
@@ -337,6 +405,8 @@ write_some :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Er
 Io :: struct {
     mode : Mode,
     canceled : bool,
+    alloc : Allocator,
+    event_loop : ?^mut EventLoop,
 
     cancel_requested :: proc(self: Io) bool {
         return self.canceled
@@ -432,6 +502,7 @@ Io :: struct {
                         canceled: false,
                         failed: true,
                         failure: Some(err),
+                        state: None,
                     }
                 }
                 return Future.{
@@ -439,13 +510,78 @@ Io :: struct {
                     canceled: false,
                     failed: false,
                     failure: None,
+                    state: None,
                 }
             }
             .threaded => {
-                return Error.unsupported
+                state : mut ^mut FutureState = try self.spawn_thread_task(task)
+                return state_future(state)
             }
             .evented => {
-                return Error.unsupported
+                state : mut ^mut FutureState = try self.spawn_event_task(task)
+                return state_future(state)
+            }
+        }
+    }
+
+    async_value :: proc(self: Io, T: type, task: proc() Error!T, out_ref: ^mut FutureValue(T)) Error!Future {
+        out : mut ^mut FutureValue(T) = out_ref
+        out^.done = false
+        out^.canceled = false
+        out^.failed = false
+        out^.failure = None
+        out^.value = None
+
+        match self.canceled {
+            true => {
+                out^.done = true
+                out^.canceled = true
+                out^.failed = true
+                err : mut ^mut Error = self.alloc.create(Error)
+                err^ = Error.canceled
+                out^.failure = Some(err)
+                return Error.canceled
+            }
+            false => {}
+        }
+
+        match self.mode {
+            .sync => {
+                value :: task() catch |err| {
+                    out^.done = true
+                    out^.failed = true
+                    failure : mut ^mut Error = self.alloc.create(Error)
+                    failure^ = err
+                    out^.failure = Some(failure)
+                    return Future.{
+                        done: true,
+                        canceled: false,
+                        failed: true,
+                        failure: Some(err),
+                        state: None,
+                    }
+                }
+                value_ptr : mut ^mut T = self.alloc.create(T)
+                value_ptr^ = value
+                out^.value = Some(value_ptr)
+                out^.done = true
+                out^.failed = false
+                out^.failure = None
+                return Future.{
+                    done: true,
+                    canceled: false,
+                    failed: false,
+                    failure: None,
+                    state: None,
+                }
+            }
+            .threaded => {
+                state : mut ^mut FutureState = try self.spawn_thread_value_task(T, task, out)
+                return state_future(state)
+            }
+            .evented => {
+                state : mut ^mut FutureState = try self.spawn_event_value_task(T, task, out)
+                return state_future(state)
             }
         }
     }
@@ -463,6 +599,42 @@ Io :: struct {
                 return Error.canceled
             }
             false => {}
+        }
+
+        match future^.state {
+            Some(state) => {
+                match self.mode {
+                    .evented => {
+                        try self.run_event_loop_until(state)
+                    }
+                    _ => {}
+                }
+                match state^.joined {
+                    true => {}
+                    false => {
+                        match state^.threaded {
+                            true => {
+                                join_result :: thread_platform.join(thread_platform.ThreadHandle.{id: state^.handle})
+                                match join_result == 0 {
+                                    true => {}
+                                    false => {
+                                        return error_from_code(join_result)
+                                    }
+                                }
+                                state^.joined = true
+                            }
+                            false => {
+                                return Error.unsupported
+                            }
+                        }
+                    }
+                }
+                future^.done = state^.done
+                future^.canceled = state^.canceled
+                future^.failed = state^.failed
+                future^.failure = state^.failure
+            }
+            None => {}
         }
 
         match future^.done {
@@ -489,8 +661,56 @@ Io :: struct {
         }
     }
 
+    await_value :: proc(self: Io, T: type, future: ^mut Future, out_ref: ^mut FutureValue(T)) Error!void {
+        out : mut ^mut FutureValue(T) = out_ref
+        self.await(future) catch |err| {
+            match err {
+                .canceled => {
+                    out^.canceled = true
+                    out^.done = true
+                }
+                _ => {}
+            }
+            return err
+        }
+
+        match out^.canceled {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+        match out^.failed {
+            true => {
+                match out^.failure {
+                    Some(err) => {
+                        return err^
+                    }
+                    None => {
+                        return Error.unexpected
+                    }
+                }
+            }
+            false => {}
+        }
+        match out^.done {
+            true => {
+                return
+            }
+            false => {
+                return Error.unexpected
+            }
+        }
+    }
+
     cancel :: proc(self: Io, future: ^mut Future) void {
         future^.canceled = true
+        match future^.state {
+            Some(state) => {
+                state^.canceled = true
+            }
+            None => {}
+        }
     }
 
     group_async :: proc(self: Io, group: ^mut Group, task: proc() Error!void) Error!void {
@@ -525,10 +745,38 @@ Io :: struct {
                 return
             }
             .threaded => {
-                return Error.unsupported
+                state : mut ^mut FutureState = try self.spawn_thread_task(task)
+                match group^.head {
+                    Some(_) => {}
+                    None => {
+                        group^.head = Some(state)
+                    }
+                }
+                match group^.tail {
+                    Some(tail) => {
+                        tail^.next = Some(state)
+                    }
+                    None => {}
+                }
+                group^.tail = Some(state)
+                return
             }
             .evented => {
-                return Error.unsupported
+                state : mut ^mut FutureState = try self.spawn_event_task(task)
+                match group^.head {
+                    Some(_) => {}
+                    None => {
+                        group^.head = Some(state)
+                    }
+                }
+                match group^.tail {
+                    Some(tail) => {
+                        tail^.next = Some(state)
+                    }
+                    None => {}
+                }
+                group^.tail = Some(state)
+                return
             }
         }
     }
@@ -540,6 +788,67 @@ Io :: struct {
             }
             false => {}
         }
+
+        current : mut ?^mut FutureState = group^.head
+        keep_going : bool = true
+        while keep_going {
+            match current {
+                Some(state) => {
+                    match self.mode {
+                        .evented => {
+                            try self.run_event_loop_until(state)
+                        }
+                        _ => {}
+                    }
+                    match state^.joined {
+                        true => {}
+                        false => {
+                            match state^.threaded {
+                                true => {
+                                    join_result :: thread_platform.join(thread_platform.ThreadHandle.{id: state^.handle})
+                                    match join_result == 0 {
+                                        true => {}
+                                        false => {
+                                            return error_from_code(join_result)
+                                        }
+                                    }
+                                    state^.joined = true
+                                }
+                                false => {
+                                    return Error.unsupported
+                                }
+                            }
+                        }
+                    }
+                    match state^.canceled {
+                        true => {
+                            group^.canceled = true
+                        }
+                        false => {}
+                    }
+                    match state^.failed {
+                        true => {
+                            group^.failed = true
+                            match group^.first_error {
+                                None => {
+                                    group^.first_error = state^.failure
+                                }
+                                Some(_) => {}
+                            }
+                        }
+                        false => {}
+                    }
+                    group^.completed = group^.completed + 1
+                    current = state^.next
+                }
+                None => {
+                    keep_going = false
+                }
+            }
+        }
+
+        group^.head = None
+        group^.tail = None
 
         match group^.canceled {
             true => {
@@ -567,7 +876,197 @@ Io :: struct {
 
     group_cancel :: proc(self: Io, group: ^mut Group) void {
         group^.canceled = true
+        current : mut ?^mut FutureState = group^.head
+        keep_going : bool = true
+        while keep_going {
+            match current {
+                Some(state) => {
+                    state^.canceled = true
+                    current = state^.next
+                }
+                None => {
+                    keep_going = false
+                }
+            }
+        }
     }
+
+    spawn_thread_task :: proc(self: Io, task: proc() Error!void) Error!^mut FutureState {
+        state : mut ^mut FutureState = self.alloc.create(FutureState)
+        state^.done = false
+        state^.canceled = false
+        state^.failed = false
+        state^.failure = None
+        state^.joined = false
+        state^.threaded = true
+        state^.handle = 0
+        state^.next = None
+
+        thread_task : mut ^mut ThreadTask = self.alloc.create(ThreadTask)
+        thread_task^.task = task
+        thread_task^.state = state
+
+        result :: thread_platform.spawn(thread_start, @ptrCast(^mut u8, thread_task), ^state^.handle)
+        match result == 0 {
+            true => {}
+            false => {
+                state^.done = true
+                state^.failed = true
+                state^.joined = true
+                state^.failure = Some(error_from_code(result))
+            }
+        }
+        return state
+    }
+
+    spawn_event_task :: proc(self: Io, task: proc() Error!void) Error!^mut FutureState {
+        state : mut ^mut FutureState = self.alloc.create(FutureState)
+        state^.done = false
+        state^.canceled = false
+        state^.failed = false
+        state^.failure = None
+        state^.joined = false
+        state^.threaded = false
+        state^.handle = 0
+        state^.next = None
+
+        event_task : mut ^mut EventTask = self.alloc.create(EventTask)
+        void_task : mut ^mut EventVoidTask = self.alloc.create(EventVoidTask)
+        void_task^.task = task
+        void_task^.state = state
+        event_task^.run = event_void_runner
+        event_task^.arg = @ptrCast(^mut u8, void_task)
+        event_task^.next = None
+
+        match self.event_loop {
+            Some(loop) => {
+                enqueue_event_task(loop, event_task)
+                return state
+            }
+            None => {
+                return Error.unsupported
+            }
+        }
+    }
+
+    spawn_thread_value_task :: proc(self: Io, T: type, task: proc() Error!T, out_ref: ^mut FutureValue(T)) Error!^mut FutureState {
+        out : mut ^mut FutureValue(T) = out_ref
+        state : mut ^mut FutureState = self.alloc.create(FutureState)
+        state^.done = false
+        state^.canceled = false
+        state^.failed = false
+        state^.failure = None
+        state^.joined = false
+        state^.threaded = true
+        state^.handle = 0
+        state^.next = None
+
+        value_task : mut ^mut ThreadValueTask(T) = self.alloc.create(ThreadValueTask(T))
+        value_task^.task = task
+        value_task^.state = state
+        value_task^.out = out
+        value_task^.alloc = self.alloc
+
+        result :: thread_platform.spawn(thread_value_start(T), @ptrCast(^mut u8, value_task), ^state^.handle)
+        match result == 0 {
+            true => {}
+            false => {
+                state^.done = true
+                state^.failed = true
+                state^.joined = true
+                state^.failure = Some(error_from_code(result))
+                out^.done = true
+                out^.failed = true
+                failure : mut ^mut Error = self.alloc.create(Error)
+                failure^ = error_from_code(result)
+                out^.failure = Some(failure)
+            }
+        }
+        return state
+    }
+
+    spawn_event_value_task :: proc(self: Io, T: type, task: proc() Error!T, out_ref: ^mut FutureValue(T)) Error!^mut FutureState {
+        out : mut ^mut FutureValue(T) = out_ref
+        state : mut ^mut FutureState = self.alloc.create(FutureState)
+        state^.done = false
+        state^.canceled = false
+        state^.failed = false
+        state^.failure = None
+        state^.joined = false
+        state^.threaded = false
+        state^.handle = 0
+        state^.next = None
+
+        event_task : mut ^mut EventTask = self.alloc.create(EventTask)
+        value_task : mut ^mut EventValueTask(T) = self.alloc.create(EventValueTask(T))
+        value_task^.task = task
+        value_task^.state = state
+        value_task^.out = out
+        value_task^.alloc = self.alloc
+        event_task^.run = event_value_runner(T)
+        event_task^.arg = @ptrCast(^mut u8, value_task)
+        event_task^.next = None
+
+        match self.event_loop {
+            Some(loop) => {
+                enqueue_event_task(loop, event_task)
+                return state
+            }
+            None => {
+                return Error.unsupported
+            }
+        }
+    }
+
+    run_event_loop_until :: proc(self: Io, target: ^mut FutureState) Error!void {
+        keep_going : bool = true
+        while keep_going {
+            match target^.done {
+                true => {
+                    keep_going = false
+                }
+                false => {
+                    try self.run_event_loop_once()
+                }
+            }
+        }
+        return
+    }
+
+    run_event_loop_once :: proc(self: Io) Error!void {
+        match self.event_loop {
+            Some(loop) => {
+                poll_result :: event_platform.poll(loop^.events[0..0], 0)
+                match poll_result < 0 {
+                    true => {
+                        return last_error()
+                    }
+                    false => {}
+                }
+
+                match loop^.head {
+                    Some(task) => {
+                        loop^.head = task^.next
+                        match loop^.head {
+                            Some(_) => {}
+                            None => {
+                                loop^.tail = None
+                            }
+                        }
+                        task^.run(task^.arg)
+                        return
+                    }
+                    None => {
+                        return Error.unsupported
+                    }
+                }
+            }
+            None => {
+                return Error.unsupported
+            }
+        }
+    }
+
 }
 
 Reader :: protocol {
@@ -595,6 +1094,8 @@ sync :: proc() Io {
     return Io.{
         mode: Mode.sync{},
         canceled: false,
+        alloc: @createAlloc(.c_alloc),
+        event_loop: None,
     }
 }
 
@@ -602,13 +1103,21 @@ threaded :: proc(alloc: Allocator) Io {
     return Io.{
         mode: Mode.threaded{},
         canceled: false,
+        alloc: alloc,
+        event_loop: None,
     }
 }
 
 evented :: proc(alloc: Allocator) Io {
+    loop : mut ^mut EventLoop = alloc.create(EventLoop)
+    loop^.head = None
+    loop^.tail = None
+    loop^.events = alloc.alloc(Event, 1)
     return Io.{
         mode: Mode.evented{},
         canceled: false,
+        alloc: alloc,
+        event_loop: Some(loop),
     }
 }
 
@@ -682,12 +1191,212 @@ last_error :: proc() Error {
     return Error.unexpected
 }
 
+error_from_code :: proc(code: i32) Error {
+    match code == 4 {
+        true => {
+            return Error.interrupted
+        }
+        false => {}
+    }
+    match code == 11 {
+        true => {
+            return Error.would_block
+        }
+        false => {}
+    }
+    match code == 12 {
+        true => {
+            return Error.out_of_memory
+        }
+        false => {}
+    }
+    match code == 110 {
+        true => {
+            return Error.timeout
+        }
+        false => {}
+    }
+    match code == 125 {
+        true => {
+            return Error.canceled
+        }
+        false => {}
+    }
+    return Error.unexpected
+}
+
+state_future :: proc(state: ^mut FutureState) Future {
+    return Future.{
+        done: state^.done,
+        canceled: state^.canceled,
+        failed: state^.failed,
+        failure: state^.failure,
+        state: Some(state),
+    }
+}
+
+enqueue_event_task :: proc(loop: ^mut EventLoop, task: ^mut EventTask) void {
+    match loop^.head {
+        Some(_) => {}
+        None => {
+            loop^.head = Some(task)
+        }
+    }
+    match loop^.tail {
+        Some(tail) => {
+            tail^.next = Some(task)
+        }
+        None => {}
+    }
+    loop^.tail = Some(task)
+}
+
+thread_start :: proc(arg: ^mut u8) ^mut u8 {
+    thread_task : mut ^mut ThreadTask = @ptrCast(^mut ThreadTask, arg)
+    state : mut ^mut FutureState = thread_task^.state
+    match state^.canceled {
+        true => {
+            state^.done = true
+            state^.failed = true
+            state^.failure = Some(Error.canceled)
+            return arg
+        }
+        false => {}
+    }
+    thread_task^.task() catch |err| {
+        state^.failed = true
+        state^.failure = Some(err)
+        state^.done = true
+        return arg
+    }
+    state^.failed = false
+    state^.failure = None
+    state^.done = true
+    return arg
+}
+
+event_void_runner :: proc(arg: ^mut u8) void {
+    event_task : mut ^mut EventVoidTask = @ptrCast(^mut EventVoidTask, arg)
+    state : mut ^mut FutureState = event_task^.state
+    match state^.canceled {
+        true => {
+            state^.failed = true
+            state^.failure = Some(Error.canceled)
+            state^.done = true
+            state^.joined = true
+            return
+        }
+        false => {}
+    }
+    event_task^.task() catch |err| {
+        state^.failed = true
+        state^.failure = Some(err)
+        state^.done = true
+        state^.joined = true
+        return
+    }
+    state^.failed = false
+    state^.failure = None
+    state^.done = true
+    state^.joined = true
+    return
+}
+
+thread_value_start :: proc(T: type, arg: ^mut u8) ^mut u8 {
+    value_task : mut ^mut ThreadValueTask(T) = @ptrCast(^mut ThreadValueTask(T), arg)
+    state : mut ^mut FutureState = value_task^.state
+    out : mut ^mut FutureValue(T) = value_task^.out
+    match state^.canceled {
+        true => {
+            state^.done = true
+            state^.failed = true
+            state^.failure = Some(Error.canceled)
+            out^.done = true
+            out^.canceled = true
+            out^.failed = true
+            failure : mut ^mut Error = value_task^.alloc.create(Error)
+            failure^ = Error.canceled
+            out^.failure = Some(failure)
+            return arg
+        }
+        false => {}
+    }
+    value :: value_task^.task() catch |err| {
+        state^.failed = true
+        state^.failure = Some(err)
+        state^.done = true
+        out^.done = true
+        out^.failed = true
+        failure : mut ^mut Error = value_task^.alloc.create(Error)
+        failure^ = err
+        out^.failure = Some(failure)
+        return arg
+    }
+    value_ptr : mut ^mut T = value_task^.alloc.create(T)
+    value_ptr^ = value
+    out^.value = Some(value_ptr)
+    out^.done = true
+    out^.failed = false
+    out^.failure = None
+    state^.failed = false
+    state^.failure = None
+    state^.done = true
+    return arg
+}
+
+event_value_runner :: proc(T: type, arg: ^mut u8) void {
+    value_task : mut ^mut EventValueTask(T) = @ptrCast(^mut EventValueTask(T), arg)
+    state : mut ^mut FutureState = value_task^.state
+    out : mut ^mut FutureValue(T) = value_task^.out
+    match state^.canceled {
+        true => {
+            state^.failed = true
+            state^.failure = Some(Error.canceled)
+            state^.done = true
+            state^.joined = true
+            out^.done = true
+            out^.canceled = true
+            out^.failed = true
+            failure : mut ^mut Error = value_task^.alloc.create(Error)
+            failure^ = Error.canceled
+            out^.failure = Some(failure)
+            return
+        }
+        false => {}
+    }
+    value :: value_task^.task() catch |err| {
+        state^.failed = true
+        state^.failure = Some(err)
+        state^.done = true
+        state^.joined = true
+        out^.done = true
+        out^.failed = true
+        failure : mut ^mut Error = value_task^.alloc.create(Error)
+        failure^ = err
+        out^.failure = Some(failure)
+        return
+    }
+    value_ptr : mut ^mut T = value_task^.alloc.create(T)
+    value_ptr^ = value
+    out^.value = Some(value_ptr)
+    out^.done = true
+    out^.failed = false
+    out^.failure = None
+    state^.failed = false
+    state^.failure = None
+    state^.done = true
+    state^.joined = true
+    return
+}
+
 group :: proc() Group {
     return Group.{
         canceled: false,
         completed: 0,
         failed: false,
         first_error: None,
+        head: None,
+        tail: None,
     }
 }
 

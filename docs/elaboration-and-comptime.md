@@ -254,6 +254,35 @@ The first implementation should not allow:
 
 That narrow scope is enough to prove the architecture without making the compiler impossible to reason about.
 
+## Runtime Generic Specialization
+
+Runtime generic procedures are elaboration products, not MIR products.
+
+When the semantic analyzer sees a runtime call to a procedure with comptime
+parameters, it must produce a `RegisterSpecialization` request keyed by:
+
+- the source procedure canonical path,
+- concrete comptime argument semantic values,
+- the target module/container context needed for generated declarations.
+
+Elaboration then creates a generated procedure declaration for that
+specialization. The generated declaration has:
+
+- a canonical path with a deterministic instantiation key,
+- runtime-only parameters,
+- substituted parameter and return types,
+- substituted body syntax or typed body input,
+- provenance pointing back to the source generic procedure and call site.
+
+Generated types referenced by the substituted signature must be reified before
+the specialized body is typechecked. This matters for signatures such as
+`^mut FutureValue(u8)`: the caller must see the concrete generated type, not
+the unspecialized `FutureValue(T)` placeholder.
+
+After elaboration freezes, final typechecking resolves calls directly to these
+generated procedure declarations. MIR receives only concrete runtime procedure
+bodies and does not create specializations.
+
 The next intended layer on top of that API is type-function reification:
 
 - `type` as a builtin meta-type,
