@@ -1,7 +1,7 @@
-@linkSystemLibrary(.linux, "m")
+@link(@systemLibrary("m"))
 
-fegetround :: @extern(.c, "fegetround", proc() i32)
+pub fegetround :: @extern(.c, "fegetround", proc() i32)
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     return fegetround()
 }

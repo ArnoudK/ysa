@@ -1,4 +1,4 @@
-main :: proc(args: []string) u64 {
+pub main :: proc(args: []string) u64 {
     count : u64 = 0
     for args |index, item| {
         count = index + 1

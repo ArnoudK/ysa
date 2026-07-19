@@ -1,4 +1,4 @@
-main :: proc() i32 {
+pub main :: proc() i32 {
     maybe : ?i32 = None
     value := maybe orelse true
     return value

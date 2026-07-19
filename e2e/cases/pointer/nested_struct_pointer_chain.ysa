@@ -1,17 +1,17 @@
-Tail :: struct {
+pub Tail :: struct {
     value : i32,
 }
 
-Node :: struct {
+pub Node :: struct {
     value : i32,
     next : ^Tail,
 }
 
-List :: struct {
+pub List :: struct {
     head : ^Node,
 }
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     tail : Tail = Tail.{
         value: 32,
     }

@@ -1,0 +1,12 @@
+abort :: @extern(.c, "abort", proc() void)
+
+pub assert :: proc(condition: bool) void {
+    match condition {
+        true => {
+            return
+        }
+        false => {
+            abort()
+        }
+    }
+}

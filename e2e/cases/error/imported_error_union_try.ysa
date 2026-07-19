@@ -1,6 +1,6 @@
-math :: @import("./math_error_union.ysa")
+pub math :: @import("./math_error_union.ysa")
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     value := math.parse() catch |err| {
         match err {
             .invalid => {

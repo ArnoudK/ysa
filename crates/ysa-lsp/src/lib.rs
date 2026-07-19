@@ -1,13 +1,23 @@
-use std::io::{self, BufRead, Write};
+//! JSON-RPC language server over standard input and output.
+
+use std::{
+    collections::BTreeMap,
+    io::{self, BufRead, Write},
+};
 
 use serde_json::{Value, json};
 use ysa_db::{DefinitionLocation, LineColumn, LocatedDiagnostic, LspWorkspace};
 use ysa_diagnostics::Severity;
 
+/// Runs the built-in YSA language server over standard input and output.
+///
+/// # Errors
+///
+/// Returns an I/O error when the JSON-RPC transport cannot be read or written.
 pub fn run_stdio() -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut server = LspServer::new(stdout.lock());
+    let mut server = LspServer::new(stdout.lock())?;
     server.run(stdin.lock())
 }
 
@@ -18,12 +28,12 @@ struct LspServer<W> {
 }
 
 impl<W: Write> LspServer<W> {
-    fn new(writer: W) -> Self {
-        Self {
-            workspace: LspWorkspace::new(),
+    fn new(writer: W) -> io::Result<Self> {
+        Ok(Self {
+            workspace: LspWorkspace::new()?,
             writer,
             shutdown_requested: false,
-        }
+        })
     }
 
     fn run<R: BufRead>(&mut self, mut reader: R) -> io::Result<()> {
@@ -34,12 +44,12 @@ impl<W: Write> LspServer<W> {
             let id = message.get("id").cloned();
             match method {
                 "initialize" => {
-                    self.respond(id, initialize_result())?;
+                    self.respond(id, &initialize_result())?;
                 }
                 "initialized" => {}
                 "shutdown" => {
                     self.shutdown_requested = true;
-                    self.respond(id, Value::Null)?;
+                    self.respond(id, &Value::Null)?;
                 }
                 "exit" => break,
                 "textDocument/didOpen" => {
@@ -59,7 +69,7 @@ impl<W: Write> LspServer<W> {
                         self.workspace.close_document(&path);
                         self.send_notification(
                             "textDocument/publishDiagnostics",
-                            json!({
+                            &json!({
                                 "uri": path_to_uri(&path),
                                 "diagnostics": [],
                             }),
@@ -67,20 +77,33 @@ impl<W: Write> LspServer<W> {
                     }
                 }
                 "textDocument/hover" => {
-                    let result = hover_result(&self.workspace, &message);
-                    self.respond(id, result.unwrap_or(Value::Null))?;
+                    let result = hover_result(&self.workspace, &message).unwrap_or(Value::Null);
+                    self.respond(id, &result)?;
                 }
                 "textDocument/definition" => {
-                    let result = definition_result(&self.workspace, &message);
-                    self.respond(id, result.unwrap_or(Value::Null))?;
+                    let result =
+                        definition_result(&self.workspace, &message).unwrap_or(Value::Null);
+                    self.respond(id, &result)?;
+                }
+                "textDocument/references" => {
+                    let result = references_result(&self.workspace, &message);
+                    self.respond(id, &result)?;
+                }
+                "textDocument/rename" => {
+                    let result = rename_result(&self.workspace, &message).unwrap_or(Value::Null);
+                    self.respond(id, &result)?;
+                }
+                "textDocument/formatting" => {
+                    let result = formatting_result(&self.workspace, &message);
+                    self.respond(id, &result)?;
                 }
                 "textDocument/completion" => {
                     let result = completion_result(&self.workspace, &message);
-                    self.respond(id, result)?;
+                    self.respond(id, &result)?;
                 }
                 _ => {
                     if id.is_some() {
-                        self.respond(id, Value::Null)?;
+                        self.respond(id, &Value::Null)?;
                     }
                 }
             }
@@ -92,23 +115,40 @@ impl<W: Write> LspServer<W> {
     }
 
     fn publish_diagnostics(&mut self, path: &str) -> io::Result<()> {
-        let diagnostics = self
+        let mut diagnostics_by_path = BTreeMap::<String, Vec<LocatedDiagnostic>>::new();
+        diagnostics_by_path.entry(path.to_string()).or_default();
+        for diagnostic in self
             .workspace
             .located_full_diagnostics(path)
             .unwrap_or_default()
-            .into_iter()
-            .map(lsp_diagnostic)
-            .collect::<Vec<_>>();
-        self.send_notification(
-            "textDocument/publishDiagnostics",
-            json!({
-                "uri": path_to_uri(path),
-                "diagnostics": diagnostics,
-            }),
-        )
+        {
+            let diagnostic_path = diagnostic
+                .source_path
+                .clone()
+                .unwrap_or_else(|| path.to_string());
+            diagnostics_by_path
+                .entry(diagnostic_path)
+                .or_default()
+                .push(diagnostic);
+        }
+
+        for (diagnostic_path, diagnostics) in diagnostics_by_path {
+            let diagnostics = diagnostics
+                .into_iter()
+                .map(lsp_diagnostic)
+                .collect::<Vec<_>>();
+            self.send_notification(
+                "textDocument/publishDiagnostics",
+                &json!({
+                    "uri": path_to_uri(&diagnostic_path),
+                    "diagnostics": diagnostics,
+                }),
+            )?;
+        }
+        Ok(())
     }
 
-    fn respond(&mut self, id: Option<Value>, result: Value) -> io::Result<()> {
+    fn respond(&mut self, id: Option<Value>, result: &Value) -> io::Result<()> {
         let Some(id) = id else {
             return Ok(());
         };
@@ -119,7 +159,7 @@ impl<W: Write> LspServer<W> {
         }))
     }
 
-    fn send_notification(&mut self, method: &str, params: Value) -> io::Result<()> {
+    fn send_notification(&mut self, method: &str, params: &Value) -> io::Result<()> {
         self.write_json(&json!({
             "jsonrpc": "2.0",
             "method": method,
@@ -181,6 +221,9 @@ fn initialize_result() -> Value {
             },
             "hoverProvider": true,
             "definitionProvider": true,
+            "referencesProvider": true,
+            "renameProvider": true,
+            "documentFormattingProvider": true,
             "completionProvider": {
                 "triggerCharacters": ["."]
             },
@@ -250,6 +293,76 @@ fn definition_result(workspace: &LspWorkspace, message: &Value) -> Option<Value>
     location_json(workspace, &definition)
 }
 
+fn references_result(workspace: &LspWorkspace, message: &Value) -> Value {
+    let Some((path, offset)) = path_and_offset(workspace, message) else {
+        return json!([]);
+    };
+    let locations = workspace
+        .references_at(&path, offset)
+        .iter()
+        .filter_map(|location| location_json(workspace, location))
+        .collect::<Vec<_>>();
+    json!(locations)
+}
+
+fn rename_result(workspace: &LspWorkspace, message: &Value) -> Option<Value> {
+    let (path, offset) = path_and_offset(workspace, message)?;
+    let new_name = message.get("params")?.get("newName")?.as_str()?;
+    if !is_valid_identifier(new_name) {
+        return None;
+    }
+    let mut changes = BTreeMap::<String, Vec<Value>>::new();
+    for location in workspace.references_at(&path, offset) {
+        let Some(source_path) = location.source_path.as_ref() else {
+            continue;
+        };
+        let Some(source_id) = workspace.source_id_for_path(source_path) else {
+            continue;
+        };
+        let source = workspace.database().source(source_id);
+        changes
+            .entry(path_to_uri(source_path))
+            .or_default()
+            .push(json!({
+                "range": lsp_range_from_span(&source.text, location.span),
+                "newText": new_name,
+            }));
+    }
+    Some(json!({ "changes": changes }))
+}
+
+fn is_valid_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first == '_' || first.is_ascii_alphabetic())
+        && chars.all(|character| character == '_' || character.is_ascii_alphanumeric())
+}
+
+fn formatting_result(workspace: &LspWorkspace, message: &Value) -> Value {
+    let Some(path) = text_document_path(message) else {
+        return json!([]);
+    };
+    let Some(source_id) = workspace.source_id_for_path(&path) else {
+        return json!([]);
+    };
+    let source = workspace.database().source(source_id);
+    let Ok(formatted) = ysa_format::format_source(&source.text) else {
+        return json!([]);
+    };
+    if formatted == source.text {
+        return json!([]);
+    }
+    json!([{
+        "range": lsp_range_from_span(
+            &source.text,
+            ysa_diagnostics::Span::new(0, source.text.len()),
+        ),
+        "newText": formatted,
+    }])
+}
+
 fn completion_result(workspace: &LspWorkspace, message: &Value) -> Value {
     let Some((path, offset)) = path_and_offset(workspace, message) else {
         return json!([]);
@@ -271,11 +384,11 @@ fn path_and_offset(workspace: &LspWorkspace, message: &Value) -> Option<(String,
     let params = message.get("params")?;
     let path = uri_to_path(params.get("textDocument")?.get("uri")?.as_str()?)?;
     let position = params.get("position")?;
-    let line = position.get("line")?.as_u64()?;
-    let character = position.get("character")?.as_u64()?;
+    let line = usize::try_from(position.get("line")?.as_u64()?).ok()?;
+    let character = usize::try_from(position.get("character")?.as_u64()?).ok()?;
     let source_id = workspace.source_id_for_path(&path)?;
     let source = workspace.database().source(source_id);
-    let offset = offset_for_lsp_position(&source.text, line as usize, character as usize);
+    let offset = offset_for_lsp_position(&source.text, line, character);
     Some((path, offset))
 }
 
@@ -299,17 +412,17 @@ fn definition_label(workspace: &LspWorkspace, definition: &DefinitionLocation) -
 
 fn lsp_diagnostic(diagnostic: LocatedDiagnostic) -> Value {
     json!({
-        "range": diagnostic.range.map(lsp_range).unwrap_or_else(zero_range),
-        "severity": severity_number(diagnostic.severity),
+        "range": diagnostic.range.map_or_else(zero_range, |range| lsp_range(&range)),
+        "severity": severity_number(&diagnostic.severity),
         "source": "ysa",
         "message": diagnostic.message,
     })
 }
 
-fn lsp_range(range: ysa_db::SourceRange) -> Value {
+fn lsp_range(range: &ysa_db::SourceRange) -> Value {
     json!({
-        "start": lsp_position(range.start),
-        "end": lsp_position(range.end),
+        "start": lsp_position(&range.start),
+        "end": lsp_position(&range.end),
     })
 }
 
@@ -320,7 +433,7 @@ fn zero_range() -> Value {
     })
 }
 
-fn lsp_position(position: LineColumn) -> Value {
+fn lsp_position(position: &LineColumn) -> Value {
     json!({
         "line": position.line.saturating_sub(1),
         "character": position.column.saturating_sub(1),
@@ -328,15 +441,15 @@ fn lsp_position(position: LineColumn) -> Value {
 }
 
 fn lsp_range_from_span(source: &str, span: ysa_diagnostics::Span) -> Value {
-    let start = line_column_for_offset(&source, span.start);
-    let end = line_column_for_offset(&source, span.end);
+    let start = line_column_for_offset(source, span.start);
+    let end = line_column_for_offset(source, span.end);
     json!({
-        "start": lsp_position(start),
-        "end": lsp_position(end),
+        "start": lsp_position(&start),
+        "end": lsp_position(&end),
     })
 }
 
-fn severity_number(severity: Severity) -> u8 {
+fn severity_number(severity: &Severity) -> u8 {
     match severity {
         Severity::Error => 1,
         Severity::Warning => 2,
@@ -418,14 +531,38 @@ fn line_column_for_offset(text: &str, offset: usize) -> LineColumn {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Debug;
+
     use super::{LspServer, offset_for_lsp_position, read_message};
+
+    trait Required<T> {
+        fn required(self) -> T;
+    }
+
+    impl<T> Required<T> for Option<T> {
+        fn required(self) -> T {
+            let Some(value) = self else {
+                panic!("test expected a value");
+            };
+            value
+        }
+    }
+
+    impl<T, E: Debug> Required<T> for Result<T, E> {
+        fn required(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("test operation failed: {error:?}"),
+            }
+        }
+    }
 
     #[test]
     fn reads_content_length_framed_messages() {
         let body = r#"{"jsonrpc":"2.0","method":"initialized"}"#;
         let input = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
         let mut input = input.as_bytes();
-        let message = read_message(&mut input).unwrap().unwrap();
+        let message = read_message(&mut input).required().required();
         assert_eq!(message["method"], "initialized");
     }
 
@@ -439,20 +576,26 @@ mod tests {
         let request = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
         let input = format!("Content-Length: {}\r\n\r\n{}", request.len(), request);
         let mut output = Vec::new();
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
-        let response = String::from_utf8(output).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("\"hoverProvider\":true"));
         assert!(response.contains("\"definitionProvider\":true"));
+        assert!(response.contains("\"referencesProvider\":true"));
+        assert!(response.contains("\"renameProvider\":true"));
+        assert!(response.contains("\"documentFormattingProvider\":true"));
         assert!(response.contains("\"completionProvider\""));
     }
 
     #[test]
     fn did_open_publishes_diagnostics() {
-        let source = r#"
+        let source = r"
             main :: proc () i64 {
                 return true
             }
-        "#;
+        ";
         let request = serde_json::json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -467,11 +610,52 @@ mod tests {
         let input = format!("Content-Length: {}\r\n\r\n{}", request.len(), request);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("textDocument/publishDiagnostics"));
         assert!(response.contains("Return type mismatch."));
+    }
+
+    #[test]
+    fn imported_diagnostics_are_published_for_their_own_document() {
+        let mut server = LspServer::new(Vec::new()).required();
+        server.workspace.open_document(
+            "src/math.ysa".to_string(),
+            "pub bad :: proc() i32 { return true }\n".to_string(),
+        );
+        server.workspace.open_document(
+            "src/main.ysa".to_string(),
+            r#"
+                math :: @import("./math.ysa")
+                main :: proc() i32 { return math.bad() }
+            "#
+            .to_string(),
+        );
+
+        server.publish_diagnostics("src/main.ysa").required();
+
+        let mut output = server.writer.as_slice();
+        let mut found_imported_diagnostic = false;
+        while let Some(message) = read_message(&mut output).required() {
+            if message["params"]["uri"] == "file://src/math.ysa"
+                && message["params"]["diagnostics"]
+                    .as_array()
+                    .is_some_and(|diagnostics| {
+                        diagnostics.iter().any(|diagnostic| {
+                            diagnostic["message"]
+                                .as_str()
+                                .is_some_and(|message| message.contains("Return type mismatch."))
+                        })
+                    })
+            {
+                found_imported_diagnostic = true;
+            }
+        }
+        assert!(found_imported_diagnostic);
     }
 
     #[test]
@@ -480,9 +664,12 @@ mod tests {
         let input = framed_messages([did_open_message("src/main.ysa", source)]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("textDocument/publishDiagnostics"));
         assert!(response.contains("diagnostics"));
     }
@@ -515,9 +702,12 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":21"));
         assert!(response.contains("\"id\":22"));
     }
@@ -555,9 +745,12 @@ mod tests {
         );
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("type: i32"));
         assert!(response.contains("value: 42"));
     }
@@ -595,9 +788,12 @@ mod tests {
         );
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("defined: src/main.ysa:2:5"));
     }
 
@@ -619,9 +815,12 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("type: type"));
         assert!(
             response.contains("defined: src/main.ysa:7:20"),
@@ -647,9 +846,12 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(
             response.contains("defined: src/main.ysa:11:19"),
             "{response}"
@@ -674,9 +876,12 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":4"));
         assert!(response.contains("\"uri\":\"file://src/main.ysa\""));
         assert!(response.contains("\"line\":1"));
@@ -686,7 +891,7 @@ mod tests {
     #[test]
     fn definition_response_finds_imported_member() {
         let main = "math :: @import(\"./math.ysa\")\n\nmain :: proc() i32 {\n    return math.answer()\n}\n";
-        let math = "answer :: proc() i32 {\n    return 42\n}\n";
+        let math = "pub answer :: proc() i32 {\n    return 42\n}\n";
         let input = framed_messages([
             did_open_message("src/main.ysa", main),
             did_open_message("src/math.ysa", math),
@@ -703,13 +908,16 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":5"));
         assert!(response.contains("\"uri\":\"file://src/math.ysa\""));
         assert!(response.contains("\"line\":0"), "{response}");
-        assert!(response.contains("\"character\":0"), "{response}");
+        assert!(response.contains("\"character\":4"), "{response}");
     }
 
     #[test]
@@ -730,9 +938,12 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":6"));
         assert!(response.contains("\"uri\":\"file://src/main.ysa\""));
         assert!(response.contains("\"line\":1"));
@@ -757,9 +968,12 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":7"));
         assert!(response.contains("\"uri\":\"file://src/main.ysa\""));
         assert!(response.contains("\"line\":6"), "{response}");
@@ -784,9 +998,12 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":8"));
         assert!(response.contains("\"uri\":\"file://src/main.ysa\""));
         assert!(response.contains("\"line\":10"), "{response}");
@@ -796,7 +1013,7 @@ mod tests {
     #[test]
     fn completion_response_lists_imported_module_members() {
         let main = "math :: @import(\"./math.ysa\")\n\nmain :: proc() i32 {\n    return math.answer()\n}\n";
-        let math = "answer :: proc() i32 {\n    return 42\n}\n\namount :: 3\n";
+        let math = "pub answer :: proc() i32 {\n    return 42\n}\n\npub amount :: 3\n";
         let input = framed_messages([
             did_open_message("src/main.ysa", main),
             did_open_message("src/math.ysa", math),
@@ -813,9 +1030,12 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":8"));
         assert!(response.contains("\"label\":\"amount\""));
         assert!(response.contains("\"label\":\"answer\""));
@@ -839,9 +1059,12 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":9"));
         assert!(response.contains("\"label\":\"left\""));
         assert!(response.contains("\"label\":\"right\""));
@@ -865,9 +1088,12 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":12"));
         assert!(response.contains("\"label\":\".yes\""));
     }
@@ -890,9 +1116,12 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":10"));
         assert!(response.contains("\"label\":\"inner\""));
         assert!(response.contains("\"label\":\"input\""));
@@ -916,9 +1145,12 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        LspServer::new(&mut output).run(input.as_bytes()).unwrap();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
 
-        let response = String::from_utf8(output).unwrap();
+        let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":11"));
         assert!(response.contains("\"label\":\"@target\""));
     }
@@ -938,10 +1170,13 @@ mod tests {
     }
 
     fn framed_messages<const N: usize>(messages: [String; N]) -> String {
-        messages
-            .into_iter()
-            .map(|message| format!("Content-Length: {}\r\n\r\n{}", message.len(), message))
-            .collect::<Vec<_>>()
-            .join("")
+        let mut framed = String::new();
+        for message in messages {
+            framed.push_str("Content-Length: ");
+            framed.push_str(&message.len().to_string());
+            framed.push_str("\r\n\r\n");
+            framed.push_str(&message);
+        }
+        framed
     }
 }

@@ -1,23 +1,77 @@
-use std::collections::HashMap;
-
 use ysa_diagnostics::Span;
 use ysa_mir::{
-    BasicBlock, BasicBlockId, Constant, Local, LocalId, MirFunction, MirModule, Operand, Place,
-    PlaceIndex, PlaceProjections, Projection, Rvalue, Statement, Terminator,
+    BasicBlock, BasicBlockId, CallTarget, Constant, FunctionId, Local, LocalId, MirFunction,
+    MirModule, MirStructTable, Operand, Place, PlaceIndex, PlaceProjections, Projection, Rvalue,
+    Statement, Terminator,
 };
-use ysa_sema::Type;
+use ysa_sema::{CanonicalPath, ModuleKey, Type};
 
 use crate::optimize;
+
+fn optimize_required(module: MirModule) -> MirModule {
+    match optimize(module) {
+        Ok(module) => module,
+        Err(error) => panic!("test MIR must optimize: {error}"),
+    }
+}
+
+#[test]
+fn rejects_malformed_mir_before_optimization() {
+    let module = MirModule {
+        source_path: Some("malformed.ysa".to_string()),
+        line_starts: vec![0],
+        structs: MirStructTable::new(),
+        functions: vec![MirFunction {
+            name: "main".to_string(),
+            canonical_path: function_path("malformed.ysa::main"),
+            gc_enabled: false,
+            param_count: 0,
+            locals: vec![],
+            blocks: vec![BasicBlock {
+                id: BasicBlockId(0),
+                statements: vec![],
+                terminator: Terminator::Return {
+                    source: Some(ysa_mir::SourceInfo {
+                        span: Span::new(4, 10),
+                    }),
+                    value: Some(Operand::Copy(Place {
+                        local: LocalId(9),
+                        projections: PlaceProjections::new(),
+                    })),
+                },
+            }],
+            return_type: Type::I32,
+        }],
+    };
+
+    let Err(error) = optimize(module) else {
+        panic!("expected malformed MIR optimization error");
+    };
+    assert_eq!(error.source_path.as_deref(), Some("malformed.ysa"));
+    assert_eq!(error.span, Some(Span::new(4, 10)));
+    assert!(error.message.contains("local 9 does not exist"));
+}
+
+fn function_path(path: &str) -> CanonicalPath {
+    let mut segments = path.split("::");
+    let module = segments
+        .next()
+        .unwrap_or_else(|| panic!("test function path `{path}` must include a module"));
+    segments.fold(
+        CanonicalPath::new(ModuleKey::SourcePath(module.into())),
+        |path, segment| path.child(segment),
+    )
+}
 
 #[test]
 fn removes_dead_pure_assignments_and_compacts_locals() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "demo.ysa::main".to_string(),
+            canonical_path: function_path("demo.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![
@@ -82,7 +136,7 @@ fn removes_dead_pure_assignments_and_compacts_locals() {
         }],
     };
 
-    let optimized = optimize(module);
+    let optimized = optimize_required(module);
     let function = &optimized.functions[0];
 
     assert_eq!(function.locals.len(), 1);
@@ -95,11 +149,11 @@ fn keeps_calls_assigned_to_dead_locals() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![
             MirFunction {
                 name: "callee".to_string(),
-                canonical_name: "demo.ysa::callee".to_string(),
+                canonical_path: function_path("demo.ysa::callee"),
                 gc_enabled: false,
                 param_count: 0,
                 locals: vec![],
@@ -115,7 +169,7 @@ fn keeps_calls_assigned_to_dead_locals() {
             },
             MirFunction {
                 name: "main".to_string(),
-                canonical_name: "demo.ysa::main".to_string(),
+                canonical_path: function_path("demo.ysa::main"),
                 gc_enabled: false,
                 param_count: 0,
                 locals: vec![Local {
@@ -139,10 +193,10 @@ fn keeps_calls_assigned_to_dead_locals() {
                                 span: Span::new(0, 0),
                             },
                             ty: Type::I32,
-                            callee: "demo.ysa::callee".to_string(),
+                            callee: CallTarget::Function(FunctionId(0)),
                             abi: ysa_mir::CallAbi::Ysa,
                             safepoint: false,
-                            args: ysa_mir::CallOperands::new(),
+                            args: Box::new(ysa_mir::CallOperands::new()),
                         },
                     }],
                     terminator: Terminator::Return {
@@ -155,7 +209,7 @@ fn keeps_calls_assigned_to_dead_locals() {
         ],
     };
 
-    let optimized = optimize(module);
+    let optimized = optimize_required(module);
     let function = &optimized.functions[1];
 
     assert_eq!(function.locals.len(), 1);
@@ -167,10 +221,10 @@ fn keeps_dead_gc_alloc_assignments() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "demo.ysa::main".to_string(),
+            canonical_path: function_path("demo.ysa::main"),
             gc_enabled: true,
             param_count: 0,
             locals: vec![Local {
@@ -220,7 +274,7 @@ fn keeps_dead_gc_alloc_assignments() {
         }],
     };
 
-    let optimized = optimize(module);
+    let optimized = optimize_required(module);
     let function = &optimized.functions[0];
 
     assert_eq!(function.locals.len(), 1);
@@ -239,10 +293,10 @@ fn keeps_locals_used_only_in_index_projections() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "demo.ysa::main".to_string(),
+            canonical_path: function_path("demo.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![
@@ -311,7 +365,7 @@ fn keeps_locals_used_only_in_index_projections() {
         }],
     };
 
-    let optimized = optimize(module);
+    let optimized = optimize_required(module);
     let function = &optimized.functions[0];
 
     assert_eq!(function.locals.len(), 2);
@@ -332,10 +386,10 @@ fn preserves_deref_projections_when_compacting_locals() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "demo.ysa::main".to_string(),
+            canonical_path: function_path("demo.ysa::main"),
             gc_enabled: false,
             param_count: 1,
             locals: vec![
@@ -390,7 +444,7 @@ fn preserves_deref_projections_when_compacting_locals() {
         }],
     };
 
-    let optimized = optimize(module);
+    let optimized = optimize_required(module);
     let function = &optimized.functions[0];
     let Statement::Assign { value, .. } = &function.blocks[0].statements[0] else {
         panic!("expected assignment");
@@ -411,10 +465,10 @@ fn keeps_pointer_bindings_used_only_through_projection_targets() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "demo.ysa::main".to_string(),
+            canonical_path: function_path("demo.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![
@@ -492,7 +546,7 @@ fn keeps_pointer_bindings_used_only_through_projection_targets() {
         }],
     };
 
-    let optimized = optimize(module);
+    let optimized = optimize_required(module);
     let function = &optimized.functions[0];
     assert_eq!(function.locals.len(), 2);
     assert_eq!(function.blocks[0].statements.len(), 2);

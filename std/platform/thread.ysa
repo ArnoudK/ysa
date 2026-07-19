@@ -1,17 +1,17 @@
-current :: @import("./current.ysa")
-backend :: current.thread
+pub current :: @import("./current.ysa")
+pub backend :: current.thread
 
-ThreadHandle :: struct {
+pub ThreadHandle :: struct {
     id : u64,
 }
 
-self :: proc() ThreadHandle {
+pub self :: proc() ThreadHandle {
     return ThreadHandle.{
         id: backend.pthread_self(),
     }
 }
 
-equal :: proc(left: ThreadHandle, right: ThreadHandle) bool {
+pub equal :: proc(left: ThreadHandle, right: ThreadHandle) bool {
     match backend.pthread_equal(left.id, right.id) == 0 {
         true => {
             return false
@@ -22,10 +22,10 @@ equal :: proc(left: ThreadHandle, right: ThreadHandle) bool {
     }
 }
 
-spawn :: proc(start: proc(arg: ^mut u8) ^mut u8, arg: ^mut u8, out: ^mut u64) i32 {
+pub spawn :: proc(start: proc(arg: ^mut u8) ^mut u8, arg: ^mut u8, out: ^mut u64) i32 {
     return backend.pthread_create(out, @null(^u8), start, arg)
 }
 
-join :: proc(handle: ThreadHandle) i32 {
+pub join :: proc(handle: ThreadHandle) i32 {
     return backend.pthread_join(handle.id, @null(^mut ^mut u8))
 }

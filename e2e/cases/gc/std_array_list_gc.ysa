@@ -1,6 +1,7 @@
-std :: @import("std")
+pub std :: @import("std")
 
-main :: proc() i32 {
+pub main :: proc() i32 {
+    @withGC()
     gc :: @createGC()
     alloc :: gc.allocator()
     items := alloc.alloc(i32, 2)

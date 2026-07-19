@@ -1,4 +1,4 @@
-main :: proc() i32 {
+pub main :: proc() i32 {
     ran : i32 = 0
     keep_going : bool = false
     while keep_going {

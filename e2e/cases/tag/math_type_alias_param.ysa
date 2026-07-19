@@ -1,8 +1,8 @@
-Answer :: tag {
+pub Answer :: tag {
     empty : void,
     int : i32,
 }
 
-make_answer :: proc() Answer {
+pub make_answer :: proc() Answer {
     return Answer.int{42}
 }

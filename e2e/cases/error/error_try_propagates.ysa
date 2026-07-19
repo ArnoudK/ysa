@@ -1,8 +1,8 @@
-MyError :: error {
+pub MyError :: error {
     not_found,
 }
 
-parse :: proc(flag: bool) MyError!i32 {
+pub parse :: proc(flag: bool) MyError!i32 {
     match flag {
         true => {
             return 7
@@ -13,12 +13,12 @@ parse :: proc(flag: bool) MyError!i32 {
     }
 }
 
-wrap :: proc(flag: bool) MyError!i32 {
+pub wrap :: proc(flag: bool) MyError!i32 {
     value := try parse(flag)
     return value + 1
 }
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     value := wrap(false) catch |err| {
         match err {
             .not_found => {

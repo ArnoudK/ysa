@@ -1,3 +1,8 @@
+#![allow(
+    unsafe_code,
+    reason = "audited GlobalAlloc forwarding shim; every unsafe operation documents its contract"
+)]
+
 use std::{
     alloc::{GlobalAlloc, Layout},
     sync::atomic::{AtomicU64, Ordering},
@@ -7,16 +12,22 @@ static ALLOCATION_COUNT: AtomicU64 = AtomicU64::new(0);
 static ALLOCATED_BYTES: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Driver representation of `AllocationMetrics`.
 pub struct AllocationMetrics {
+    /// The `allocation_count` component.
     pub allocation_count: u64,
+    /// The `allocated_bytes` component.
     pub allocated_bytes: u64,
 }
 
+/// Driver representation of `CountingAllocator`.
 pub struct CountingAllocator<A> {
     inner: A,
 }
 
 impl<A> CountingAllocator<A> {
+    /// Driver constant `fn`.
+    #[must_use]
     pub const fn new(inner: A) -> Self {
         Self { inner }
     }
@@ -31,7 +42,10 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for CountingAllocator<A> {
         let ptr = unsafe { self.inner.alloc(layout) };
         if !ptr.is_null() {
             ALLOCATION_COUNT.fetch_add(1, Ordering::Relaxed);
-            ALLOCATED_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
+            let Ok(size) = u64::try_from(layout.size()) else {
+                panic!("allocation size does not fit the metrics counter");
+            };
+            ALLOCATED_BYTES.fetch_add(size, Ordering::Relaxed);
         }
         ptr
     }
@@ -43,6 +57,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for CountingAllocator<A> {
     }
 }
 
+/// Performs the driver `allocation_metrics` operation.
 pub fn allocation_metrics() -> AllocationMetrics {
     AllocationMetrics {
         allocation_count: ALLOCATION_COUNT.load(Ordering::Relaxed),
@@ -51,6 +66,8 @@ pub fn allocation_metrics() -> AllocationMetrics {
 }
 
 impl AllocationMetrics {
+    /// Performs the driver `delta_since` operation.
+    #[must_use]
     pub fn delta_since(self, before: AllocationMetrics) -> AllocationMetrics {
         AllocationMetrics {
             allocation_count: self

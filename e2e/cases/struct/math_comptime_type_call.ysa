@@ -1,11 +1,11 @@
-Pair :: comptime proc(T: type) type {
+pub Pair :: comptime proc(T: type) type {
     return struct {
         left : T,
         right : T,
     }
 }
 
-make_pair :: proc() Pair(i32) {
+pub make_pair :: proc() Pair(i32) {
     return Pair(i32).{
         left: 20,
         right: 22,

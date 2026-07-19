@@ -1,5 +1,5 @@
-Types :: struct {
-    Pair :: comptime proc(T: type) type {
+pub Types :: struct {
+    pub Pair :: comptime proc(T: type) type {
         return struct {
             left : T,
             right : T,
@@ -7,7 +7,7 @@ Types :: struct {
     }
 }
 
-make_pair :: proc() Types.Pair(i32) {
+pub make_pair :: proc() Types.Pair(i32) {
     return Types.Pair(i32).{
         left: 20,
         right: 22,

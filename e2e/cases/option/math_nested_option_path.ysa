@@ -1,10 +1,10 @@
-List :: struct {
-    Node :: struct {
+pub List :: struct {
+    pub Node :: struct {
         value : i32,
     }
 }
 
-make_node :: proc() List.Node {
+pub make_node :: proc() List.Node {
     return List.Node.{
         value: 42,
     }

@@ -1,45 +1,83 @@
 use std::collections::HashMap;
 
+use crate::{
+    AggregateKey, AggregateKind, Decl, DeclHead, ElaboratedModule, FieldLayout, SemanticModule,
+    StructDecl, StructInfo, StructLayout, StructTable, TargetLayout, Type, TypeLayout,
+    normalize_decl_heads,
+};
 use ysa_diagnostics::Diagnostic;
-use ysa_syntax as syntax;
 
-use crate::*;
-
-pub fn collect_struct_table(module: &syntax::ModuleSyntax) -> StructTable {
-    let heads = collect_decl_heads(
-        module,
-        &ModuleKey::SourcePath("<memory>".to_string().into()),
-    );
-    collect_struct_table_from_heads(heads.iter())
-}
-
+/// Public collect struct table from heads semantic operation.
 pub fn collect_struct_table_from_heads<'a>(
     heads: impl IntoIterator<Item = &'a DeclHead>,
 ) -> StructTable {
-    let struct_decls = collect_struct_decls(heads);
+    collect_struct_table_from_decls(&collect_struct_decls(heads))
+}
+
+/// Public source module struct table semantic operation.
+#[must_use]
+pub fn source_module_struct_table(module: &SemanticModule) -> StructTable {
+    struct_table_from_decls(module.decls.iter())
+}
+
+/// Public struct table from decls semantic operation.
+pub fn struct_table_from_decls<'a>(decls: impl IntoIterator<Item = &'a Decl>) -> StructTable {
+    let struct_decls = collect_struct_decls_from_decls(decls);
+    collect_struct_table_from_decls(&struct_decls)
+}
+
+/// Public extend struct table from decls semantic operation.
+pub fn extend_struct_table_from_decls<'a>(
+    table: &mut StructTable,
+    decls: impl IntoIterator<Item = &'a Decl>,
+) {
+    table.extend_from(&collect_struct_table_from_decls(
+        &collect_struct_decls_from_decls(decls),
+    ));
+}
+
+fn collect_struct_decls_from_decls<'a>(
+    decls: impl IntoIterator<Item = &'a Decl>,
+) -> HashMap<AggregateKey, StructDecl> {
+    decls
+        .into_iter()
+        .filter_map(|decl| match decl {
+            Decl::Struct(item) => Some((
+                AggregateKey {
+                    module: item.canonical_path.module.clone(),
+                    decl_id: item.decl_id,
+                },
+                item.as_ref().clone(),
+            )),
+            Decl::Protocol(_) | Decl::Const(_) | Decl::Proc(_) => None,
+        })
+        .collect()
+}
+
+fn collect_struct_table_from_decls(
+    struct_decls: &HashMap<AggregateKey, StructDecl>,
+) -> StructTable {
     let mut layouts = HashMap::new();
     let mut visiting = Vec::new();
 
     let mut table = StructTable::default();
-    for (key, item) in &struct_decls {
-        let layout = compute_struct_layout(
+    for (key, item) in struct_decls {
+        let Ok(layout) = compute_struct_layout(
             key,
-            &struct_decls,
+            struct_decls,
             &mut layouts,
             &mut visiting,
             default_target_layout(),
-        )
-        .unwrap_or_else(|_| StructLayout {
-            size: 0,
-            align: 1,
-            fields: Vec::new(),
-        });
+        ) else {
+            continue;
+        };
         table.insert(StructInfo {
-            name: item.name.clone(),
+            name: item.name.to_string(),
             decl_id: item.decl_id,
             container_id: item.container_id,
             canonical_path: item.canonical_path.clone(),
-            definition_span: item.definition_span,
+            generated_identity: item.generated_identity.clone(),
+            definition_span: item.source_name.span,
             kind: item.kind,
             fields: item
                 .fields
@@ -52,6 +90,7 @@ pub fn collect_struct_table_from_heads<'a>(
     table
 }
 
+/// Public validate struct layouts from heads semantic operation.
 pub fn validate_struct_layouts_from_heads<'a>(
     heads: impl IntoIterator<Item = &'a DeclHead>,
 ) -> Vec<Diagnostic> {
@@ -77,19 +116,24 @@ pub fn validate_struct_layouts_from_heads<'a>(
 
 fn collect_struct_decls<'a>(
     heads: impl IntoIterator<Item = &'a DeclHead>,
-) -> HashMap<(ModuleKey, DeclId), StructDecl> {
+) -> HashMap<AggregateKey, StructDecl> {
     heads
         .into_iter()
         .filter_map(|head| match head {
             DeclHead::Struct(item) => Some((
-                (item.canonical_path.module.clone(), item.decl_id),
-                item.clone(),
+                AggregateKey {
+                    module: item.canonical_path.module.clone(),
+                    decl_id: item.decl_id,
+                },
+                item.as_ref().clone(),
             )),
             DeclHead::Protocol(_) | DeclHead::Const(_) | DeclHead::Proc(_) => None,
         })
         .collect()
 }
 
+/// Public elaborated heads semantic operation.
+#[must_use]
 pub fn elaborated_heads(module: &ElaboratedModule) -> Vec<DeclHead> {
     let mut heads = module.source_heads.clone();
     heads.extend(module.generated_decls.iter().map(|decl| decl.head.clone()));
@@ -97,6 +141,8 @@ pub fn elaborated_heads(module: &ElaboratedModule) -> Vec<DeclHead> {
     heads
 }
 
+/// Public default target layout semantic operation.
+#[must_use]
 pub fn default_target_layout() -> TargetLayout {
     TargetLayout {
         pointer_size: 8,
@@ -106,6 +152,8 @@ pub fn default_target_layout() -> TargetLayout {
     }
 }
 
+/// Public layout of type semantic operation.
+#[must_use]
 pub fn layout_of_type(
     ty: &Type,
     structs: &StructTable,
@@ -120,6 +168,7 @@ pub fn layout_of_type(
         | Type::TargetOs
         | Type::Link
         | Type::LinkSet
+        | Type::MemoryOrder
         | Type::Module(_)
         | Type::ConstInt
         | Type::ConstFloat
@@ -150,15 +199,8 @@ pub fn layout_of_type(
                 align,
             })
         }
-        Type::Pointer { .. } => Some(TypeLayout {
-            size: target.pointer_size,
-            align: target.pointer_align,
-        }),
-        Type::Proc { .. } => Some(TypeLayout {
-            size: target.pointer_size,
-            align: target.pointer_align,
-        }),
-        Type::UnknownArray { .. } => Some(TypeLayout {
+        Type::Atomic(inner) => layout_of_type(inner, structs, target),
+        Type::Pointer { .. } | Type::Proc { .. } | Type::UnknownArray { .. } => Some(TypeLayout {
             size: target.pointer_size,
             align: target.pointer_align,
         }),
@@ -169,11 +211,7 @@ pub fn layout_of_type(
                 align: element.align,
             })
         }
-        Type::Slice { .. } | Type::String => Some(TypeLayout {
-            size: 16,
-            align: target.pointer_align.max(8),
-        }),
-        Type::Allocator | Type::Gc => Some(TypeLayout {
+        Type::Slice { .. } | Type::String | Type::Allocator | Type::Gc => Some(TypeLayout {
             size: 16,
             align: target.pointer_align.max(8),
         }),
@@ -185,10 +223,10 @@ pub fn layout_of_type(
 }
 
 fn compute_struct_layout(
-    key: &(ModuleKey, DeclId),
-    decls: &HashMap<(ModuleKey, DeclId), StructDecl>,
-    layouts: &mut HashMap<(ModuleKey, DeclId), StructLayout>,
-    visiting: &mut Vec<(ModuleKey, DeclId)>,
+    key: &AggregateKey,
+    decls: &HashMap<AggregateKey, StructDecl>,
+    layouts: &mut HashMap<AggregateKey, StructLayout>,
+    visiting: &mut Vec<AggregateKey>,
     target: TargetLayout,
 ) -> Result<StructLayout, LayoutError> {
     if let Some(layout) = layouts.get(key) {
@@ -197,8 +235,7 @@ fn compute_struct_layout(
     if visiting.contains(key) {
         let struct_name = decls
             .get(key)
-            .map(|decl| decl.name.clone())
-            .unwrap_or_else(|| display_layout_key(key));
+            .map_or_else(|| display_layout_key(key), |decl| decl.name.to_string());
         return Err(LayoutError::Recursive { struct_name });
     }
     let Some(decl) = decls.get(key) else {
@@ -235,7 +272,7 @@ fn compute_struct_layout(
                 }
                 None => {
                     return Err(LayoutError::UnsupportedField {
-                        struct_name: decl.name.clone(),
+                        struct_name: decl.name.to_string(),
                         field_name: field.name.clone(),
                     });
                 }
@@ -265,9 +302,9 @@ fn compute_struct_layout(
 
 fn compute_type_layout_from_decls(
     ty: &Type,
-    decls: &HashMap<(ModuleKey, DeclId), StructDecl>,
-    layouts: &mut HashMap<(ModuleKey, DeclId), StructLayout>,
-    visiting: &mut Vec<(ModuleKey, DeclId)>,
+    decls: &HashMap<AggregateKey, StructDecl>,
+    layouts: &mut HashMap<AggregateKey, StructLayout>,
+    visiting: &mut Vec<AggregateKey>,
     target: TargetLayout,
 ) -> Result<Option<TypeLayout>, LayoutError> {
     match ty {
@@ -277,7 +314,10 @@ fn compute_type_layout_from_decls(
                     struct_name: aggregate.name.to_string(),
                 });
             };
-            let key = (module_key, aggregate.decl_id);
+            let key = AggregateKey {
+                module: module_key,
+                decl_id: aggregate.decl_id,
+            };
             let layout = compute_struct_layout(&key, decls, layouts, visiting, target)?;
             Ok(Some(TypeLayout {
                 size: layout.size,
@@ -316,8 +356,8 @@ fn compute_type_layout_from_decls(
     }
 }
 
-fn display_layout_key(key: &(ModuleKey, DeclId)) -> String {
-    format!("{}::<decl:{}>", key.0.display(), key.1.0)
+fn display_layout_key(key: &AggregateKey) -> String {
+    format!("{}::<decl:{}>", key.module.display(), key.decl_id.0)
 }
 
 fn align_to(value: u64, align: u64) -> u64 {
@@ -328,6 +368,7 @@ fn align_to(value: u64, align: u64) -> u64 {
     (value + mask) & !mask
 }
 
+#[derive(Debug)]
 enum LayoutError {
     Recursive {
         struct_name: String,
@@ -344,24 +385,23 @@ enum LayoutError {
 impl LayoutError {
     fn into_diagnostic(self, decl: &StructDecl) -> Diagnostic {
         match self {
-            LayoutError::Recursive { struct_name } => Diagnostic::error(
-                format!("recursive struct layout is not supported for `{struct_name}`"),
-                Some(decl.definition_span),
-            ),
-            LayoutError::MissingDecl { struct_name } => Diagnostic::error(
-                format!("missing struct declaration for layout `{struct_name}`"),
-                Some(decl.definition_span),
-            ),
+            LayoutError::Recursive { struct_name } => {
+                Diagnostic::recursive_struct_layout(struct_name, Some(decl.source_name.span))
+            }
+            LayoutError::MissingDecl { struct_name } => {
+                Diagnostic::missing_struct_layout_decl(struct_name, Some(decl.source_name.span))
+            }
             LayoutError::UnsupportedField {
                 struct_name,
                 field_name,
-            } => Diagnostic::error(
-                format!("unsupported C layout for field `{field_name}` in struct `{struct_name}`"),
+            } => Diagnostic::unsupported_c_layout_field(
+                struct_name,
+                field_name.clone(),
                 decl.fields
                     .iter()
                     .find(|field| field.name == field_name)
                     .map(|field| field.definition_span)
-                    .or(Some(decl.definition_span)),
+                    .or(Some(decl.source_name.span)),
             ),
         }
     }

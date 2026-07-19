@@ -1,14 +1,14 @@
-Pair :: struct {
+pub Pair :: struct {
     left : i32,
     right : i32,
 }
 
-MyTag :: tag {
+pub MyTag :: tag {
     pair : Pair,
     flag : bool,
 }
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     value : MyTag = MyTag.pair{Pair.{
         left: 10,
         right: 32,

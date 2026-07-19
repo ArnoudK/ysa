@@ -1,5 +1,5 @@
-math :: @import("./math_error_union_unhandled.ysa")
+pub math :: @import("./math_error_union_unhandled.ysa")
 
-main :: proc() void {
+pub main :: proc() void {
     value : i32 = math.parse()
 }

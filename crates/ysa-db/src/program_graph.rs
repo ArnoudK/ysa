@@ -3,35 +3,34 @@ use std::{
     sync::Arc,
 };
 
-use ysa_diagnostics::Diagnostic;
+use ysa_diagnostics::{Diagnostic, ProcSyntaxAction};
 use ysa_sema::{
-    CanonicalPath, ComptimeModuleInput, Decl, GeneratedDeclSyntax, RegistrationRequest,
-    SemanticModule, Stmt, TypedModule, Value, collect_registration_requests_for_proc_with_modules,
-    elaborate_declared_module_with_requests, resolve_proc_head_syntax_types,
-    specialization_registration_request, substitute_type_args,
+    CanonicalPath, ComptimeModuleInput, Decl, DeclId, ElaborationResult, GeneratedDeclSyntax,
+    RegistrationRequest, SemanticModule, Stmt, TypedModule, Value,
+    collect_registration_requests_for_proc_with_modules, elaborate_declared_module_with_requests,
+    resolve_proc_head_syntax_types, specialization_registration_request, substitute_type_args,
 };
 
 use super::{
-    Db, SourceProgram, canonical_path_without_instantiation, declared_module_query,
-    dedup_diagnostics, elaborated_heads, elaborated_module_query, empty_proc_body_for_head,
-    generated_proc_body, imported_source_programs_recursive, proc_body_query, proc_syntax_for_head,
-    typed_module_query,
+    Db, SourceProgram, dedup_diagnostics, elaborated_heads, elaborated_module_query,
+    empty_proc_body_for_head, generated_proc_body, imported_source_programs_recursive,
+    proc_body_query, proc_syntax_for_head, typed_module_query,
 };
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct ReachableTypedModule {
     pub(crate) source: SourceProgram,
     pub(crate) typed: Arc<TypedModule>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct ProgramGraph {
     pub(crate) modules: Vec<ReachableTypedModule>,
     pub(crate) reified_specializations: Vec<ReifiedSpecialization>,
     pub(crate) reified_generated_decls: Vec<ReifiedGeneratedDecl>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct ReifiedSpecialization {
     pub(crate) source: CanonicalPath,
     pub(crate) instantiated: CanonicalPath,
@@ -40,27 +39,130 @@ pub(crate) struct ReifiedSpecialization {
     pub(crate) call_span: ysa_diagnostics::Span,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct ReifiedGeneratedDecl {
     pub(crate) owner: SourceProgram,
     pub(crate) decl: Decl,
 }
 
-#[derive(Clone)]
-pub(crate) struct ProcLocation {
+pub(crate) struct ProcLocation<'a> {
     pub(crate) source: SourceProgram,
     pub(crate) decl_index: usize,
-    pub(crate) head: Arc<ysa_sema::ProcHead>,
-    pub(crate) analysis_head: Option<Arc<ysa_sema::ProcHead>>,
-    pub(crate) generated_syntax: Option<Arc<ysa_syntax::ProcSyntax>>,
+    pub(crate) head: ysa_sema::ProcHead,
+    pub(crate) analysis_head: Option<ysa_sema::ProcHead>,
+    pub(crate) generated_syntax: Option<GeneratedProcSyntax<'a>>,
     pub(crate) origin_source: Option<SourceProgram>,
 }
 
-impl ProcLocation {
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ProcKey {
+    source: SourceProgram,
+    decl_id: DeclId,
+    instantiation: Option<Arc<str>>,
+}
+
+impl ProcKey {
+    fn source_proc(source: SourceProgram, decl_id: DeclId) -> Self {
+        Self {
+            source,
+            decl_id,
+            instantiation: None,
+        }
+    }
+
+    fn instantiated(
+        source: SourceProgram,
+        decl_id: DeclId,
+        instantiation: Option<Arc<str>>,
+    ) -> Self {
+        Self {
+            source,
+            decl_id,
+            instantiation,
+        }
+    }
+}
+
+pub(crate) enum GeneratedProcSyntax<'a> {
+    Borrowed(&'a ysa_syntax::ProcSyntax),
+    Owned(Arc<ysa_syntax::ProcSyntax>),
+}
+
+impl GeneratedProcSyntax<'_> {
+    fn as_ref(&self) -> &ysa_syntax::ProcSyntax {
+        match self {
+            Self::Borrowed(syntax) => syntax,
+            Self::Owned(syntax) => syntax,
+        }
+    }
+}
+
+impl ProcLocation<'_> {
     pub(crate) fn analysis_head(&self) -> &ysa_sema::ProcHead {
-        self.analysis_head
-            .as_deref()
-            .unwrap_or_else(|| self.head.as_ref())
+        self.analysis_head.as_ref().unwrap_or(&self.head)
+    }
+}
+
+#[derive(Default)]
+struct ProcLocations<'a> {
+    entries: HashMap<ProcKey, ProcLocation<'a>>,
+}
+
+impl<'a> ProcLocations<'a> {
+    fn insert(&mut self, key: ProcKey, location: ProcLocation<'a>) {
+        self.entries.insert(key, location);
+    }
+
+    fn contains(&self, key: &ProcKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn get(&self, key: &ProcKey) -> Option<&ProcLocation<'a>> {
+        self.entries.get(key).or_else(|| {
+            key.instantiation.as_ref().and_then(|_| {
+                self.entries
+                    .get(&ProcKey::source_proc(key.source, key.decl_id))
+            })
+        })
+    }
+
+    fn enqueue_root_main(&self, root: SourceProgram, queue: &mut VecDeque<ProcKey>) {
+        for (key, location) in &self.entries {
+            if location.source == root && location.head.name == "main" {
+                queue.push_back(key.clone());
+            }
+        }
+    }
+
+    fn enqueue_if_known(&self, key: ProcKey, queue: &mut VecDeque<ProcKey>) {
+        if self.get(&key).is_some() {
+            queue.push_back(key);
+        }
+    }
+}
+
+#[derive(Default)]
+struct SourceProgramsByModuleId {
+    entries: Vec<Option<SourceProgram>>,
+}
+
+type ProgramHeaders = Vec<(SourceProgram, Arc<TypedModule>)>;
+type ElaboratedModules = HashMap<SourceProgram, Arc<ElaborationResult>>;
+
+impl SourceProgramsByModuleId {
+    fn insert(&mut self, module_id: ysa_sema::ModuleId, source: SourceProgram) {
+        let index = module_id.0 as usize;
+        if self.entries.len() <= index {
+            self.entries.resize_with(index + 1, || None);
+        }
+        assert!(
+            self.entries[index].replace(source).is_none(),
+            "program graph invariant violation: duplicate source program for module id {module_id:?}"
+        );
+    }
+
+    fn get(&self, module_id: ysa_sema::ModuleId) -> Option<SourceProgram> {
+        self.entries.get(module_id.0 as usize).copied().flatten()
     }
 }
 
@@ -70,109 +172,119 @@ pub(crate) fn program_graph_query(db: &dyn Db, root: SourceProgram) -> Arc<Progr
     Arc::new(graph)
 }
 
-#[salsa::tracked]
-pub(crate) fn reachable_typed_modules_query(
-    db: &dyn Db,
-    root: SourceProgram,
-) -> Arc<Vec<ReachableTypedModule>> {
-    Arc::new(program_graph_query(db, root).modules.clone())
+fn build_program_graph(db: &dyn Db, root: SourceProgram) -> ProgramGraph {
+    let (headers, elaborated_modules) = collect_program_modules(db, root);
+    let mut source_by_module_id = SourceProgramsByModuleId::default();
+    for (source, typed) in &headers {
+        source_by_module_id.insert(typed.module.module_id, *source);
+    }
+    let mut program_registry = ysa_sema::ModuleRegistry::new();
+    for (_, typed) in &headers {
+        program_registry.insert(ysa_sema::source_module_info(&typed.module));
+    }
+    let mut proc_locations =
+        collect_proc_locations(&headers, &elaborated_modules, &source_by_module_id);
+    let mut next_specialization_decl_ids = next_specialization_decl_ids(&headers);
+
+    let mut queue = VecDeque::new();
+    proc_locations.enqueue_root_main(root, &mut queue);
+
+    let mut reachable = HashSet::new();
+    let mut bodies = HashMap::new();
+    let mut body_diagnostics = HashMap::<SourceProgram, Vec<Diagnostic>>::new();
+    let mut reified_specializations = Vec::new();
+    let mut reified_generated_decls = Vec::new();
+    while let Some(key) = queue.pop_front() {
+        if !reachable.insert(key.clone()) {
+            continue;
+        }
+        let Some(location) = proc_locations.get(&key) else {
+            continue;
+        };
+        let location_source = location.source;
+        let body_path = body_canonical_path(&key, location);
+        let body = if let Some(syntax) = location.generated_syntax.as_ref() {
+            generated_proc_body(
+                db,
+                location,
+                syntax.as_ref(),
+                &body_path,
+                location.origin_source.unwrap_or(location_source),
+                &reified_generated_decls,
+                &program_registry,
+            )
+        } else if key.instantiation.is_some() {
+            let mut head = location.head.clone();
+            head.canonical_path = body_path;
+            Arc::new(empty_proc_body_for_head(
+                &head,
+                Diagnostic::specialization_not_reified(
+                    head.canonical_path.mangle(),
+                    Some(location.head.source_name.span),
+                ),
+            ))
+        } else {
+            proc_body_query(
+                db,
+                location_source,
+                crate::query_index(location.decl_index, "program graph declaration"),
+            )
+        };
+        let specialization_diagnostics = {
+            let mut context = SpecializationCollectionContext {
+                proc_locations: &mut proc_locations,
+                queue: &mut queue,
+                source_by_module_id: &source_by_module_id,
+                next_decl_ids: &mut next_specialization_decl_ids,
+                reified_specializations: &mut reified_specializations,
+                reified_generated_decls: &mut reified_generated_decls,
+            };
+            collect_specialization_uses(db, &body.specialization_uses, &mut context)
+        };
+        body_diagnostics
+            .entry(location_source)
+            .or_default()
+            .extend(specialization_diagnostics);
+        collect_called_proc_paths(
+            &body.proc.body,
+            &proc_locations,
+            &source_by_module_id,
+            &mut queue,
+        );
+        body_diagnostics
+            .entry(location_source)
+            .or_default()
+            .extend_from_slice(&body.diagnostics);
+        bodies.insert(key, body);
+    }
+
+    finish_program_graph(
+        headers,
+        bodies,
+        body_diagnostics,
+        reified_specializations,
+        reified_generated_decls,
+    )
 }
 
-fn build_program_graph(db: &dyn Db, root: SourceProgram) -> ProgramGraph {
-    let sources = std::iter::once(root)
-        .chain(imported_source_programs_recursive(db, root))
-        .collect::<Vec<_>>();
-    let headers = sources
-        .iter()
-        .map(|source| (*source, typed_module_query(db, *source)))
-        .collect::<Vec<_>>();
-    let elaborated_modules = sources
-        .iter()
-        .map(|source| (*source, elaborated_module_query(db, *source)))
-        .collect::<HashMap<_, _>>();
-    let source_by_module_key = headers
-        .iter()
-        .map(|(source, typed)| (typed.module.module_key.clone(), *source))
-        .collect::<HashMap<_, _>>();
-    let mut proc_locations = headers
-        .iter()
-        .flat_map(|(source, typed)| {
-            let declared = declared_module_query(db, *source);
-            let declared_proc_heads = declared
-                .source_heads
-                .iter()
-                .enumerate()
-                .filter_map(|(index, head)| match head {
-                    ysa_sema::DeclHead::Proc(proc) => Some((proc.canonical_path.clone(), index)),
-                    _ => None,
-                })
-                .collect::<HashMap<_, _>>();
-            let elaborated = elaborated_modules.get(source);
-            let source_by_module_key = source_by_module_key.clone();
-            typed
-                .module
-                .decls
-                .iter()
-                .enumerate()
-                .filter_map(move |(decl_index, decl)| match decl {
-                    Decl::Proc(proc) if !proc.comptime => {
-                        let head = declared_proc_heads
-                            .get(&proc.canonical_path)
-                            .and_then(|index| match &declared.source_heads[*index] {
-                                ysa_sema::DeclHead::Proc(head) => Some(head.clone()),
-                                ysa_sema::DeclHead::Struct(_)
-                                | ysa_sema::DeclHead::Protocol(_)
-                                | ysa_sema::DeclHead::Const(_) => None,
-                            })
-                            .unwrap_or_else(|| ysa_sema::ProcHead {
-                                decl_id: proc.decl_id,
-                                container_id: proc.container_id,
-                                canonical_path: proc.canonical_path.clone(),
-                                name: proc.name.clone(),
-                                definition_span: proc.definition_span,
-                                note: proc.note.clone(),
-                                comptime: proc.comptime,
-                                params: proc.params.clone(),
-                                return_type: proc.return_type.clone(),
-                            });
-                        let generated = elaborated.and_then(|elaborated| {
-                            elaborated
-                                .module
-                                .generated_decls
-                                .iter()
-                                .find(|decl| decl.canonical_path == proc.canonical_path)
-                        });
-                        let generated_syntax = generated.and_then(|decl| match &decl.syntax {
-                            Some(GeneratedDeclSyntax::Proc(syntax)) => {
-                                Some(Arc::new(syntax.clone()))
-                            }
-                            Some(GeneratedDeclSyntax::Const(_)) | None => None,
-                        });
-                        let origin_source = generated.and_then(|decl| {
-                            source_by_module_key
-                                .get(&decl.provenance.origin_module_key)
-                                .copied()
-                        });
-                        Some((
-                            proc.canonical_path.clone(),
-                            ProcLocation {
-                                source: *source,
-                                decl_index,
-                                head: Arc::new(head),
-                                analysis_head: None,
-                                generated_syntax,
-                                origin_source,
-                            },
-                        ))
-                    }
-                    Decl::Proc(_) | Decl::Const(_) | Decl::Protocol(_) | Decl::Struct(_) => None,
-                })
-        })
-        .collect::<HashMap<_, _>>();
-    let mut next_specialization_decl_ids = headers
+fn collect_program_modules(
+    db: &dyn Db,
+    root: SourceProgram,
+) -> (ProgramHeaders, ElaboratedModules) {
+    let mut headers = Vec::new();
+    let mut elaborated_modules = HashMap::new();
+    for source in std::iter::once(root).chain(imported_source_programs_recursive(db, root)) {
+        headers.push((source, typed_module_query(db, source)));
+        elaborated_modules.insert(source, elaborated_module_query(db, source));
+    }
+    (headers, elaborated_modules)
+}
+
+fn next_specialization_decl_ids(headers: &ProgramHeaders) -> HashMap<SourceProgram, u32> {
+    headers
         .iter()
         .map(|(source, typed)| {
-            let max_decl_id = typed
+            let next_id = typed
                 .module
                 .decls
                 .iter()
@@ -183,144 +295,147 @@ fn build_program_graph(db: &dyn Db, root: SourceProgram) -> ProgramGraph {
                     Decl::Proc(item) => item.decl_id.0,
                 })
                 .max()
-                .map(|id| id + 1)
-                .unwrap_or(0);
-            (*source, max_decl_id)
+                .map_or(0, |id| id + 1);
+            (*source, next_id)
         })
-        .collect::<HashMap<_, _>>();
+        .collect()
+}
 
-    let mut queue = VecDeque::new();
-    for (source, typed) in &headers {
-        for decl in &typed.module.decls {
-            let Decl::Proc(proc) = decl else {
-                continue;
-            };
-            if *source == root && proc.name == "main" && !proc.comptime {
-                queue.push_back(proc.canonical_path.clone());
-            }
-        }
-    }
-
-    let mut reachable = HashSet::new();
-    let mut bodies = HashMap::new();
-    let mut body_diagnostics = HashMap::<SourceProgram, Vec<Diagnostic>>::new();
-    let mut reified_specializations = Vec::new();
-    let mut reified_generated_decls = Vec::new();
-    while let Some(path) = queue.pop_front() {
-        if !reachable.insert(path.clone()) {
-            continue;
-        }
-        let lookup_path = if proc_locations.contains_key(&path) {
-            path.clone()
-        } else {
-            canonical_path_without_instantiation(&path)
-        };
-        let Some(location) = proc_locations.get(&lookup_path).cloned() else {
-            continue;
-        };
-        let body = if let Some(syntax) = location.generated_syntax.as_ref() {
-            generated_proc_body(
-                db,
-                &location,
-                syntax.as_ref(),
-                path.clone(),
-                location.origin_source.unwrap_or(location.source),
-                &reified_generated_decls,
-            )
-        } else if path.instantiation.is_some() {
-            let mut head = location.head.as_ref().clone();
-            head.canonical_path = path.clone();
-            Arc::new(empty_proc_body_for_head(
-                &head,
-                Diagnostic::error(
-                    format!(
-                        "internal error: specialization `{}` was not reified before body analysis",
-                        path.mangle()
+fn finish_program_graph(
+    headers: Vec<(SourceProgram, Arc<TypedModule>)>,
+    mut bodies: HashMap<ProcKey, Arc<ysa_sema::ProcBodyResult>>,
+    mut body_diagnostics: HashMap<SourceProgram, Vec<Diagnostic>>,
+    reified_specializations: Vec<ReifiedSpecialization>,
+    reified_generated_decls: Vec<ReifiedGeneratedDecl>,
+) -> ProgramGraph {
+    let modules = headers
+        .into_iter()
+        .map(|(source, typed)| {
+            let mut diagnostics = typed.diagnostics.clone();
+            diagnostics.extend(body_diagnostics.remove(&source).unwrap_or_default());
+            ReachableTypedModule {
+                source,
+                typed: Arc::new(TypedModule {
+                    diagnostics: dedup_diagnostics(diagnostics),
+                    module: module_with_reachable_proc_bodies(
+                        &typed.module,
+                        source,
+                        &mut bodies,
+                        reified_generated_decls
+                            .iter()
+                            .filter(|decl| decl.owner == source)
+                            .map(|decl| &decl.decl),
                     ),
-                    Some(location.head.definition_span),
-                ),
-            ))
-        } else {
-            proc_body_query(db, location.source, location.decl_index as u32)
-        };
-        let specialization_diagnostics = collect_specialization_uses(
-            db,
-            &body.specialization_uses,
-            &mut proc_locations,
-            &mut queue,
-            &mut next_specialization_decl_ids,
-            &mut reified_specializations,
-            &mut reified_generated_decls,
-        );
-        body_diagnostics
-            .entry(location.source)
-            .or_default()
-            .extend(specialization_diagnostics);
-        collect_called_proc_paths(&body.proc.body, &proc_locations, &mut queue);
-        body_diagnostics
-            .entry(location.source)
-            .or_default()
-            .extend_from_slice(&body.diagnostics);
-        bodies.insert(path, body);
-    }
-
+                }),
+            }
+        })
+        .collect();
     ProgramGraph {
-        modules: headers
-            .into_iter()
-            .map(|(source, typed)| {
-                let mut diagnostics = typed.diagnostics.clone();
-                diagnostics.extend(body_diagnostics.remove(&source).unwrap_or_default());
-                ReachableTypedModule {
-                    source,
-                    typed: Arc::new(TypedModule {
-                        diagnostics: dedup_diagnostics(diagnostics),
-                        module: module_with_reachable_proc_bodies(
-                            &typed.module,
-                            &mut bodies,
-                            reified_generated_decls
-                                .iter()
-                                .filter(|decl| decl.owner == source)
-                                .map(|decl| &decl.decl),
-                        ),
-                    }),
-                }
-            })
-            .collect(),
+        modules,
         reified_specializations,
         reified_generated_decls,
     }
 }
 
+fn collect_proc_locations<'a>(
+    headers: &[(SourceProgram, Arc<TypedModule>)],
+    elaborated_modules: &'a HashMap<SourceProgram, Arc<ElaborationResult>>,
+    source_by_module_id: &SourceProgramsByModuleId,
+) -> ProcLocations<'a> {
+    let mut locations = ProcLocations::default();
+    for (source, typed) in headers {
+        let generated_decls = elaborated_modules
+            .get(source)
+            .map(|elaborated| generated_decls_by_id(&elaborated.module.generated_decls));
+        for (decl_index, decl) in typed.module.decls.iter().enumerate() {
+            let Decl::Proc(proc) = decl else {
+                continue;
+            };
+            if proc.comptime {
+                continue;
+            }
+            let head = ysa_sema::ProcHead::from(proc.as_ref());
+            let generated = generated_decls
+                .as_ref()
+                .and_then(|decls| decls.get(proc.decl_id.0 as usize))
+                .copied()
+                .flatten();
+            let generated_syntax = generated.and_then(|decl| match &decl.syntax {
+                Some(GeneratedDeclSyntax::Proc(syntax)) => {
+                    Some(GeneratedProcSyntax::Borrowed(syntax))
+                }
+                Some(GeneratedDeclSyntax::Const(_)) | None => None,
+            });
+            let origin_source = generated
+                .and_then(|decl| source_by_module_id.get(decl.provenance.origin_module_id));
+            locations.insert(
+                ProcKey::source_proc(*source, proc.decl_id),
+                ProcLocation {
+                    source: *source,
+                    decl_index,
+                    head,
+                    analysis_head: None,
+                    generated_syntax,
+                    origin_source,
+                },
+            );
+        }
+    }
+    locations
+}
+
+fn generated_decls_by_id(
+    generated_decls: &[ysa_sema::GeneratedDecl],
+) -> Vec<Option<&ysa_sema::GeneratedDecl>> {
+    let mut by_id = Vec::new();
+    for decl in generated_decls {
+        let decl_id = decl.head.decl_id();
+        let index = decl_id.0 as usize;
+        if by_id.len() <= index {
+            by_id.resize(index + 1, None);
+        }
+        assert!(
+            by_id[index].replace(decl).is_none(),
+            "program graph invariant violation: duplicate generated declaration id {decl_id:?}"
+        );
+    }
+    by_id
+}
+
+fn body_canonical_path(key: &ProcKey, location: &ProcLocation<'_>) -> CanonicalPath {
+    match key.instantiation.as_ref() {
+        Some(instantiation) => location
+            .head
+            .canonical_path
+            .with_instantiation(instantiation.as_ref()),
+        None => location.head.canonical_path.clone(),
+    }
+}
+
 fn module_with_reachable_proc_bodies<'a>(
     module: &SemanticModule,
-    bodies: &mut HashMap<CanonicalPath, Arc<ysa_sema::ProcBodyResult>>,
+    source: SourceProgram,
+    bodies: &mut HashMap<ProcKey, Arc<ysa_sema::ProcBodyResult>>,
     generated_decls: impl IntoIterator<Item = &'a Decl>,
 ) -> SemanticModule {
     let mut decls = Vec::with_capacity(module.decls.len());
     for decl in &module.decls {
         match decl {
             Decl::Proc(proc) => {
-                if let Some(body) = bodies.remove(&proc.canonical_path) {
-                    decls.push(Decl::Proc(proc_decl_from_body(body)));
+                if let Some(body) = bodies.remove(&ProcKey::source_proc(source, proc.decl_id)) {
+                    decls.push(Decl::Proc(Arc::new(proc_decl_from_body(body))));
                 }
             }
             Decl::Protocol(_) | Decl::Const(_) | Decl::Struct(_) => decls.push(decl.clone()),
         }
     }
-    let instantiated_proc_paths = bodies
-        .keys()
-        .filter(|path| {
-            path.instantiation.is_some()
-                && path.module == module.module_key
-                && !decls
-                    .iter()
-                    .any(|existing| decl_canonical_path(existing) == *path)
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    for path in instantiated_proc_paths {
-        if let Some(body) = bodies.remove(&path) {
-            decls.push(Decl::Proc(proc_decl_from_body(body)));
+    for (_, body) in bodies.extract_if(|key, _| key.source == source && key.instantiation.is_some())
+    {
+        if !decls
+            .iter()
+            .any(|existing| decl_canonical_path(existing) == &body.proc.canonical_path)
+        {
+            decls.push(Decl::Proc(Arc::new(proc_decl_from_body(body))));
         }
     }
     for decl in generated_decls {
@@ -360,120 +475,150 @@ fn decl_canonical_path(decl: &Decl) -> &CanonicalPath {
     }
 }
 
+struct SpecializationCollectionContext<'a, 'locations> {
+    proc_locations: &'a mut ProcLocations<'locations>,
+    queue: &'a mut VecDeque<ProcKey>,
+    source_by_module_id: &'a SourceProgramsByModuleId,
+    next_decl_ids: &'a mut HashMap<SourceProgram, u32>,
+    reified_specializations: &'a mut Vec<ReifiedSpecialization>,
+    reified_generated_decls: &'a mut Vec<ReifiedGeneratedDecl>,
+}
+
 fn collect_specialization_uses(
     db: &dyn Db,
     uses: &[ysa_sema::SpecializationUse],
-    proc_locations: &mut HashMap<CanonicalPath, ProcLocation>,
-    queue: &mut VecDeque<CanonicalPath>,
-    next_decl_ids: &mut HashMap<SourceProgram, u32>,
-    reified_specializations: &mut Vec<ReifiedSpecialization>,
-    reified_generated_decls: &mut Vec<ReifiedGeneratedDecl>,
+    context: &mut SpecializationCollectionContext<'_, '_>,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for specialization_use in uses {
-        if proc_locations.contains_key(&specialization_use.instantiated) {
-            queue.push_back(specialization_use.instantiated.clone());
-            continue;
-        }
-        let Some(source_location) = proc_locations.get(&specialization_use.source).cloned() else {
-            diagnostics.push(Diagnostic::error(
-                format!(
-                    "internal error: missing source generic proc `{}` for specialization `{}`",
-                    specialization_use.source.mangle(),
-                    specialization_use.instantiated.mangle()
-                ),
-                Some(specialization_use.call_span),
-            ));
-            continue;
-        };
-        let parsed = super::parse_query(db, source_location.source);
-        let elaborated = elaborated_module_query(db, source_location.source);
-        let heads = elaborated_heads(&elaborated.module);
-        let Some(source_syntax) = proc_syntax_for_head(
-            &parsed.module,
-            &elaborated.module,
-            &heads,
-            source_location.decl_index as u32,
-            &source_location.head,
-        ) else {
-            diagnostics.push(Diagnostic::error(
-                format!(
-                    "could not specialize proc `{}` because its syntax is incomplete",
-                    source_location.head.name
-                ),
-                Some(specialization_use.call_span),
-            ));
-            continue;
-        };
-        let next_decl_id = next_decl_ids.entry(source_location.source).or_insert(0);
-        let request = specialization_registration_request(
-            &source_location.head,
-            source_syntax,
-            specialization_use.type_args.clone(),
-            ysa_sema::DeclId(*next_decl_id),
-            specialization_use.call_span,
-        );
-        *next_decl_id += 1;
-        let RegistrationRequest::Specialization {
-            mut head, syntax, ..
-        } = request
-        else {
-            diagnostics.push(Diagnostic::error(
-                "internal error: specialization request did not produce a proc".to_string(),
-                Some(specialization_use.call_span),
-            ));
-            continue;
-        };
-        let analysis_head = instantiate_proc_head_with_type_args_full(
-            &source_location.head,
-            specialization_use.instantiated.clone(),
-            &specialization_use.type_args,
-        );
-        let (resolved_head, generated_type_diagnostics) =
-            collect_generated_type_decls_for_specialization(
-                db,
-                source_location.source,
-                &analysis_head,
-                &syntax,
-                reified_generated_decls,
-            );
-        diagnostics.extend(generated_type_diagnostics);
-        if let Some(resolved_head) = resolved_head {
-            for param in &mut head.params {
-                if let Some(resolved_param) = resolved_head
-                    .params
-                    .iter()
-                    .find(|candidate| candidate.binding.name == param.binding.name)
-                {
-                    param.binding.ty = resolved_param.binding.ty.clone();
-                }
-            }
-            head.return_type = resolved_head.return_type;
-        }
-        head.canonical_path = specialization_use.instantiated.clone();
-        let mut analysis_head = analysis_head;
-        analysis_head.canonical_path = head.canonical_path.clone();
-        reified_specializations.push(ReifiedSpecialization {
-            source: specialization_use.source.clone(),
-            instantiated: specialization_use.instantiated.clone(),
-            owner: source_location.source,
-            decl_id: head.decl_id,
-            call_span: specialization_use.call_span,
-        });
-        proc_locations.insert(
-            specialization_use.instantiated.clone(),
-            ProcLocation {
-                source: source_location.source,
-                decl_index: usize::MAX,
-                head: Arc::new(head),
-                analysis_head: Some(Arc::new(analysis_head)),
-                generated_syntax: Some(Arc::new(syntax)),
-                origin_source: Some(source_location.source),
-            },
-        );
-        queue.push_back(specialization_use.instantiated.clone());
+        diagnostics.extend(collect_specialization_use(db, specialization_use, context));
     }
     diagnostics
+}
+
+fn collect_specialization_use(
+    db: &dyn Db,
+    specialization_use: &ysa_sema::SpecializationUse,
+    context: &mut SpecializationCollectionContext<'_, '_>,
+) -> Vec<Diagnostic> {
+    let missing_source_diagnostic = || missing_source_generic_proc_diagnostic(specialization_use);
+    let Some(source) = context
+        .source_by_module_id
+        .get(specialization_use.source_module_id)
+    else {
+        return vec![missing_source_diagnostic()];
+    };
+    let key = ProcKey::instantiated(
+        source,
+        specialization_use.source_decl_id,
+        specialization_use.instantiated.instantiation.clone(),
+    );
+    if context.proc_locations.contains(&key) {
+        context.queue.push_back(key);
+        return Vec::new();
+    }
+    let Some(source_location) = context.proc_locations.get(&ProcKey::source_proc(
+        source,
+        specialization_use.source_decl_id,
+    )) else {
+        return vec![missing_source_diagnostic()];
+    };
+    let source_location_source = source_location.source;
+    let source_head = &source_location.head;
+    let parsed = super::parse_query(db, source_location_source);
+    let elaborated = elaborated_module_query(db, source_location_source);
+    let Some(source_syntax) = proc_syntax_for_head(&parsed.module, &elaborated.module, source_head)
+    else {
+        return vec![Diagnostic::proc_syntax_incomplete(
+            ProcSyntaxAction::Specialize,
+            source_head.name.as_str(),
+            Some(specialization_use.call_span),
+        )];
+    };
+    let next_decl_id = context
+        .next_decl_ids
+        .entry(source_location_source)
+        .or_insert(0);
+    let request = specialization_registration_request(
+        source_head,
+        source_syntax,
+        specialization_use.type_args.clone(),
+        specialization_use.source_module_id,
+        ysa_sema::DeclId(*next_decl_id),
+        specialization_use.call_span,
+    );
+    *next_decl_id += 1;
+    let RegistrationRequest::Specialization {
+        mut head, syntax, ..
+    } = request
+    else {
+        return vec![Diagnostic::specialization_request_did_not_produce_proc(
+            Some(specialization_use.call_span),
+        )];
+    };
+    let mut analysis_head = instantiate_proc_head_with_type_args_full(
+        source_head,
+        specialization_use.instantiated.clone(),
+        &specialization_use.type_args,
+    );
+    let (resolved_head, generated_type_diagnostics) =
+        collect_generated_type_decls_for_specialization(
+            db,
+            source_location_source,
+            &analysis_head,
+            &syntax,
+            context.reified_generated_decls,
+        );
+    let diagnostics = generated_type_diagnostics;
+    if let Some(resolved_head) = resolved_head {
+        fill_specialized_head_types(&mut head, &resolved_head);
+        fill_specialized_head_types(&mut analysis_head, &resolved_head);
+    }
+    head.canonical_path = specialization_use.instantiated.clone();
+    analysis_head.canonical_path = head.canonical_path.clone();
+    context.reified_specializations.push(ReifiedSpecialization {
+        source: specialization_use.source.clone(),
+        instantiated: specialization_use.instantiated.clone(),
+        owner: source_location_source,
+        decl_id: head.decl_id,
+        call_span: specialization_use.call_span,
+    });
+    context.proc_locations.insert(
+        key.clone(),
+        ProcLocation {
+            source: source_location_source,
+            decl_index: usize::MAX,
+            head,
+            analysis_head: Some(analysis_head),
+            generated_syntax: Some(GeneratedProcSyntax::Owned(Arc::new(syntax))),
+            origin_source: Some(source_location_source),
+        },
+    );
+    context.queue.push_back(key);
+    diagnostics
+}
+
+fn missing_source_generic_proc_diagnostic(
+    specialization_use: &ysa_sema::SpecializationUse,
+) -> Diagnostic {
+    Diagnostic::missing_source_generic_proc(
+        specialization_use.source.mangle(),
+        specialization_use.instantiated.mangle(),
+        Some(specialization_use.call_span),
+    )
+}
+
+fn fill_specialized_head_types(target: &mut ysa_sema::ProcHead, resolved: &ysa_sema::ProcHead) {
+    for param in &mut target.params {
+        if let Some(resolved_param) = resolved
+            .params
+            .iter()
+            .find(|candidate| candidate.binding.name == param.binding.name)
+        {
+            fill_unresolved_aggregates(&mut param.binding.ty, &resolved_param.binding.ty);
+        }
+    }
+    fill_unresolved_aggregates(&mut target.return_type, &resolved.return_type);
 }
 
 fn collect_generated_type_decls_for_specialization(
@@ -494,13 +639,6 @@ fn collect_generated_type_decls_for_specialization(
             )
         })
         .collect::<Vec<_>>();
-    let imported_inputs = imported_modules
-        .iter()
-        .map(|(parsed, declared)| ComptimeModuleInput {
-            module: &parsed.module,
-            declared,
-        })
-        .collect::<Vec<_>>();
     let collected = collect_registration_requests_for_proc_with_modules(
         syntax,
         head,
@@ -508,7 +646,13 @@ fn collect_generated_type_decls_for_specialization(
             module: &parsed.module,
             declared: &declared,
         },
-        &imported_inputs,
+        imported_modules
+            .iter()
+            .map(|(parsed, declared)| ComptimeModuleInput {
+                module: &parsed.module,
+                declared,
+            }),
+        db.target(),
     );
     let elaborated = elaborate_declared_module_with_requests(&declared, collected.requests);
     let generated_heads = elaborated_heads(&elaborated.module);
@@ -516,6 +660,7 @@ fn collect_generated_type_decls_for_specialization(
         syntax,
         head,
         &generated_heads,
+        elaborated.module.module_id,
         &super::imported_module_registry_query(db, source),
     );
     let typed = ysa_sema::typecheck_elaborated_module_headers(
@@ -558,91 +703,190 @@ fn instantiate_proc_head_with_type_args_full(
     instantiated
 }
 
+fn fill_unresolved_aggregates(target: &mut ysa_sema::Type, resolved: &ysa_sema::Type) {
+    match (target, resolved) {
+        (ysa_sema::Type::Aggregate(target), ysa_sema::Type::Aggregate(resolved))
+            if !target.is_resolved() && resolved.is_resolved() =>
+        {
+            *target = resolved.clone();
+        }
+        (
+            ysa_sema::Type::Slice {
+                element: target, ..
+            }
+            | ysa_sema::Type::UnknownArray {
+                element: target, ..
+            }
+            | ysa_sema::Type::FixedArray {
+                element: target, ..
+            }
+            | ysa_sema::Type::Option(target)
+            | ysa_sema::Type::Pointer {
+                pointee: target, ..
+            },
+            ysa_sema::Type::Slice {
+                element: resolved, ..
+            }
+            | ysa_sema::Type::UnknownArray {
+                element: resolved, ..
+            }
+            | ysa_sema::Type::FixedArray {
+                element: resolved, ..
+            }
+            | ysa_sema::Type::Option(resolved)
+            | ysa_sema::Type::Pointer {
+                pointee: resolved, ..
+            },
+        ) => fill_unresolved_aggregates(Arc::make_mut(target), resolved),
+        (
+            ysa_sema::Type::ErrorUnion {
+                error: target_error,
+                payload: target_payload,
+            },
+            ysa_sema::Type::ErrorUnion {
+                error: resolved_error,
+                payload: resolved_payload,
+            },
+        ) => {
+            fill_unresolved_aggregates(Arc::make_mut(target_error), resolved_error);
+            fill_unresolved_aggregates(Arc::make_mut(target_payload), resolved_payload);
+        }
+        (
+            ysa_sema::Type::Proc {
+                params: target_params,
+                return_type: target_return,
+            },
+            ysa_sema::Type::Proc {
+                params: resolved_params,
+                return_type: resolved_return,
+            },
+        ) => {
+            for (target_param, resolved_param) in Arc::make_mut(target_params)
+                .iter_mut()
+                .zip(resolved_params.iter())
+            {
+                fill_unresolved_aggregates(&mut target_param.ty, &resolved_param.ty);
+            }
+            fill_unresolved_aggregates(Arc::make_mut(target_return), resolved_return);
+        }
+        _ => {}
+    }
+}
+
 fn collect_called_proc_paths(
     block: &ysa_sema::Block,
-    proc_locations: &HashMap<CanonicalPath, ProcLocation>,
-    queue: &mut VecDeque<CanonicalPath>,
+    proc_locations: &ProcLocations<'_>,
+    source_by_module_id: &SourceProgramsByModuleId,
+    queue: &mut VecDeque<ProcKey>,
 ) {
     for statement in &block.statements {
-        collect_called_proc_paths_from_stmt(statement, proc_locations, queue);
+        collect_called_proc_paths_from_stmt(statement, proc_locations, source_by_module_id, queue);
     }
 }
 
 fn collect_called_proc_paths_from_stmt(
     statement: &Stmt,
-    proc_locations: &HashMap<CanonicalPath, ProcLocation>,
-    queue: &mut VecDeque<CanonicalPath>,
+    proc_locations: &ProcLocations<'_>,
+    source_by_module_id: &SourceProgramsByModuleId,
+    queue: &mut VecDeque<ProcKey>,
 ) {
     match statement {
-        Stmt::Bind { value, .. } | Stmt::Assign { value, .. } | Stmt::Give { value, .. } => {
-            collect_called_proc_paths_from_expr(value, proc_locations, queue);
+        Stmt::Bind { value, .. } => {
+            collect_called_proc_paths_from_expr(value, proc_locations, source_by_module_id, queue);
+        }
+        Stmt::Assign { value, .. } | Stmt::Give { value, .. } => {
+            collect_called_proc_paths_from_expr(value, proc_locations, source_by_module_id, queue);
         }
         Stmt::Match { value, arms, .. } => {
-            collect_called_proc_paths_from_expr(value, proc_locations, queue);
+            collect_called_proc_paths_from_expr(value, proc_locations, source_by_module_id, queue);
             for arm in arms {
-                collect_called_proc_paths(&arm.block, proc_locations, queue);
+                if let Some(guard) = &arm.guard {
+                    collect_called_proc_paths_from_expr(
+                        guard,
+                        proc_locations,
+                        source_by_module_id,
+                        queue,
+                    );
+                }
+                collect_called_proc_paths(&arm.block, proc_locations, source_by_module_id, queue);
             }
         }
         Stmt::For(statement) => {
             match &statement.source {
                 ysa_sema::ForSource::Slice { value, .. } => {
-                    collect_called_proc_paths_from_expr(value, proc_locations, queue);
+                    collect_called_proc_paths_from_expr(
+                        value,
+                        proc_locations,
+                        source_by_module_id,
+                        queue,
+                    );
                 }
                 ysa_sema::ForSource::Range { start, end, .. } => {
-                    collect_called_proc_paths_from_expr(start, proc_locations, queue);
-                    collect_called_proc_paths_from_expr(end, proc_locations, queue);
+                    collect_called_proc_paths_from_expr(
+                        start,
+                        proc_locations,
+                        source_by_module_id,
+                        queue,
+                    );
+                    collect_called_proc_paths_from_expr(
+                        end,
+                        proc_locations,
+                        source_by_module_id,
+                        queue,
+                    );
                 }
             }
-            collect_called_proc_paths(&statement.body, proc_locations, queue);
+            collect_called_proc_paths(&statement.body, proc_locations, source_by_module_id, queue);
         }
         Stmt::While(statement) => {
-            collect_called_proc_paths_from_expr(&statement.condition, proc_locations, queue);
-            collect_called_proc_paths(&statement.body, proc_locations, queue);
+            collect_called_proc_paths_from_expr(
+                &statement.condition,
+                proc_locations,
+                source_by_module_id,
+                queue,
+            );
+            collect_called_proc_paths(&statement.body, proc_locations, source_by_module_id, queue);
         }
         Stmt::Defer(block) => {
-            collect_called_proc_paths(block, proc_locations, queue);
+            collect_called_proc_paths(block, proc_locations, source_by_module_id, queue);
         }
         Stmt::Return { value, .. } => {
             if let Some(value) = value {
-                collect_called_proc_paths_from_expr(value, proc_locations, queue);
+                collect_called_proc_paths_from_expr(
+                    value,
+                    proc_locations,
+                    source_by_module_id,
+                    queue,
+                );
             }
         }
-        Stmt::Expr(expr) => collect_called_proc_paths_from_expr(expr, proc_locations, queue),
+        Stmt::Discard(expr) | Stmt::Expr(expr) => {
+            collect_called_proc_paths_from_expr(expr, proc_locations, source_by_module_id, queue);
+        }
         Stmt::Break { .. } | Stmt::Continue { .. } => {}
     }
 }
 
 fn collect_called_proc_paths_from_expr(
     expr: &ysa_sema::Expr,
-    proc_locations: &HashMap<CanonicalPath, ProcLocation>,
-    queue: &mut VecDeque<CanonicalPath>,
+    proc_locations: &ProcLocations<'_>,
+    source_by_module_id: &SourceProgramsByModuleId,
+    queue: &mut VecDeque<ProcKey>,
 ) {
-    if let Some(Value::ProcRef { canonical_path, .. }) = expr.const_value.as_ref()
-        && proc_locations.contains_key(canonical_path)
-    {
-        queue.push_back(canonical_path.clone());
-    }
+    enqueue_proc_ref_value(expr, proc_locations, source_by_module_id, queue);
     match &expr.kind {
         ysa_sema::ExprKind::Call(callee, args) => {
-            if let Some(path) = expr
-                .resolved_to
-                .as_ref()
-                .and_then(|resolved| resolved.canonical_path.as_ref())
-                .or_else(|| {
-                    callee
-                        .resolved_to
-                        .as_ref()
-                        .and_then(|resolved| resolved.canonical_path.as_ref())
-                })
-            {
-                let lookup_path = canonical_path_without_instantiation(path);
-                if proc_locations.contains_key(path) || proc_locations.contains_key(&lookup_path) {
-                    queue.push_back(path.clone());
-                }
+            if let Some(resolved) = expr.resolved_to.as_ref().or(callee.resolved_to.as_ref()) {
+                enqueue_resolved_proc(resolved, proc_locations, source_by_module_id, queue);
             }
-            collect_called_proc_paths_from_expr(callee, proc_locations, queue);
+            collect_called_proc_paths_from_expr(callee, proc_locations, source_by_module_id, queue);
             for arg in args {
-                collect_called_proc_paths_from_expr(arg, proc_locations, queue);
+                collect_called_proc_paths_from_expr(
+                    arg,
+                    proc_locations,
+                    source_by_module_id,
+                    queue,
+                );
             }
         }
         ysa_sema::ExprKind::AddressOf(inner)
@@ -653,39 +897,59 @@ fn collect_called_proc_paths_from_expr(
         | ysa_sema::ExprKind::ErrorUnionOk(inner)
         | ysa_sema::ExprKind::ErrorUnionErr(inner)
         | ysa_sema::ExprKind::Field(inner, _) => {
-            collect_called_proc_paths_from_expr(inner, proc_locations, queue);
+            collect_called_proc_paths_from_expr(inner, proc_locations, source_by_module_id, queue);
         }
         ysa_sema::ExprKind::SliceIndex(lhs, rhs)
         | ysa_sema::ExprKind::OrElse(lhs, rhs)
         | ysa_sema::ExprKind::Binary(lhs, _, rhs)
         | ysa_sema::ExprKind::Compare(lhs, _, rhs) => {
-            collect_called_proc_paths_from_expr(lhs, proc_locations, queue);
-            collect_called_proc_paths_from_expr(rhs, proc_locations, queue);
+            collect_called_proc_paths_from_expr(lhs, proc_locations, source_by_module_id, queue);
+            collect_called_proc_paths_from_expr(rhs, proc_locations, source_by_module_id, queue);
         }
         ysa_sema::ExprKind::SliceRange { base, start, end } => {
-            collect_called_proc_paths_from_expr(base, proc_locations, queue);
-            collect_called_proc_paths_from_expr(start, proc_locations, queue);
+            collect_called_proc_paths_from_expr(base, proc_locations, source_by_module_id, queue);
+            collect_called_proc_paths_from_expr(start, proc_locations, source_by_module_id, queue);
             if let Some(end) = end {
-                collect_called_proc_paths_from_expr(end, proc_locations, queue);
+                collect_called_proc_paths_from_expr(
+                    end,
+                    proc_locations,
+                    source_by_module_id,
+                    queue,
+                );
             }
         }
         ysa_sema::ExprKind::Catch { expr, block, .. } => {
-            collect_called_proc_paths_from_expr(expr, proc_locations, queue);
-            collect_called_proc_paths(block, proc_locations, queue);
+            collect_called_proc_paths_from_expr(expr, proc_locations, source_by_module_id, queue);
+            collect_called_proc_paths(block, proc_locations, source_by_module_id, queue);
         }
         ysa_sema::ExprKind::StructValueLiteral(fields) => {
             for field in fields {
-                collect_called_proc_paths_from_expr(&field.value, proc_locations, queue);
+                collect_called_proc_paths_from_expr(
+                    &field.value,
+                    proc_locations,
+                    source_by_module_id,
+                    queue,
+                );
             }
         }
         ysa_sema::ExprKind::ArrayValueLiteral(values) => {
             for value in values {
-                collect_called_proc_paths_from_expr(value, proc_locations, queue);
+                collect_called_proc_paths_from_expr(
+                    value,
+                    proc_locations,
+                    source_by_module_id,
+                    queue,
+                );
             }
         }
         ysa_sema::ExprKind::TagValueLiteral { value, .. } => {
             if let Some(value) = value {
-                collect_called_proc_paths_from_expr(value, proc_locations, queue);
+                collect_called_proc_paths_from_expr(
+                    value,
+                    proc_locations,
+                    source_by_module_id,
+                    queue,
+                );
             }
         }
         ysa_sema::ExprKind::Int(_)
@@ -698,4 +962,50 @@ fn collect_called_proc_paths_from_expr(
         | ysa_sema::ExprKind::InferredMember(_)
         | ysa_sema::ExprKind::Builtin(_) => {}
     }
+}
+
+fn enqueue_proc_ref_value(
+    expr: &ysa_sema::Expr,
+    proc_locations: &ProcLocations<'_>,
+    source_by_module_id: &SourceProgramsByModuleId,
+    queue: &mut VecDeque<ProcKey>,
+) {
+    if let Some(Value::ProcRef {
+        canonical_path,
+        module_id,
+        decl_id,
+        ..
+    }) = expr.const_value.as_ref()
+        && let Some(source) = source_by_module_id.get(*module_id)
+    {
+        proc_locations.enqueue_if_known(
+            ProcKey::instantiated(source, *decl_id, canonical_path.instantiation.clone()),
+            queue,
+        );
+    }
+}
+
+fn enqueue_resolved_proc(
+    resolved: &ysa_sema::ResolvedName,
+    proc_locations: &ProcLocations<'_>,
+    source_by_module_id: &SourceProgramsByModuleId,
+    queue: &mut VecDeque<ProcKey>,
+) {
+    let Some(decl_id) = resolved.decl_id else {
+        return;
+    };
+    let Some(source) = source_by_module_id.get(resolved.definition_module_id) else {
+        return;
+    };
+    proc_locations.enqueue_if_known(
+        ProcKey::instantiated(
+            source,
+            decl_id,
+            resolved
+                .canonical_path
+                .as_ref()
+                .and_then(|path| path.instantiation.clone()),
+        ),
+        queue,
+    );
 }

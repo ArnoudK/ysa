@@ -1,0 +1,6 @@
+main :: proc(value: ?i32) i32 {
+    match value {
+        Some({ missing: item }) if item => { return item.unknown }
+        None => { return "wrong" }
+    }
+}

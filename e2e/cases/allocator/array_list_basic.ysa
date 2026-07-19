@@ -1,33 +1,33 @@
-ArrayList :: comptime proc(T: type) type {
+pub ArrayList :: comptime proc(T: type) type {
     return struct {
-        size : usize,
-        items : []T,
+        size : u64,
+        items : [](.c_alloc)mut T,
     }
 }
 
-main :: proc() i32 {
-    list : ArrayList(i32) = ArrayList(i32).{
+pub main :: proc() i32 {
+    alloc :: @createAlloc(.c_alloc)
+    list : mut ArrayList(i32) = ArrayList(i32).{
         size: 0,
-        items: @alloc(.c_alloc, .c_alloc, i32, 1),
+        items: alloc.alloc(i32, 1),
     }
-    first_items :: list.items.ptr
-    first_items^ = 20
+    list.items[0] = 20
     list.size = list.size + 1
 
     match list.items.len {
         1 => {
-            list.items = @realloc(.c_alloc, .c_alloc, list.items, list.items.len + 1)
+            list.items = alloc.realloc(list.items, list.items.len + 1)
         }
         _ => {}
     }
     match list.items.len {
         2 => {
-            value :: list.items.ptr^
-            @free(.c_alloc, .c_alloc, list.items)
+            value :: list.items[0]
+            alloc.free(list.items)
             return value
         }
         _ => {
-            @free(.c_alloc, .c_alloc, list.items)
+            alloc.free(list.items)
             return 0
         }
     }

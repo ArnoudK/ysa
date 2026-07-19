@@ -1,6 +1,6 @@
-errno_location :: @extern(.c, "__errno_location", proc() ^mut i32)
+pub errno_location :: @extern(.c, "__errno_location", proc() ^mut i32)
 
-errno :: proc() i32 {
+pub errno :: proc() i32 {
     ptr :: errno_location()
     return ptr^
 }

@@ -1,8 +1,23 @@
+use std::fmt::Debug;
+
 use crate::format_source;
+
+trait Required<T> {
+    fn required(self) -> T;
+}
+
+impl<T, E: Debug> Required<T> for Result<T, E> {
+    fn required(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("test operation failed: {error:?}"),
+        }
+    }
+}
 
 #[test]
 fn formats_current_language_surface() {
-    let source = r#"
+    let source = r"
 main::proc(input:mut Vec2,)i64{
 value::1
 typed:i64:value
@@ -14,9 +29,9 @@ Vec2::struct{
 y:i64,
 x:i64,
 }
-"#;
+";
 
-    let formatted = format_source(source).unwrap();
+    let formatted = format_source(source).required();
     assert_eq!(
         formatted,
         "main :: proc(\n    input: mut Vec2,\n) i64 {\n    value :: 1\n    typed : i64 : value\n    counter := 1\n    return value\n}\n\nVec2 :: struct {\n    y : i64,\n    x : i64,\n}\n"
@@ -25,15 +40,15 @@ x:i64,
 
 #[test]
 fn preserves_definition_notes() {
-    let source = r#"
+    let source = r"
 ; note
 main :: proc () {
     ; local note
     value :: 1
     return value
 }
-"#;
-    let formatted = format_source(source).unwrap();
+";
+    let formatted = format_source(source).required();
     assert_eq!(
         formatted,
         "; note\nmain :: proc() {\n    ; local note\n    value :: 1\n    return value\n}\n"
@@ -42,15 +57,15 @@ main :: proc () {
 
 #[test]
 fn formats_nested_struct_members() {
-    let source = r#"
+    let source = r"
 Vec2::struct{
 x:i64,
 zero::proc()Vec2{
 return value
 }
 }
-"#;
-    let formatted = format_source(source).unwrap();
+";
+    let formatted = format_source(source).required();
     assert_eq!(
         formatted,
         "Vec2 :: struct {\n    x : i64,\n    zero :: proc() Vec2 {\n        return value\n    }\n}\n"
@@ -59,14 +74,14 @@ return value
 
 #[test]
 fn formats_nested_tag_members() {
-    let source = r#"
+    let source = r"
 Node::struct{
 Kind::tag{
 leaf:void,
 }
 }
-"#;
-    let formatted = format_source(source).unwrap();
+";
+    let formatted = format_source(source).required();
     assert_eq!(
         formatted,
         "Node :: struct {\n    Kind :: tag {\n        leaf : void,\n    }\n}\n"
@@ -75,17 +90,34 @@ leaf:void,
 
 #[test]
 fn formats_const_items_and_nested_const_members() {
-    let source = r#"
+    let source = r"
 Name::@This()
 
 Bar::struct{
 Foo::42
 }
-"#;
-    let formatted = format_source(source).unwrap();
+";
+    let formatted = format_source(source).required();
     assert_eq!(
         formatted,
         "Name :: @This()\n\nBar :: struct {\n    Foo :: 42\n}\n"
+    );
+}
+
+#[test]
+fn formats_declaration_level_tests() {
+    assert_eq!(
+        format_source("@test(\"works\"){check(true)}").required(),
+        "@test(\"works\") {\n    check(true)\n}\n"
+    );
+}
+
+#[test]
+fn formats_recursive_match_patterns_and_guards() {
+    let source = "main::proc(value:?Message)i32{match value{Some(.payload|{code:item}|)if item==7=>{return item}_=>{return 0}}}";
+    assert_eq!(
+        format_source(source).required(),
+        "main :: proc(value: ?Message) i32 {\n    match value {\n        Some(.payload |{ code: item }|) if item == 7 => {\n            return item\n        }\n        _ => {\n            return 0\n        }\n    }\n}\n"
     );
 }
 
@@ -97,10 +129,20 @@ std::@import("std")
 debug::std.debug
 }
 "#;
-    let formatted = format_source(source).unwrap();
+    let formatted = format_source(source).required();
     assert_eq!(
         formatted,
         "main :: proc() {\n    std :: @import(\"std\")\n    debug :: std.debug\n}\n"
+    );
+}
+
+#[test]
+fn formats_escaped_string_literals() {
+    let source = "main::proc(){\nvalue::\"line\\n\\\"quoted\\\"\"\n}\n";
+    let formatted = format_source(source).required();
+    assert_eq!(
+        formatted,
+        "main :: proc() {\n    value :: \"line\\n\\\"quoted\\\"\"\n}\n"
     );
 }
 
@@ -114,7 +156,7 @@ head:^i32:ptr
 return "ok"
 }
 "#;
-    let formatted = format_source(source).unwrap();
+    let formatted = format_source(source).required();
     assert_eq!(
         formatted,
         "main :: proc(\n    input: []mut i64,\n    unknown: [*]mut u8,\n    inline: [3]i32,\n    ptr: ^f32,\n) string {\n    view : [](.c_alloc)mut u8 : input\n    values : [3]i32 : [1, 2, 3]\n    head : ^i32 : ptr\n    return \"ok\"\n}\n"
@@ -123,13 +165,13 @@ return "ok"
 
 #[test]
 fn formats_negative_integer_literals() {
-    let source = r#"
+    let source = r"
 main::proc()i32{
 value:i32:-12
 return value
 }
-"#;
-    let formatted = format_source(source).unwrap();
+";
+    let formatted = format_source(source).required();
     assert_eq!(
         formatted,
         "main :: proc() i32 {\n    value : i32 : -12\n    return value\n}\n"
@@ -138,7 +180,7 @@ return value
 
 #[test]
 fn formats_for_loops() {
-    let source = r#"
+    let source = r"
 main::proc(args:[]string,)i32{
 sum:=0
 for 0..<10|index|{
@@ -150,8 +192,8 @@ sum=sum+item.len
 }
 return sum
 }
-"#;
-    let formatted = format_source(source).unwrap();
+";
+    let formatted = format_source(source).required();
     assert_eq!(
         formatted,
         "main :: proc(\n    args: []string,\n) i32 {\n    sum := 0\n    for 0..<10 |index| {\n        sum = sum + index\n    }\n    for args |index, item| {\n        sum = sum + index\n        sum = sum + item.len\n    }\n    return sum\n}\n"
@@ -160,7 +202,7 @@ return sum
 
 #[test]
 fn formats_while_loops_and_pointer_ops() {
-    let source = r#"
+    let source = r"
 main::proc(ptr:^mut i32,)i32{
 running:=true
 while running{
@@ -169,8 +211,8 @@ running=false
 }
 return ptr^
 }
-"#;
-    let formatted = format_source(source).unwrap();
+";
+    let formatted = format_source(source).required();
     assert_eq!(
         formatted,
         "main :: proc(\n    ptr: ^mut i32,\n) i32 {\n    running := true\n    while running {\n        ptr^ = 7\n        running = false\n    }\n    return ptr^\n}\n"

@@ -127,6 +127,20 @@ For GC-enabled runtime code, this also implies:
 - LLVM statepoint passes can only be enabled on code using GC-managed allocation.
 
 More generally, allocation policy should be a comptime-known compiler input.
+
+## Performance regression gates
+
+`cargo run -p xtask -- benchmark` measures a representative application compile,
+compiler allocation count and allocated bytes, Linux peak resident memory, LSP
+open/change latency, and isolated clean and incremental workspace checks. Native
+x86_64 and AArch64 CI enforce the ceilings stored in
+`xtask/benchmark-budgets.toml`. Use `--quick` to omit the two isolated Cargo
+checks and `--no-check` to report measurements without enforcing ceilings.
+
+Native CI also runs the workspace under Rust address, leak, and undefined
+behavior sanitizers on both supported architectures. These jobs use the pinned
+`nightly-2026-07-01` toolchain so sanitizer behavior cannot drift independently
+of a source change.
 That allows the semantic layer and MIR to distinguish:
 
 - `.c_alloc` and `.arena_alloc` paths, which produce raw references

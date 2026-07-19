@@ -136,7 +136,7 @@ The config model should separate:
 - build defaults,
 - target selection,
 - backend selection,
-- link configuration,
+- source-declared native dependencies,
 - runtime execution configuration.
 
 The driver now resolves an internal model with:
@@ -144,9 +144,7 @@ The driver now resolves an internal model with:
 - build target,
 - backend,
 - build profile,
-- linker,
-- optional sysroot,
-- optional extra link args,
+- inferred linker toolchain,
 - execution runner.
 
 Host target linking defaults to:
@@ -166,15 +164,15 @@ The sysroot path must point at an installed aarch64 Linux sysroot.
 Today configuration can come from:
 
 - project config in the nearest `ysa.toml`
-- CLI flags like `--target`, `--backend`, `--profile`, `--release`, `--linker`, `--sysroot`, `--link-arg`, and `--runner`
-- environment input for the default arm64 sysroot via `YSA_AARCH64_LINUX_SYSROOT`
+- CLI flags like `--target`, `--backend`, `--profile`, `--release`, and `--runner`
+- compiler-bundle or installed-toolchain discovery for the arm64 target runtime
 
 The intended precedence is:
 
-1. CLI flags
-2. target-scoped project config in the nearest `ysa.toml`
+1. target/profile CLI flags
+2. target-scoped backend/runtime project config in the nearest `ysa.toml`
 3. project build defaults in the nearest `ysa.toml`
-4. environment fallback
+4. toolchain environment discovery
 5. host inference
 
 Config shape:
@@ -188,10 +186,6 @@ profile = "dev"
 [targets."aarch64-linux"]
 backend = "llvm"
 
-[targets."aarch64-linux".link]
-linker = "aarch64-linux-gnu-gcc"
-sysroot = "/opt/sysroots/aarch64-linux-gnu"
-
 [targets."aarch64-linux".runtime]
 runner = ["qemu-aarch64", "-L", "/opt/sysroots/aarch64-linux-gnu"]
 
@@ -202,9 +196,10 @@ relocation_model = "default"
 code_model = "default"
 ```
 
-`linker` and `sysroot` paths may be relative; they are resolved relative to the directory containing `ysa.toml`.
-
-The schema is strict. Flat target keys like `linker`, `sysroot`, and `runner` directly under `[targets."<target>"]` are rejected. Use `[targets."<target>".link]` and `[targets."<target>".runtime]`.
+The schema is strict. Linker executables, arbitrary linker arguments, and native
+library requirements are not accepted as project configuration. YSA source uses
+`@link(...)` for native dependencies; the driver discovers the target toolchain.
+Runtime runners remain target-scoped execution configuration.
 Canonical names are also strict. Use `x86_64-linux` or `aarch64-linux` for targets and `dev` or `release` for profiles.
 
 Only backend `llvm` is implemented today.
@@ -222,12 +217,24 @@ For GC-enabled code, the backend/runtime contract is:
 
 - GC-enabled functions use LLVM `statepoint-example`
 - GC-managed references lower to `addrspace(1)`
-- the pass pipeline runs `mem2reg`, `place-safepoints`, and `rewrite-statepoints-for-gc`
+- release code runs the normal optimizer before `place-safepoints` and
+  `rewrite-statepoints-for-gc`, so LLVM computes roots from the final optimized SSA graph
+- GC allocation/reallocation wrappers stay uninlined so their `addrspace(1)` returns remain
+  unambiguous base pointers during statepoint rewriting
+- the native entry keeps its managed call uninlined so safepoints cannot move ahead of runtime
+  creation and thread registration
 - the runtime parses `.llvm_stackmaps` from the final ELF image
-- collection stops registered mutator threads at safepoints and resolves exact live roots from recorded machine locations
+- generated GC frames retain frame pointers and unwind tables
+- collection resolves every registered thread's full stack from recorded machine locations
+- the initial and final root snapshots stop mutators briefly; marking runs concurrently between
+  them, and snapshot sweeping finishes before the final stop is released
+- traced heap loads/stores and traced bulk operations use atomic acquire/release edges and an insertion barrier
+- ordinary native calls exit and re-enter managed execution explicitly
+- native externs reject GC references unless declared with `.gc_unsafe`; that mode borrows references only for the dynamic call and excludes collection for that interval
 
 This is an exact safepoint-based collector interface, not a conservative stack scan.
-The current collector is still non-moving and does not yet trace through GC references stored inside heap objects.
+The collector is nonmoving and traces recursively generated layouts for GC
+pointers, slices, aggregates, options, error unions, and fixed arrays.
 
 ## Test Layers
 
@@ -260,7 +267,6 @@ e2e tests through QEMU arm64:
 
 ```sh
 YSA_NATIVE_E2E_TARGET=aarch64-linux \
-YSA_AARCH64_LINUX_SYSROOT=/opt/sysroots/aarch64-linux-gnu \
 cargo test -p ysa-driver
 ```
 

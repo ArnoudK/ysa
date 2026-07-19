@@ -14,7 +14,10 @@ use inkwell::{
 };
 use llvm_sys::debuginfo::LLVMDIBuilderInsertDeclareRecordBefore;
 
-use super::*;
+use super::{
+    Arc, BackendError, Context, DILexicalBlock, DISubprogram, HashMap, MirFunction, MirModule,
+    ModuleDebugInfo, ModuleLowerer, RefCell, Statement, Terminator, Type, aggregate_key,
+};
 
 const DW_ATE_ADDRESS: u32 = 1;
 const DW_ATE_BOOLEAN: u32 = 2;
@@ -66,7 +69,7 @@ pub(super) fn create_debug_info<'ctx>(
 
 pub(super) fn function_debug_line(function: &MirFunction, mir: &MirModule) -> u32 {
     for block in &function.blocks {
-        for statement in &block.statements {
+        if let Some(statement) = block.statements.first() {
             let span = match statement {
                 Statement::Assign { source, .. } | Statement::Eval { source, .. } => source.span,
             };
@@ -130,161 +133,20 @@ pub(super) fn debug_type_for<'ctx>(
         )),
         Type::F32 => debug_basic_type(module, "f32", 32, DW_ATE_FLOAT),
         Type::F64 => debug_basic_type(module, "f64", 64, DW_ATE_FLOAT),
-        Type::Pointer { pointee, .. } => {
-            let pointee_ty = debug_type_for(module, pointee)?;
-            let type_name = debug_type_name(ty);
-            Ok(debug
-                .builder
-                .create_pointer_type(
-                    &type_name,
-                    pointee_ty,
-                    module.target.pointer_size() * 8,
-                    0,
-                    AddressSpace::default(),
-                )
-                .as_type())
-        }
-        Type::UnknownArray { element, .. } => {
-            let element_ty = debug_type_for(module, element)?;
-            let type_name = debug_type_name(ty);
-            Ok(debug
-                .builder
-                .create_pointer_type(
-                    &type_name,
-                    element_ty,
-                    module.target.pointer_size() * 8,
-                    0,
-                    AddressSpace::default(),
-                )
-                .as_type())
-        }
-        Type::FixedArray { element, len } => {
-            let element_ty = debug_type_for(module, element)?;
-            let element_basic_ty = module.lower_basic_type(element)?;
-            let element_size = module
-                .target_data
-                .get_store_size(&element_basic_ty.as_any_type_enum());
-            let element_align = module
-                .target_data
-                .get_abi_alignment(&element_basic_ty.as_any_type_enum());
-            let upper = i64::try_from(*len).map_err(|_| {
-                BackendError::InvalidMir("fixed array debug length is too large".to_string())
-            })?;
-            Ok(debug
-                .builder
-                .create_array_type(
-                    element_ty,
-                    element_size.saturating_mul(*len).saturating_mul(8),
-                    element_align.saturating_mul(8),
-                    &[Range {
-                        start: 0,
-                        end: upper,
-                    }],
-                )
-                .as_type())
-        }
+        Type::Pointer { pointee, .. }
+        | Type::UnknownArray {
+            element: pointee, ..
+        } => debug_pointer_type(module, ty, pointee),
+        Type::Atomic(inner) => debug_type_for(module, inner),
+        Type::FixedArray { element, len } => debug_fixed_array_type(module, element, *len),
         Type::Aggregate(aggregate) => debug_aggregate_type(module, aggregate),
-        Type::Option(inner) => {
-            let field_names = [String::from("$tag"), String::from("$some")];
-            let field_types = [Type::Bool, inner.as_ref().clone()];
-            debug_lowered_composite_type(
-                module,
-                &debug_type_name(ty),
-                ty,
-                &field_names,
-                &field_types,
-            )
-        }
-        Type::ErrorUnion { error, payload } => {
-            let field_names = [
-                String::from("$tag"),
-                String::from("$err"),
-                String::from("$ok"),
-            ];
-            let field_types = [Type::Bool, error.as_ref().clone(), payload.as_ref().clone()];
-            debug_lowered_composite_type(
-                module,
-                &debug_type_name(ty),
-                ty,
-                &field_names,
-                &field_types,
-            )
-        }
-        Type::String => {
-            let field_names = [String::from("len"), String::from("bytes")];
-            let field_types = [
-                Type::U64,
-                Type::Pointer {
-                    pointee: Arc::new(Type::U8),
-                    mutable: false,
-                    gc_managed: false,
-                    allocator: None,
-                },
-            ];
-            debug_lowered_composite_type(
-                module,
-                &debug_type_name(ty),
-                ty,
-                &field_names,
-                &field_types,
-            )
-        }
-        Type::Slice {
-            element,
-            zero_terminated: _,
-            gc_managed,
-            allocator,
-            mutable,
-        } => {
-            let field_names = [String::from("len"), String::from("ptr")];
-            let field_types = [
-                Type::U64,
-                Type::Pointer {
-                    pointee: element.clone(),
-                    mutable: *mutable,
-                    gc_managed: *gc_managed,
-                    allocator: *allocator,
-                },
-            ];
-            debug_lowered_composite_type(
-                module,
-                &debug_type_name(ty),
-                ty,
-                &field_names,
-                &field_types,
-            )
-        }
+        Type::Option(_)
+        | Type::ErrorUnion { .. }
+        | Type::String
+        | Type::Slice { .. }
+        | Type::Allocator
+        | Type::Gc => debug_builtin_composite_type(module, ty),
         Type::Unit => debug_basic_type(module, "void", 0, DW_ATE_ADDRESS),
-        Type::Allocator => debug_lowered_composite_type(
-            module,
-            "Allocator",
-            ty,
-            &["kind".to_string(), "state".to_string()],
-            &[
-                Type::U8,
-                Type::Pointer {
-                    pointee: Arc::new(Type::U8),
-                    mutable: true,
-                    gc_managed: false,
-                    allocator: None,
-                },
-            ],
-        ),
-        Type::Gc => debug_lowered_composite_type(
-            module,
-            "GC",
-            ty,
-            &["kind".to_string(), "state".to_string()],
-            &[
-                Type::U8,
-                Type::Pointer {
-                    pointee: Arc::new(Type::U8),
-                    mutable: true,
-                    gc_managed: false,
-                    allocator: None,
-                },
-            ],
-        ),
         Type::Type
         | Type::Abi
         | Type::Target
@@ -293,25 +155,166 @@ pub(super) fn debug_type_for<'ctx>(
         | Type::TargetOs
         | Type::Link
         | Type::LinkSet
+        | Type::MemoryOrder
         | Type::Module(_)
         | Type::Unknown => Err(BackendError::Unsupported(format!(
-            "debug info for type `{:?}` is not supported",
-            ty
+            "debug info for type `{ty:?}` is not supported"
         ))),
         Type::Proc { .. } => {
             let pointee_ty = debug_basic_type(module, "u8", 8, DW_ATE_UNSIGNED)?;
+            let pointer_bits = debug_pointer_bits(module)?;
             Ok(debug
                 .builder
-                .create_pointer_type(
-                    "proc",
-                    pointee_ty,
-                    module.target.pointer_size() * 8,
-                    0,
-                    AddressSpace::default(),
-                )
+                .create_pointer_type("proc", pointee_ty, pointer_bits, 0, AddressSpace::default())
                 .as_type())
         }
     }
+}
+
+fn debug_pointer_type<'ctx>(
+    module: &ModuleLowerer<'ctx, '_, '_>,
+    ty: &Type,
+    pointee: &Type,
+) -> Result<DIType<'ctx>, BackendError> {
+    let debug = module.debug.as_ref().ok_or_else(|| {
+        BackendError::Unsupported("debug type requested without debug info enabled".to_string())
+    })?;
+    let pointee_ty = debug_type_for(module, pointee)?;
+    let pointer_bits = debug_pointer_bits(module)?;
+    Ok(debug
+        .builder
+        .create_pointer_type(
+            &debug_type_name(ty),
+            pointee_ty,
+            pointer_bits,
+            0,
+            AddressSpace::default(),
+        )
+        .as_type())
+}
+
+fn debug_pointer_bits(module: &ModuleLowerer<'_, '_, '_>) -> Result<u64, BackendError> {
+    module
+        .target
+        .pointer_size()
+        .and_then(|bytes| bytes.checked_mul(8))
+        .ok_or_else(|| {
+            BackendError::Unsupported(format!(
+                "target `{}` does not have a supported debug pointer representation",
+                module.target.name()
+            ))
+        })
+}
+
+fn debug_fixed_array_type<'ctx>(
+    module: &ModuleLowerer<'ctx, '_, '_>,
+    element: &Type,
+    len: u64,
+) -> Result<DIType<'ctx>, BackendError> {
+    let debug = module.debug.as_ref().ok_or_else(|| {
+        BackendError::Unsupported("debug type requested without debug info enabled".to_string())
+    })?;
+    let element_ty = debug_type_for(module, element)?;
+    let element_basic_ty = module.lower_basic_type(element)?;
+    let element_size = module
+        .target_data
+        .get_store_size(&element_basic_ty.as_any_type_enum());
+    let element_align = module
+        .target_data
+        .get_abi_alignment(&element_basic_ty.as_any_type_enum());
+    let upper = i64::try_from(len).map_err(|_| {
+        BackendError::InvalidMir("fixed array debug length is too large".to_string())
+    })?;
+    Ok(debug
+        .builder
+        .create_array_type(
+            element_ty,
+            element_size.saturating_mul(len).saturating_mul(8),
+            element_align.saturating_mul(8),
+            &[Range {
+                start: 0,
+                end: upper,
+            }],
+        )
+        .as_type())
+}
+
+fn debug_builtin_composite_type<'ctx>(
+    module: &ModuleLowerer<'ctx, '_, '_>,
+    ty: &Type,
+) -> Result<DIType<'ctx>, BackendError> {
+    let (name, field_names, field_types) = match ty {
+        Type::Option(inner) => (
+            debug_type_name(ty),
+            vec![String::from("$tag"), String::from("$some")],
+            vec![Type::Bool, inner.as_ref().clone()],
+        ),
+        Type::ErrorUnion { error, payload } => (
+            debug_type_name(ty),
+            vec![
+                String::from("$tag"),
+                String::from("$err"),
+                String::from("$ok"),
+            ],
+            vec![Type::Bool, error.as_ref().clone(), payload.as_ref().clone()],
+        ),
+        Type::String => (
+            debug_type_name(ty),
+            vec![String::from("len"), String::from("bytes")],
+            vec![
+                Type::U64,
+                Type::Pointer {
+                    pointee: Arc::new(Type::U8),
+                    mutable: false,
+                    gc_managed: false,
+                    allocator: None,
+                },
+            ],
+        ),
+        Type::Slice {
+            element,
+            gc_managed,
+            allocator,
+            mutable,
+            ..
+        } => (
+            debug_type_name(ty),
+            vec![String::from("len"), String::from("ptr")],
+            vec![
+                Type::U64,
+                Type::Pointer {
+                    pointee: Arc::clone(element),
+                    mutable: *mutable,
+                    gc_managed: *gc_managed,
+                    allocator: *allocator,
+                },
+            ],
+        ),
+        Type::Allocator | Type::Gc => (
+            if matches!(ty, Type::Allocator) {
+                "Allocator"
+            } else {
+                "GC"
+            }
+            .to_string(),
+            vec![String::from("kind"), String::from("state")],
+            vec![
+                Type::U8,
+                Type::Pointer {
+                    pointee: Arc::new(Type::U8),
+                    mutable: true,
+                    gc_managed: false,
+                    allocator: None,
+                },
+            ],
+        ),
+        _ => {
+            return Err(BackendError::InvalidMir(format!(
+                "type `{ty:?}` is not a built-in debug composite"
+            )));
+        }
+    };
+    debug_lowered_composite_type(module, &name, ty, &field_names, &field_types)
 }
 
 pub(super) fn debug_basic_type<'ctx>(
@@ -359,7 +362,7 @@ pub(super) fn build_debug_composite_type<'ctx>(
         let member_name = debug_member_name(field_name);
         let member_ty = debug_type_for(module, field_ty)?;
         let llvm_field_ty = llvm_struct
-            .get_field_type_at_index(index as u32)
+            .get_field_type_at_index(crate::llvm_index(index, "debug field index")?)
             .ok_or_else(|| {
                 BackendError::InvalidMir(format!("missing LLVM field {index} for `{name}`"))
             })?;
@@ -367,7 +370,10 @@ pub(super) fn build_debug_composite_type<'ctx>(
         let align_bits = module.target_data.get_abi_alignment(&llvm_field_ty) * 8;
         let offset_bits = module
             .target_data
-            .offset_of_element(&llvm_struct, index as u32)
+            .offset_of_element(
+                &llvm_struct,
+                crate::llvm_index(index, "debug field offset index")?,
+            )
             .unwrap_or(0)
             * 8;
         members.push(
@@ -420,21 +426,12 @@ pub(super) fn debug_aggregate_type<'ctx>(
     module: &ModuleLowerer<'ctx, '_, '_>,
     aggregate: &ysa_sema::AggregateType,
 ) -> Result<DIType<'ctx>, BackendError> {
-    let shape_key = aggregate_key_if_known(aggregate)
-        .or_else(|| {
-            let name = aggregate.name.rsplit('.').next().unwrap_or(&aggregate.name);
-            let mut matches = module
-                .mir
-                .structs
-                .iter()
-                .filter(|(_, shape)| shape.name == name)
-                .map(|(key, _)| key.clone());
-            let first = matches.next()?;
-            matches.next().is_none().then_some(first)
-        })
-        .ok_or_else(|| {
-            BackendError::InvalidMir(format!("missing MIR shape for `{}`", aggregate.name))
-        })?;
+    let shape_key = aggregate_key(aggregate).ok_or_else(|| {
+        BackendError::InvalidMir(format!(
+            "aggregate `{}` has unresolved semantic identity",
+            aggregate.name
+        ))
+    })?;
     if let Some(cached) = module
         .debug_aggregate_types
         .borrow()
@@ -446,6 +443,8 @@ pub(super) fn debug_aggregate_type<'ctx>(
     let debug = module.debug.as_ref().ok_or_else(|| {
         BackendError::Unsupported("aggregate debug type requested without debug info".to_string())
     })?;
+    // SAFETY: LLVM requires a temporary derived type to break recursive aggregate debug-type
+    // construction. The placeholder is replaced below before debug info is finalized.
     let placeholder = unsafe {
         debug
             .builder
@@ -456,7 +455,7 @@ pub(super) fn debug_aggregate_type<'ctx>(
         .borrow_mut()
         .insert(shape_key.clone(), placeholder);
 
-    let shape = module.mir.structs.get(&shape_key).ok_or_else(|| {
+    let shape = module.mir.structs.get_key(&shape_key).ok_or_else(|| {
         BackendError::InvalidMir(format!("missing MIR shape for `{}`", aggregate.name))
     })?;
     let llvm_struct = module
@@ -482,6 +481,8 @@ pub(super) fn debug_aggregate_type<'ctx>(
         debug.compile_unit.as_debug_info_scope(),
         0,
     );
+    // SAFETY: `placeholder` was created by this builder for this context and has not previously
+    // been replaced; `typedef` is the completed type that occupies the same recursive slot.
     unsafe {
         debug
             .builder
@@ -535,6 +536,7 @@ pub(super) fn debug_type_name(ty: &Type) -> String {
         Type::ErrorUnion { error, payload } => {
             format!("{}!{}", debug_type_name(error), debug_type_name(payload))
         }
+        Type::Atomic(inner) => format!("@atomic({})", debug_type_name(inner)),
         Type::Type => "type".to_string(),
         Type::Allocator => "Allocator".to_string(),
         Type::Gc => "GC".to_string(),
@@ -545,6 +547,7 @@ pub(super) fn debug_type_name(ty: &Type) -> String {
         Type::TargetOs => "TargetOs".to_string(),
         Type::Link => "Link".to_string(),
         Type::LinkSet => "LinkSet".to_string(),
+        Type::MemoryOrder => "MemoryOrder".to_string(),
         Type::Proc { .. } => "proc".to_string(),
         Type::Module(name) => format!("module({name:?})"),
         Type::Unknown => "unknown".to_string(),

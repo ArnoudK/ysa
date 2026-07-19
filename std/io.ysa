@@ -1,10 +1,10 @@
-time_platform :: @import("./platform/time.ysa")
-thread_platform :: @import("./platform/thread.ysa")
-event_platform :: @import("./platform/event.ysa")
+pub time_platform :: @import("./platform/time.ysa")
+pub thread_platform :: @import("./platform/thread.ysa")
+pub event_platform :: @import("./platform/event.ysa")
 
-Event :: event_platform.Event
+pub Event :: event_platform.Event
 
-Error :: error {
+pub Error :: error {
     unsupported,
     interrupted,
     canceled,
@@ -16,26 +16,26 @@ Error :: error {
     unexpected,
 }
 
-Mode :: tag {
+pub Mode :: tag {
     sync : void,
     threaded : void,
     evented : void,
 }
 
-Limit :: tag {
+pub Limit :: tag {
     unlimited : void,
     limited : u64,
 }
 
-limit_unlimited :: proc() Limit {
+pub limit_unlimited :: proc() Limit {
     return Limit.unlimited{}
 }
 
-limit_limited :: proc(n: u64) Limit {
+pub limit_limited :: proc(n: u64) Limit {
     return Limit.limited{n}
 }
 
-limit_min :: proc(a: Limit, b: Limit) Limit {
+pub limit_min :: proc(a: Limit, b: Limit) Limit {
     match a {
         .unlimited => {
             return b
@@ -60,7 +60,7 @@ limit_min :: proc(a: Limit, b: Limit) Limit {
     }
 }
 
-limit_min_int :: proc(limit: Limit, n: u64) u64 {
+pub limit_min_int :: proc(limit: Limit, n: u64) u64 {
     match limit {
         .unlimited => {
             return n
@@ -78,7 +78,7 @@ limit_min_int :: proc(limit: Limit, n: u64) u64 {
     }
 }
 
-limit_to_int :: proc(limit: Limit) ?u64 {
+pub limit_to_int :: proc(limit: Limit) ?u64 {
     match limit {
         .unlimited => {
             return None
@@ -89,7 +89,7 @@ limit_to_int :: proc(limit: Limit) ?u64 {
     }
 }
 
-limit_subtract :: proc(limit: Limit, amount: u64) ?Limit {
+pub limit_subtract :: proc(limit: Limit, amount: u64) ?Limit {
     match limit {
         .unlimited => {
             return Some(Limit.unlimited{})
@@ -107,17 +107,17 @@ limit_subtract :: proc(limit: Limit, amount: u64) ?Limit {
     }
 }
 
-limit_slice :: proc(limit: Limit, bytes: []u8) []u8 {
+pub limit_slice :: proc(limit: Limit, bytes: []u8) []u8 {
     end :: limit_min_int(limit, bytes.len)
     return bytes[0..end]
 }
 
-limit_slice_mut :: proc(limit: Limit, bytes: []mut u8) []mut u8 {
+pub limit_slice_mut :: proc(limit: Limit, bytes: []mut u8) []mut u8 {
     end :: limit_min_int(limit, bytes.len)
     return bytes[0..end]
 }
 
-Clock :: tag {
+pub Clock :: tag {
     real : void,
     awake : void,
     boot : void,
@@ -125,21 +125,21 @@ Clock :: tag {
     cpu_thread : void,
 }
 
-Duration :: struct {
+pub Duration :: struct {
     nanoseconds : i64,
 }
 
-Timestamp :: struct {
+pub Timestamp :: struct {
     nanoseconds : i64,
 }
 
-Timeout :: tag {
+pub Timeout :: tag {
     none : void,
     duration : Duration,
     deadline : Timestamp,
 }
 
-Group :: struct {
+pub Group :: struct {
     canceled : bool,
     completed : u64,
     failed : bool,
@@ -148,7 +148,7 @@ Group :: struct {
     tail : ?^mut FutureState,
 }
 
-FutureState :: struct {
+pub FutureState :: struct {
     done : bool,
     canceled : bool,
     failed : bool,
@@ -159,23 +159,23 @@ FutureState :: struct {
     next : ?^mut FutureState,
 }
 
-ThreadTask :: struct {
+pub ThreadTask :: struct {
     task : proc() Error!void,
     state : ^mut FutureState,
 }
 
-EventTask :: struct {
+pub EventTask :: struct {
     run : proc(arg: ^mut u8) void,
     arg : ^mut u8,
     next : ?^mut EventTask,
 }
 
-EventVoidTask :: struct {
+pub EventVoidTask :: struct {
     task : proc() Error!void,
     state : ^mut FutureState,
 }
 
-ThreadValueTask :: comptime proc(T: type) type {
+pub ThreadValueTask :: comptime proc(T: type) type {
     return struct {
         task : proc() Error!T,
         state : ^mut FutureState,
@@ -184,7 +184,7 @@ ThreadValueTask :: comptime proc(T: type) type {
     }
 }
 
-EventValueTask :: comptime proc(T: type) type {
+pub EventValueTask :: comptime proc(T: type) type {
     return struct {
         task : proc() Error!T,
         state : ^mut FutureState,
@@ -193,13 +193,13 @@ EventValueTask :: comptime proc(T: type) type {
     }
 }
 
-EventLoop :: struct {
+pub EventLoop :: struct {
     head : ?^mut EventTask,
     tail : ?^mut EventTask,
     events : []mut Event,
 }
 
-Future :: struct {
+pub Future :: struct {
     done : bool,
     canceled : bool,
     failed : bool,
@@ -207,7 +207,7 @@ Future :: struct {
     state : ?^mut FutureState,
 }
 
-FutureValue :: comptime proc(T: type) type {
+pub FutureValue :: comptime proc(T: type) type {
     return struct {
         done : bool,
         canceled : bool,
@@ -217,7 +217,7 @@ FutureValue :: comptime proc(T: type) type {
     }
 }
 
-BufferReader :: struct {
+pub BufferReader :: struct {
     bytes : []u8,
     cursor : u64,
 
@@ -243,7 +243,7 @@ BufferReader :: struct {
     }
 }
 
-BufferWriter :: struct {
+pub BufferWriter :: struct {
     bytes : []mut u8,
     cursor : u64,
 
@@ -280,7 +280,7 @@ BufferWriter :: struct {
     }
 }
 
-BufferedReader :: comptime proc(R: @conforms(Reader)) type {
+pub BufferedReader :: comptime proc(R: @conforms(Reader)) type {
     return struct {
         reader : ^mut R,
         buffer : []mut u8,
@@ -321,11 +321,11 @@ BufferedReader :: comptime proc(R: @conforms(Reader)) type {
     }
 }
 
-read_some :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, out: []mut u8) Error!u64 {
+pub read_some :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, out: []mut u8) Error!u64 {
     return try reader^.read(io, out)
 }
 
-BufferedWriter :: comptime proc(W: @conforms(Writer)) type {
+pub BufferedWriter :: comptime proc(W: @conforms(Writer)) type {
     return struct {
         writer : ^mut W,
         buffer : []mut u8,
@@ -398,11 +398,11 @@ BufferedWriter :: comptime proc(W: @conforms(Writer)) type {
     }
 }
 
-write_some :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!u64 {
+pub write_some :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!u64 {
     return try writer^.write(io, bytes)
 }
 
-Io :: struct {
+pub Io :: struct {
     mode : Mode,
     canceled : bool,
     alloc : Allocator,
@@ -1069,28 +1069,28 @@ Io :: struct {
 
 }
 
-Reader :: protocol {
+pub Reader :: protocol {
     read :: proc(self: ^mut Self, io: Io, out: []mut u8) Error!u64
 }
 
-Writer :: protocol {
+pub Writer :: protocol {
     write :: proc(self: ^mut Self, io: Io, bytes: []u8) Error!u64
 }
 
-Flusher :: protocol {
+pub Flusher :: protocol {
     flush :: proc(self: ^mut Self, io: Io) Error!void
 }
 
-Seekable :: protocol {
+pub Seekable :: protocol {
     seek_to :: proc(self: ^mut Self, io: Io, offset: u64) Error!void
     seek_by :: proc(self: ^mut Self, io: Io, offset: i64) Error!void
 }
 
-Closable :: protocol {
+pub Closable :: protocol {
     close :: proc(self: ^mut Self, io: Io) Error!void
 }
 
-sync :: proc() Io {
+pub sync :: proc() Io {
     return Io.{
         mode: Mode.sync{},
         canceled: false,
@@ -1099,7 +1099,7 @@ sync :: proc() Io {
     }
 }
 
-threaded :: proc(alloc: Allocator) Io {
+pub threaded :: proc(alloc: Allocator) Io {
     return Io.{
         mode: Mode.threaded{},
         canceled: false,
@@ -1108,7 +1108,7 @@ threaded :: proc(alloc: Allocator) Io {
     }
 }
 
-evented :: proc(alloc: Allocator) Io {
+pub evented :: proc(alloc: Allocator) Io {
     loop : mut ^mut EventLoop = alloc.create(EventLoop)
     loop^.head = None
     loop^.tail = None
@@ -1121,7 +1121,7 @@ evented :: proc(alloc: Allocator) Io {
     }
 }
 
-clock_id :: proc(clock: Clock) i32 {
+pub clock_id :: proc(clock: Clock) i32 {
     match clock {
         .real => {
             return time_platform.CLOCK_REALTIME
@@ -1141,14 +1141,14 @@ clock_id :: proc(clock: Clock) i32 {
     }
 }
 
-empty_timespec :: proc() time_platform.Timespec {
+pub empty_timespec :: proc() time_platform.Timespec {
     return time_platform.Timespec.{
         seconds: 0,
         nanoseconds: 0,
     }
 }
 
-timespec_from_nanoseconds :: proc(nanoseconds: i64) time_platform.Timespec {
+pub timespec_from_nanoseconds :: proc(nanoseconds: i64) time_platform.Timespec {
     billion : i64 = 1000000000
     return time_platform.Timespec.{
         seconds: nanoseconds / billion,
@@ -1156,7 +1156,7 @@ timespec_from_nanoseconds :: proc(nanoseconds: i64) time_platform.Timespec {
     }
 }
 
-last_error :: proc() Error {
+pub last_error :: proc() Error {
     err :: time_platform.errno()
     match err == 4 {
         true => {
@@ -1191,7 +1191,7 @@ last_error :: proc() Error {
     return Error.unexpected
 }
 
-error_from_code :: proc(code: i32) Error {
+pub error_from_code :: proc(code: i32) Error {
     match code == 4 {
         true => {
             return Error.interrupted
@@ -1225,7 +1225,7 @@ error_from_code :: proc(code: i32) Error {
     return Error.unexpected
 }
 
-state_future :: proc(state: ^mut FutureState) Future {
+pub state_future :: proc(state: ^mut FutureState) Future {
     return Future.{
         done: state^.done,
         canceled: state^.canceled,
@@ -1235,7 +1235,7 @@ state_future :: proc(state: ^mut FutureState) Future {
     }
 }
 
-enqueue_event_task :: proc(loop: ^mut EventLoop, task: ^mut EventTask) void {
+pub enqueue_event_task :: proc(loop: ^mut EventLoop, task: ^mut EventTask) void {
     match loop^.head {
         Some(_) => {}
         None => {
@@ -1251,7 +1251,7 @@ enqueue_event_task :: proc(loop: ^mut EventLoop, task: ^mut EventTask) void {
     loop^.tail = Some(task)
 }
 
-thread_start :: proc(arg: ^mut u8) ^mut u8 {
+pub thread_start :: proc(arg: ^mut u8) ^mut u8 {
     thread_task : mut ^mut ThreadTask = @ptrCast(^mut ThreadTask, arg)
     state : mut ^mut FutureState = thread_task^.state
     match state^.canceled {
@@ -1275,7 +1275,7 @@ thread_start :: proc(arg: ^mut u8) ^mut u8 {
     return arg
 }
 
-event_void_runner :: proc(arg: ^mut u8) void {
+pub event_void_runner :: proc(arg: ^mut u8) void {
     event_task : mut ^mut EventVoidTask = @ptrCast(^mut EventVoidTask, arg)
     state : mut ^mut FutureState = event_task^.state
     match state^.canceled {
@@ -1302,7 +1302,7 @@ event_void_runner :: proc(arg: ^mut u8) void {
     return
 }
 
-thread_value_start :: proc(T: type, arg: ^mut u8) ^mut u8 {
+pub thread_value_start :: proc(T: type, arg: ^mut u8) ^mut u8 {
     value_task : mut ^mut ThreadValueTask(T) = @ptrCast(^mut ThreadValueTask(T), arg)
     state : mut ^mut FutureState = value_task^.state
     out : mut ^mut FutureValue(T) = value_task^.out
@@ -1344,7 +1344,7 @@ thread_value_start :: proc(T: type, arg: ^mut u8) ^mut u8 {
     return arg
 }
 
-event_value_runner :: proc(T: type, arg: ^mut u8) void {
+pub event_value_runner :: proc(T: type, arg: ^mut u8) void {
     value_task : mut ^mut EventValueTask(T) = @ptrCast(^mut EventValueTask(T), arg)
     state : mut ^mut FutureState = value_task^.state
     out : mut ^mut FutureValue(T) = value_task^.out
@@ -1389,7 +1389,7 @@ event_value_runner :: proc(T: type, arg: ^mut u8) void {
     return
 }
 
-group :: proc() Group {
+pub group :: proc() Group {
     return Group.{
         canceled: false,
         completed: 0,
@@ -1400,21 +1400,21 @@ group :: proc() Group {
     }
 }
 
-buffer_reader :: proc(bytes: []u8) BufferReader {
+pub buffer_reader :: proc(bytes: []u8) BufferReader {
     return BufferReader.{
         bytes: bytes,
         cursor: 0,
     }
 }
 
-buffer_writer :: proc(bytes: []mut u8) BufferWriter {
+pub buffer_writer :: proc(bytes: []mut u8) BufferWriter {
     return BufferWriter.{
         bytes: bytes,
         cursor: 0,
     }
 }
 
-read_exact :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, out: []mut u8) Error!void {
+pub read_exact :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, out: []mut u8) Error!void {
     copied : u64 = 0
     keep_going : bool = true
     match copied == out.len {
@@ -1443,12 +1443,12 @@ read_exact :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, out: []mut u8) 
     return
 }
 
-write_exact :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!void {
+pub write_exact :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!void {
     try write_all(W, io, writer, bytes)
     return
 }
 
-write_all :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!void {
+pub write_all :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!void {
     copied : u64 = 0
     keep_going : bool = true
     match copied == bytes.len {
@@ -1477,7 +1477,7 @@ write_all :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Err
     return
 }
 
-read_all_alloc :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, alloc: Allocator, limit: Limit) Error![]mut u8 {
+pub read_all_alloc :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, alloc: Allocator, limit: Limit) Error![]mut u8 {
     items : []mut u8 = alloc.alloc(u8, 1)
     used : u64 = 0
     keep_going : bool = true
@@ -1517,7 +1517,7 @@ read_all_alloc :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, alloc: Allo
     return items[0..used]
 }
 
-copy :: proc(R: @conforms(Reader), W: @conforms(Writer), io: Io, reader: ^mut R, writer: ^mut W, scratch: []mut u8) Error!u64 {
+pub copy :: proc(R: @conforms(Reader), W: @conforms(Writer), io: Io, reader: ^mut R, writer: ^mut W, scratch: []mut u8) Error!u64 {
     total : u64 = 0
     keep_going : bool = true
     while keep_going {
@@ -1536,7 +1536,7 @@ copy :: proc(R: @conforms(Reader), W: @conforms(Writer), io: Io, reader: ^mut R,
     return total
 }
 
-discard :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, scratch: []mut u8) Error!u64 {
+pub discard :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, scratch: []mut u8) Error!u64 {
     total : u64 = 0
     keep_going : bool = true
     while keep_going {
@@ -1554,13 +1554,13 @@ discard :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, scratch: []mut u8)
     return total
 }
 
-flush :: proc(W: @conforms(Flusher), io: Io, writer: ^mut W) Error!void {
+pub flush :: proc(W: @conforms(Flusher), io: Io, writer: ^mut W) Error!void {
     try check_canceled(io)
     try writer^.flush(io)
     return
 }
 
-check_canceled :: proc(io: Io) Error!void {
+pub check_canceled :: proc(io: Io) Error!void {
     match io.cancel_requested() {
         true => {
             return Error.canceled

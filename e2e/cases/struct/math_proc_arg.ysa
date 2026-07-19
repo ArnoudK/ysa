@@ -1,13 +1,13 @@
-Pair :: struct {
+pub Pair :: struct {
     left : i32,
     right : i32,
 }
 
-sum_pair :: proc(pair: Pair) i32 {
+pub sum_pair :: proc(pair: Pair) i32 {
     return pair.left + pair.right
 }
 
-make_pair :: proc() Pair {
+pub make_pair :: proc() Pair {
     return Pair.{
         left: 20,
         right: 22,

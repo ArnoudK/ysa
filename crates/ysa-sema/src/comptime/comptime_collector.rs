@@ -1,4 +1,9 @@
-use super::*;
+use ysa_syntax as syntax;
+
+use crate::typecheck::syntax_expr_span;
+use crate::{ContainerId, DeclHead, ParamMode};
+
+use super::{ComptimeCollectionCtx, RegistrationRequestCollector, lower_comptime_callee};
 
 impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
     pub(super) fn new(ctx: &'a mut ComptimeCollectionCtx<'a, 'b>) -> Self {
@@ -33,12 +38,14 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
 
     fn collect_item(&mut self, item: &syntax::ItemSyntax, container_id: ContainerId) {
         match item {
-            syntax::ItemSyntax::Directive(_) => {}
+            syntax::ItemSyntax::Public { item, .. } => self.collect_item(item, container_id),
             syntax::ItemSyntax::Struct(item) => self.collect_struct(item, container_id),
-            syntax::ItemSyntax::Tag(_)
+            syntax::ItemSyntax::Const(item) => self.collect_expr(&item.value, container_id),
+            syntax::ItemSyntax::Directive(_)
+            | syntax::ItemSyntax::Test(_)
+            | syntax::ItemSyntax::Tag(_)
             | syntax::ItemSyntax::Protocol(_)
-            | syntax::ItemSyntax::Error(_)
-            | syntax::ItemSyntax::Const(_) => {}
+            | syntax::ItemSyntax::Error(_) => {}
             syntax::ItemSyntax::Proc(proc) => self.collect_proc(proc, container_id),
         }
     }
@@ -67,10 +74,10 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
         for member in &item.members {
             match member {
                 syntax::StructMemberSyntax::Field(field) => {
-                    self.collect_type(&field.ty, struct_head.container_id)
+                    self.collect_type(&field.ty, struct_head.container_id);
                 }
                 syntax::StructMemberSyntax::Item(item) => {
-                    self.collect_item(item, struct_head.container_id)
+                    self.collect_item(item, struct_head.container_id);
                 }
             }
         }
@@ -121,10 +128,15 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 self.collect_expr(&binding.value, container_id);
             }
             syntax::StmtSyntax::Assign(assign) => self.collect_expr(&assign.value, container_id),
-            syntax::StmtSyntax::Give(value) => self.collect_expr(value, container_id),
+            syntax::StmtSyntax::Give(value) | syntax::StmtSyntax::Discard { value, .. } => {
+                self.collect_expr(value, container_id);
+            }
             syntax::StmtSyntax::Match(match_stmt) => {
                 self.collect_expr(&match_stmt.value, container_id);
                 for arm in &match_stmt.arms {
+                    if let Some(guard) = &arm.guard {
+                        self.collect_expr(guard, container_id);
+                    }
                     self.collect_block(&arm.block, container_id);
                 }
             }
@@ -142,8 +154,8 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 self.collect_expr(&while_stmt.condition, container_id);
                 self.collect_block(&while_stmt.body, container_id);
             }
-            syntax::StmtSyntax::Defer(block) => self.collect_block(block, container_id),
-            syntax::StmtSyntax::Return(value) => {
+            syntax::StmtSyntax::Defer { block, .. } => self.collect_block(block, container_id),
+            syntax::StmtSyntax::Return { value, .. } => {
                 if let Some(value) = value {
                     self.collect_expr(value, container_id);
                 }
@@ -175,7 +187,7 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
             syntax::TypeSyntax::Slice { element, .. }
             | syntax::TypeSyntax::UnknownArray { element, .. }
             | syntax::TypeSyntax::FixedArray { element, .. } => {
-                self.collect_type(element, container_id)
+                self.collect_type(element, container_id);
             }
             syntax::TypeSyntax::Option { inner, .. } => self.collect_type(inner, container_id),
             syntax::TypeSyntax::ErrorUnion { error, payload, .. } => {
@@ -196,6 +208,7 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 }
             }
             syntax::TypeSyntax::Builtin { .. }
+            | syntax::TypeSyntax::Invalid { .. }
             | syntax::TypeSyntax::Named { .. }
             | syntax::TypeSyntax::Path { .. } => {}
         }
@@ -226,23 +239,22 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 for arg in args {
                     self.collect_expr(arg, container_id);
                 }
-                if let Some(callee) = lower_comptime_callee(callee) {
-                    if super::resolve_comptime_proc(
+                if let Some(callee) = lower_comptime_callee(callee)
+                    && super::resolve_comptime_proc(
                         self.ctx.module_envs,
                         &self.ctx.current_declared.module_key,
                         container_id,
                         &callee,
                     )
                     .is_some()
-                    {
-                        super::collect_comptime_call(
-                            &callee,
-                            container_id,
-                            args,
-                            syntax_expr_span(expr),
-                            self.ctx,
-                        );
-                    }
+                {
+                    super::collect_comptime_call(
+                        &callee,
+                        container_id,
+                        args,
+                        syntax_expr_span(expr),
+                        self.ctx,
+                    );
                 }
             }
             syntax::ExprSyntax::TagValue(callee, value, _) => {
@@ -264,7 +276,10 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                     self.collect_expr(end, container_id);
                 }
             }
-            syntax::ExprSyntax::Try(inner, _) => self.collect_expr(inner, container_id),
+            syntax::ExprSyntax::Try(inner, _)
+            | syntax::ExprSyntax::AddressOf(inner, _)
+            | syntax::ExprSyntax::Deref(inner, _)
+            | syntax::ExprSyntax::Field(inner, _) => self.collect_expr(inner, container_id),
             syntax::ExprSyntax::OrElse(inner, fallback, _) => {
                 self.collect_expr(inner, container_id);
                 self.collect_expr(fallback, container_id);
@@ -278,11 +293,8 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 self.collect_expr(expr, container_id);
                 self.collect_block(block, container_id);
             }
-            syntax::ExprSyntax::AddressOf(inner, _)
-            | syntax::ExprSyntax::Deref(inner, _)
-            | syntax::ExprSyntax::Field(inner, _) => self.collect_expr(inner, container_id),
             syntax::ExprSyntax::Neg(inner, _) | syntax::ExprSyntax::Not(inner, _) => {
-                self.collect_expr(inner, container_id)
+                self.collect_expr(inner, container_id);
             }
             syntax::ExprSyntax::Binary(lhs, _, rhs, _) => {
                 self.collect_expr(lhs, container_id);

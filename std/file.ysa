@@ -1,61 +1,61 @@
-io :: @import("./io.ysa")
-file_platform :: @import("./platform/file.ysa")
+pub io :: @import("./io.ysa")
+pub file_platform :: @import("./platform/file.ysa")
 
-Error :: io.Error
-CLOSED_FD :: -1
+pub Error :: io.Error
+pub CLOSED_FD :: -1
 
-OpenMode :: tag {
+pub OpenMode :: tag {
     read_only : void,
     write_only : void,
     read_write : void,
 }
 
-OpenFlags :: struct {
+pub OpenFlags :: struct {
     mode : OpenMode,
     append : bool,
     directory : bool,
 }
 
-CreateFlags :: struct {
+pub CreateFlags :: struct {
     read_write : bool,
     truncate : bool,
     append : bool,
     exclusive : bool,
 }
 
-FileHandle :: struct {
+pub FileHandle :: struct {
     fd : i32,
 }
 
-DirHandle :: struct {
+pub DirHandle :: struct {
     fd : i32,
 }
 
-Process :: struct {
+pub Process :: struct {
     stdin : File,
     stdout : File,
     stderr : File,
 }
 
-StatKind :: tag {
+pub StatKind :: tag {
     file : void,
     directory : void,
     symlink : void,
     other : void,
 }
 
-Stat :: struct {
+pub Stat :: struct {
     kind : StatKind,
     size : u64,
 }
 
-Entry :: struct {
+pub Entry :: struct {
     name : []mut u8,
     kind : StatKind,
     eof : bool,
 }
 
-DirIterator :: struct {
+pub DirIterator :: struct {
     handle : DirHandle,
     buffer : []mut u8,
     cursor : u64,
@@ -143,7 +143,7 @@ DirIterator :: struct {
     }
 }
 
-File :: struct {
+pub File :: struct {
     handle : FileHandle,
 
     read :: proc(self: ^mut File, io_value: io.Io, out: []mut u8) Error!u64 {
@@ -318,7 +318,7 @@ File :: struct {
     }
 }
 
-Dir :: struct {
+pub Dir :: struct {
     handle : DirHandle,
 
     open :: proc(self: ^mut Dir, io_value: io.Io, path: string, flags: OpenFlags) Error!File {
@@ -367,7 +367,7 @@ Dir :: struct {
                 result :: file_platform.fstat(fd, ^raw)
                 match result < zero {
                     true => {
-                        _ := file_platform.close(fd)
+                        _ = file_platform.close(fd)
                         return last_error()
                     }
                     false => {}
@@ -375,7 +375,7 @@ Dir :: struct {
                 match stat_kind_from_mode(file_platform.stat_mode(raw)) {
                     .directory => {}
                     _ => {
-                        _ := file_platform.close(fd)
+                        _ = file_platform.close(fd)
                         return Error.unexpected
                     }
                 }
@@ -464,7 +464,7 @@ Dir :: struct {
     }
 }
 
-cwd :: proc() Dir {
+pub cwd :: proc() Dir {
     return Dir.{
         handle: DirHandle.{
             fd: file_platform.AT_FDCWD,
@@ -472,7 +472,7 @@ cwd :: proc() Dir {
     }
 }
 
-process :: proc() Process {
+pub process :: proc() Process {
     return Process.{
         stdin: File.{
             handle: FileHandle.{
@@ -492,7 +492,7 @@ process :: proc() Process {
     }
 }
 
-open_read_only :: proc() OpenFlags {
+pub open_read_only :: proc() OpenFlags {
     return OpenFlags.{
         mode: OpenMode.read_only{},
         append: false,
@@ -500,7 +500,7 @@ open_read_only :: proc() OpenFlags {
     }
 }
 
-open_write_only :: proc() OpenFlags {
+pub open_write_only :: proc() OpenFlags {
     return OpenFlags.{
         mode: OpenMode.write_only{},
         append: false,
@@ -508,7 +508,7 @@ open_write_only :: proc() OpenFlags {
     }
 }
 
-open_read_write :: proc() OpenFlags {
+pub open_read_write :: proc() OpenFlags {
     return OpenFlags.{
         mode: OpenMode.read_write{},
         append: false,
@@ -516,7 +516,7 @@ open_read_write :: proc() OpenFlags {
     }
 }
 
-open_directory :: proc() OpenFlags {
+pub open_directory :: proc() OpenFlags {
     return OpenFlags.{
         mode: OpenMode.read_only{},
         append: false,
@@ -524,7 +524,7 @@ open_directory :: proc() OpenFlags {
     }
 }
 
-create_write_truncate :: proc() CreateFlags {
+pub create_write_truncate :: proc() CreateFlags {
     return CreateFlags.{
         read_write: false,
         truncate: true,
@@ -533,7 +533,7 @@ create_write_truncate :: proc() CreateFlags {
     }
 }
 
-create_read_write_truncate :: proc() CreateFlags {
+pub create_read_write_truncate :: proc() CreateFlags {
     return CreateFlags.{
         read_write: true,
         truncate: true,
@@ -542,7 +542,7 @@ create_read_write_truncate :: proc() CreateFlags {
     }
 }
 
-create_write_append :: proc() CreateFlags {
+pub create_write_append :: proc() CreateFlags {
     return CreateFlags.{
         read_write: false,
         truncate: false,
@@ -551,7 +551,7 @@ create_write_append :: proc() CreateFlags {
     }
 }
 
-create_write_exclusive :: proc() CreateFlags {
+pub create_write_exclusive :: proc() CreateFlags {
     return CreateFlags.{
         read_write: false,
         truncate: false,
@@ -560,7 +560,7 @@ create_write_exclusive :: proc() CreateFlags {
     }
 }
 
-open_flag_bits :: proc(flags: OpenFlags) i32 {
+pub open_flag_bits :: proc(flags: OpenFlags) i32 {
     bits : i32 = 0
     match flags.mode {
         .read_only => {
@@ -586,7 +586,7 @@ open_flag_bits :: proc(flags: OpenFlags) i32 {
     return bits
 }
 
-create_flag_bits :: proc(flags: CreateFlags) i32 {
+pub create_flag_bits :: proc(flags: CreateFlags) i32 {
     bits : i32 = file_platform.O_CREAT
     match flags.read_write {
         true => {
@@ -617,7 +617,7 @@ create_flag_bits :: proc(flags: CreateFlags) i32 {
     return bits
 }
 
-stat_from_platform :: proc(raw: file_platform.StatBuffer) Stat {
+pub stat_from_platform :: proc(raw: file_platform.StatBuffer) Stat {
     size : u64 = 0
     raw_size :: file_platform.stat_size(raw)
     zero : i64 : 0
@@ -633,14 +633,14 @@ stat_from_platform :: proc(raw: file_platform.StatBuffer) Stat {
     }
 }
 
-empty_timespec :: proc() file_platform.Timespec {
+pub empty_timespec :: proc() file_platform.Timespec {
     return file_platform.Timespec.{
         seconds: 0,
         nanoseconds: 0,
     }
 }
 
-empty_stat_buffer :: proc() file_platform.StatBuffer {
+pub empty_stat_buffer :: proc() file_platform.StatBuffer {
     return file_platform.StatBuffer.{
         slot0: 0,
         slot1: 0,
@@ -677,7 +677,7 @@ empty_stat_buffer :: proc() file_platform.StatBuffer {
     }
 }
 
-stat_kind_from_mode :: proc(mode: u32) StatKind {
+pub stat_kind_from_mode :: proc(mode: u32) StatKind {
     permission_bits :: mode % 4096
     kind_bits :: mode - permission_bits
     match kind_bits == file_platform.S_IFREG {
@@ -701,13 +701,13 @@ stat_kind_from_mode :: proc(mode: u32) StatKind {
     return StatKind.other{}
 }
 
-linux_dirent_reclen :: proc(buffer: []mut u8, offset: u64) u64 {
+pub linux_dirent_reclen :: proc(buffer: []mut u8, offset: u64) u64 {
     low : u64 = @intCast(u64, buffer.ptr[offset + 16])
     high : u64 = @intCast(u64, buffer.ptr[offset + 17])
     return low + high * 256
 }
 
-linux_dirent_name_end :: proc(buffer: []mut u8, start: u64, end: u64) u64 {
+pub linux_dirent_name_end :: proc(buffer: []mut u8, start: u64, end: u64) u64 {
     index : u64 = start
     zero : u8 : 0
     while index < end {
@@ -723,7 +723,7 @@ linux_dirent_name_end :: proc(buffer: []mut u8, start: u64, end: u64) u64 {
     return end
 }
 
-linux_dirent_is_dot_name :: proc(buffer: []mut u8, start: u64, len: u64) bool {
+pub linux_dirent_is_dot_name :: proc(buffer: []mut u8, start: u64, len: u64) bool {
     dot : u8 : 46
     match len == 1 {
         true => {
@@ -747,7 +747,7 @@ linux_dirent_is_dot_name :: proc(buffer: []mut u8, start: u64, len: u64) bool {
     return false
 }
 
-linux_dirent_kind :: proc(kind: u8) StatKind {
+pub linux_dirent_kind :: proc(kind: u8) StatKind {
     match kind == 8 {
         true => {
             return StatKind.file{}
@@ -769,7 +769,7 @@ linux_dirent_kind :: proc(kind: u8) StatKind {
     return StatKind.other{}
 }
 
-last_error :: proc() Error {
+pub last_error :: proc() Error {
     err :: file_platform.errno()
     match err == file_platform.EINTR {
         true => {

@@ -1,10 +1,17 @@
+use std::sync::Arc;
+
 use ysa_diagnostics::Diagnostic;
 
-use crate::*;
+use crate::{
+    CanonicalPath, Container, ContainerId, DeclHead, DeclId, DeclaredModule, ElaboratedModule,
+    ElaborationResult, GeneratedContainer, GeneratedDecl, GeneratedDeclSyntax, ParamMode, ProcHead,
+    Provenance, RegistrationRequest, Type,
+};
 
+/// Public elaborate declared module with requests semantic operation.
 pub fn elaborate_declared_module_with_requests(
     module: &DeclaredModule,
-    requests: Vec<RegistrationRequest>,
+    requests: impl IntoIterator<Item = RegistrationRequest>,
 ) -> ElaborationResult {
     let mut elaborated = ElaboratedModule {
         module_id: module.module_id,
@@ -19,16 +26,17 @@ pub fn elaborate_declared_module_with_requests(
     };
     let mut diagnostics = Vec::new();
 
-    for request in requests.iter().cloned() {
+    for request in requests {
         apply_registration_request(&mut elaborated, request, &mut diagnostics);
     }
     ElaborationResult {
         module: elaborated,
-        requests,
         diagnostics,
     }
 }
 
+/// Public elaborated containers semantic operation.
+#[must_use]
 pub fn elaborated_containers(module: &ElaboratedModule) -> Vec<Container> {
     let mut containers = module.containers.clone();
     containers.extend(
@@ -40,17 +48,26 @@ pub fn elaborated_containers(module: &ElaboratedModule) -> Vec<Container> {
     containers
 }
 
+/// Registers a generated declaration and attaches it to its owner container.
 pub fn register_generated_decl(
     module: &mut ElaboratedModule,
     head: DeclHead,
     syntax: Option<GeneratedDeclSyntax>,
     provenance: Provenance,
 ) {
-    let (decl_id, canonical_path) = match &head {
-        DeclHead::Struct(item) => (item.decl_id, item.canonical_path.clone()),
-        DeclHead::Protocol(item) => (item.decl_id, item.canonical_path.clone()),
-        DeclHead::Const(item) => (item.decl_id, item.canonical_path.clone()),
-        DeclHead::Proc(item) => (item.decl_id, item.canonical_path.clone()),
+    let (decl_id, canonical_path, owner_container) = match &head {
+        DeclHead::Struct(item) => (
+            item.decl_id,
+            item.canonical_path.clone(),
+            item.parent_container_id,
+        ),
+        DeclHead::Protocol(item) => (
+            item.decl_id,
+            item.canonical_path.clone(),
+            item.parent_container_id,
+        ),
+        DeclHead::Const(item) => (item.decl_id, item.canonical_path.clone(), item.container_id),
+        DeclHead::Proc(item) => (item.decl_id, item.canonical_path.clone(), item.container_id),
     };
 
     module.generated_decls.push(GeneratedDecl {
@@ -61,20 +78,10 @@ pub fn register_generated_decl(
         provenance,
     });
 
-    let owner_container = match module
-        .generated_decls
-        .last()
-        .expect("generated decl pushed")
-        .head
-    {
-        DeclHead::Struct(ref item) => item.parent_container_id,
-        DeclHead::Protocol(ref item) => item.parent_container_id,
-        DeclHead::Const(ref item) => item.container_id,
-        DeclHead::Proc(ref item) => item.container_id,
-    };
     push_elaborated_container_member(module, owner_container, decl_id);
 }
 
+/// Public register generated container semantic operation.
 pub fn register_generated_container(
     module: &mut ElaboratedModule,
     container: Container,
@@ -99,8 +106,7 @@ pub(crate) fn next_generated_decl_id(module: &DeclaredModule) -> u32 {
             DeclHead::Proc(item) => item.decl_id.0,
         })
         .max()
-        .map(|id| id + 1)
-        .unwrap_or(0)
+        .map_or(0, |id| id + 1)
 }
 
 pub(crate) fn next_generated_container_id(module: &DeclaredModule) -> u32 {
@@ -109,8 +115,7 @@ pub(crate) fn next_generated_container_id(module: &DeclaredModule) -> u32 {
         .iter()
         .map(|container| container.container_id.0)
         .max()
-        .map(|id| id + 1)
-        .unwrap_or(0)
+        .map_or(0, |id| id + 1)
 }
 
 fn apply_registration_request(
@@ -125,11 +130,8 @@ fn apply_registration_request(
             provenance,
         } => {
             if has_canonical_path_conflict(module, &head.canonical_path) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "generated declaration `{}` conflicts with an existing canonical path",
-                        head.canonical_path.mangle()
-                    ),
+                diagnostics.push(Diagnostic::generated_declaration_canonical_path_conflict(
+                    head.canonical_path.mangle(),
                     Some(provenance.origin_span),
                 ));
                 return;
@@ -137,14 +139,13 @@ fn apply_registration_request(
             if has_container_id_conflict(module, container.container_id)
                 || has_decl_id_conflict(module, head.decl_id)
             {
-                diagnostics.push(Diagnostic::error(
-                    "generated struct conflicts with an existing declaration or container id",
-                    Some(provenance.origin_span),
-                ));
+                diagnostics.push(Diagnostic::generated_struct_id_conflict(Some(
+                    provenance.origin_span,
+                )));
                 return;
             }
             register_generated_container(module, container, provenance.clone());
-            register_generated_decl(module, DeclHead::Struct(head), None, provenance);
+            register_generated_decl(module, DeclHead::Struct(Arc::new(head)), None, provenance);
         }
         RegistrationRequest::Const {
             head,
@@ -152,25 +153,21 @@ fn apply_registration_request(
             provenance,
         } => {
             if has_canonical_path_conflict(module, &head.canonical_path) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "generated declaration `{}` conflicts with an existing canonical path",
-                        head.canonical_path.mangle()
-                    ),
+                diagnostics.push(Diagnostic::generated_declaration_canonical_path_conflict(
+                    head.canonical_path.mangle(),
                     Some(provenance.origin_span),
                 ));
                 return;
             }
             if has_decl_id_conflict(module, head.decl_id) {
-                diagnostics.push(Diagnostic::error(
-                    "generated const conflicts with an existing declaration id",
-                    Some(provenance.origin_span),
-                ));
+                diagnostics.push(Diagnostic::generated_const_decl_id_conflict(Some(
+                    provenance.origin_span,
+                )));
                 return;
             }
             register_generated_decl(
                 module,
-                DeclHead::Const(head),
+                DeclHead::Const(Arc::new(head)),
                 syntax.map(GeneratedDeclSyntax::Const),
                 provenance,
             );
@@ -179,31 +176,7 @@ fn apply_registration_request(
             head,
             syntax,
             provenance,
-        } => {
-            if has_canonical_path_conflict(module, &head.canonical_path) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "generated declaration `{}` conflicts with an existing canonical path",
-                        head.canonical_path.mangle()
-                    ),
-                    Some(provenance.origin_span),
-                ));
-                return;
-            }
-            if has_decl_id_conflict(module, head.decl_id) {
-                diagnostics.push(Diagnostic::error(
-                    "generated proc conflicts with an existing declaration id",
-                    Some(provenance.origin_span),
-                ));
-                return;
-            }
-            register_generated_decl(
-                module,
-                DeclHead::Proc(head),
-                syntax.map(GeneratedDeclSyntax::Proc),
-                provenance,
-            );
-        }
+        } => apply_generated_proc_request(module, head, syntax, provenance, diagnostics),
         RegistrationRequest::Specialization {
             source,
             head,
@@ -211,86 +184,14 @@ fn apply_registration_request(
             type_args,
             provenance,
         } => {
-            let Some(instantiation_key) = provenance
-                .instantiation_key
-                .as_ref()
-                .map(|key| key.0.as_str())
-            else {
-                diagnostics.push(Diagnostic::error(
-                    "generated specialization is missing an instantiation key",
-                    Some(provenance.origin_span),
-                ));
-                return;
-            };
-            let expected_path = source.with_instantiation(instantiation_key);
-            if head.canonical_path != expected_path {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "generated specialization path `{}` does not match expected path `{}`",
-                        head.canonical_path.mangle(),
-                        expected_path.mangle()
-                    ),
-                    Some(provenance.origin_span),
-                ));
-                return;
-            }
-            if head
-                .params
-                .iter()
-                .any(|param| param.mode == ParamMode::Comptime)
-            {
-                diagnostics.push(Diagnostic::error(
-                    "generated specialization cannot keep comptime-only parameters",
-                    Some(provenance.origin_span),
-                ));
-                return;
-            }
-            if specialization_head_contains_type_args(&head, &type_args) {
-                diagnostics.push(Diagnostic::error(
-                    "generated specialization contains unsubstituted generic type parameters",
-                    Some(provenance.origin_span),
-                ));
-                return;
-            }
-            if let Some(existing) = module
-                .generated_decls
-                .iter()
-                .find(|decl| decl.canonical_path == head.canonical_path)
-            {
-                if existing.head == DeclHead::Proc(head) {
-                    return;
-                }
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "generated specialization `{}` conflicts with an existing generated declaration",
-                        expected_path.mangle()
-                    ),
-                    Some(provenance.origin_span),
-                ));
-                return;
-            }
-            if has_canonical_path_conflict(module, &head.canonical_path) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "generated specialization `{}` conflicts with an existing canonical path",
-                        head.canonical_path.mangle()
-                    ),
-                    Some(provenance.origin_span),
-                ));
-                return;
-            }
-            if has_decl_id_conflict(module, head.decl_id) {
-                diagnostics.push(Diagnostic::error(
-                    "generated specialization conflicts with an existing declaration id",
-                    Some(provenance.origin_span),
-                ));
-                return;
-            }
-            register_generated_decl(
+            apply_specialization_request(
                 module,
-                DeclHead::Proc(head),
-                Some(GeneratedDeclSyntax::Proc(syntax)),
+                &source,
+                head,
+                syntax,
+                &type_args,
                 provenance,
+                diagnostics,
             );
         }
         RegistrationRequest::ContainerMember {
@@ -299,16 +200,126 @@ fn apply_registration_request(
             provenance,
         } => {
             if !push_elaborated_container_member(module, container_id, member_decl_id) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "generated member target container `{}` does not exist",
-                        container_id.0
-                    ),
+                diagnostics.push(Diagnostic::generated_member_target_container_missing(
+                    container_id.0,
                     Some(provenance.origin_span),
                 ));
             }
         }
     }
+}
+
+fn apply_generated_proc_request(
+    module: &mut ElaboratedModule,
+    head: ProcHead,
+    syntax: Option<ysa_syntax::ProcSyntax>,
+    provenance: Provenance,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if has_canonical_path_conflict(module, &head.canonical_path) {
+        diagnostics.push(Diagnostic::generated_declaration_canonical_path_conflict(
+            head.canonical_path.mangle(),
+            Some(provenance.origin_span),
+        ));
+        return;
+    }
+    if has_decl_id_conflict(module, head.decl_id) {
+        diagnostics.push(Diagnostic::generated_proc_decl_id_conflict(Some(
+            provenance.origin_span,
+        )));
+        return;
+    }
+    register_generated_decl(
+        module,
+        DeclHead::Proc(Arc::new(head)),
+        syntax.map(GeneratedDeclSyntax::Proc),
+        provenance,
+    );
+}
+
+fn apply_specialization_request(
+    module: &mut ElaboratedModule,
+    source: &CanonicalPath,
+    head: ProcHead,
+    syntax: ysa_syntax::ProcSyntax,
+    type_args: &[(String, Type)],
+    provenance: Provenance,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(instantiation_key) = provenance
+        .instantiation_key
+        .as_ref()
+        .map(|key| key.0.as_str())
+    else {
+        diagnostics.push(
+            Diagnostic::generated_specialization_missing_instantiation_key(Some(
+                provenance.origin_span,
+            )),
+        );
+        return;
+    };
+    let expected_path = source.with_instantiation(instantiation_key);
+    if head.canonical_path != expected_path {
+        diagnostics.push(Diagnostic::generated_specialization_path_mismatch(
+            head.canonical_path.mangle(),
+            expected_path.mangle(),
+            Some(provenance.origin_span),
+        ));
+        return;
+    }
+    if head
+        .params
+        .iter()
+        .any(|param| param.mode == ParamMode::Comptime)
+    {
+        diagnostics.push(Diagnostic::generated_specialization_has_comptime_params(
+            Some(provenance.origin_span),
+        ));
+        return;
+    }
+    if specialization_head_contains_type_args(&head, type_args) {
+        diagnostics.push(
+            Diagnostic::generated_specialization_unsubstituted_type_params(Some(
+                provenance.origin_span,
+            )),
+        );
+        return;
+    }
+    if let Some(existing) = module
+        .generated_decls
+        .iter()
+        .find(|decl| decl.head.decl_id() == head.decl_id)
+    {
+        if existing.head == DeclHead::Proc(Arc::new(head)) {
+            return;
+        }
+        diagnostics.push(Diagnostic::generated_specialization_decl_conflict(
+            expected_path.mangle(),
+            Some(provenance.origin_span),
+        ));
+        return;
+    }
+    if has_canonical_path_conflict(module, &head.canonical_path) {
+        diagnostics.push(
+            Diagnostic::generated_specialization_canonical_path_conflict(
+                head.canonical_path.mangle(),
+                Some(provenance.origin_span),
+            ),
+        );
+        return;
+    }
+    if has_decl_id_conflict(module, head.decl_id) {
+        diagnostics.push(Diagnostic::generated_specialization_decl_id_conflict(Some(
+            provenance.origin_span,
+        )));
+        return;
+    }
+    register_generated_decl(
+        module,
+        DeclHead::Proc(Arc::new(head)),
+        Some(GeneratedDeclSyntax::Proc(syntax)),
+        provenance,
+    );
 }
 
 fn specialization_head_contains_type_args(head: &ProcHead, type_args: &[(String, Type)]) -> bool {

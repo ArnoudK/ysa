@@ -1,5 +1,8 @@
 # YSA Language Direction
 
+The normative language contract is [reference.md](./reference.md). This file is
+an introductory overview and does not override the reference.
+
 YSA is being set up as a compiled language with:
 
 - surface syntax influenced by Odin,
@@ -13,6 +16,8 @@ The compile-time declaration elaboration model is documented in [elaboration-and
 The design for `type`, type functions, and generated container types is documented in [type-functions-and-generated-types.md](./type-functions-and-generated-types.md).
 The design for pointers, slices, arrays, sentinels, allocation, and GC integration is documented in [memory-and-sequence-types.md](./memory-and-sequence-types.md).
 The cleanup direction for ambiguous or under-specified language rules is documented in [language-redesign.md](./language-redesign.md).
+The current project manifest and project-level command model is documented in [projects-and-packages.md](./projects-and-packages.md).
+Source-declared native dependencies are documented in [native-linking.md](./native-linking.md).
 
 ## Current source model
 
@@ -208,15 +213,30 @@ already covers the current implemented branch model.
 `defer` registers a block to run when the current block exits. Deferred blocks
 run in last-in-first-out order. On `return`, the return value is evaluated first,
 then active deferred blocks run, then the function returns the captured value.
+Control transfer from inside a deferred block is rejected: `return`, `try`,
+`break`, `continue`, and `give` cannot escape cleanup code.
 
 ```ysa
-file : mut std.file.File = open_file()
+resource : mut Resource = acquire()
 defer {
-    file.close(io) catch |err| {
-        return err
-    }
+    resource.release()
 }
 ```
+
+A non-`void` procedure must return on every reachable path. Statements after a
+guaranteed `return`, exhaustive terminating `match`, or non-breaking
+`while true` loop are errors rather than silently omitted during lowering.
+
+Expression statements may only have type `void`. Discarding any other ordinary
+value must be written explicitly:
+
+```ysa
+_ = compute_value()
+```
+
+An error union cannot be discarded this way. It must be handled with `catch` or
+an exhaustive `match`, propagated with `try`, or returned as a compatible error
+union.
 
 ## Match
 
@@ -354,6 +374,10 @@ and `*%` are the explicit wrapping forms. Floating-point arithmetic must use
 `+.`, `-.`, `*.`, `/.`, and `%.`; floating-point comparisons must use `==.`,
 `<.`, `<=.`, `>.`, and `>=.`. Bitwise operators keep word-like spellings:
 `bAnd`, `bOr`, `bXor`, `bShl`, `bShr`, `bRotL`, and `bRotR`.
+Shift counts must be smaller than the integer bit width. Invalid constant counts
+are compile errors; invalid runtime counts trap with a source location. Rotates
+retain their modulo-width behavior because their spelling is explicitly a
+rotation operation.
 
 Explicit conversions use purpose-specific builtins:
 
@@ -451,7 +475,11 @@ Owned strings should live in `std`, not as magical builtin owning objects.
 Builtin `string` remains the view type, and explicit zero-terminated byte slices use `[:0]u8`.
 - `gc.collect()`
 
-The current native implementation is an exact stop-the-world collector driven by LLVM safepoints and stack maps on Linux `x86_64` and Linux `aarch64`.
+The native implementation is an exact, nonmoving concurrent mark/sweep collector
+driven by LLVM statepoints and stack maps on Linux `x86_64` and Linux `aarch64`.
+Collection uses short initial and final safepoint rendezvous; mutators run while
+the marker drains the gray set. Heap GC edges use atomic acquire/release access
+and an insertion barrier.
 
 Deallocation should also stay explicit and allocator-directed:
 

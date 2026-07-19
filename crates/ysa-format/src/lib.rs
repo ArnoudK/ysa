@@ -1,3 +1,5 @@
+//! Canonical source formatter for YSA syntax.
+
 mod format;
 
 #[cfg(test)]

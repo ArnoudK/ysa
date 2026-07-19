@@ -600,8 +600,14 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "toml",
+ "ysa-backend-llvm",
+ "ysa-db",
  "ysa-diagnostics",
  "ysa-driver",
+ "ysa-midend",
+ "ysa-mir",
+ "ysa-runtime",
+ "ysa-sema",
  "ysa-target",
 ]
 
@@ -632,6 +638,8 @@ dependencies = [
  "ysa-format",
  "ysa-lsp",
  "ysa-runtime",
+ "ysa-sema",
+ "ysa-syntax",
 ]
 
 [[package]]
@@ -644,6 +652,7 @@ dependencies = [
  "ysa-mir",
  "ysa-sema",
  "ysa-syntax",
+ "ysa-target",
 ]
 
 [[package]]
@@ -680,6 +689,7 @@ dependencies = [
  "serde_json",
  "ysa-db",
  "ysa-diagnostics",
+ "ysa-format",
 ]
 
 [[package]]

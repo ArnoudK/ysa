@@ -12,19 +12,6 @@ pub(super) fn gc_address_space(gc_managed: bool) -> AddressSpace {
     }
 }
 
-pub(super) fn is_gc_pointer_type(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::Pointer {
-            gc_managed: true,
-            ..
-        } | Type::Slice {
-            gc_managed: true,
-            ..
-        }
-    )
-}
-
 pub(super) fn points_into_gc_heap(ptr: PointerValue<'_>) -> bool {
     ptr.get_type().get_address_space() == AddressSpace::from(1u16)
 }
@@ -66,7 +53,7 @@ fn statement_uses_gc(statement: &Statement) -> bool {
 fn terminator_uses_gc(terminator: &Terminator) -> bool {
     match terminator {
         Terminator::Return { value, .. } => value.as_ref().is_some_and(operand_uses_gc),
-        Terminator::Goto { .. } => false,
+        Terminator::Unreachable { .. } | Terminator::Goto { .. } => false,
         Terminator::Switch { discr, .. } => operand_uses_gc(discr),
     }
 }
@@ -74,6 +61,11 @@ fn terminator_uses_gc(terminator: &Terminator) -> bool {
 fn rvalue_uses_gc(value: &Rvalue) -> bool {
     match value {
         Rvalue::Use { ty, operand, .. } => ty.uses_gc_managed_refs() || operand_uses_gc(operand),
+        Rvalue::AtomicInit { .. }
+        | Rvalue::AtomicLoad { .. }
+        | Rvalue::AtomicStore { .. }
+        | Rvalue::AtomicRmw { .. }
+        | Rvalue::AtomicCompareExchange { .. } => atomic_rvalue_uses_gc(value),
         Rvalue::Binary { ty, lhs, rhs, .. } | Rvalue::Compare { ty, lhs, rhs, .. } => {
             ty.uses_gc_managed_refs() || operand_uses_gc(lhs) || operand_uses_gc(rhs)
         }
@@ -87,7 +79,7 @@ fn rvalue_uses_gc(value: &Rvalue) -> bool {
         Rvalue::Cast { ty, value, .. } => ty.uses_gc_managed_refs() || operand_uses_gc(value),
         Rvalue::Not { operand, .. } => operand_uses_gc(operand),
         Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => true,
-        Rvalue::GcAllocator { gc, .. } => operand_uses_gc(gc),
+        Rvalue::GcAllocator { gc, .. } | Rvalue::Collect { gc, .. } => operand_uses_gc(gc),
         Rvalue::Alloc {
             allocator_value,
             ty,
@@ -100,7 +92,6 @@ fn rvalue_uses_gc(value: &Rvalue) -> bool {
                 || element_ty.uses_gc_managed_refs()
                 || operand_uses_gc(count)
         }
-        Rvalue::Collect { gc, .. } => operand_uses_gc(gc),
         Rvalue::Realloc {
             allocator_value,
             ty,
@@ -155,10 +146,37 @@ fn rvalue_uses_gc(value: &Rvalue) -> bool {
     }
 }
 
+fn atomic_rvalue_uses_gc(value: &Rvalue) -> bool {
+    match value {
+        Rvalue::AtomicInit { ty, value, .. } => ty.uses_gc_managed_refs() || operand_uses_gc(value),
+        Rvalue::AtomicLoad { ty, pointer, .. } => {
+            ty.uses_gc_managed_refs() || operand_uses_gc(pointer)
+        }
+        Rvalue::AtomicStore {
+            ty, pointer, value, ..
+        }
+        | Rvalue::AtomicRmw {
+            ty, pointer, value, ..
+        } => ty.uses_gc_managed_refs() || operand_uses_gc(pointer) || operand_uses_gc(value),
+        Rvalue::AtomicCompareExchange {
+            ty,
+            pointer,
+            expected,
+            desired,
+            ..
+        } => {
+            ty.uses_gc_managed_refs()
+                || operand_uses_gc(pointer)
+                || operand_uses_gc(expected)
+                || operand_uses_gc(desired)
+        }
+        _ => false,
+    }
+}
+
 fn operand_uses_gc(operand: &Operand) -> bool {
     match operand {
-        Operand::Const(_) => false,
-        Operand::Copy(_) => false,
+        Operand::Const(_) | Operand::Copy(_) => false,
     }
 }
 
@@ -208,29 +226,28 @@ pub(super) fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
         | Type::TargetOs
         | Type::Link
         | Type::LinkSet
+        | Type::MemoryOrder
         | Type::Proc { .. }
         | Type::Module(_)
         | Type::Unknown => false,
-        Type::Option(inner) => type_contains_gc_trace_edges(inner, mir),
+        Type::Atomic(inner) | Type::Option(inner) => type_contains_gc_trace_edges(inner, mir),
         Type::ErrorUnion { error, payload } => {
             type_contains_gc_trace_edges(error, mir) || type_contains_gc_trace_edges(payload, mir)
         }
-        Type::Aggregate(aggregate) => mir_struct_shape(mir, aggregate)
-            .map(|shape| {
-                shape
-                    .field_types
-                    .iter()
-                    .any(|field_ty| type_contains_gc_trace_edges(field_ty, mir))
-            })
-            .unwrap_or(false),
+        Type::Aggregate(aggregate) => mir_struct_shape(mir, aggregate).is_some_and(|shape| {
+            shape
+                .field_types
+                .iter()
+                .any(|field_ty| type_contains_gc_trace_edges(field_ty, mir))
+        }),
     }
 }
 
 pub(super) fn gc_trace_key(ty: &Type) -> String {
-    let mut hash = 0xcbf29ce484222325u64;
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for byte in trace_type_identity(ty).as_bytes() {
         hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     format!("{hash:016x}")
 }

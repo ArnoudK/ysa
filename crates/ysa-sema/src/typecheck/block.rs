@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    AllocatorKind, Analyzer, Binding, Block, BodyAnalysisCtx, Diagnostic, ForSource, ForStmt,
+    HashSet, MatchArm, MatchPattern, PatternCoverage, ScopeStack, Span, Stmt, Type, WhileStmt,
+    analyze_match_pattern, lower_type_in_scope_with_module, module_type_contains_allocator,
+    resolve_for_range_type, statement_guarantees_exit, syntax, syntax_expr_span, syntax_type_span,
+    type_mismatch_guidance, types_compatible_with_value,
+};
 
 impl Analyzer {
     pub(super) fn analyze_block(
@@ -8,690 +14,862 @@ impl Analyzer {
         env: &mut ScopeStack,
     ) -> Block {
         let mut statements = Vec::new();
+        let mut reachable = true;
 
         for statement in &block.statements {
+            if !reachable {
+                self.diagnostics
+                    .push(Diagnostic::unreachable_code(Some(syntax_statement_span(
+                        statement,
+                    ))));
+            }
+            let statement_start = statements.len();
             match statement {
                 syntax::StmtSyntax::Binding(statement) => {
-                    let value = self.analyze_expr(
-                        &statement.value,
-                        ctx.struct_table,
-                        ctx.decl_table,
-                        ctx.heads,
-                        ctx.module_registry,
-                        ctx.current_container_id,
-                        ctx.current_proc_decl_id,
-                        env,
-                    );
-                    let explicit_type = statement
-                        .ty
-                        .as_ref()
-                        .map(|ty| {
-                            lower_type_in_scope(
-                                ty,
-                                ctx.current_container_id,
-                                ctx.heads,
-                                ctx.decl_table,
-                                ctx.module_registry,
-                            )
-                        })
-                        .unwrap_or(Type::Unknown);
-                    let binding_type = if explicit_type == Type::Unknown {
-                        match value.ty {
-                            Type::ConstFloat => Type::F64,
-                            _ => value.ty.clone(),
-                        }
-                    } else {
-                        explicit_type
-                    };
-                    let value = self.contextualize_expr_type(value, &binding_type);
-                    if value.ty != Type::Unknown
-                        && !types_compatible_with_value(
-                            &binding_type,
-                            &value.ty,
-                            value.const_value.as_ref(),
-                        )
-                    {
-                        let message = error_union_message(
-                            &binding_type,
-                            &value.ty,
-                            nullable_to_nonnullable_message(
-                                &binding_type,
-                                &value.ty,
-                                format!(
-                                    "Binding `{}` expects `{}`. Found `{}` instead.",
-                                    statement.name,
-                                    binding_type.display(),
-                                    value.ty.display()
-                                ),
-                            ),
-                        );
-                        self.diagnostics
-                            .push(Diagnostic::error(message, Some(value.span)));
-                    }
-                    let binding = Binding {
-                        name: statement.name.clone(),
-                        definition_span: statement.name_span,
-                        note: statement.note.clone(),
-                        ty: binding_type.clone(),
-                        reassignable: statement.reassignable,
-                        mutable: statement.mutable,
-                    };
-                    env.insert(
-                        binding.name.clone(),
-                        BindingInfo {
-                            ty: binding_type,
-                            reassignable: binding.reassignable,
-                            mutable: binding.mutable,
-                            const_value: value.const_value.clone(),
-                            definition_span: binding.definition_span,
-                        },
-                    );
-                    statements.push(Stmt::Bind {
-                        span: statement.name_span,
-                        binding,
-                        value,
-                    });
+                    statements.push(self.analyze_binding_statement(statement, ctx, env));
                 }
                 syntax::StmtSyntax::Assign(statement) => {
-                    let target = self.analyze_place(
-                        &statement.target,
-                        ctx.struct_table,
-                        ctx.decl_table,
-                        ctx.heads,
-                        ctx.module_registry,
-                        ctx.current_container_id,
-                        ctx.current_proc_decl_id,
-                        env,
-                    );
-                    let value = self.analyze_expr(
-                        &statement.value,
-                        ctx.struct_table,
-                        ctx.decl_table,
-                        ctx.heads,
-                        ctx.module_registry,
-                        ctx.current_container_id,
-                        ctx.current_proc_decl_id,
-                        env,
-                    );
-                    let value = self.contextualize_expr_type(value, &target.ty);
-                    if target.ty != Type::Unknown
-                        && value.ty != Type::Unknown
-                        && !types_compatible_with_value(
-                            &target.ty,
-                            &value.ty,
-                            value.const_value.as_ref(),
-                        )
-                    {
-                        let message = error_union_message(
-                            &target.ty,
-                            &value.ty,
-                            nullable_to_nonnullable_message(
-                                &target.ty,
-                                &value.ty,
-                                format!(
-                                    "Cannot assign `{}` to `{}`.",
-                                    value.ty.display(),
-                                    target.ty.display()
-                                ),
-                            ),
-                        );
-                        self.diagnostics
-                            .push(Diagnostic::error(message, Some(value.span)));
-                    }
-                    self.diagnose_runtime_only_value_use(
-                        &target.ty,
-                        statement.target.root_span,
-                        "assignment targets must be runtime-lowerable",
-                        ctx,
-                    );
-                    self.diagnose_runtime_only_value_use(
-                        &value.ty,
-                        value.span,
-                        "assigned values must be runtime-lowerable",
-                        ctx,
-                    );
-                    statements.push(Stmt::Assign {
-                        span: statement.target.root_span,
-                        target,
-                        value,
-                    });
+                    statements.push(self.analyze_assignment_statement(statement, ctx, env));
                 }
                 syntax::StmtSyntax::Match(statement) => {
-                    let value = self.analyze_expr(
-                        &statement.value,
-                        ctx.struct_table,
-                        ctx.decl_table,
-                        ctx.heads,
-                        ctx.module_registry,
-                        ctx.current_container_id,
-                        ctx.current_proc_decl_id,
-                        env,
-                    );
-                    self.diagnose_runtime_only_value_use(
-                        &value.ty,
-                        syntax_expr_span(&statement.value),
-                        "`match` requires a runtime value",
-                        ctx,
-                    );
-                    let mut arms = Vec::new();
-                    let mut saw_wildcard = false;
-                    let mut saw_true = false;
-                    let mut saw_false = false;
-                    let mut saw_option_none = false;
-                    let mut saw_option_some = false;
-                    let mut seen_tag_variants = HashSet::new();
-                    for arm in &statement.arms {
-                        let pattern = analyze_match_pattern(
-                            &arm.pattern,
-                            &value.ty,
-                            ctx.struct_table,
-                            &mut self.diagnostics,
-                        );
-                        match &pattern {
-                            MatchPattern::Wildcard(span) => {
-                                if saw_wildcard {
-                                    self.diagnostics.push(Diagnostic::error(
-                                        "duplicate `_` match arm",
-                                        Some(*span),
-                                    ));
-                                }
-                                saw_wildcard = true;
-                            }
-                            MatchPattern::Bool(true, span) => {
-                                if saw_true {
-                                    self.diagnostics.push(Diagnostic::error(
-                                        "duplicate `true` match arm",
-                                        Some(*span),
-                                    ));
-                                }
-                                saw_true = true;
-                            }
-                            MatchPattern::Bool(false, span) => {
-                                if saw_false {
-                                    self.diagnostics.push(Diagnostic::error(
-                                        "duplicate `false` match arm",
-                                        Some(*span),
-                                    ));
-                                }
-                                saw_false = true;
-                            }
-                            MatchPattern::OptionNone(span) => {
-                                if saw_option_none {
-                                    self.diagnostics.push(Diagnostic::error(
-                                        "duplicate `None` match arm",
-                                        Some(*span),
-                                    ));
-                                }
-                                saw_option_none = true;
-                            }
-                            MatchPattern::OptionSome { span, .. } => {
-                                if saw_option_some {
-                                    self.diagnostics.push(Diagnostic::error(
-                                        "duplicate `Some(...)` match arm",
-                                        Some(*span),
-                                    ));
-                                }
-                                saw_option_some = true;
-                            }
-                            MatchPattern::TagVariant { name, span, .. } => {
-                                if !seen_tag_variants.insert(name.clone()) {
-                                    self.diagnostics.push(Diagnostic::error(
-                                        format!("duplicate `.{name}` match arm"),
-                                        Some(*span),
-                                    ));
-                                }
-                            }
-                            MatchPattern::Int(_, _) | MatchPattern::String(_, _) => {}
-                        }
-                        env.push_scope();
-                        if let MatchPattern::OptionSome {
-                            binding: Some(binding),
-                            ..
-                        } = &pattern
-                        {
-                            env.insert(
-                                binding.name.clone(),
-                                BindingInfo {
-                                    ty: binding.ty.clone(),
-                                    reassignable: false,
-                                    mutable: false,
-                                    const_value: None,
-                                    definition_span: binding.definition_span,
-                                },
-                            );
-                        }
-                        if let MatchPattern::TagVariant {
-                            binding: Some(binding),
-                            ..
-                        } = &pattern
-                        {
-                            env.insert(
-                                binding.name.clone(),
-                                BindingInfo {
-                                    ty: binding.ty.clone(),
-                                    reassignable: false,
-                                    mutable: false,
-                                    const_value: None,
-                                    definition_span: binding.definition_span,
-                                },
-                            );
-                        }
-                        let block = self.analyze_block(&arm.block, ctx, env);
-                        env.pop_scope();
-                        arms.push(MatchArm { pattern, block });
-                    }
-                    if !patterns_cover_type(
-                        &value.ty,
-                        saw_wildcard,
-                        saw_true,
-                        saw_false,
-                        saw_option_none,
-                        saw_option_some,
-                        &seen_tag_variants,
-                        ctx.struct_table,
-                    ) {
-                        self.diagnostics.push(Diagnostic::error(
-                            "match must include `_` or be exhaustive for `bool`, `?T`, `Error!T`, or `tag`",
-                            Some(syntax_expr_span(&statement.value)),
-                        ));
-                    }
-                    statements.push(Stmt::Match {
-                        span: syntax_expr_span(&statement.value),
-                        value,
-                        arms,
-                    });
+                    statements.push(self.analyze_match_statement(statement, ctx, env));
                 }
                 syntax::StmtSyntax::For(statement) => {
-                    let span = match &statement.source {
-                        syntax::ForSourceSyntax::Expr(expr) => syntax_expr_span(expr),
-                        syntax::ForSourceSyntax::Range { start, .. } => syntax_expr_span(start),
-                    };
-                    let (source, bindings) = match &statement.source {
-                        syntax::ForSourceSyntax::Expr(expr) => {
-                            let value = self.analyze_expr(
-                                expr,
-                                ctx.struct_table,
-                                ctx.decl_table,
-                                ctx.heads,
-                                ctx.module_registry,
-                                ctx.current_container_id,
-                                ctx.current_proc_decl_id,
-                                env,
-                            );
-                            self.diagnose_runtime_only_value_use(
-                                &value.ty,
-                                syntax_expr_span(expr),
-                                "`for` requires a runtime source",
-                                ctx,
-                            );
-                            let value_ty = value.ty.clone();
-                            match value_ty {
-                                Type::Slice { element, .. } => {
-                                    let element_ty = (*element).clone();
-                                    let bindings = match statement.bindings.as_slice() {
-                                        [item] => vec![Binding {
-                                            name: item.name.clone(),
-                                            definition_span: item.span,
-                                            note: None,
-                                            ty: element_ty.clone(),
-                                            reassignable: false,
-                                            mutable: false,
-                                        }],
-                                        [index, item] => vec![
-                                            Binding {
-                                                name: index.name.clone(),
-                                                definition_span: index.span,
-                                                note: None,
-                                                ty: Type::U64,
-                                                reassignable: false,
-                                                mutable: false,
-                                            },
-                                            Binding {
-                                                name: item.name.clone(),
-                                                definition_span: item.span,
-                                                note: None,
-                                                ty: element_ty.clone(),
-                                                reassignable: false,
-                                                mutable: false,
-                                            },
-                                        ],
-                                        _ => {
-                                            self.diagnostics.push(Diagnostic::error(
-                                                "slice `for` expects `|item|` or `|index, item|`",
-                                                Some(span),
-                                            ));
-                                            Vec::new()
-                                        }
-                                    };
-                                    (ForSource::Slice { value, element_ty }, bindings)
-                                }
-                                Type::Unknown => (
-                                    ForSource::Slice {
-                                        value,
-                                        element_ty: Type::Unknown,
-                                    },
-                                    Vec::new(),
-                                ),
-                                other => {
-                                    self.diagnostics.push(Diagnostic::error(
-                                        format!(
-                                            "`for` only accepts slices or ranges, got `{}`",
-                                            other.display()
-                                        ),
-                                        Some(span),
-                                    ));
-                                    (
-                                        ForSource::Slice {
-                                            value,
-                                            element_ty: Type::Unknown,
-                                        },
-                                        Vec::new(),
-                                    )
-                                }
-                            }
-                        }
-                        syntax::ForSourceSyntax::Range {
-                            start,
-                            end,
-                            inclusive,
-                        } => {
-                            let start = self.analyze_expr(
-                                start,
-                                ctx.struct_table,
-                                ctx.decl_table,
-                                ctx.heads,
-                                ctx.module_registry,
-                                ctx.current_container_id,
-                                ctx.current_proc_decl_id,
-                                env,
-                            );
-                            let end = self.analyze_expr(
-                                end,
-                                ctx.struct_table,
-                                ctx.decl_table,
-                                ctx.heads,
-                                ctx.module_registry,
-                                ctx.current_container_id,
-                                ctx.current_proc_decl_id,
-                                env,
-                            );
-                            self.diagnose_runtime_only_value_use(
-                                &start.ty,
-                                start.span,
-                                "`for` range start must be runtime-lowerable",
-                                ctx,
-                            );
-                            self.diagnose_runtime_only_value_use(
-                                &end.ty,
-                                end.span,
-                                "`for` range end must be runtime-lowerable",
-                                ctx,
-                            );
-                            let range_ty =
-                                resolve_for_range_type(&start, &end, &mut self.diagnostics, span);
-                            if statement.bindings.len() != 1 {
-                                self.diagnostics.push(Diagnostic::error(
-                                    "range `for` expects exactly one binding",
-                                    Some(span),
-                                ));
-                            }
-                            let bindings = statement
-                                .bindings
-                                .first()
-                                .map(|binding| {
-                                    vec![Binding {
-                                        name: binding.name.clone(),
-                                        definition_span: binding.span,
-                                        note: None,
-                                        ty: range_ty.clone(),
-                                        reassignable: false,
-                                        mutable: false,
-                                    }]
-                                })
-                                .unwrap_or_default();
-                            (
-                                ForSource::Range {
-                                    start,
-                                    end,
-                                    inclusive: *inclusive,
-                                    ty: range_ty,
-                                },
-                                bindings,
-                            )
-                        }
-                    };
-
-                    env.push_scope();
-                    for binding in &bindings {
-                        env.insert(
-                            binding.name.clone(),
-                            BindingInfo {
-                                ty: binding.ty.clone(),
-                                reassignable: false,
-                                mutable: false,
-                                const_value: None,
-                                definition_span: binding.definition_span,
-                            },
-                        );
-                    }
-                    let body_ctx = BodyAnalysisCtx {
-                        loop_depth: ctx.loop_depth + 1,
-                        ..*ctx
-                    };
-                    let body = self.analyze_block(&statement.body, &body_ctx, env);
-                    env.pop_scope();
-
-                    statements.push(Stmt::For(ForStmt {
-                        span,
-                        source,
-                        bindings,
-                        body,
-                    }));
+                    statements.push(self.analyze_for_statement(statement, ctx, env));
                 }
                 syntax::StmtSyntax::While(statement) => {
-                    let condition = self.analyze_expr(
-                        &statement.condition,
-                        ctx.struct_table,
-                        ctx.decl_table,
-                        ctx.heads,
-                        ctx.module_registry,
-                        ctx.current_container_id,
-                        ctx.current_proc_decl_id,
-                        env,
-                    );
-                    self.diagnose_runtime_only_value_use(
-                        &condition.ty,
-                        syntax_expr_span(&statement.condition),
-                        "`while` requires a runtime condition",
-                        ctx,
-                    );
-                    if condition.ty != Type::Bool && condition.ty != Type::Unknown {
-                        self.diagnostics.push(Diagnostic::error(
-                            format!(
-                                "`while` condition must be `bool`, got `{}`",
-                                condition.ty.display()
-                            ),
-                            Some(syntax_expr_span(&statement.condition)),
-                        ));
-                    }
+                    statements.push(self.analyze_while_statement(statement, ctx, env));
+                }
+                syntax::StmtSyntax::Defer { block, .. } => {
                     env.push_scope();
-                    let body_ctx = BodyAnalysisCtx {
-                        loop_depth: ctx.loop_depth + 1,
+                    let defer_ctx = BodyAnalysisCtx {
+                        in_defer: true,
                         ..*ctx
                     };
-                    let body = self.analyze_block(&statement.body, &body_ctx, env);
-                    env.pop_scope();
-                    statements.push(Stmt::While(WhileStmt {
-                        span: syntax_expr_span(&statement.condition),
-                        condition,
-                        body,
-                    }));
-                }
-                syntax::StmtSyntax::Defer(block) => {
-                    env.push_scope();
-                    let block = self.analyze_block(block, ctx, env);
+                    let block = self.analyze_block(block, &defer_ctx, env);
                     env.pop_scope();
                     statements.push(Stmt::Defer(block));
                 }
                 syntax::StmtSyntax::Break(span) => {
+                    if ctx.in_defer {
+                        self.diagnostics
+                            .push(Diagnostic::control_flow_in_defer("break", Some(*span)));
+                    }
                     if ctx.loop_depth == 0 {
-                        self.diagnostics.push(Diagnostic::error(
-                            "`break` is only valid inside loops",
-                            Some(*span),
-                        ));
+                        self.diagnostics
+                            .push(Diagnostic::break_outside_loop(Some(*span)));
                     }
                     statements.push(Stmt::Break { span: *span });
                 }
                 syntax::StmtSyntax::Continue(span) => {
+                    if ctx.in_defer {
+                        self.diagnostics
+                            .push(Diagnostic::control_flow_in_defer("continue", Some(*span)));
+                    }
                     if ctx.loop_depth == 0 {
-                        self.diagnostics.push(Diagnostic::error(
-                            "`continue` is only valid inside loops",
-                            Some(*span),
-                        ));
+                        self.diagnostics
+                            .push(Diagnostic::continue_outside_loop(Some(*span)));
                     }
                     statements.push(Stmt::Continue { span: *span });
                 }
                 syntax::StmtSyntax::Give(expr) => {
-                    let expr = self.analyze_expr(
-                        expr,
-                        ctx.struct_table,
-                        ctx.decl_table,
-                        ctx.heads,
-                        ctx.module_registry,
-                        ctx.current_container_id,
-                        ctx.current_proc_decl_id,
-                        env,
-                    );
-                    let Some(give_type) = ctx.give_type else {
-                        self.diagnostics.push(Diagnostic::error(
-                            "`give` is only valid inside `catch` blocks",
-                            Some(expr.span),
-                        ));
-                        statements.push(Stmt::Expr(expr));
-                        continue;
-                    };
-                    let expr = self.contextualize_expr_type(expr, give_type);
-                    if expr.ty != Type::Unknown
-                        && !types_compatible_with_value(
-                            give_type,
-                            &expr.ty,
-                            expr.const_value.as_ref(),
-                        )
-                    {
-                        self.diagnostics.push(Diagnostic::error(
-                            error_union_message(
-                                give_type,
-                                &expr.ty,
-                                format!(
-                                    "`give` expects `{}`. Found `{}` instead.",
-                                    give_type.display(),
-                                    expr.ty.display()
-                                ),
-                            ),
-                            Some(expr.span),
-                        ));
-                    }
-                    statements.push(Stmt::Give {
-                        span: expr.span,
-                        value: expr,
-                    });
+                    statements.push(self.analyze_give_statement(expr, ctx, env));
                 }
-                syntax::StmtSyntax::Return(expr) => {
-                    let expr = expr.as_ref().map(|expr| {
-                        let expr = self.analyze_expr(
-                            expr,
-                            ctx.struct_table,
-                            ctx.decl_table,
-                            ctx.heads,
-                            ctx.module_registry,
-                            ctx.current_container_id,
-                            ctx.current_proc_decl_id,
-                            env,
-                        );
-                        self.contextualize_expr_type(expr, ctx.return_type)
-                    });
-                    let actual = expr
-                        .as_ref()
-                        .map(|expr| expr.ty.clone())
-                        .unwrap_or(Type::Unit);
-                    if actual != Type::Unknown
-                        && !types_compatible_with_value(
-                            ctx.return_type,
-                            &actual,
-                            expr.as_ref().and_then(|expr| expr.const_value.as_ref()),
-                        )
-                    {
-                        let message = error_union_message(
-                            ctx.return_type,
-                            &actual,
-                            nullable_to_nonnullable_message(
-                                ctx.return_type,
-                                &actual,
-                                format!(
-                                    "Return type mismatch. Expected `{}`. Found `{}` instead.",
-                                    ctx.return_type.display(),
-                                    actual.display()
-                                ),
-                            ),
-                        );
-                        self.diagnostics.push(Diagnostic::error(
-                            message,
-                            expr.as_ref().map(|expr| expr.span),
-                        ));
-                    }
-                    if let Some(expr) = expr.as_ref() {
-                        if module_type_contains_allocator(&expr.ty, AllocatorKind::Stack) {
-                            self.diagnostics.push(Diagnostic::error(
-                                format!(
-                                    "cannot return `{}`-allocated reference values",
-                                    AllocatorKind::Stack.display()
-                                ),
-                                Some(expr.span),
-                            ));
-                        }
-                        self.diagnose_runtime_only_value_use(
-                            &expr.ty,
-                            expr.span,
-                            "returned values must be runtime-lowerable",
-                            ctx,
-                        );
-                    }
-                    statements.push(Stmt::Return {
-                        span: expr.as_ref().map(|expr| expr.span),
-                        value: expr,
-                    });
+                syntax::StmtSyntax::Return { value: expr, span } => {
+                    statements.push(self.analyze_return_statement(expr.as_ref(), *span, ctx, env));
+                }
+                syntax::StmtSyntax::Discard { value, .. } => {
+                    statements.push(self.analyze_discard_statement(value, ctx, env));
                 }
                 syntax::StmtSyntax::Expr(expr) => {
-                    let expr = self.analyze_expr(
-                        expr,
-                        ctx.struct_table,
-                        ctx.decl_table,
-                        ctx.heads,
-                        ctx.module_registry,
-                        ctx.current_container_id,
-                        ctx.current_proc_decl_id,
-                        env,
-                    );
-                    if matches!(expr.ty, Type::ErrorUnion { .. }) {
-                        self.diagnostics.push(Diagnostic::error(
-                            format!(
-                                "unhandled `{}`; use `try`, `catch`, or `match`",
-                                expr.ty.display()
-                            ),
-                            Some(expr.span),
-                        ));
-                    }
-                    self.diagnose_runtime_only_value_use(
-                        &expr.ty,
-                        expr.span,
-                        "expression statements must be runtime-lowerable",
-                        ctx,
-                    );
-                    statements.push(Stmt::Expr(expr));
+                    statements.push(self.analyze_expression_statement(expr, ctx, env));
                 }
+            }
+            if reachable
+                && statements[statement_start..]
+                    .last()
+                    .is_some_and(|statement| statement_guarantees_exit(statement, ctx.struct_table))
+            {
+                reachable = false;
             }
         }
 
         Block { statements }
+    }
+
+    fn analyze_binding_statement(
+        &mut self,
+        statement: &syntax::BindingSyntax,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &mut ScopeStack,
+    ) -> Stmt {
+        let value = self.analyze_expr(&statement.value, &ctx.expr(), env);
+        let explicit_type = statement.ty.as_ref().map_or(Type::Unknown, |ty| {
+            lower_type_in_scope_with_module(
+                ty,
+                ctx.current_container_id,
+                ctx.heads,
+                ctx.decl_table,
+                ctx.local_module,
+                ctx.module_registry,
+            )
+        });
+        if explicit_type.contains_invalid_atomic_storage() {
+            self.diagnostics
+                .push(Diagnostic::builtin_argument_expectation_mismatch(
+                    "@atomic",
+                    "an integer, boolean, or non-GC pointer type",
+                    statement.ty.as_ref().map(syntax_type_span),
+                ));
+        }
+        let binding_type = if explicit_type == Type::Unknown {
+            match value.ty {
+                Type::ConstFloat => Type::F64,
+                _ => value.ty.clone(),
+            }
+        } else {
+            explicit_type
+        };
+        let value = self.contextualize_expr_type(value, &binding_type);
+        if value.ty != Type::Unknown
+            && !types_compatible_with_value(&binding_type, &value.ty, value.const_value.as_ref())
+        {
+            self.diagnostics.push(Diagnostic::binding_type_mismatch(
+                statement.name.clone(),
+                binding_type.display(),
+                value.ty.display(),
+                type_mismatch_guidance(&binding_type, &value.ty),
+                Some(value.span),
+            ));
+        }
+        let binding = Binding {
+            name: statement.name.clone(),
+            definition_span: statement.name_span,
+            note: statement.note.clone(),
+            ty: binding_type.clone(),
+            reassignable: statement.reassignable,
+            mutable: statement.mutable,
+        };
+        let binding_const_value = if binding.reassignable || binding.mutable {
+            None
+        } else {
+            value.const_value.clone()
+        };
+        env.insert(
+            &binding.name,
+            binding.definition_span,
+            binding_type,
+            binding.reassignable,
+            binding.mutable,
+            binding_const_value,
+        );
+        Stmt::Bind {
+            span: statement.name_span,
+            binding,
+            value: Box::new(value),
+        }
+    }
+
+    fn analyze_assignment_statement(
+        &mut self,
+        statement: &syntax::AssignSyntax,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> Stmt {
+        let target = self.analyze_place(&statement.target, &ctx.expr(), env);
+        let value = self.analyze_expr(&statement.value, &ctx.expr(), env);
+        let value = self.contextualize_expr_type(value, &target.ty);
+        if target.ty != Type::Unknown
+            && value.ty != Type::Unknown
+            && !types_compatible_with_value(&target.ty, &value.ty, value.const_value.as_ref())
+        {
+            self.diagnostics.push(Diagnostic::assignment_type_mismatch(
+                target.ty.display(),
+                value.ty.display(),
+                type_mismatch_guidance(&target.ty, &value.ty),
+                Some(value.span),
+            ));
+        }
+        self.diagnose_runtime_only_value_use(
+            &target.ty,
+            statement.target.root_span,
+            "assignment targets must be runtime-lowerable",
+            ctx,
+        );
+        self.diagnose_runtime_only_value_use(
+            &value.ty,
+            value.span,
+            "assigned values must be runtime-lowerable",
+            ctx,
+        );
+        Stmt::Assign {
+            span: statement.target.root_span,
+            target: Box::new(target),
+            value,
+        }
+    }
+
+    fn analyze_match_statement(
+        &mut self,
+        statement: &syntax::MatchSyntax,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &mut ScopeStack,
+    ) -> Stmt {
+        let span = syntax_expr_span(&statement.value);
+        let value = self.analyze_expr(&statement.value, &ctx.expr(), env);
+        self.diagnose_runtime_only_value_use(
+            &value.ty,
+            span,
+            "`match` requires a runtime value",
+            ctx,
+        );
+        let mut coverage = MatchCoverageState::default();
+        let mut arms = Vec::with_capacity(statement.arms.len());
+        for arm in &statement.arms {
+            let pattern = analyze_match_pattern(
+                &arm.pattern,
+                &value.ty,
+                ctx.struct_table,
+                &mut self.diagnostics,
+            );
+            if arm.guard.is_none() {
+                coverage.record(&pattern, &mut self.diagnostics);
+            }
+            env.push_scope();
+            let mut bindings = Vec::new();
+            collect_pattern_bindings(&pattern, &mut bindings);
+            let mut binding_names = HashSet::new();
+            for binding in bindings {
+                if !binding_names.insert(binding.name.as_str()) {
+                    self.diagnostics.push(Diagnostic::duplicate_pattern_binding(
+                        &binding.name,
+                        Some(binding.definition_span),
+                    ));
+                    continue;
+                }
+                env.insert(
+                    &binding.name,
+                    binding.definition_span,
+                    binding.ty.clone(),
+                    false,
+                    false,
+                    None,
+                );
+            }
+            let guard = arm.guard.as_ref().map(|guard| {
+                let guard = self.analyze_expr(guard, &ctx.expr(), env);
+                if guard.ty != Type::Bool && guard.ty != Type::Unknown {
+                    self.diagnostics.push(Diagnostic::match_guard_type_mismatch(
+                        guard.ty.display(),
+                        Some(guard.span),
+                    ));
+                }
+                guard
+            });
+            let block = self.analyze_block(&arm.block, ctx, env);
+            env.pop_scope();
+            arms.push(MatchArm {
+                pattern,
+                guard,
+                block,
+            });
+        }
+        if !coverage.covers(&value.ty, ctx.struct_table) {
+            self.diagnostics
+                .push(Diagnostic::non_exhaustive_match(Some(span)));
+        }
+        Stmt::Match { span, value, arms }
+    }
+
+    fn analyze_for_statement(
+        &mut self,
+        statement: &syntax::ForSyntax,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &mut ScopeStack,
+    ) -> Stmt {
+        let span = for_source_span(&statement.source);
+        let (source, bindings) = self.analyze_for_source(statement, span, ctx, env);
+        env.push_scope();
+        for binding in &bindings {
+            env.insert(
+                &binding.name,
+                binding.definition_span,
+                binding.ty.clone(),
+                false,
+                false,
+                None,
+            );
+        }
+        let body = self.analyze_block(
+            &statement.body,
+            &BodyAnalysisCtx {
+                loop_depth: ctx.loop_depth + 1,
+                ..*ctx
+            },
+            env,
+        );
+        env.pop_scope();
+        Stmt::For(ForStmt {
+            span,
+            source,
+            bindings,
+            body,
+        })
+    }
+
+    fn analyze_while_statement(
+        &mut self,
+        statement: &syntax::WhileSyntax,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &mut ScopeStack,
+    ) -> Stmt {
+        let span = syntax_expr_span(&statement.condition);
+        let condition = self.analyze_expr(&statement.condition, &ctx.expr(), env);
+        self.diagnose_runtime_only_value_use(
+            &condition.ty,
+            span,
+            "`while` requires a runtime condition",
+            ctx,
+        );
+        if !matches!(condition.ty, Type::Bool | Type::Unknown) {
+            self.diagnostics
+                .push(Diagnostic::while_condition_type_mismatch(
+                    condition.ty.display(),
+                    Some(span),
+                ));
+        }
+        env.push_scope();
+        let body = self.analyze_block(
+            &statement.body,
+            &BodyAnalysisCtx {
+                loop_depth: ctx.loop_depth + 1,
+                ..*ctx
+            },
+            env,
+        );
+        env.pop_scope();
+        Stmt::While(WhileStmt {
+            span,
+            condition,
+            body,
+        })
+    }
+
+    fn analyze_give_statement(
+        &mut self,
+        syntax: &syntax::ExprSyntax,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> Stmt {
+        let expr = self.analyze_expr(syntax, &ctx.expr(), env);
+        if ctx.in_defer {
+            self.diagnostics
+                .push(Diagnostic::control_flow_in_defer("give", Some(expr.span)));
+        }
+        let Some(give_type) = ctx.give_type else {
+            self.diagnostics
+                .push(Diagnostic::give_outside_catch(Some(expr.span)));
+            return Stmt::Expr(expr);
+        };
+        let expr = self.contextualize_expr_type(expr, give_type);
+        if expr.ty != Type::Unknown
+            && !types_compatible_with_value(give_type, &expr.ty, expr.const_value.as_ref())
+        {
+            self.diagnostics
+                .push(Diagnostic::give_type_mismatch_with_guidance(
+                    give_type.display(),
+                    expr.ty.display(),
+                    type_mismatch_guidance(give_type, &expr.ty),
+                    Some(expr.span),
+                ));
+        }
+        Stmt::Give {
+            span: expr.span,
+            value: expr,
+        }
+    }
+
+    fn analyze_return_statement(
+        &mut self,
+        syntax: Option<&syntax::ExprSyntax>,
+        return_span: Span,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> Stmt {
+        if ctx.in_defer {
+            self.diagnostics.push(Diagnostic::control_flow_in_defer(
+                "return",
+                Some(return_span),
+            ));
+        }
+        let expr = syntax.map(|syntax| {
+            let expr = self.analyze_expr(syntax, &ctx.expr(), env);
+            self.contextualize_expr_type(expr, ctx.return_type)
+        });
+        let actual = expr.as_ref().map_or(Type::Unit, |expr| expr.ty.clone());
+        if actual != Type::Unknown
+            && !types_compatible_with_value(
+                ctx.return_type,
+                &actual,
+                expr.as_ref().and_then(|expr| expr.const_value.as_ref()),
+            )
+        {
+            self.diagnostics
+                .push(Diagnostic::return_type_mismatch_with_guidance(
+                    ctx.return_type.display(),
+                    actual.display(),
+                    type_mismatch_guidance(ctx.return_type, &actual),
+                    expr.as_ref().map(|expr| expr.span),
+                ));
+        }
+        if let Some(expr) = expr.as_ref() {
+            self.validate_return_value(expr, ctx);
+        }
+        Stmt::Return {
+            span: Some(expr.as_ref().map_or(return_span, |expr| expr.span)),
+            value: expr,
+        }
+    }
+
+    fn validate_return_value(&mut self, expr: &super::Expr, ctx: &BodyAnalysisCtx<'_>) {
+        if module_type_contains_allocator(&expr.ty, AllocatorKind::Stack) {
+            self.diagnostics
+                .push(Diagnostic::return_stack_allocated_reference(
+                    AllocatorKind::Stack.display(),
+                    Some(expr.span),
+                ));
+        }
+        self.diagnose_runtime_only_value_use(
+            &expr.ty,
+            expr.span,
+            "returned values must be runtime-lowerable",
+            ctx,
+        );
+    }
+
+    fn analyze_discard_statement(
+        &mut self,
+        syntax: &syntax::ExprSyntax,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> Stmt {
+        let expr = self.analyze_expr(syntax, &ctx.expr(), env);
+        self.diagnose_unhandled_error_union(&expr);
+        self.diagnose_runtime_only_value_use(
+            &expr.ty,
+            expr.span,
+            "discarded expressions must be runtime-lowerable",
+            ctx,
+        );
+        Stmt::Discard(expr)
+    }
+
+    fn analyze_expression_statement(
+        &mut self,
+        syntax: &syntax::ExprSyntax,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> Stmt {
+        let expr = self.analyze_expr(syntax, &ctx.expr(), env);
+        if !self.diagnose_unhandled_error_union(&expr)
+            && !matches!(expr.ty, Type::Unit | Type::Unknown)
+        {
+            self.diagnostics.push(Diagnostic::discarded_value(
+                expr.ty.display(),
+                Some(expr.span),
+            ));
+        }
+        self.diagnose_runtime_only_value_use(
+            &expr.ty,
+            expr.span,
+            "expression statements must be runtime-lowerable",
+            ctx,
+        );
+        Stmt::Expr(expr)
+    }
+
+    fn diagnose_unhandled_error_union(&mut self, expr: &super::Expr) -> bool {
+        if !matches!(expr.ty, Type::ErrorUnion { .. }) {
+            return false;
+        }
+        self.diagnostics
+            .push(Diagnostic::unhandled_error_union_expression(
+                expr.ty.display(),
+                Some(expr.span),
+            ));
+        true
+    }
+
+    fn analyze_for_source(
+        &mut self,
+        statement: &syntax::ForSyntax,
+        span: Span,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> (ForSource, Vec<Binding>) {
+        match &statement.source {
+            syntax::ForSourceSyntax::Expr(expr) => {
+                self.analyze_slice_for_source(expr, &statement.bindings, span, ctx, env)
+            }
+            syntax::ForSourceSyntax::Range {
+                start,
+                end,
+                inclusive,
+            } => self.analyze_range_for_source(
+                (start, end, *inclusive),
+                &statement.bindings,
+                span,
+                ctx,
+                env,
+            ),
+        }
+    }
+
+    fn analyze_slice_for_source(
+        &mut self,
+        expr: &syntax::ExprSyntax,
+        syntax_bindings: &[syntax::ForBindingSyntax],
+        span: Span,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> (ForSource, Vec<Binding>) {
+        let value = self.analyze_expr(expr, &ctx.expr(), env);
+        self.diagnose_runtime_only_value_use(
+            &value.ty,
+            syntax_expr_span(expr),
+            "`for` requires a runtime source",
+            ctx,
+        );
+        let (element_ty, validate_bindings) = match &value.ty {
+            Type::Slice { element, .. } => (element.as_ref().clone(), true),
+            Type::Unknown => (Type::Unknown, false),
+            other => {
+                self.diagnostics
+                    .push(Diagnostic::invalid_for_source(other.display(), Some(span)));
+                (Type::Unknown, false)
+            }
+        };
+        let bindings = if validate_bindings {
+            match syntax_bindings {
+                [item] => vec![for_binding(item, element_ty.clone())],
+                [index, item] => vec![
+                    for_binding(index, Type::U64),
+                    for_binding(item, element_ty.clone()),
+                ],
+                _ => {
+                    self.diagnostics.push(Diagnostic::invalid_for_binding_count(
+                        ysa_diagnostics::ForSourceKind::Slice,
+                        Some(span),
+                    ));
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        (
+            ForSource::Slice {
+                value: Box::new(value),
+                element_ty,
+            },
+            bindings,
+        )
+    }
+
+    fn analyze_range_for_source(
+        &mut self,
+        range: (&syntax::ExprSyntax, &syntax::ExprSyntax, bool),
+        syntax_bindings: &[syntax::ForBindingSyntax],
+        span: Span,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> (ForSource, Vec<Binding>) {
+        let (start, end, inclusive) = range;
+        let start = self.analyze_expr(start, &ctx.expr(), env);
+        let end = self.analyze_expr(end, &ctx.expr(), env);
+        self.diagnose_runtime_only_value_use(
+            &start.ty,
+            start.span,
+            "`for` range start must be runtime-lowerable",
+            ctx,
+        );
+        self.diagnose_runtime_only_value_use(
+            &end.ty,
+            end.span,
+            "`for` range end must be runtime-lowerable",
+            ctx,
+        );
+        let range_ty = resolve_for_range_type(&start, &end, &mut self.diagnostics, span);
+        if syntax_bindings.len() != 1 {
+            self.diagnostics.push(Diagnostic::invalid_for_binding_count(
+                ysa_diagnostics::ForSourceKind::Range,
+                Some(span),
+            ));
+        }
+        let bindings = syntax_bindings
+            .first()
+            .map(|binding| vec![for_binding(binding, range_ty.clone())])
+            .unwrap_or_default();
+        (
+            ForSource::Range {
+                start: Box::new(start),
+                end: Box::new(end),
+                inclusive,
+                ty: range_ty,
+            },
+            bindings,
+        )
+    }
+}
+
+fn for_binding(binding: &syntax::ForBindingSyntax, ty: Type) -> Binding {
+    Binding {
+        name: binding.name.clone(),
+        definition_span: binding.span,
+        note: None,
+        ty,
+        reassignable: false,
+        mutable: false,
+    }
+}
+
+fn for_source_span(source: &syntax::ForSourceSyntax) -> Span {
+    match source {
+        syntax::ForSourceSyntax::Expr(expr) => syntax_expr_span(expr),
+        syntax::ForSourceSyntax::Range { start, .. } => syntax_expr_span(start),
+    }
+}
+
+const MATCH_WILDCARD: u8 = 1;
+const MATCH_TRUE: u8 = 2;
+const MATCH_FALSE: u8 = 4;
+const MATCH_NONE: u8 = 8;
+const MATCH_SOME: u8 = 16;
+
+#[derive(Default)]
+struct MatchCoverageState {
+    flags: u8,
+    tag_variants: HashSet<String>,
+    ints: HashSet<i64>,
+    strings: HashSet<String>,
+    int_ranges: Vec<(i64, i64)>,
+}
+
+impl MatchCoverageState {
+    fn record(&mut self, pattern: &MatchPattern, diagnostics: &mut Vec<Diagnostic>) {
+        if self.flags & MATCH_WILDCARD != 0 {
+            diagnostics.push(Diagnostic::unreachable_match_arm(
+                "a previous `_` arm already matches every value",
+                Some(match_pattern_span(pattern)),
+            ));
+            return;
+        }
+        if let Some((name, span)) = self.record_pattern(pattern, diagnostics) {
+            diagnostics.push(Diagnostic::duplicate_match_arm(name, Some(span)));
+        }
+    }
+
+    fn record_pattern(
+        &mut self,
+        pattern: &MatchPattern,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<(String, Span)> {
+        match pattern {
+            MatchPattern::Wildcard(span) => self
+                .record_flag(MATCH_WILDCARD)
+                .then_some(("_".into(), *span)),
+            MatchPattern::Binding(binding) => self
+                .record_flag(MATCH_WILDCARD)
+                .then_some((binding.name.clone(), binding.definition_span)),
+            MatchPattern::Bool(true, span) => self
+                .record_flag(MATCH_TRUE)
+                .then_some(("true".into(), *span)),
+            MatchPattern::Bool(false, span) => self
+                .record_flag(MATCH_FALSE)
+                .then_some(("false".into(), *span)),
+            MatchPattern::OptionNone(span) => self
+                .record_flag(MATCH_NONE)
+                .then_some(("None".into(), *span)),
+            MatchPattern::OptionSome { payload, span } => {
+                if pattern_is_irrefutable(payload) {
+                    self.record_flag(MATCH_SOME)
+                        .then_some(("Some(...)".into(), *span))
+                } else {
+                    None
+                }
+            }
+            MatchPattern::TagVariant {
+                name,
+                payload,
+                span,
+            } => {
+                if payload
+                    .as_deref()
+                    .is_some_and(|payload| !pattern_is_irrefutable(payload))
+                    || self.tag_variants.insert(name.clone())
+                {
+                    None
+                } else {
+                    Some((format!(".{name}"), *span))
+                }
+            }
+            MatchPattern::Int(value, span) => self.record_int(*value, *span, diagnostics),
+            MatchPattern::IntRange {
+                start,
+                end,
+                inclusive,
+                span,
+            } => {
+                let covered_end = if *inclusive {
+                    *end
+                } else {
+                    end.saturating_sub(1)
+                };
+                if self
+                    .int_ranges
+                    .iter()
+                    .any(|(seen_start, seen_end)| *seen_start <= *start && *seen_end >= covered_end)
+                {
+                    diagnostics.push(Diagnostic::unreachable_match_arm(
+                        "a previous integer range already covers this range",
+                        Some(*span),
+                    ));
+                } else {
+                    self.int_ranges.push((*start, covered_end));
+                }
+                None
+            }
+            MatchPattern::String(value, span) => {
+                if self.strings.insert(value.clone()) {
+                    None
+                } else {
+                    Some((format!("\"{value}\""), *span))
+                }
+            }
+            MatchPattern::Struct { fields, span } => {
+                if fields
+                    .iter()
+                    .all(|field| pattern_is_irrefutable(&field.pattern))
+                {
+                    self.record_flag(MATCH_WILDCARD)
+                        .then_some(("{...}".into(), *span))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn record_int(
+        &mut self,
+        value: i64,
+        span: Span,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<(String, Span)> {
+        if self
+            .int_ranges
+            .iter()
+            .any(|(start, end)| *start <= value && value <= *end)
+        {
+            diagnostics.push(Diagnostic::unreachable_match_arm(
+                "a previous integer range already includes this value",
+                Some(span),
+            ));
+            return None;
+        }
+        (!self.ints.insert(value)).then(|| (value.to_string(), span))
+    }
+
+    fn record_flag(&mut self, flag: u8) -> bool {
+        let duplicate = self.flags & flag != 0;
+        self.flags |= flag;
+        duplicate
+    }
+
+    fn covers(&self, value_ty: &Type, struct_table: &super::StructTable) -> bool {
+        PatternCoverage {
+            saw_wildcard: self.flags & MATCH_WILDCARD != 0,
+            saw_true: self.flags & MATCH_TRUE != 0,
+            saw_false: self.flags & MATCH_FALSE != 0,
+            saw_option_none: self.flags & MATCH_NONE != 0,
+            saw_option_some: self.flags & MATCH_SOME != 0,
+            seen_tag_variants: &self.tag_variants,
+        }
+        .covers(value_ty, struct_table)
+    }
+}
+
+fn pattern_is_irrefutable(pattern: &MatchPattern) -> bool {
+    match pattern {
+        MatchPattern::Wildcard(_) | MatchPattern::Binding(_) => true,
+        MatchPattern::Struct { fields, .. } => fields
+            .iter()
+            .all(|field| pattern_is_irrefutable(&field.pattern)),
+        MatchPattern::Int(_, _)
+        | MatchPattern::IntRange { .. }
+        | MatchPattern::Bool(_, _)
+        | MatchPattern::String(_, _)
+        | MatchPattern::TagVariant { .. }
+        | MatchPattern::OptionNone(_)
+        | MatchPattern::OptionSome { .. } => false,
+    }
+}
+
+fn match_pattern_span(pattern: &MatchPattern) -> Span {
+    match pattern {
+        MatchPattern::Binding(binding) => binding.definition_span,
+        MatchPattern::Wildcard(span)
+        | MatchPattern::Int(_, span)
+        | MatchPattern::Bool(_, span)
+        | MatchPattern::String(_, span)
+        | MatchPattern::OptionNone(span)
+        | MatchPattern::OptionSome { span, .. }
+        | MatchPattern::TagVariant { span, .. }
+        | MatchPattern::Struct { span, .. }
+        | MatchPattern::IntRange { span, .. } => *span,
+    }
+}
+
+fn collect_pattern_bindings<'a>(pattern: &'a MatchPattern, bindings: &mut Vec<&'a Binding>) {
+    match pattern {
+        MatchPattern::Binding(binding) => bindings.push(binding.as_ref()),
+        MatchPattern::OptionSome { payload, .. } => {
+            collect_pattern_bindings(payload, bindings);
+        }
+        MatchPattern::TagVariant {
+            payload: Some(payload),
+            ..
+        } => collect_pattern_bindings(payload, bindings),
+        MatchPattern::Struct { fields, .. } => {
+            for field in fields {
+                collect_pattern_bindings(&field.pattern, bindings);
+            }
+        }
+        MatchPattern::Wildcard(_)
+        | MatchPattern::Int(_, _)
+        | MatchPattern::IntRange { .. }
+        | MatchPattern::Bool(_, _)
+        | MatchPattern::String(_, _)
+        | MatchPattern::TagVariant { payload: None, .. }
+        | MatchPattern::OptionNone(_) => {}
+    }
+}
+
+fn syntax_statement_span(statement: &syntax::StmtSyntax) -> Span {
+    match statement {
+        syntax::StmtSyntax::Binding(binding) => binding.name_span,
+        syntax::StmtSyntax::Assign(assign) => assign.target.root_span,
+        syntax::StmtSyntax::Match(match_stmt) => syntax_expr_span(&match_stmt.value),
+        syntax::StmtSyntax::For(for_stmt) => match &for_stmt.source {
+            syntax::ForSourceSyntax::Expr(expr) => syntax_expr_span(expr),
+            syntax::ForSourceSyntax::Range { start, .. } => syntax_expr_span(start),
+        },
+        syntax::StmtSyntax::While(while_stmt) => syntax_expr_span(&while_stmt.condition),
+        syntax::StmtSyntax::Defer { span, .. }
+        | syntax::StmtSyntax::Break(span)
+        | syntax::StmtSyntax::Continue(span)
+        | syntax::StmtSyntax::Return { span, .. }
+        | syntax::StmtSyntax::Discard { span, .. } => *span,
+        syntax::StmtSyntax::Give(expr) | syntax::StmtSyntax::Expr(expr) => syntax_expr_span(expr),
     }
 }

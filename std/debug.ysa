@@ -1,1 +1,1 @@
-Debug :: struct {}
+pub Debug :: struct {}

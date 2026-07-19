@@ -117,6 +117,13 @@ semantics first:
 
 Deferred blocks run in last-in-first-out order when their enclosing block exits.
 For `return`, the return expression is evaluated before active defers run.
+Deferred blocks cannot transfer control with `return`, `try`, `break`,
+`continue`, or `give`; cleanup must complete in the block that registered it.
+
+Non-`void` procedures must return on every reachable path, and unreachable
+statements are compile errors. Ordinary non-`void` values can only be discarded
+with the explicit `_ = expression` statement. Error unions still require
+`try`, `catch`, exhaustive `match`, or a compatible return.
 
 `match` should become expression-capable later, but only after block typing is
 stable. Until then, statement-level `match` is enough and should be exhaustive

@@ -1,0 +1,14 @@
+pub main :: proc() i32 {
+    value : i32 = 7
+    match value {
+        0..<5 => {
+            return 1
+        }
+        5..=7 => {
+            return 9
+        }
+        _ => {
+            return 2
+        }
+    }
+}

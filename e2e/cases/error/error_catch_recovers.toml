@@ -1,3 +1,4 @@
 status = 2
 stdout = ""
 stderr = ""
+interpreter = true

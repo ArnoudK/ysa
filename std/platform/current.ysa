@@ -1,4 +1,53 @@
-file :: @import("./linux/file.ysa")
-time :: @import("./linux/time.ysa")
-thread :: @import("./linux/thread.ysa")
-event :: @import("./linux/event.ysa")
+pub linux_file :: @import("./linux/file.ysa")
+pub linux_time :: @import("./linux/time.ysa")
+pub linux_thread :: @import("./linux/thread.ysa")
+pub linux_event :: @import("./linux/event.ysa")
+
+pub file_for_target :: comptime proc() type {
+    match @target().os {
+        .linux => {
+            return linux_file
+        }
+        _ => {
+            @compileError("std.platform.file is not implemented for this target")
+        }
+    }
+}
+
+pub time_for_target :: comptime proc() type {
+    match @target().os {
+        .linux => {
+            return linux_time
+        }
+        _ => {
+            @compileError("std.platform.time is not implemented for this target")
+        }
+    }
+}
+
+pub thread_for_target :: comptime proc() type {
+    match @target().os {
+        .linux => {
+            return linux_thread
+        }
+        _ => {
+            @compileError("std.platform.thread is not implemented for this target")
+        }
+    }
+}
+
+pub event_for_target :: comptime proc() type {
+    match @target().os {
+        .linux => {
+            return linux_event
+        }
+        _ => {
+            @compileError("std.platform.event is not implemented for this target")
+        }
+    }
+}
+
+pub file :: file_for_target()
+pub time :: time_for_target()
+pub thread :: thread_for_target()
+pub event :: event_for_target()

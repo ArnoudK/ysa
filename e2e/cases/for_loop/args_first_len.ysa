@@ -1,4 +1,4 @@
-main :: proc(args: []string) u64 {
+pub main :: proc(args: []string) u64 {
     for args |item| {
         return item.len
     }

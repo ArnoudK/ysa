@@ -4,16 +4,27 @@ use ysa_target::Target;
 use crate::{AggregateType, ProcTypeParam, Type};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Public native cabi register kind representation.
 pub enum NativeCAbiRegisterKind {
-    Integer { size: u64 },
+    /// Represents the integer form.
+    Integer {
+        /// Number of significant bytes carried by the integer register.
+        size: u64,
+    },
+    /// Represents the float32 form.
     Float32,
+    /// Represents the float64 form.
     Float64,
+    /// Represents the vector2 f32 form.
     Vector2F32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// Public native caggregate pass mode representation.
 pub enum NativeCAggregatePassMode {
+    /// Represents the direct form.
     Direct(NativeCAbiRegisterKind),
+    /// Represents the split form.
     Split(Vec<NativeCAbiRegisterKind>),
 }
 
@@ -43,6 +54,11 @@ struct Layout {
     align: u64,
 }
 
+/// Classifies how a native C aggregate is passed on the selected target.
+///
+/// # Errors
+///
+/// Returns an error when the aggregate layout is unavailable or unsupported by the target ABI.
 pub fn classify_native_c_aggregate_pass_mode<'a, F>(
     aggregate: &AggregateType,
     target: Target,
@@ -63,6 +79,11 @@ where
     classify_sysv_x86_64_aggregate(aggregate.name.as_ref(), layout, &pieces, target)
 }
 
+/// Classifies native C aggregate fields without a declaration lookup.
+///
+/// # Errors
+///
+/// Returns an error when a field layout or the resulting aggregate ABI is unsupported.
 pub fn classify_native_c_aggregate_fields_pass_mode(
     aggregate_name: &str,
     field_types: &[Type],
@@ -74,6 +95,11 @@ pub fn classify_native_c_aggregate_fields_pass_mode(
     classify_sysv_x86_64_aggregate(aggregate_name, layout, &pieces, target)
 }
 
+/// Validates every type in a native C procedure signature.
+///
+/// # Errors
+///
+/// Returns an error when the value is not a procedure or a signature type is unsupported.
 pub fn validate_native_c_extern_proc_signature<'a, F>(
     ty: &Type,
     target: Target,
@@ -96,6 +122,66 @@ where
     validate_native_c_extern_type_support(return_type, target, lookup_fields)
 }
 
+/// Returns whether an extern signature recursively exposes GC-managed storage.
+pub fn native_c_extern_proc_uses_gc<'a, F>(ty: &Type, lookup_fields: F) -> bool
+where
+    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+{
+    let Type::Proc {
+        params,
+        return_type,
+    } = ty
+    else {
+        return false;
+    };
+    params
+        .iter()
+        .any(|param| native_c_extern_type_uses_gc(&param.ty, lookup_fields))
+        || native_c_extern_type_uses_gc(return_type, lookup_fields)
+}
+
+fn native_c_extern_type_uses_gc<'a, F>(ty: &Type, lookup_fields: F) -> bool
+where
+    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+{
+    match ty {
+        Type::Pointer {
+            pointee,
+            gc_managed,
+            ..
+        } => *gc_managed || native_c_extern_type_uses_gc(pointee, lookup_fields),
+        Type::Slice {
+            element,
+            gc_managed,
+            ..
+        }
+        | Type::UnknownArray {
+            element,
+            gc_managed,
+            ..
+        } => *gc_managed || native_c_extern_type_uses_gc(element, lookup_fields),
+        Type::FixedArray { element, .. } | Type::Option(element) => {
+            native_c_extern_type_uses_gc(element, lookup_fields)
+        }
+        Type::ErrorUnion { error, payload } => {
+            native_c_extern_type_uses_gc(error, lookup_fields)
+                || native_c_extern_type_uses_gc(payload, lookup_fields)
+        }
+        Type::Aggregate(aggregate) => lookup_fields(aggregate).is_none_or(|fields| {
+            fields
+                .iter()
+                .any(|field| native_c_extern_type_uses_gc(field, lookup_fields))
+        }),
+        Type::Proc { .. } => native_c_extern_proc_uses_gc(ty, lookup_fields),
+        _ => false,
+    }
+}
+
+/// Validates native C ABI support for one semantic type.
+///
+/// # Errors
+///
+/// Returns an error when the type or a nested aggregate is unsupported.
 pub fn validate_native_c_extern_type_support<'a, F>(
     ty: &Type,
     target: Target,
@@ -116,8 +202,10 @@ where
         | Type::U32
         | Type::U64
         | Type::F32
-        | Type::F64 => Ok(()),
-        Type::Pointer { .. } | Type::UnknownArray { .. } | Type::Proc { .. } => Ok(()),
+        | Type::F64
+        | Type::Pointer { .. }
+        | Type::UnknownArray { .. } => Ok(()),
+        Type::Proc { .. } => validate_native_c_extern_proc_signature(ty, target, lookup_fields),
         Type::FixedArray { element, .. } => {
             validate_native_c_extern_type_support(element, target, lookup_fields)
         }
@@ -140,7 +228,7 @@ fn classify_sysv_x86_64_aggregate(
     if target != Target::LINUX_X86_64 {
         return Err(format!(
             "for `{aggregate_name}` is not supported yet on target `{}`; aggregate extern C ABI beyond plain scalars is currently implemented only for Linux x86_64",
-            target.llvm_triple()
+            target.name()
         ));
     }
 
@@ -157,7 +245,9 @@ fn classify_sysv_x86_64_aggregate(
     }
 
     let eightbyte_count = layout.size.div_ceil(8);
-    let mut regs = Vec::with_capacity(eightbyte_count as usize);
+    let eightbyte_capacity = usize::try_from(eightbyte_count)
+        .map_err(|_| format!("for `{aggregate_name}` requires too many ABI register chunks"))?;
+    let mut regs = Vec::with_capacity(eightbyte_capacity);
     for index in 0..eightbyte_count {
         let start = index * 8;
         let size = (layout.size - start).min(8);
@@ -246,13 +336,48 @@ where
             });
             Ok(Layout { size: 1, align: 1 })
         }
-        Type::I8 | Type::U8 => scalar_layout(base_offset, 1, 1, ScalarPieceKind::Integer, pieces),
-        Type::I16 | Type::U16 => scalar_layout(base_offset, 2, 2, ScalarPieceKind::Integer, pieces),
-        Type::I32 | Type::U32 => scalar_layout(base_offset, 4, 4, ScalarPieceKind::Integer, pieces),
-        Type::I64 | Type::U64 => scalar_layout(base_offset, 8, 8, ScalarPieceKind::Integer, pieces),
+        Type::I8 | Type::U8 => Ok(scalar_layout(
+            base_offset,
+            1,
+            1,
+            ScalarPieceKind::Integer,
+            pieces,
+        )),
+        Type::I16 | Type::U16 => Ok(scalar_layout(
+            base_offset,
+            2,
+            2,
+            ScalarPieceKind::Integer,
+            pieces,
+        )),
+        Type::I32 | Type::U32 => Ok(scalar_layout(
+            base_offset,
+            4,
+            4,
+            ScalarPieceKind::Integer,
+            pieces,
+        )),
+        Type::I64 | Type::U64 => Ok(scalar_layout(
+            base_offset,
+            8,
+            8,
+            ScalarPieceKind::Integer,
+            pieces,
+        )),
         Type::Pointer { .. } | Type::UnknownArray { .. } | Type::Proc { .. } => {
-            let size = target.pointer_size();
-            scalar_layout(base_offset, size, size, ScalarPieceKind::Integer, pieces)
+            let size = target.pointer_size().ok_or_else(|| {
+                format!(
+                    "pointer layout is unavailable for target `{}`",
+                    target.name()
+                )
+            })?;
+            Ok(scalar_layout(
+                base_offset,
+                size,
+                size,
+                ScalarPieceKind::Integer,
+                pieces,
+            ))
         }
         Type::FixedArray { element, len } => {
             let mut offset = base_offset;
@@ -262,15 +387,31 @@ where
                 let layout = aggregate_layout(element, offset, target, lookup_fields, pieces)?;
                 align = align.max(layout.align);
                 element_size = layout.size;
-                offset += layout.size;
+                offset = offset.checked_add(layout.size).ok_or_else(|| {
+                    "extern C fixed-array layout offset overflowed u64".to_string()
+                })?;
             }
             Ok(Layout {
-                size: element_size.saturating_mul(*len),
+                size: element_size
+                    .checked_mul(*len)
+                    .ok_or_else(|| "extern C fixed-array layout size overflowed u64".to_string())?,
                 align,
             })
         }
-        Type::F32 => scalar_layout(base_offset, 4, 4, ScalarPieceKind::Float32, pieces),
-        Type::F64 => scalar_layout(base_offset, 8, 8, ScalarPieceKind::Float64, pieces),
+        Type::F32 => Ok(scalar_layout(
+            base_offset,
+            4,
+            4,
+            ScalarPieceKind::Float32,
+            pieces,
+        )),
+        Type::F64 => Ok(scalar_layout(
+            base_offset,
+            8,
+            8,
+            ScalarPieceKind::Float64,
+            pieces,
+        )),
         Type::Aggregate(aggregate) => {
             let fields = lookup_fields(aggregate).ok_or_else(|| {
                 format!("for `{}` is missing aggregate field types", aggregate.name)
@@ -321,13 +462,13 @@ fn scalar_layout(
     align: u64,
     kind: ScalarPieceKind,
     pieces: &mut Vec<ScalarPiece>,
-) -> Result<Layout, String> {
+) -> Layout {
     pieces.push(ScalarPiece {
         offset: base_offset,
         size,
         kind,
     });
-    Ok(Layout { size, align })
+    Layout { size, align }
 }
 
 fn align_to(offset: u64, align: u64) -> u64 {

@@ -1,0 +1,19 @@
+platform :: @import("./platform/thread.ysa")
+
+pub Handle :: platform.ThreadHandle
+
+pub self :: proc() Handle {
+    return platform.self()
+}
+
+pub equal :: proc(left: Handle, right: Handle) bool {
+    return platform.equal(left, right)
+}
+
+pub spawn :: proc(start: proc(arg: ^mut u8) ^mut u8, arg: ^mut u8, out: ^mut Handle) i32 {
+    return platform.spawn(start, arg, ^out^.id)
+}
+
+pub join :: proc(handle: Handle) i32 {
+    return platform.join(handle)
+}

@@ -1,7 +1,7 @@
-ArrayList :: comptime proc(T: type) type {
+pub ArrayList :: comptime proc(T: type) type {
     return struct {
-        size : usize,
-        items : []T,
+        size : u64,
+        items : [](.c_alloc)mut T,
         set_first :: proc(self: ArrayList(T), value: T) void {
             self.items[0] = value
         }
@@ -11,13 +11,14 @@ ArrayList :: comptime proc(T: type) type {
     }
 }
 
-main :: proc() i32 {
+pub main :: proc() i32 {
+    alloc :: @createAlloc(.c_alloc)
     list : ArrayList(i32) = ArrayList(i32).{
         size: 0,
-        items: @alloc(.c_alloc, .c_alloc, i32, 1),
+        items: alloc.alloc(i32, 1),
     }
     list.set_first(20)
     value :: list.first()
-    @free(.c_alloc, .c_alloc, list.items)
+    alloc.free(list.items)
     return value
 }

@@ -1,4 +1,6 @@
-use ysa_diagnostics::Diagnostic;
+//! Semantic model, compile-time evaluation, type checking, and validation for YSA.
+
+use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax as syntax;
 
 mod builtins;
@@ -8,13 +10,17 @@ mod elaboration;
 mod layout;
 mod model;
 mod native_c_abi;
+/// Reusable visitors and folders for the typed semantic tree.
+pub mod sema_visit;
 mod specialization;
-mod syntax_visit;
+/// Reusable visitors for source syntax trees.
+pub mod syntax_visit;
 mod typecheck;
 
 pub use builtins::{
-    builtin_module_registry, source_module_decl_table, source_module_info, source_module_members,
-    source_module_members_from_heads, standard_library_source_path,
+    builtin_module_registry, decl_table_from_decls, extend_decl_table_from_decls,
+    package_source_path, source_module_decl_table, source_module_info,
+    standard_library_source_path,
 };
 pub use comptime::{
     ComptimeModuleInput, collect_link_directives_with_modules, collect_registration_requests,
@@ -27,29 +33,34 @@ pub use elaboration::{
     register_generated_decl,
 };
 pub use layout::{
-    collect_struct_table, collect_struct_table_from_heads, default_target_layout, elaborated_heads,
-    layout_of_type, validate_struct_layouts_from_heads,
+    collect_struct_table_from_heads, default_target_layout, elaborated_heads,
+    extend_struct_table_from_decls, layout_of_type, source_module_struct_table,
+    struct_table_from_decls, validate_struct_layouts_from_heads,
 };
 pub use model::*;
 pub use native_c_abi::{
     NativeCAbiRegisterKind, NativeCAggregatePassMode, classify_native_c_aggregate_fields_pass_mode,
-    classify_native_c_aggregate_pass_mode, validate_native_c_extern_proc_signature,
-    validate_native_c_extern_type_support,
+    classify_native_c_aggregate_pass_mode, native_c_extern_proc_uses_gc,
+    validate_native_c_extern_proc_signature, validate_native_c_extern_type_support,
 };
 pub use specialization::{
     instantiate_proc_head_with_type_args, specialization_key_from_type_args,
     specialization_registration_request,
 };
 pub use typecheck::{
-    analyze_proc_body, collect_type_references, collect_type_references_with_heads,
-    format_type_syntax, resolve_proc_head_syntax_types, typecheck_elaborated_module,
-    typecheck_elaborated_module_headers,
+    ProcBodyAnalysisContext, analyze_proc_body, analyze_proc_body_with_context,
+    collect_type_references_with_heads, format_type_syntax, resolve_proc_head_syntax_types,
+    typecheck_elaborated_module, typecheck_elaborated_module_headers,
 };
 
+/// Analyzes an in-memory module using builtin modules and an anonymous source identity.
+#[must_use]
 pub fn analyze(module: &syntax::ModuleSyntax) -> AnalysisResult {
     analyze_with_module_key(module, ModuleKey::SourcePath("<memory>".to_string().into()))
 }
 
+/// Analyzes a module with an explicit stable module identity.
+#[must_use]
 pub fn analyze_with_module_key(
     module: &syntax::ModuleSyntax,
     module_key: ModuleKey,
@@ -57,12 +68,15 @@ pub fn analyze_with_module_key(
     analyze_with_registry(module, module_key, &builtin_module_registry())
 }
 
+/// Analyzes a module against an explicit imported-module registry.
+#[must_use]
 pub fn analyze_with_registry(
     module: &syntax::ModuleSyntax,
     module_key: ModuleKey,
     module_registry: &ModuleRegistry,
 ) -> AnalysisResult {
-    let declared = build_declared_module(module, module_key.clone());
+    let module_id = module_registry.next_module_id();
+    let declared = build_declared_module(module, module_id, module_key);
     let RequestCollectionResult {
         requests,
         diagnostics: collected_diagnostics,
@@ -83,15 +97,18 @@ pub fn analyze_with_registry(
     }
 }
 
+/// Builds declaration heads and containers without analyzing declaration bodies.
+#[must_use]
 pub fn build_declared_module(
     module: &syntax::ModuleSyntax,
+    module_id: ModuleId,
     module_key: ModuleKey,
 ) -> DeclaredModule {
     let canonical_path = CanonicalPath::new(module_key.clone());
     let decl_heads = collect_decl_heads(module, &module_key);
     let containers = collect_containers(&decl_heads, canonical_path.clone());
     DeclaredModule {
-        module_id: ModuleId(0),
+        module_id,
         module_key,
         canonical_path,
         root_container: ContainerId(0),
@@ -101,10 +118,14 @@ pub fn build_declared_module(
     }
 }
 
+/// Elaborates a declared module without additional generated declarations.
+#[must_use]
 pub fn elaborate_declared_module(module: &DeclaredModule) -> ElaborationResult {
     elaborate_declared_module_with_requests(module, Vec::new())
 }
 
+/// Validates whole-module semantic invariants after type checking.
+#[must_use]
 pub fn validate_semantic_module(module: &SemanticModule) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let mut top_level_main_procs = Vec::new();
@@ -114,18 +135,16 @@ pub fn validate_semantic_module(module: &SemanticModule) -> Vec<Diagnostic> {
             Decl::Struct(item)
                 if item.parent_container_id == module.root_container && item.name == "main" =>
             {
-                diagnostics.push(Diagnostic::error(
-                    "top-level `main` is reserved for the program entry proc",
-                    Some(item.definition_span),
-                ));
+                diagnostics.push(Diagnostic::top_level_main_reserved(Some(
+                    item.source_name.span,
+                )));
             }
             Decl::Const(item)
                 if item.container_id == module.root_container && item.name == "main" =>
             {
-                diagnostics.push(Diagnostic::error(
-                    "top-level `main` is reserved for the program entry proc",
-                    Some(item.definition_span),
-                ));
+                diagnostics.push(Diagnostic::top_level_main_reserved(Some(
+                    item.source_name.span,
+                )));
             }
             Decl::Proc(proc)
                 if proc.container_id == module.root_container && proc.name == "main" =>
@@ -138,83 +157,88 @@ pub fn validate_semantic_module(module: &SemanticModule) -> Vec<Diagnostic> {
 
     if top_level_main_procs.len() > 1 {
         for proc in &top_level_main_procs {
-            diagnostics.push(Diagnostic::error(
-                "top-level `main` must be the unique program entry proc",
-                Some(proc.definition_span),
-            ));
+            diagnostics.push(Diagnostic::top_level_main_not_unique(Some(
+                proc.source_name.span,
+            )));
         }
     }
 
     for proc in top_level_main_procs {
         if proc.comptime {
-            diagnostics.push(Diagnostic::error(
-                "top-level `main` cannot be a comptime proc",
-                Some(proc.definition_span),
-            ));
+            diagnostics.push(Diagnostic::top_level_main_cannot_be_comptime(Some(
+                proc.source_name.span,
+            )));
         }
         if proc
             .params
             .iter()
             .any(|param| matches!(param.mode, ParamMode::Comptime))
         {
-            diagnostics.push(Diagnostic::error(
-                "top-level `main` cannot have comptime-only parameters",
-                Some(proc.definition_span),
+            diagnostics.push(Diagnostic::top_level_main_cannot_have_comptime_parameters(
+                Some(proc.source_name.span),
             ));
         }
         if matches!(proc.return_type, Type::Type | Type::Module(_)) {
-            diagnostics.push(Diagnostic::error(
-                format!(
-                    "top-level `main` must return a runtime value, got `{}`",
-                    proc.return_type.display()
-                ),
-                Some(proc.definition_span),
+            diagnostics.push(Diagnostic::top_level_main_return_not_runtime(
+                proc.return_type.display(),
+                Some(proc.source_name.span),
             ));
         }
     }
 
     for decl in &module.decls {
-        match decl {
-            Decl::Struct(item) => {
-                for field in &item.fields {
-                    if type_contains_allocator(&field.ty, AllocatorKind::Stack) {
-                        diagnostics.push(Diagnostic::error(
-                            format!(
-                                "struct fields cannot use `{}`-allocated reference types because they may escape the current frame",
-                                AllocatorKind::Stack.display()
-                            ),
-                            Some(field.definition_span),
-                        ));
-                    }
-                }
-            }
-            Decl::Proc(proc) => {
-                if type_contains_allocator(&proc.return_type, AllocatorKind::Stack) {
-                    diagnostics.push(Diagnostic::error(
-                        format!(
-                            "procedures cannot return `{}`-allocated reference types",
-                            AllocatorKind::Stack.display()
-                        ),
-                        Some(proc.definition_span),
-                    ));
-                }
-                for param in &proc.params {
-                    if type_contains_allocator(&param.binding.ty, AllocatorKind::Stack) {
-                        diagnostics.push(Diagnostic::error(
-                            format!(
-                                "procedure parameters cannot use `{}`-allocated reference types",
-                                AllocatorKind::Stack.display()
-                            ),
-                            Some(param.binding.definition_span),
-                        ));
-                    }
-                }
-            }
-            Decl::Protocol(_) | Decl::Const(_) => {}
-        }
+        validate_decl_storage(decl, &mut diagnostics);
     }
 
     diagnostics
+}
+
+fn validate_decl_storage(decl: &Decl, diagnostics: &mut Vec<Diagnostic>) {
+    match decl {
+        Decl::Struct(item) => {
+            for field in &item.fields {
+                diagnose_invalid_atomic_storage(&field.ty, field.definition_span, diagnostics);
+                if type_contains_allocator(&field.ty, AllocatorKind::Stack) {
+                    diagnostics.push(Diagnostic::struct_field_stack_allocated_reference(
+                        AllocatorKind::Stack.display(),
+                        Some(field.definition_span),
+                    ));
+                }
+            }
+        }
+        Decl::Proc(proc) => {
+            diagnose_invalid_atomic_storage(&proc.return_type, proc.source_name.span, diagnostics);
+            if type_contains_allocator(&proc.return_type, AllocatorKind::Stack) {
+                diagnostics.push(Diagnostic::proc_return_stack_allocated_reference(
+                    AllocatorKind::Stack.display(),
+                    Some(proc.source_name.span),
+                ));
+            }
+            for param in &proc.params {
+                diagnose_invalid_atomic_storage(&param.binding.ty, param.name.span, diagnostics);
+                if type_contains_allocator(&param.binding.ty, AllocatorKind::Stack) {
+                    diagnostics.push(Diagnostic::proc_param_stack_allocated_reference(
+                        AllocatorKind::Stack.display(),
+                        Some(param.name.span),
+                    ));
+                }
+            }
+        }
+        Decl::Const(item) => {
+            diagnose_invalid_atomic_storage(&item.ty, item.source_name.span, diagnostics);
+        }
+        Decl::Protocol(_) => {}
+    }
+}
+
+fn diagnose_invalid_atomic_storage(ty: &Type, span: Span, diagnostics: &mut Vec<Diagnostic>) {
+    if ty.contains_invalid_atomic_storage() {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@atomic",
+            "an integer, boolean, or non-GC pointer type",
+            Some(span),
+        ));
+    }
 }
 
 pub(crate) fn type_contains_allocator(ty: &Type, allocator: AllocatorKind) -> bool {

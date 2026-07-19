@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 ysa-backend-llvm.workspace = true
 ysa-diagnostics.workspace = true
@@ -12,6 +15,8 @@ ysa-driver.workspace = true
 ysa-format.workspace = true
 ysa-lsp.workspace = true
 ysa-runtime.workspace = true
+ysa-sema.workspace = true
+ysa-syntax.workspace = true
 
 [[bin]]
 name = "ysa"

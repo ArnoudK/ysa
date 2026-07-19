@@ -1,13 +1,13 @@
-MyError :: error {
+pub MyError :: error {
     bad,
 }
 
-parse :: proc() MyError!i32 {
+pub parse :: proc() MyError!i32 {
     return MyError.bad
 }
 
-takes :: proc(value: i32) void {}
+pub takes :: proc(value: i32) void {}
 
-main :: proc() void {
+pub main :: proc() void {
     takes(parse())
 }

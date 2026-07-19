@@ -1,104 +1,65 @@
-# TODO
+# YSA Active Milestone: Language And Systems Completion
 
-This file tracks active work only. Completed implementation history belongs in
-commit history and focused design docs, not in the TODO list.
+Compiler correctness, full runtime-capable x86_64/AArch64 conformance,
+fuzz/stress infrastructure, private-by-default visibility, declaration-level
+tests, recursive match patterns, explicit atomics, C-compatible noncapturing
+callbacks, and the basic `std.thread` lifecycle API are implemented. Native
+AArch64, sanitizer, and stress gates remain mandatory in CI; QEMU is
+supplemental.
 
-## Error And Diagnostics
+The implemented language is documented in [`docs/reference.md`](docs/reference.md).
+Compiler invariants and error propagation are documented in
+[`docs/compiler-architecture.md`](docs/compiler-architecture.md). This file lists
+only active work in the current milestone.
 
-- Keep all compiler diagnostics source-located and suitable for LSP display.
+## Function And Protocol Values
 
-## IO And Platform
+- Represent every callable value as a code pointer plus environment pointer.
+  Noncapturing procedure values carry a null environment.
+- Add explicit capture lists and caller-selected environment allocation. Reject
+  implicit captures and implicit allocation with located diagnostics.
+- Use the same callable representation in direct calls, indirect calls,
+  threaded tasks, evented tasks, and C callback validation.
+- Add `@protocol(P)` dynamic values as an object pointer plus immutable method
+  table. Keep protocol-constraint calls statically dispatched.
 
-- Make `std.platform.current` target-match with `@target()` once declaration
-  discovery is target-aware. Public platform facades already bind through
-  `std.platform.current`.
+## Atomics And Threads
 
-## GC
+- Add `std.sync` mutex and condition-variable APIs over the Linux platform
+  layer.
+- Register spawned threads with the owning GC before managed execution and
+  unregister them after their final root state is published.
 
-The current collector is exact stop-the-world marking/sweeping after a
-background worker requests a safepoint. True concurrent collection still needs:
+## Opaque Handles And C FFI
 
-- Dirty-card scanning and clearing.
-- Write barrier coverage for aggregate GC views.
-- Concurrent gray queue and object mark bits.
-- Exact stack-map roots feeding the concurrent mark phase.
-- Mutator resume after initial root snapshot while marker drains work.
-- Deferred sweep safety and reclaimed-byte accounting.
-- Final dirty-card rescan before sweep.
-- Allocation threshold tuning and benchmarking.
+- Add module-owned opaque types. Outside their defining module, reject field
+  access, construction, size queries, and casts; allow typed pointer use.
+- Reject C-variadic YSA procedure definitions and require `@cVarArg`
+  conversions for every variadic C-call argument.
+- Add explicit exported-symbol declarations and validate the selected target's
+  C ABI before MIR construction.
+- Diagnose ownership, borrow duration, GC retention, and callback lifetime
+  violations at the FFI declaration or call boundary.
 
-## Compiler Memory And IR Size
+## Compile-Time Parity
 
-Goal: reduce structural allocations and repeated cloning across syntax, sema,
-MIR, midend, backend, and LSP without adding parallel implementations.
+- Keep the semantic ordered match decision tree shared by comptime and MIR.
+- Support every ordinary field, option, error, payload, recursive-pattern, and
+  supported-call operation in the comptime VM. Any unsupported operation must
+  produce one located diagnostic; no alternate evaluator is permitted.
 
-Done:
+## Required Coverage
 
-- Replaced `DeclTable.by_id` with a dense `Vec<Option<DeclInfo>>`.
-- Changed `CanonicalPath.instantiation` to shared `Arc<str>`.
-- Reduced repeated head-reference vector construction in type head resolution.
-- Removed duplicated MIR struct field-type lookup maps.
-- Replaced midend local liveness/remap hash tables with dense vectors.
-- Removed temporary projection `concat()` allocations in MIR lowering.
-- Added allocation-free MIR size stats and compile-output MIR pipeline timing.
-- Added native-build backend object-emission and link timing metrics.
-- Changed MIR place projections to stack-backed small vectors.
-- Changed canonical path segments to stack-backed small vectors.
-- Changed `ModuleKey` payloads to shared `Arc<str>` so canonical-path and type
-  clones do not duplicate module path text.
-- Changed MIR call argument lists and protocol constraint lists to stack-backed
-  small vectors.
-- Changed sema proc parameter lists to stack-backed small vectors.
-- Added a shared syntax visitor and moved proc/const syntax collection onto it.
-- Added driver allocation-count instrumentation and installed it for the CLI and
-  driver tests.
-- Changed syntax diagnostic/documentation notes to stack-backed small vectors.
-- Removed unused interner/type-id scaffolding until the pipeline has a hot path
-  that consumes it directly.
-- Collapsed repeated import/type-reference/proc/const syntax collection onto
-  shared traversal helpers.
-- Removed several temporary vectors in DB/program graph, MIR lowering setup, and
-  MIR GC analysis.
-- Removed temporary display/join vectors from type-call formatting.
-- Removed fake syntax-node allocation from qualified type alias resolution.
-- Removed fake syntax-node allocation from unresolved generic type-call
-  canonicalization.
-- Removed temporary join vectors from protocol constraint names, type display,
-  and specialization-key formatting.
-- Removed temporary join vectors from IDE type/value display.
-- Replaced unit-valued import visited maps with `HashSet`.
-- Changed native C ABI eightbyte scratch buffers to stack-backed small vectors.
+Each change must include parser, malformed-input diagnostic, semantic, MIR,
+interpreter, native x86_64, and native AArch64 coverage where applicable. Every
+fixed compiler panic also requires a minimal regression and deterministic fuzz
+seed. Public standard-library APIs require documentation and an executable
+example.
 
-Next, in order:
+## Acceptance Gate
 
-- Start using `Symbol` in sema name-bearing structures while preserving display
-  at diagnostics/LSP boundaries.
-- Convert `CanonicalPath.segments` from `Arc<[String]>` to interned symbols.
-- Convert module registry keys to numeric identities where possible.
-- Introduce type interning only when a hot equality/lookup path is ready to use
-  it in the same change.
-- Collapse duplicated declaration shapes by moving toward declaration arenas and
-  `DeclId` references instead of cloning `DeclHead`, `ProcHead`, and full decls.
-- Replace other dense `HashMap<Id, T>` tables with typed vector arenas where the
-  ID is a dense compiler-owned index.
-- Simplify MIR call identity so functions and callees use IDs or interned
-  symbols, and stringify mangled names only at backend/link boundaries.
-- Split names and spans consistently with a compact `Name`/`NameId` shape so
-  diagnostics and LSP keep source locations without duplicating strings.
-- Change hot APIs that only need iteration to accept slices/iterators instead of
-  forcing temporary `Vec<&T>` construction.
-- Extend the syntax visitor and add sema visitors/folders to remove duplicated
-  recursive traversal code in import collection, type references, diagnostics,
-  formatting, and IDE lookup.
-- Move diagnostics toward structured/lazy diagnostic kinds, rendering strings at
-  CLI/LSP boundaries.
-- Delay parser string allocation for identifiers/literals: keep source spans or
-  intern once at AST/module construction, and allocate string literal contents
-  only when escape decoding is required.
-
-## Later
-
-- Dynamic protocol objects with explicit `@protocol(P)`.
-- Function values with captures or an explicit closure/task type.
-- Dedicated syscall/platform builtins if `@extern(.c, ...)` is not enough.
-- REPL on top of the same query graph as build and LSP.
+A parallel build-style workload and callback-heavy C integration must compile
+without application-specific compiler hooks and behave identically in the MIR
+runtime and native x86_64/AArch64 execution. Formatting, strict Clippy, the full
+workspace suite, fuzz seeds, sanitizers, and repeated native threaded GC stress
+must remain green.

@@ -1,4 +1,4 @@
-main :: proc() usize {
+pub main :: proc() u64 {
     @withGC()
     gc :: @createGC()
     alloc :: gc.allocator()

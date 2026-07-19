@@ -5,11 +5,20 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 serde.workspace = true
 toml.workspace = true
 ysa-diagnostics.workspace = true
+ysa-db.workspace = true
 ysa-driver.workspace = true
+ysa-backend-llvm.workspace = true
+ysa-midend.workspace = true
+ysa-mir.workspace = true
+ysa-runtime.workspace = true
+ysa-sema.workspace = true
 ysa-target.workspace = true
 
 [[bin]]

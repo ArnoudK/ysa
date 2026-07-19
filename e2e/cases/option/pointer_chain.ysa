@@ -1,9 +1,9 @@
-Node :: struct {
+pub Node :: struct {
     value : i32,
     next : ?^Node,
 }
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     tail : Node = Node.{
         value: 32,
         next: None,

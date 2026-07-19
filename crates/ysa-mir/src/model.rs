@@ -1,19 +1,197 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use ysa_diagnostics::Span;
-use ysa_sema::{DeclId, ModuleKey, Type};
+use ysa_sema::{AggregateKey, AggregateType, CanonicalPath, DeclId, ModuleKey, Type};
 
-use crate::{Constant, Operand, Place, Rvalue, Statement, Terminator};
+use crate::{CallTarget, Constant, Operand, Place, Projection, Rvalue, Statement, Terminator};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR representation of `MirModule`.
 pub struct MirModule {
+    /// The `source_path` component.
     pub source_path: Option<String>,
+    /// The `line_starts` component.
     pub line_starts: Vec<usize>,
-    pub structs: HashMap<(ModuleKey, DeclId), MirStruct>,
+    /// The `structs` component.
+    pub structs: MirStructTable,
+    /// The `functions` component.
     pub functions: Vec<MirFunction>,
 }
 
 impl MirModule {
+    /// Performs the MIR `function` operation.
+    #[must_use]
+    pub fn function(&self, id: FunctionId) -> Option<&MirFunction> {
+        self.functions.get(id.0 as usize)
+    }
+
+    /// Resolves the semantic type reached by a MIR place.
+    ///
+    /// # Errors
+    ///
+    /// Returns a structured error when a local or projection is malformed.
+    pub fn place_type(&self, function: &MirFunction, place: &Place) -> Result<Type, MirTypeError> {
+        self.place_type_from_locals(&function.locals, place)
+    }
+
+    /// Resolves a place type against an explicit local table.
+    ///
+    /// # Errors
+    ///
+    /// Returns a structured error when a local or projection is malformed.
+    pub fn place_type_from_locals(
+        &self,
+        locals: &[Local],
+        place: &Place,
+    ) -> Result<Type, MirTypeError> {
+        let root = locals
+            .get(place.local.0 as usize)
+            .ok_or_else(|| MirTypeError::new(format!("local {} does not exist", place.local.0)))?;
+        self.project_place_type(&root.ty, &place.projections)
+    }
+
+    /// Resolves the type reached by a projection sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns a structured error when a projection is incompatible with its base type.
+    pub fn project_place_type(
+        &self,
+        root: &Type,
+        projections: &[Projection],
+    ) -> Result<Type, MirTypeError> {
+        let mut current = root.clone();
+        for projection in projections {
+            current = match projection {
+                Projection::Deref => match current {
+                    Type::Pointer { pointee, .. } => pointee.as_ref().clone(),
+                    other => {
+                        return Err(MirTypeError::new(format!(
+                            "deref projection requires a pointer, found `{}`",
+                            other.display()
+                        )));
+                    }
+                },
+                Projection::Index(_) => match current {
+                    Type::Slice { element, .. }
+                    | Type::UnknownArray { element, .. }
+                    | Type::FixedArray { element, .. } => element.as_ref().clone(),
+                    other => {
+                        return Err(MirTypeError::new(format!(
+                            "index projection requires an indexable value, found `{}`",
+                            other.display()
+                        )));
+                    }
+                },
+                Projection::Field(index) => self.projected_field_type(&current, *index)?,
+            };
+        }
+        Ok(current)
+    }
+
+    /// Resolves the type of a MIR field projection from the module's aggregate table.
+    ///
+    /// # Errors
+    ///
+    /// Returns a structured error for missing aggregate layouts and invalid field indices.
+    pub fn projected_field_type(&self, ty: &Type, index: u32) -> Result<Type, MirTypeError> {
+        match ty {
+            Type::Aggregate(aggregate) => {
+                let shape = self.structs.get_aggregate(aggregate).ok_or_else(|| {
+                    MirTypeError::new(format!(
+                        "missing MIR aggregate shape for `{}`",
+                        aggregate.name
+                    ))
+                })?;
+                shape
+                    .field_types
+                    .get(index as usize)
+                    .cloned()
+                    .ok_or_else(|| {
+                        MirTypeError::new(format!(
+                            "field index {index} is out of bounds for `{}`",
+                            aggregate.name
+                        ))
+                    })
+            }
+            Type::Slice {
+                element,
+                gc_managed,
+                allocator,
+                mutable,
+                ..
+            } => match index {
+                0 => Ok(Type::U64),
+                1 => Ok(Type::UnknownArray {
+                    element: Arc::clone(element),
+                    zero_terminated: false,
+                    mutable: *mutable,
+                    gc_managed: *gc_managed,
+                    allocator: *allocator,
+                }),
+                _ => Err(MirTypeError::new(format!(
+                    "slice field index {index} is out of bounds"
+                ))),
+            },
+            Type::Option(inner) => match index {
+                0 => Ok(Type::Bool),
+                1 => Ok(inner.as_ref().clone()),
+                _ => Err(MirTypeError::new(format!(
+                    "option field index {index} is out of bounds"
+                ))),
+            },
+            Type::ErrorUnion { error, payload } => match index {
+                0 => Ok(Type::Bool),
+                1 => Ok(error.as_ref().clone()),
+                2 => Ok(payload.as_ref().clone()),
+                _ => Err(MirTypeError::new(format!(
+                    "error-union field index {index} is out of bounds"
+                ))),
+            },
+            Type::String => match index {
+                0 => Ok(Type::U64),
+                1 => Ok(Type::UnknownArray {
+                    element: Arc::new(Type::U8),
+                    zero_terminated: false,
+                    mutable: false,
+                    gc_managed: false,
+                    allocator: None,
+                }),
+                _ => Err(MirTypeError::new(format!(
+                    "string field index {index} is out of bounds"
+                ))),
+            },
+            other => Err(MirTypeError::new(format!(
+                "field projection requires an aggregate value, found `{}`",
+                other.display()
+            ))),
+        }
+    }
+
+    /// Resolves an operand type from constants or the referenced place.
+    ///
+    /// # Errors
+    ///
+    /// Returns a structured error when a copied place is malformed.
+    pub fn operand_type(
+        &self,
+        function: &MirFunction,
+        operand: &Operand,
+    ) -> Result<Type, MirTypeError> {
+        match operand {
+            Operand::Const(Constant::Int(_)) => Ok(Type::ConstInt),
+            Operand::Const(Constant::F32(_)) => Ok(Type::F32),
+            Operand::Const(Constant::F64(_)) => Ok(Type::F64),
+            Operand::Const(Constant::Bool(_)) => Ok(Type::Bool),
+            Operand::Const(Constant::String(_)) => Ok(Type::String),
+            Operand::Const(Constant::Allocator(_)) => Ok(Type::Allocator),
+            Operand::Const(Constant::Null(ty) | Constant::ProcRef { ty, .. }) => Ok(ty.clone()),
+            Operand::Copy(place) => self.place_type(function, place),
+        }
+    }
+
+    /// Performs the MIR `line_col` operation.
+    #[must_use]
     pub fn line_col(&self, offset: usize) -> (u32, u32) {
         if self.line_starts.is_empty() {
             return (1, 1);
@@ -27,6 +205,7 @@ impl MirModule {
         (line, column)
     }
 
+    /// Performs the MIR `stats` operation.
     pub fn stats(&self) -> MirStats {
         let mut stats = MirStats {
             struct_count: self.structs.len(),
@@ -43,7 +222,16 @@ impl MirModule {
         for function in &self.functions {
             stats.local_count += function.locals.len();
             stats.block_count += function.blocks.len();
-            stats.string_bytes += function.name.len() + function.canonical_name.len();
+            stats.string_bytes += function.name.len();
+            stats.string_bytes += function
+                .canonical_path
+                .segments
+                .iter()
+                .map(|segment| segment.len())
+                .sum::<usize>();
+            if let Some(instantiation) = &function.canonical_path.instantiation {
+                stats.string_bytes += instantiation.len();
+            }
             stats.string_bytes += function
                 .locals
                 .iter()
@@ -63,22 +251,128 @@ impl MirModule {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// A malformed MIR type or projection relationship.
+pub struct MirTypeError {
+    /// Human-readable description of the invalid relationship.
+    pub message: String,
+}
+
+impl MirTypeError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for MirTypeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for MirTypeError {}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// MIR representation of `MirStructTable`.
+pub struct MirStructTable {
+    by_key: HashMap<AggregateKey, MirStruct>,
+}
+
+impl MirStructTable {
+    /// Performs the MIR `new` operation.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Performs the MIR `insert` operation.
+    pub fn insert(&mut self, module_key: ModuleKey, decl_id: DeclId, shape: MirStruct) {
+        self.by_key.insert(
+            AggregateKey {
+                module: module_key,
+                decl_id,
+            },
+            shape,
+        );
+    }
+
+    /// Performs the MIR `get_key` operation.
+    #[must_use]
+    pub fn get_key(&self, key: &AggregateKey) -> Option<&MirStruct> {
+        self.by_key.get(key)
+    }
+
+    /// Performs the MIR `get_aggregate` operation.
+    #[must_use]
+    pub fn get_aggregate(&self, aggregate: &AggregateType) -> Option<&MirStruct> {
+        self.by_key.get(&aggregate.resolved_key()?)
+    }
+
+    /// Performs the MIR `values` operation.
+    pub fn values(&self) -> impl Iterator<Item = &MirStruct> {
+        self.by_key.values()
+    }
+
+    /// Performs the MIR `iter` operation.
+    pub fn iter(&self) -> impl Iterator<Item = (&AggregateKey, &MirStruct)> {
+        self.by_key.iter()
+    }
+
+    /// Performs the MIR `len` operation.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.by_key.len()
+    }
+
+    /// Performs the MIR `is_empty` operation.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.by_key.is_empty()
+    }
+}
+
+impl FromIterator<(AggregateKey, MirStruct)> for MirStructTable {
+    fn from_iter<T: IntoIterator<Item = (AggregateKey, MirStruct)>>(iter: T) -> Self {
+        Self {
+            by_key: iter.into_iter().collect(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// MIR representation of `MirStats`.
 pub struct MirStats {
+    /// The `struct_count` component.
     pub struct_count: usize,
+    /// The `struct_field_count` component.
     pub struct_field_count: usize,
+    /// The `function_count` component.
     pub function_count: usize,
+    /// The `local_count` component.
     pub local_count: usize,
+    /// The `block_count` component.
     pub block_count: usize,
+    /// The `statement_count` component.
     pub statement_count: usize,
+    /// The `rvalue_count` component.
     pub rvalue_count: usize,
+    /// The `terminator_count` component.
     pub terminator_count: usize,
+    /// The `operand_count` component.
     pub operand_count: usize,
+    /// The `place_count` component.
     pub place_count: usize,
+    /// The `projection_count` component.
     pub projection_count: usize,
+    /// The `call_count` component.
     pub call_count: usize,
+    /// The `call_arg_count` component.
     pub call_arg_count: usize,
+    /// The `switch_arm_count` component.
     pub switch_arm_count: usize,
+    /// The `string_bytes` component.
     pub string_bytes: usize,
 }
 
@@ -101,7 +395,7 @@ impl MirStats {
                     self.count_operand(value);
                 }
             }
-            Terminator::Goto { .. } => {}
+            Terminator::Unreachable { .. } | Terminator::Goto { .. } => {}
             Terminator::Switch {
                 discr,
                 arms,
@@ -120,9 +414,17 @@ impl MirStats {
     fn count_rvalue(&mut self, value: &Rvalue) {
         self.rvalue_count += 1;
         match value {
-            Rvalue::Use { operand, .. } | Rvalue::Not { operand, .. } => {
+            Rvalue::Use { operand, .. }
+            | Rvalue::AtomicInit { value: operand, .. }
+            | Rvalue::AtomicLoad {
+                pointer: operand, ..
+            }
+            | Rvalue::Not { operand, .. } => {
                 self.count_operand(operand);
             }
+            Rvalue::AtomicStore { .. }
+            | Rvalue::AtomicRmw { .. }
+            | Rvalue::AtomicCompareExchange { .. } => self.count_atomic_rvalue(value),
             Rvalue::Binary { lhs, rhs, .. } | Rvalue::Compare { lhs, rhs, .. } => {
                 self.count_operand(lhs);
                 self.count_operand(rhs);
@@ -195,22 +497,51 @@ impl MirStats {
                 self.count_operand(allocator_value);
                 self.count_operand(value);
             }
+            Rvalue::Call { .. } | Rvalue::CallPtr { .. } => self.count_call_rvalue(value),
+        }
+    }
+
+    fn count_atomic_rvalue(&mut self, value: &Rvalue) {
+        match value {
+            Rvalue::AtomicStore { pointer, value, .. }
+            | Rvalue::AtomicRmw { pointer, value, .. } => {
+                self.count_operand(pointer);
+                self.count_operand(value);
+            }
+            Rvalue::AtomicCompareExchange {
+                pointer,
+                expected,
+                desired,
+                ..
+            } => {
+                self.count_operand(pointer);
+                self.count_operand(expected);
+                self.count_operand(desired);
+            }
+            _ => {}
+        }
+    }
+
+    fn count_call_rvalue(&mut self, value: &Rvalue) {
+        self.call_count += 1;
+        match value {
             Rvalue::Call { callee, args, .. } => {
-                self.call_count += 1;
                 self.call_arg_count += args.len();
-                self.string_bytes += callee.len();
-                for arg in args {
+                if let CallTarget::Extern(symbol) = callee {
+                    self.string_bytes += symbol.len();
+                }
+                for arg in args.iter() {
                     self.count_operand(arg);
                 }
             }
             Rvalue::CallPtr { callee, args, .. } => {
-                self.call_count += 1;
                 self.call_arg_count += args.len();
                 self.count_operand(callee);
-                for arg in args {
+                for arg in args.iter() {
                     self.count_operand(arg);
                 }
             }
+            _ => {}
         }
     }
 
@@ -225,8 +556,8 @@ impl MirStats {
     fn count_constant(&mut self, constant: &Constant) {
         match constant {
             Constant::String(value) => self.string_bytes += value.len(),
-            Constant::ProcRef { symbol, .. } => self.string_bytes += symbol.len(),
-            Constant::Int(_)
+            Constant::ProcRef { .. }
+            | Constant::Int(_)
             | Constant::F32(_)
             | Constant::F64(_)
             | Constant::Bool(_)
@@ -242,47 +573,78 @@ impl MirStats {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR representation of `MirStruct`.
 pub struct MirStruct {
+    /// The `name` component.
     pub name: String,
+    /// The `kind` component.
     pub kind: MirAggregateKind,
+    /// The `field_names` component.
     pub field_names: Vec<String>,
+    /// The `field_types` component.
     pub field_types: Vec<Type>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// MIR alternatives for `MirAggregateKind`.
 pub enum MirAggregateKind {
+    /// The `Struct` alternative.
     Struct,
+    /// The `Tag` alternative.
     Tag,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR representation of `MirFunction`.
 pub struct MirFunction {
+    /// The `name` component.
     pub name: String,
-    pub canonical_name: String,
+    /// The `canonical_path` component.
+    pub canonical_path: CanonicalPath,
+    /// The `gc_enabled` component.
     pub gc_enabled: bool,
+    /// The `param_count` component.
     pub param_count: usize,
+    /// The `locals` component.
     pub locals: Vec<Local>,
+    /// The `blocks` component.
     pub blocks: Vec<BasicBlock>,
+    /// The `return_type` component.
     pub return_type: Type,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// MIR representation of `FunctionId`.
+pub struct FunctionId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// MIR representation of `LocalId`.
 pub struct LocalId(pub u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// MIR representation of `BasicBlockId`.
 pub struct BasicBlockId(pub u32);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR representation of `Local`.
 pub struct Local {
+    /// The `name` component.
     pub name: String,
+    /// The `definition_span` component.
     pub definition_span: Option<Span>,
+    /// The `ty` component.
     pub ty: Type,
+    /// The `mutable` component.
     pub mutable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR representation of `BasicBlock`.
 pub struct BasicBlock {
+    /// The `id` component.
     pub id: BasicBlockId,
+    /// The `statements` component.
     pub statements: Vec<Statement>,
+    /// The `terminator` component.
     pub terminator: Terminator,
 }

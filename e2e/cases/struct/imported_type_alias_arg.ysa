@@ -1,11 +1,11 @@
-math :: @import("./math_type_alias.ysa")
-Pair :: math.Pair
+pub math :: @import("./math_type_alias.ysa")
+pub Pair :: math.Pair
 
-sum_pair :: proc(pair: Pair) i32 {
+pub sum_pair :: proc(pair: Pair) i32 {
     return pair.left + pair.right
 }
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     pair : Pair = math.make_pair()
     return sum_pair(pair)
 }

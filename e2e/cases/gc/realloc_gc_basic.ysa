@@ -1,11 +1,9 @@
-main :: proc() i32 {
+pub main :: proc() i32 {
     @withGC()
     gc :: @createGC()
     alloc :: gc.allocator()
     items := alloc.alloc(i32, 2)
-    head :: items.ptr
-    head^ = 5
+    items[0] = 5
     items = alloc.realloc(items, 4)
-    grown_head :: items.ptr
-    return grown_head^ + 4
+    return items[0] + 4
 }

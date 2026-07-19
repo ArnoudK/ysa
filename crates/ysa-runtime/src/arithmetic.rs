@@ -200,11 +200,31 @@ macro_rules! impl_int_bin {
                 BinaryOp::BitXor => Ok(lhs ^ rhs),
                 BinaryOp::BitShl => {
                     let shift = u32::try_from(rhs).map_err(|_| overflow_error(module, span, op))?;
-                    Ok(lhs.wrapping_shl(shift))
+                    if shift >= <$ty>::BITS {
+                        return Err(RuntimeError::message(
+                            format!(
+                                "shift count `{shift}` is outside the valid range `0..{}`",
+                                <$ty>::BITS
+                            ),
+                            module.source_path.clone(),
+                            Some(span),
+                        ));
+                    }
+                    Ok(lhs << shift)
                 }
                 BinaryOp::BitShr => {
                     let shift = u32::try_from(rhs).map_err(|_| overflow_error(module, span, op))?;
-                    Ok(lhs.wrapping_shr(shift))
+                    if shift >= <$ty>::BITS {
+                        return Err(RuntimeError::message(
+                            format!(
+                                "shift count `{shift}` is outside the valid range `0..{}`",
+                                <$ty>::BITS
+                            ),
+                            module.source_path.clone(),
+                            Some(span),
+                        ));
+                    }
+                    Ok(lhs >> shift)
                 }
                 BinaryOp::BitRotL => {
                     let shift = u32::try_from(rhs).map_err(|_| overflow_error(module, span, op))?;
@@ -311,5 +331,54 @@ fn eval_float_bin(
             module.source_path.clone(),
             Some(span),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ysa_mir::{MirModule, MirStructTable};
+
+    use super::*;
+    use crate::RuntimeErrorKind;
+
+    trait RequiredError<E> {
+        fn required_error(self) -> E;
+    }
+
+    impl<T, E> RequiredError<E> for Result<T, E> {
+        fn required_error(self) -> E {
+            let Err(error) = self else {
+                panic!("expected runtime arithmetic error");
+            };
+            error
+        }
+    }
+
+    #[test]
+    fn rejects_runtime_shift_counts_outside_the_integer_width() {
+        let module = MirModule {
+            source_path: Some("shift.ysa".to_string()),
+            line_starts: vec![0],
+            structs: MirStructTable::new(),
+            functions: vec![],
+        };
+        let span = Span::new(3, 9);
+        let error = eval_binary(
+            &module,
+            span,
+            &Type::U8,
+            BinaryOp::BitShl,
+            RuntimeValue::Int(1),
+            RuntimeValue::Int(8),
+        )
+        .required_error();
+
+        assert!(matches!(
+            error.kind,
+            RuntimeErrorKind::Message(ref message)
+                if message.contains("outside the valid range `0..8`")
+        ));
+        assert_eq!(error.source_path.as_deref(), Some("shift.ysa"));
+        assert_eq!(error.span, Some(span));
     }
 }

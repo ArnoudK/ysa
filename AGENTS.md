@@ -4,7 +4,7 @@
 
 These are for both the language and the compiler.
 
-Never create unexpected behavior, it's better to panic with a clear error message than to have undefined behavior or unexpected behavior. We want to have a clear and consistent behavior for the language and compiler.
+Never create unexpected behavior, it's better to panic (with a message) or give a clear error message than to have undefined behavior or unexpected behavior. We want to have a clear and consistent behavior for the language and compiler. 
 
 ## Language design for ysa
 

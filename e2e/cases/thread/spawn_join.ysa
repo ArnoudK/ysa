@@ -1,0 +1,27 @@
+std :: @import("std")
+
+worker :: proc(arg: ^mut u8) ^mut u8 {
+    value : mut ^mut i32 = @ptrCast(^mut i32, arg)
+    value^ = value^ + 1
+    return @null(^mut u8)
+}
+
+pub main :: proc() i32 {
+    value : mut i32 = 41
+    handle : mut std.thread.Handle = std.thread.Handle.{id: 0}
+    spawn_status :: std.thread.spawn(worker, @ptrCast(^mut u8, ^value), ^handle)
+    match spawn_status {
+        0 => {}
+        _ => {
+            return 1
+        }
+    }
+    join_status :: std.thread.join(handle)
+    match join_status {
+        0 => {}
+        _ => {
+            return 2
+        }
+    }
+    return value
+}

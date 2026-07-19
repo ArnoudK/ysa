@@ -1,6 +1,6 @@
-math :: @import("./math_nested_option_path.ysa")
+pub math :: @import("./math_nested_option_path.ysa")
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     maybe : ?math.List.Node = Some(math.make_node())
     match maybe {
         Some(node) => {

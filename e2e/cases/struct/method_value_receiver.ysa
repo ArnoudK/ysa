@@ -1,4 +1,4 @@
-Pair :: struct {
+pub Pair :: struct {
     left : i32,
     right : i32,
 
@@ -7,7 +7,7 @@ Pair :: struct {
     }
 }
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     pair : Pair = Pair.{
         left: 10,
         right: 32,

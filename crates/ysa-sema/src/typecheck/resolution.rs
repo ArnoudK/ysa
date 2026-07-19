@@ -1,13 +1,17 @@
-use super::types::{
-    error_union_message, nullable_to_nonnullable_message, types_compatible_with_value,
+use super::types::{type_mismatch_guidance, types_compatible_with_value};
+use super::{
+    AggregateType, Arc, CanonicalPath, ContainerId, DeclHead, DeclTable, Diagnostic, Expr,
+    ExprAnalysisCtx, ExprKind, ModuleId, ModuleKey, ModuleRegistry, ParamMode, ProcHead, ProcParam,
+    ProcTypeParam, ProtocolConstraint, ProtocolDecl, ResolvedKind, ResolvedName, Span,
+    SpecializationUse, Type, Value, substitute_type_args,
 };
-use super::*;
+use crate::Visibility;
 
-pub(crate) fn current_module_key(heads: &[&DeclHead]) -> ModuleKey {
-    heads
-        .first()
-        .map(|head| head.canonical_module_key())
-        .unwrap_or_else(|| ModuleKey::Synthetic("<empty>".to_string().into()))
+pub(crate) fn current_module_key(heads: &[DeclHead]) -> ModuleKey {
+    let Some(head) = heads.first() else {
+        panic!("typecheck invariant violation: cannot infer current module from empty heads");
+    };
+    head.canonical_module_key()
 }
 
 pub(crate) fn can_resolve_container_member(base: &Expr) -> bool {
@@ -15,10 +19,6 @@ pub(crate) fn can_resolve_container_member(base: &Expr) -> bool {
         || matches!(
             base.const_value.as_ref(),
             Some(Value::Type(Type::Module(_) | Type::Aggregate(_)))
-        )
-        || matches!(
-            base.resolved_to.as_ref().map(|resolved| &resolved.kind),
-            Some(ResolvedKind::Decl | ResolvedKind::ContainerMember)
         )
 }
 
@@ -39,24 +39,21 @@ pub(crate) fn resolve_container_member(
         return resolve_module_member(path, member_name, member_span, module_registry, diagnostics);
     }
 
-    let fallback_base_name = base
+    let display_base_name = base
         .resolved_to
         .as_ref()
-        .map(|resolved| resolved.name.as_str())
-        .unwrap_or("<container>");
-    let aggregate = match (&base.ty, base.const_value.as_ref()) {
-        (Type::Aggregate(aggregate), _) => aggregate,
-        (_, Some(Value::Type(Type::Aggregate(aggregate)))) => aggregate,
-        _ => {
-            diagnostics.push(Diagnostic::error(
-                format!("`{fallback_base_name}` is not a container"),
-                Some(member_span),
-            ));
-            return (Type::Unknown, None, None);
-        }
+        .map_or("<container>", |resolved| resolved.name.as_str());
+    let ((Type::Aggregate(aggregate), _) | (_, Some(Value::Type(Type::Aggregate(aggregate))))) =
+        (&base.ty, base.const_value.as_ref())
+    else {
+        diagnostics.push(Diagnostic::not_container(
+            display_base_name,
+            Some(member_span),
+        ));
+        return (Type::Unknown, None, None);
     };
     let base_name = if aggregate.name.is_empty() {
-        fallback_base_name
+        display_base_name
     } else {
         aggregate.name.as_ref()
     };
@@ -68,38 +65,44 @@ pub(crate) fn resolve_container_member(
     let lookup_table = match lookup_module {
         Some(module_key) if *module_key == *current_module => Some(decl_table),
         Some(module_key) => module_registry
-            .get(&CanonicalPath::new(module_key.clone()))
+            .get_by_module_key(module_key)
             .map(|module| &module.decls),
         None => Some(decl_table),
     };
     let Some(lookup_table) = lookup_table else {
-        diagnostics.push(Diagnostic::error(
-            format!("`{base_name}` is not a known container"),
-            Some(member_span),
-        ));
+        diagnostics.push(Diagnostic::unknown_container(base_name, Some(member_span)));
         return (Type::Unknown, None, None);
     };
     let Some(base_decl) = lookup_table.get_by_id(aggregate.decl_id) else {
-        diagnostics.push(Diagnostic::error(
-            format!("`{base_name}` is not a known container"),
-            Some(member_span),
-        ));
+        diagnostics.push(Diagnostic::unknown_container(base_name, Some(member_span)));
         return (Type::Unknown, None, None);
     };
     let Some(member_decl) = lookup_table.resolve_member(base_decl.container_id, member_name) else {
-        diagnostics.push(Diagnostic::error(
-            format!("container `{base_name}` has no member `{member_name}`"),
+        diagnostics.push(Diagnostic::missing_container_member(
+            base_name,
+            member_name,
             Some(member_span),
         ));
         return (Type::Unknown, None, None);
     };
+    let imported = lookup_module.is_some_and(|module| module != current_module);
+    if imported && member_decl.visibility == Visibility::Private {
+        diagnostics.push(Diagnostic::private_declaration(
+            member_decl.canonical_path.module.display(),
+            member_name,
+            Some(member_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
 
     (
         member_decl.ty.clone(),
         member_decl.const_value.clone(),
         Some(Arc::new(ResolvedName {
             name: member_name.to_string(),
+            decl_id: Some(member_decl.decl_id),
             definition_module: member_decl.canonical_path.module.clone(),
+            definition_module_id: member_decl.module_id,
             definition_span: member_decl.definition_span,
             kind: ResolvedKind::ContainerMember,
             canonical_path: Some(member_decl.canonical_path.clone()),
@@ -110,12 +113,14 @@ pub(crate) fn resolve_container_member(
 pub(crate) fn resolve_current_module_member(
     member_name: &str,
     member_span: Span,
+    current_module_id: ModuleId,
     decl_table: &DeclTable,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
     let Some(member_decl) = decl_table.resolve_member(ContainerId(0), member_name) else {
-        diagnostics.push(Diagnostic::error(
-            format!("module has no member `{member_name}`"),
+        diagnostics.push(Diagnostic::missing_module_member(
+            None,
+            member_name,
             Some(member_span),
         ));
         return (Type::Unknown, None, None);
@@ -126,7 +131,9 @@ pub(crate) fn resolve_current_module_member(
         member_decl.const_value.clone(),
         Some(Arc::new(ResolvedName {
             name: member_name.to_string(),
+            decl_id: Some(member_decl.decl_id),
             definition_module: member_decl.canonical_path.module.clone(),
+            definition_module_id: current_module_id,
             definition_span: member_decl.definition_span,
             kind: ResolvedKind::ContainerMember,
             canonical_path: Some(member_decl.canonical_path.clone()),
@@ -144,12 +151,22 @@ pub(crate) fn resolve_module_member(
     if let Some(module) = module_registry.get(path)
         && let Some(member) = module.decls.resolve_member(ContainerId(0), member_name)
     {
+        if member.visibility == Visibility::Private {
+            diagnostics.push(Diagnostic::private_declaration(
+                member.canonical_path.module.display(),
+                member_name,
+                Some(member_span),
+            ));
+            return (Type::Unknown, None, None);
+        }
         return (
             member.ty.clone(),
             member.const_value.clone(),
             Some(Arc::new(ResolvedName {
                 name: member_name.to_string(),
+                decl_id: Some(member.decl_id),
                 definition_module: member.canonical_path.module.clone(),
+                definition_module_id: module.module_id,
                 definition_span: member.definition_span,
                 kind: ResolvedKind::ContainerMember,
                 canonical_path: Some(member.canonical_path.clone()),
@@ -157,95 +174,58 @@ pub(crate) fn resolve_module_member(
         );
     }
 
-    diagnostics.push(Diagnostic::error(
-        format!("module `{}` has no member `{member_name}`", path.mangle()),
+    diagnostics.push(Diagnostic::missing_module_member(
+        Some(path.mangle()),
+        member_name,
         Some(member_span),
     ));
     (Type::Unknown, None, None)
 }
 
 pub(crate) struct ResolvedCall {
+    /// The `ty` component.
     pub ty: Type,
+    /// The `const_value` component.
     pub const_value: Option<Value>,
+    /// The `resolved_to` component.
     pub resolved_to: Option<Arc<ResolvedName>>,
+    /// The `specialization_use` component.
     pub specialization_use: Option<SpecializationUse>,
 }
 
 pub(crate) fn resolve_direct_call(
     callee: &Expr,
     args: &[Expr],
-    decl_table: &DeclTable,
-    heads: &[&DeclHead],
-    module_registry: &ModuleRegistry,
-    current_module: &ModuleKey,
+    ctx: &ExprAnalysisCtx<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<ResolvedCall> {
+    let ExprAnalysisCtx {
+        decl_table,
+        heads,
+        module_registry,
+        local_module: current_module,
+        local_module_id: current_module_id,
+        ..
+    } = *ctx;
     if let Some(Value::ExternProc { ty, .. }) = callee.const_value.as_ref() {
-        let Type::Proc {
-            params,
-            return_type,
-        } = ty
-        else {
-            panic!("extern proc value must carry proc type");
-        };
-        if params.len() != args.len() {
-            diagnostics.push(Diagnostic::error(
-                format!(
-                    "extern proc expects {} arguments but got {}",
-                    params.len(),
-                    args.len()
-                ),
-                Some(callee.span),
-            ));
-            return Some(ResolvedCall {
-                ty: return_type.as_ref().clone(),
-                const_value: None,
-                resolved_to: None,
-                specialization_use: None,
-            });
-        }
-
-        for (arg, param) in args.iter().zip(params.iter()) {
-            if arg.ty != Type::Unknown
-                && !types_compatible_with_value(&param.ty, &arg.ty, arg.const_value.as_ref())
-            {
-                let message = error_union_message(
-                    &param.ty,
-                    &arg.ty,
-                    nullable_to_nonnullable_message(
-                        &param.ty,
-                        &arg.ty,
-                        format!(
-                            "argument for `{}` expects `{}` but got `{}`",
-                            param.name,
-                            param.ty.display(),
-                            arg.ty.display()
-                        ),
-                    ),
-                );
-                diagnostics.push(Diagnostic::error(message, Some(arg.span)));
-            }
-        }
-
-        return Some(ResolvedCall {
-            ty: return_type.as_ref().clone(),
-            const_value: None,
-            resolved_to: None,
-            specialization_use: None,
-        });
+        return Some(resolve_extern_proc_call(ty, callee.span, args, diagnostics));
     }
-    let proc = find_called_proc_head(callee, heads, module_registry, current_module)?;
-    if let Some(proc_ref) = resolve_generic_proc_ref_call(proc, callee, args) {
+    let (proc, source_module_id) = find_called_proc_head(
+        callee,
+        heads,
+        module_registry,
+        current_module,
+        current_module_id,
+    )?;
+    if let Some(proc_ref) = resolve_generic_proc_ref_call(proc, callee, args, source_module_id) {
         return Some(proc_ref);
     }
     if proc.params.len() != args.len() {
-        diagnostics.push(Diagnostic::error(
-            format!(
-                "proc `{}` expects {} arguments but got {}",
-                proc.name,
-                proc.params.len(),
-                args.len()
-            ),
+        diagnostics.push(Diagnostic::call_argument_count_mismatch(
+            ysa_diagnostics::CallableKind::Proc,
+            Some(proc.name.to_string()),
+            proc.params.len(),
+            args.len(),
             Some(callee.span),
         ));
         return Some(ResolvedCall {
@@ -257,39 +237,29 @@ pub(crate) fn resolve_direct_call(
     }
     let specialization_type_args = specialization_type_args(proc, args);
     for (arg, param) in args.iter().zip(&proc.params) {
-        let expected_ty = specialization_type_args
-            .as_ref()
-            .map(|type_args| substitute_type_args(&param.binding.ty, type_args))
-            .unwrap_or_else(|| param.binding.ty.clone());
+        let expected_ty = specialization_type_args.as_ref().map_or_else(
+            || param.binding.ty.clone(),
+            |type_args| substitute_type_args(&param.binding.ty, type_args),
+        );
         if arg.ty != Type::Unknown
             && !types_compatible_with_value(&expected_ty, &arg.ty, arg.const_value.as_ref())
         {
-            let message = error_union_message(
-                &expected_ty,
-                &arg.ty,
-                nullable_to_nonnullable_message(
-                    &expected_ty,
-                    &arg.ty,
-                    format!(
-                        "argument for `{}` expects `{}` but got `{}`",
-                        param.binding.name,
-                        expected_ty.display(),
-                        arg.ty.display()
-                    ),
-                ),
-            );
-            diagnostics.push(Diagnostic::error(message, Some(arg.span)));
+            diagnostics.push(Diagnostic::call_argument_type_mismatch(
+                param.binding.name.clone(),
+                expected_ty.display(),
+                arg.ty.display(),
+                type_mismatch_guidance(&expected_ty, &arg.ty),
+                Some(arg.span),
+            ));
         }
-        validate_protocol_argument(
-            arg,
-            param,
-            proc,
+        let mut protocol_ctx = ProtocolValidationCtx {
             decl_table,
             heads,
             module_registry,
             current_module,
             diagnostics,
-        );
+        };
+        validate_protocol_argument(arg, param, proc, &mut protocol_ctx);
     }
     if !proc.comptime
         && proc
@@ -297,46 +267,13 @@ pub(crate) fn resolve_direct_call(
             .iter()
             .any(|param| param.mode == ParamMode::Comptime)
     {
-        let Some(type_args) = specialization_type_args.as_ref() else {
-            diagnostics.push(Diagnostic::error(
-                format!(
-                    "generic proc `{}` is runtime-reachable and requires concrete compile-time type arguments",
-                    proc.name
-                ),
-                Some(callee.span),
-            ));
-            return Some(ResolvedCall {
-                ty: proc.return_type.clone(),
-                const_value: None,
-                resolved_to: callee.resolved_to.clone(),
-                specialization_use: None,
-            });
-        };
-        let instantiation = crate::specialization_key_from_type_args(type_args);
-        let source_path = proc.canonical_path.clone();
-        let instantiated_path = source_path.with_instantiation(instantiation.clone());
-        let resolved_to = callee.resolved_to.as_ref().map(|resolved| {
-            let mut resolved = resolved.as_ref().clone();
-            if let Some(path) = resolved.canonical_path.as_ref() {
-                resolved.canonical_path = Some(path.with_instantiation(instantiation.clone()));
-            }
-            Arc::new(resolved)
-        });
-        let return_type = specialization_type_args
-            .as_ref()
-            .map(|type_args| substitute_type_args(&proc.return_type, type_args))
-            .unwrap_or_else(|| proc.return_type.clone());
-        return Some(ResolvedCall {
-            ty: return_type,
-            const_value: None,
-            resolved_to,
-            specialization_use: Some(SpecializationUse {
-                source: source_path,
-                instantiated: instantiated_path,
-                type_args: type_args.clone(),
-                call_span: callee.span,
-            }),
-        });
+        return Some(resolve_runtime_generic_call(
+            proc,
+            callee,
+            specialization_type_args.as_deref(),
+            source_module_id,
+            diagnostics,
+        ));
     }
 
     Some(ResolvedCall {
@@ -347,10 +284,108 @@ pub(crate) fn resolve_direct_call(
     })
 }
 
+fn resolve_runtime_generic_call(
+    proc: &ProcHead,
+    callee: &Expr,
+    type_args: Option<&[(String, Type)]>,
+    source_module_id: ModuleId,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> ResolvedCall {
+    let Some(type_args) = type_args else {
+        diagnostics.push(Diagnostic::runtime_generic_requires_type_args(
+            proc.name.clone(),
+            Some(callee.span),
+        ));
+        return ResolvedCall {
+            ty: proc.return_type.clone(),
+            const_value: None,
+            resolved_to: callee.resolved_to.clone(),
+            specialization_use: None,
+        };
+    };
+    let instantiation = crate::specialization_key_from_type_args(type_args);
+    let source_path = proc.canonical_path.clone();
+    let instantiated_path = source_path.with_instantiation(instantiation.clone());
+    let resolved_to = callee.resolved_to.as_ref().map(|resolved| {
+        let mut resolved = resolved.as_ref().clone();
+        if let Some(path) = resolved.canonical_path.as_ref() {
+            resolved.canonical_path = Some(path.with_instantiation(instantiation.clone()));
+        }
+        Arc::new(resolved)
+    });
+    ResolvedCall {
+        ty: substitute_type_args(&proc.return_type, type_args),
+        const_value: None,
+        resolved_to,
+        specialization_use: Some(SpecializationUse {
+            source: source_path,
+            source_module_id,
+            source_decl_id: proc.decl_id,
+            instantiated: instantiated_path,
+            type_args: type_args.to_vec(),
+            call_span: callee.span,
+        }),
+    }
+}
+
+fn resolve_extern_proc_call(
+    ty: &Type,
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> ResolvedCall {
+    let Type::Proc {
+        params,
+        return_type,
+    } = ty
+    else {
+        diagnostics.push(Diagnostic::compile_error(
+            "compiler resolved an extern procedure without a procedure type",
+            Some(callee_span),
+        ));
+        return ResolvedCall {
+            ty: Type::Unknown,
+            const_value: None,
+            resolved_to: None,
+            specialization_use: None,
+        };
+    };
+    if params.len() == args.len() {
+        for (arg, param) in args.iter().zip(params.iter()) {
+            if arg.ty != Type::Unknown
+                && !types_compatible_with_value(&param.ty, &arg.ty, arg.const_value.as_ref())
+            {
+                diagnostics.push(Diagnostic::call_argument_type_mismatch(
+                    param.name.clone(),
+                    param.ty.display(),
+                    arg.ty.display(),
+                    type_mismatch_guidance(&param.ty, &arg.ty),
+                    Some(arg.span),
+                ));
+            }
+        }
+    } else {
+        diagnostics.push(Diagnostic::call_argument_count_mismatch(
+            ysa_diagnostics::CallableKind::ExternProc,
+            None,
+            params.len(),
+            args.len(),
+            Some(callee_span),
+        ));
+    }
+    ResolvedCall {
+        ty: return_type.as_ref().clone(),
+        const_value: None,
+        resolved_to: None,
+        specialization_use: None,
+    }
+}
+
 fn resolve_generic_proc_ref_call(
     proc: &ProcHead,
     callee: &Expr,
     args: &[Expr],
+    source_module_id: ModuleId,
 ) -> Option<ResolvedCall> {
     if proc.comptime {
         return None;
@@ -366,7 +401,14 @@ fn resolve_generic_proc_ref_call(
     let type_args = specialization_type_args(proc, args)?;
     let instantiation = crate::specialization_key_from_type_args(&type_args);
     let source_path = proc.canonical_path.clone();
-    let instantiated_path = source_path.with_instantiation(instantiation);
+    let instantiated_path = source_path.with_instantiation(instantiation.clone());
+    let resolved_to = callee.resolved_to.as_ref().map(|resolved| {
+        let mut resolved = resolved.as_ref().clone();
+        if let Some(path) = resolved.canonical_path.as_ref() {
+            resolved.canonical_path = Some(path.with_instantiation(instantiation));
+        }
+        Arc::new(resolved)
+    });
     let proc_ty = Type::Proc {
         params: proc
             .params
@@ -383,11 +425,15 @@ fn resolve_generic_proc_ref_call(
         ty: proc_ty.clone(),
         const_value: Some(Value::ProcRef {
             canonical_path: instantiated_path.clone(),
+            module_id: source_module_id,
+            decl_id: proc.decl_id,
             ty: proc_ty,
         }),
-        resolved_to: None,
+        resolved_to,
         specialization_use: Some(SpecializationUse {
             source: source_path,
+            source_module_id,
+            source_decl_id: proc.decl_id,
             instantiated: instantiated_path,
             type_args,
             call_span: callee.span,
@@ -409,15 +455,19 @@ fn specialization_type_args(proc: &ProcHead, args: &[Expr]) -> Option<Vec<(Strin
     Some(type_args)
 }
 
+struct ProtocolValidationCtx<'a> {
+    decl_table: &'a DeclTable,
+    heads: &'a [DeclHead],
+    module_registry: &'a ModuleRegistry,
+    current_module: &'a ModuleKey,
+    diagnostics: &'a mut Vec<Diagnostic>,
+}
+
 fn validate_protocol_argument(
     arg: &Expr,
     param: &ProcParam,
     proc: &ProcHead,
-    decl_table: &DeclTable,
-    heads: &[&DeclHead],
-    module_registry: &ModuleRegistry,
-    current_module: &ModuleKey,
-    diagnostics: &mut Vec<Diagnostic>,
+    ctx: &mut ProtocolValidationCtx<'_>,
 ) {
     if param.constraints.is_empty() {
         return;
@@ -429,84 +479,68 @@ fn validate_protocol_argument(
         let Some(protocol) = find_protocol_for_constraint(
             constraint,
             &proc.canonical_path.module,
-            heads,
-            module_registry,
-            current_module,
+            ctx.heads,
+            ctx.module_registry,
+            ctx.current_module,
         ) else {
             continue;
         };
-        validate_protocol_conformance(
-            actual_ty,
-            protocol,
-            arg.span,
-            decl_table,
-            heads,
-            module_registry,
-            current_module,
-            diagnostics,
-        );
+        validate_protocol_conformance(actual_ty, protocol, arg.span, ctx);
     }
 }
 
 fn find_protocol_for_constraint<'a>(
     constraint: &ProtocolConstraint,
     proc_module: &ModuleKey,
-    heads: &'a [&'a DeclHead],
+    heads: &'a [DeclHead],
     module_registry: &'a ModuleRegistry,
     current_module: &ModuleKey,
 ) -> Option<&'a ProtocolDecl> {
     let protocol_decl_id = constraint.protocol_decl_id?;
     if proc_module == current_module {
-        return heads.iter().find_map(|head| match *head {
-            DeclHead::Protocol(protocol) if protocol.decl_id == protocol_decl_id => Some(protocol),
+        return heads.iter().find_map(|head| match head {
+            DeclHead::Protocol(protocol) if protocol.decl_id == protocol_decl_id => {
+                Some(protocol.as_ref())
+            }
             _ => None,
         });
     }
     module_registry
-        .get(&CanonicalPath::new(proc_module.clone()))
-        .and_then(|module| module.protocol_heads.get(&protocol_decl_id))
+        .get_by_module_key(proc_module)
+        .and_then(|module| module.protocol_heads.get(protocol_decl_id))
 }
 
 fn validate_protocol_conformance(
     actual_ty: &Type,
     protocol: &ProtocolDecl,
     arg_span: Span,
-    decl_table: &DeclTable,
-    heads: &[&DeclHead],
-    module_registry: &ModuleRegistry,
-    current_module: &ModuleKey,
-    diagnostics: &mut Vec<Diagnostic>,
+    ctx: &mut ProtocolValidationCtx<'_>,
 ) {
     for required in &protocol.methods {
         let Some(actual) = find_method_for_type(
             actual_ty,
             &required.name,
-            decl_table,
-            heads,
-            module_registry,
-            current_module,
+            ctx.decl_table,
+            ctx.heads,
+            ctx.module_registry,
+            ctx.current_module,
         ) else {
-            diagnostics.push(Diagnostic::error(
-                format!(
-                    "type `{}` does not conform to `{}`; missing method `{}`",
-                    actual_ty.display(),
-                    protocol.name,
-                    required.name
-                ),
+            ctx.diagnostics.push(Diagnostic::protocol_missing_method(
+                actual_ty.display(),
+                protocol.name.clone(),
+                required.name.clone(),
                 Some(arg_span),
             ));
             continue;
         };
         if !protocol_method_signature_matches(actual_ty, required, actual) {
-            diagnostics.push(Diagnostic::error(
-                format!(
-                    "type `{}` does not conform to `{}`; method `{}` has an incompatible signature",
+            ctx.diagnostics
+                .push(Diagnostic::protocol_method_signature_mismatch(
                     actual_ty.display(),
-                    protocol.name,
-                    required.name
-                ),
-                Some(arg_span),
-            ));
+                    protocol.name.clone(),
+                    required.name.clone(),
+                    Some(arg_span),
+                ));
         }
     }
 }
@@ -515,7 +549,7 @@ fn find_method_for_type<'a>(
     actual_ty: &Type,
     method_name: &str,
     decl_table: &'a DeclTable,
-    heads: &'a [&'a DeclHead],
+    heads: &'a [DeclHead],
     module_registry: &'a ModuleRegistry,
     current_module: &ModuleKey,
 ) -> Option<&'a ProcHead> {
@@ -526,17 +560,17 @@ fn find_method_for_type<'a>(
     if module_key == current_module {
         let base_decl = decl_table.get_by_id(aggregate.decl_id)?;
         let member_decl = decl_table.resolve_member(base_decl.container_id, method_name)?;
-        return heads.iter().find_map(|head| match *head {
-            DeclHead::Proc(proc) if proc.canonical_path == member_decl.canonical_path => Some(proc),
+        return heads.iter().find_map(|head| match head {
+            DeclHead::Proc(proc) if proc.decl_id == member_decl.decl_id => Some(proc.as_ref()),
             _ => None,
         });
     }
-    let module = module_registry.get(&CanonicalPath::new(module_key.clone()))?;
+    let module = module_registry.get_by_module_key(module_key)?;
     let base_decl = module.decls.get_by_id(aggregate.decl_id)?;
     let member_decl = module
         .decls
         .resolve_member(base_decl.container_id, method_name)?;
-    module.proc_heads.get(&member_decl.canonical_path)
+    module.proc_heads.get(member_decl.decl_id)
 }
 
 fn protocol_method_signature_matches(
@@ -625,66 +659,74 @@ fn substitute_protocol_self(ty: &Type, actual_ty: &Type) -> Type {
 
 pub(crate) fn find_called_proc_head<'a>(
     callee: &Expr,
-    heads: &'a [&'a DeclHead],
+    heads: &'a [DeclHead],
     module_registry: &'a ModuleRegistry,
     current_module: &ModuleKey,
-) -> Option<&'a ProcHead> {
-    if let Some(path) = callee
-        .resolved_to
-        .as_ref()
-        .and_then(|resolved| resolved.canonical_path.as_ref())
+    current_module_id: ModuleId,
+) -> Option<(&'a ProcHead, ModuleId)> {
+    if let Some(resolved) = callee.resolved_to.as_ref()
+        && let Some(path) = resolved.canonical_path.as_ref()
     {
+        let decl_id = resolved.decl_id?;
         if path.module == *current_module {
-            return heads.iter().find_map(|head| match *head {
-                DeclHead::Proc(proc) if proc.canonical_path == *path => Some(proc),
+            return heads.iter().find_map(|head| match head {
+                DeclHead::Proc(proc) if proc.decl_id == decl_id => {
+                    Some((proc.as_ref(), resolved.definition_module_id))
+                }
                 _ => None,
             });
         }
         return module_registry
-            .get(&CanonicalPath::new(path.module.clone()))
-            .and_then(|module| module.proc_heads.get(path));
+            .get_by_module_key(&path.module)
+            .and_then(|module| module.proc_heads.get(decl_id))
+            .map(|proc| (proc, resolved.definition_module_id));
     }
 
     match &callee.kind {
-        ExprKind::Name(name) => heads.iter().find_map(|head| match *head {
-            DeclHead::Proc(proc) if proc.name == *name => Some(proc),
+        ExprKind::Name(name) => heads.iter().find_map(|head| match head {
+            DeclHead::Proc(proc) if proc.name == *name => Some((proc.as_ref(), current_module_id)),
             _ => None,
         }),
         _ => None,
     }
 }
 
-pub(crate) fn find_method_proc_head<'a>(
+pub(crate) fn find_method_proc_head(
     base: &Expr,
     method_name: &str,
-    current_proc_decl_id: DeclId,
-    current_module: &ModuleKey,
-    decl_table: &DeclTable,
-    module_registry: &'a ModuleRegistry,
-    heads: &'a [&'a DeclHead],
+    ctx: &ExprAnalysisCtx<'_>,
 ) -> Option<(ProcHead, Arc<ResolvedName>)> {
+    let ExprAnalysisCtx {
+        current_proc,
+        local_module: current_module,
+        local_module_id: current_module_id,
+        decl_table,
+        module_registry,
+        heads,
+        ..
+    } = *ctx;
     let Type::Aggregate(aggregate) = &base.ty else {
         return None;
     };
 
     if aggregate.module_key.is_none()
-        && let Some(current_proc) = heads.iter().find_map(|head| match *head {
-            DeclHead::Proc(proc) if proc.decl_id == current_proc_decl_id => Some(proc),
-            _ => None,
-        })
-        && let Some(method) = find_protocol_method_for_type_parameter(
+        && let Some(current_proc) = current_proc
+        && let Some((method, method_module_id)) = find_protocol_method_for_type_parameter(
             aggregate,
             method_name,
             current_proc,
             current_module,
+            current_module_id,
             heads,
             module_registry,
         )
     {
         let resolved_to = Arc::new(ResolvedName {
             name: method_name.to_string(),
+            decl_id: Some(method.decl_id),
             definition_module: method.canonical_path.module.clone(),
-            definition_span: method.definition_span,
+            definition_module_id: method_module_id,
+            definition_span: method.source_name.span,
             kind: ResolvedKind::ContainerMember,
             canonical_path: Some(method.canonical_path.clone()),
         });
@@ -699,7 +741,7 @@ pub(crate) fn find_method_proc_head<'a>(
     let (lookup_table, proc_heads) = match lookup_module {
         Some(module_key) if *module_key == *current_module => (decl_table, None),
         Some(module_key) => {
-            let module = module_registry.get(&CanonicalPath::new(module_key.clone()))?;
+            let module = module_registry.get_by_module_key(module_key)?;
             (&module.decls, Some(&module.proc_heads))
         }
         None => (decl_table, None),
@@ -707,18 +749,20 @@ pub(crate) fn find_method_proc_head<'a>(
     let base_decl = lookup_table.get_by_id(aggregate.decl_id)?;
     let member_decl = lookup_table.resolve_member(base_decl.container_id, method_name)?;
     let proc = if member_decl.canonical_path.module == *current_module {
-        heads.iter().find_map(|head| match *head {
-            DeclHead::Proc(proc) if proc.canonical_path == member_decl.canonical_path => Some(proc),
+        heads.iter().find_map(|head| match head {
+            DeclHead::Proc(proc) if proc.decl_id == member_decl.decl_id => Some(proc),
             _ => None,
         })?
     } else {
-        proc_heads?.get(&member_decl.canonical_path)?
+        proc_heads?.get(member_decl.decl_id)?
     };
     Some((
         proc.clone(),
         Arc::new(ResolvedName {
             name: method_name.to_string(),
+            decl_id: Some(member_decl.decl_id),
             definition_module: member_decl.canonical_path.module.clone(),
+            definition_module_id: member_decl.module_id,
             definition_span: member_decl.definition_span,
             kind: ResolvedKind::ContainerMember,
             canonical_path: Some(member_decl.canonical_path.clone()),
@@ -731,14 +775,15 @@ fn find_protocol_method_for_type_parameter(
     method_name: &str,
     current_proc: &ProcHead,
     current_module: &ModuleKey,
-    heads: &[&DeclHead],
+    current_module_id: ModuleId,
+    heads: &[DeclHead],
     module_registry: &ModuleRegistry,
-) -> Option<ProcHead> {
+) -> Option<(ProcHead, ModuleId)> {
     let param = current_proc.params.iter().find(|param| {
         param.binding.name.as_str() == aggregate.name.as_ref() && !param.constraints.is_empty()
     })?;
 
-    for constraint in &param.constraints {
+    if let Some(constraint) = param.constraints.first() {
         let protocol = find_protocol_for_constraint(
             constraint,
             &current_proc.canonical_path.module,
@@ -757,7 +802,7 @@ fn find_protocol_method_for_type_parameter(
                 substitute_protocol_self(&method_param.binding.ty, &actual_ty);
         }
         specialized.return_type = substitute_protocol_self(&specialized.return_type, &actual_ty);
-        return Some(specialized);
+        return Some((specialized, current_module_id));
     }
 
     None

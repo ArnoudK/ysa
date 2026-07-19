@@ -1,5 +1,9 @@
 use super::types::types_compatible_with_value;
-use super::*;
+use super::{
+    AggregateKind, Arc, Binding, Diagnostic, FieldDecl, HashSet, MatchArm, MatchPattern, Span,
+    StructTable, Type, Value, syntax,
+};
+use crate::StructPatternField;
 
 pub(crate) fn lookup_field_decl<'a>(
     ty: &Type,
@@ -22,6 +26,7 @@ pub(crate) fn lookup_field_decl<'a>(
 pub(crate) fn lookup_field_type(
     ty: &Type,
     field: &str,
+    field_span: Span,
     struct_table: &StructTable,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Type {
@@ -32,10 +37,7 @@ pub(crate) fn lookup_field_type(
             "os" => Type::TargetOs,
             "triple" => Type::String,
             _ => {
-                diagnostics.push(Diagnostic::error(
-                    format!("Target has no field `{field}`"),
-                    None,
-                ));
+                diagnostics.push(Diagnostic::missing_target_field(field, Some(field_span)));
                 Type::Unknown
             }
         },
@@ -44,9 +46,10 @@ pub(crate) fn lookup_field_type(
             .and_then(|info| match info.kind {
                 AggregateKind::Struct => info.fields.get(field).map(|field| field.ty.clone()),
                 AggregateKind::Tag => {
-                    diagnostics.push(Diagnostic::error(
-                        format!("tag `{}` has no value field `{field}`", aggregate.name),
-                        None,
+                    diagnostics.push(Diagnostic::missing_tag_value_field(
+                        aggregate.name.as_ref(),
+                        field,
+                        Some(field_span),
                     ));
                     None
                 }
@@ -61,26 +64,21 @@ pub(crate) fn lookup_field_type(
         } => match field {
             "len" => Type::U64,
             "ptr" => Type::UnknownArray {
-                element: element.clone(),
+                element: Arc::clone(element),
                 zero_terminated: false,
                 mutable: *mutable,
                 gc_managed: *gc_managed,
                 allocator: *allocator,
             },
             _ => {
-                diagnostics.push(Diagnostic::error(
-                    format!("slice has no field `{field}`"),
-                    None,
-                ));
+                diagnostics.push(Diagnostic::missing_slice_field(field, Some(field_span)));
                 Type::Unknown
             }
         },
         Type::UnknownArray { .. } => {
-            diagnostics.push(Diagnostic::error(
-                format!(
-                    "unknown-length array view `[*]T` has no field `{field}`; `[*]T` is not a pointer and only supports indexing"
-                ),
-                None,
+            diagnostics.push(Diagnostic::missing_unknown_array_field(
+                field,
+                Some(field_span),
             ));
             Type::Unknown
         }
@@ -94,36 +92,29 @@ pub(crate) fn lookup_field_type(
                 allocator: None,
             },
             _ => {
-                diagnostics.push(Diagnostic::error(
-                    format!("string has no field `{field}`"),
-                    None,
-                ));
+                diagnostics.push(Diagnostic::missing_string_field(field, Some(field_span)));
                 Type::Unknown
             }
         },
         Type::Unknown => Type::Unknown,
         Type::Option(inner) => {
-            diagnostics.push(Diagnostic::error(
-                format!(
-                    "nullable `{}` has no field `{field}`; handle it with `match` first",
-                    ty.display()
-                ),
-                None,
+            diagnostics.push(Diagnostic::nullable_field_access(
+                ty.display(),
+                field,
+                Some(field_span),
             ));
             let _ = inner;
             Type::Unknown
         }
         Type::Module(_) => {
-            diagnostics.push(Diagnostic::error(
-                format!("module containers have no value field `{field}`"),
-                None,
-            ));
+            diagnostics.push(Diagnostic::module_value_field(field, Some(field_span)));
             Type::Unknown
         }
         other => {
-            diagnostics.push(Diagnostic::error(
-                format!("type `{}` has no field `{field}`", other.display()),
-                None,
+            diagnostics.push(Diagnostic::missing_type_field(
+                other.display(),
+                field,
+                Some(field_span),
             ));
             Type::Unknown
         }
@@ -138,169 +129,78 @@ pub(crate) fn analyze_match_pattern(
 ) -> MatchPattern {
     match pattern {
         syntax::MatchPatternSyntax::Wildcard(span) => MatchPattern::Wildcard(*span),
+        syntax::MatchPatternSyntax::Binding(name, span) => {
+            MatchPattern::Binding(Box::new(Binding {
+                name: name.clone(),
+                definition_span: *span,
+                note: None,
+                ty: value_ty.clone(),
+                reassignable: false,
+                mutable: false,
+            }))
+        }
         syntax::MatchPatternSyntax::TagVariant {
             name,
-            binding,
+            payload,
             span,
-        } => {
-            if matches!(
-                value_ty,
-                Type::TargetKind | Type::TargetArch | Type::TargetOs
-            ) {
-                let owner_name = match value_ty {
-                    Type::TargetKind => "target kind",
-                    Type::TargetArch => "target arch",
-                    Type::TargetOs => "target os",
-                    _ => unreachable!(),
-                };
-                let known = tagged_variant_names(value_ty, struct_table)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .any(|variant| variant == name.as_str());
-                if !known && !matches!(value_ty, Type::Unknown) {
-                    diagnostics.push(Diagnostic::error(
-                        format!("{owner_name} has no variant `{name}`"),
-                        Some(*span),
-                    ));
-                }
-                if binding.is_some() {
-                    diagnostics.push(Diagnostic::error(
-                        format!(
-                            "`.{name}` has no payload; target selector variants cannot capture"
-                        ),
-                        Some(*span),
-                    ));
-                }
-                return MatchPattern::TagVariant {
-                    name: name.clone(),
-                    binding: None,
-                    span: *span,
-                };
-            }
-            let (variant_ty, tag_name) = if matches!(value_ty, Type::Unknown) {
-                (Type::Unknown, None)
-            } else {
-                match tagged_variant_payload_type(value_ty, name, struct_table) {
-                    Ok(Some((payload_ty, owner_name))) => (payload_ty.clone(), Some(owner_name)),
-                    Ok(None) => {
-                        diagnostics.push(Diagnostic::error(
-                            format!(
-                                "variant pattern `.{name}` is not compatible with `{}`",
-                                value_ty.display()
-                            ),
-                            Some(*span),
-                        ));
-                        (Type::Unknown, None)
-                    }
-                    Err(owner_name) => {
-                        let message = if owner_name == "error union" {
-                            format!("error union has no variant `{name}`")
-                        } else {
-                            format!("tag `{owner_name}` has no variant `{name}`")
-                        };
-                        diagnostics.push(Diagnostic::error(message, Some(*span)));
-                        (Type::Unknown, Some(owner_name))
-                    }
-                }
-            };
-            if matches!(variant_ty, Type::Unit) && binding.is_some() {
-                let tag_prefix = tag_name.unwrap_or("tag");
-                diagnostics.push(Diagnostic::error(
-                    format!("tag variant `{tag_prefix}.{name}` has no payload; use `.{name}`"),
-                    Some(*span),
-                ));
-            }
-            if !matches!(variant_ty, Type::Unit | Type::Unknown) && binding.is_none() {
-                let tag_prefix = tag_name.unwrap_or("tag");
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "tag variant `{tag_prefix}.{name}` requires a capture like `.{name} |value|`"
-                    ),
-                    Some(*span),
-                ));
-            }
-            let binding = match binding {
-                Some(syntax::OptionPatternBindingSyntax::Wildcard(_)) => None,
-                Some(syntax::OptionPatternBindingSyntax::Name(binding_name, binding_span)) => {
-                    Some(Binding {
-                        name: binding_name.clone(),
-                        definition_span: *binding_span,
-                        note: None,
-                        ty: variant_ty,
-                        reassignable: false,
-                        mutable: false,
-                    })
-                }
-                None => None,
-            };
-            MatchPattern::TagVariant {
-                name: name.clone(),
-                binding,
-                span: *span,
-            }
-        }
+        } => analyze_tag_variant_pattern(
+            name,
+            payload.as_deref(),
+            *span,
+            value_ty,
+            struct_table,
+            diagnostics,
+        ),
         syntax::MatchPatternSyntax::OptionNone(span) => {
             if !matches!(value_ty, Type::Option(_) | Type::Unknown) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "`None` match pattern is not compatible with `{}`",
-                        value_ty.display()
-                    ),
+                diagnostics.push(Diagnostic::option_none_pattern_mismatch(
+                    value_ty.display(),
                     Some(*span),
                 ));
             }
             MatchPattern::OptionNone(*span)
         }
-        syntax::MatchPatternSyntax::OptionSome { binding, span } => {
+        syntax::MatchPatternSyntax::OptionSome { payload, span } => {
             let inner_ty = match value_ty {
                 Type::Option(inner) => inner.as_ref().clone(),
                 Type::Unknown => Type::Unknown,
                 other => {
-                    diagnostics.push(Diagnostic::error(
-                        format!(
-                            "`Some(...)` match pattern is not compatible with `{}`",
-                            other.display()
-                        ),
+                    diagnostics.push(Diagnostic::option_some_pattern_mismatch(
+                        other.display(),
                         Some(*span),
                     ));
                     Type::Unknown
                 }
             };
-            let binding = match binding {
-                syntax::OptionPatternBindingSyntax::Wildcard(_) => None,
-                syntax::OptionPatternBindingSyntax::Name(name, binding_span) => Some(Binding {
-                    name: name.clone(),
-                    definition_span: *binding_span,
-                    note: None,
-                    ty: inner_ty,
-                    reassignable: false,
-                    mutable: false,
-                }),
-            };
+            let payload = analyze_match_pattern(payload, &inner_ty, struct_table, diagnostics);
             MatchPattern::OptionSome {
-                binding,
+                payload: Box::new(payload),
                 span: *span,
             }
         }
+        syntax::MatchPatternSyntax::Struct { fields, span } => {
+            analyze_struct_pattern(fields, *span, value_ty, struct_table, diagnostics)
+        }
         syntax::MatchPatternSyntax::Int(value, span) => {
             if !types_compatible_with_value(value_ty, &Type::ConstInt, Some(&Value::Int(*value))) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "match pattern `{value}` is not compatible with `{}`",
-                        value_ty.display()
-                    ),
+                diagnostics.push(Diagnostic::int_pattern_mismatch(
+                    (*value).into(),
+                    value_ty.display(),
                     Some(*span),
                 ));
             }
             MatchPattern::Int(*value, *span)
         }
+        syntax::MatchPatternSyntax::IntRange {
+            start,
+            end,
+            inclusive,
+            span,
+        } => analyze_integer_range_pattern(*start, *end, *inclusive, *span, value_ty, diagnostics),
         syntax::MatchPatternSyntax::Bool(value, span) => {
             if *value_ty != Type::Bool && *value_ty != Type::Unknown {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "boolean match pattern is not compatible with `{}`",
-                        value_ty.display()
-                    ),
+                diagnostics.push(Diagnostic::bool_pattern_mismatch(
+                    value_ty.display(),
                     Some(*span),
                 ));
             }
@@ -308,15 +208,190 @@ pub(crate) fn analyze_match_pattern(
         }
         syntax::MatchPatternSyntax::String(value, span) => {
             if *value_ty != Type::String && *value_ty != Type::Unknown {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "string match pattern is not compatible with `{}`",
-                        value_ty.display()
-                    ),
+                diagnostics.push(Diagnostic::string_pattern_mismatch(
+                    value_ty.display(),
                     Some(*span),
                 ));
             }
             MatchPattern::String(value.clone(), *span)
+        }
+    }
+}
+
+fn analyze_struct_pattern(
+    fields: &[syntax::StructPatternFieldSyntax],
+    span: Span,
+    value_ty: &Type,
+    struct_table: &StructTable,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> MatchPattern {
+    let mut seen = HashSet::new();
+    let fields = fields
+        .iter()
+        .map(|field| {
+            if !seen.insert(field.name.as_str()) {
+                diagnostics.push(Diagnostic::duplicate_struct_field(
+                    &field.name,
+                    Some(field.name_span),
+                ));
+            }
+            let field_ty = lookup_field_type(
+                value_ty,
+                &field.name,
+                field.name_span,
+                struct_table,
+                diagnostics,
+            );
+            StructPatternField {
+                name: field.name.clone(),
+                name_span: field.name_span,
+                pattern: analyze_match_pattern(
+                    &field.pattern,
+                    &field_ty,
+                    struct_table,
+                    diagnostics,
+                ),
+            }
+        })
+        .collect();
+    MatchPattern::Struct { fields, span }
+}
+
+fn analyze_integer_range_pattern(
+    start: i64,
+    end: i64,
+    inclusive: bool,
+    span: Span,
+    value_ty: &Type,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> MatchPattern {
+    if !types_compatible_with_value(value_ty, &Type::ConstInt, Some(&Value::Int(start)))
+        || !types_compatible_with_value(value_ty, &Type::ConstInt, Some(&Value::Int(end)))
+    {
+        diagnostics.push(Diagnostic::int_pattern_mismatch(
+            start.into(),
+            value_ty.display(),
+            Some(span),
+        ));
+    }
+    if start > end || (start == end && !inclusive) {
+        diagnostics.push(Diagnostic::invalid_match_range(
+            format!("{start}..{}{end}", if inclusive { "=" } else { "<" }),
+            Some(span),
+        ));
+    }
+    MatchPattern::IntRange {
+        start,
+        end,
+        inclusive,
+        span,
+    }
+}
+
+fn analyze_tag_variant_pattern(
+    name: &str,
+    payload: Option<&syntax::MatchPatternSyntax>,
+    span: Span,
+    value_ty: &Type,
+    struct_table: &StructTable,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> MatchPattern {
+    if let Some(owner_name) = target_variant_owner(value_ty) {
+        let known = tagged_variant_names(value_ty, struct_table)
+            .unwrap_or_default()
+            .into_iter()
+            .any(|variant| variant == name);
+        if !known {
+            diagnostics.push(Diagnostic::unknown_target_variant(
+                owner_name,
+                name,
+                Some(span),
+            ));
+        }
+        if payload.is_some() {
+            diagnostics.push(Diagnostic::target_variant_unexpected_capture(
+                name,
+                Some(span),
+            ));
+        }
+        return MatchPattern::TagVariant {
+            name: name.to_string(),
+            payload: None,
+            span,
+        };
+    }
+
+    let (variant_ty, tag_name) =
+        resolve_variant_pattern_type(name, span, value_ty, struct_table, diagnostics);
+    if matches!(variant_ty, Type::Unit) && payload.is_some() {
+        diagnostics.push(Diagnostic::tag_variant_pattern_unexpected_capture(
+            tag_name.unwrap_or("tag"),
+            name,
+            Some(span),
+        ));
+    }
+    if !matches!(variant_ty, Type::Unit | Type::Unknown) && payload.is_none() {
+        diagnostics.push(Diagnostic::tag_variant_pattern_missing_capture(
+            tag_name.unwrap_or("tag"),
+            name,
+            Some(span),
+        ));
+    }
+    let payload = payload.map(|payload| {
+        Box::new(analyze_match_pattern(
+            payload,
+            &variant_ty,
+            struct_table,
+            diagnostics,
+        ))
+    });
+    MatchPattern::TagVariant {
+        name: name.to_string(),
+        payload,
+        span,
+    }
+}
+
+fn target_variant_owner(value_ty: &Type) -> Option<&'static str> {
+    match value_ty {
+        Type::TargetKind => Some("target kind"),
+        Type::TargetArch => Some("target arch"),
+        Type::TargetOs => Some("target os"),
+        _ => None,
+    }
+}
+
+fn resolve_variant_pattern_type<'a>(
+    name: &str,
+    span: Span,
+    value_ty: &'a Type,
+    struct_table: &'a StructTable,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<&'a str>) {
+    if matches!(value_ty, Type::Unknown) {
+        return (Type::Unknown, None);
+    }
+    match tagged_variant_payload_type(value_ty, name, struct_table) {
+        Ok(Some((payload_ty, owner_name))) => (payload_ty.clone(), Some(owner_name)),
+        Ok(None) => {
+            diagnostics.push(Diagnostic::invalid_variant_pattern(
+                name,
+                value_ty.display(),
+                Some(span),
+            ));
+            (Type::Unknown, None)
+        }
+        Err(owner_name) => {
+            if owner_name == "error union" {
+                diagnostics.push(Diagnostic::unknown_error_variant(name, Some(span)));
+            } else {
+                diagnostics.push(Diagnostic::unknown_tag_variant(
+                    owner_name,
+                    name,
+                    Some(span),
+                ));
+            }
+            (Type::Unknown, Some(owner_name))
         }
     }
 }
@@ -334,49 +409,87 @@ pub(crate) fn match_is_exhaustive(
     let mut seen_tag_variants = HashSet::new();
 
     for arm in arms {
+        if arm.guard.is_some() {
+            continue;
+        }
         match &arm.pattern {
-            MatchPattern::Wildcard(_) => saw_wildcard = true,
+            MatchPattern::Wildcard(_) | MatchPattern::Binding(_) => saw_wildcard = true,
             MatchPattern::Bool(true, _) => saw_true = true,
             MatchPattern::Bool(false, _) => saw_false = true,
             MatchPattern::OptionNone(_) => saw_option_none = true,
-            MatchPattern::OptionSome { .. } => saw_option_some = true,
-            MatchPattern::TagVariant { name, .. } => {
-                seen_tag_variants.insert(name.clone());
+            MatchPattern::OptionSome { payload, .. } => {
+                saw_option_some |= recursive_pattern_is_irrefutable(payload);
             }
-            MatchPattern::Int(_, _) | MatchPattern::String(_, _) => {}
+            MatchPattern::TagVariant { name, payload, .. } => {
+                if payload
+                    .as_deref()
+                    .is_none_or(recursive_pattern_is_irrefutable)
+                {
+                    seen_tag_variants.insert(name.clone());
+                }
+            }
+            MatchPattern::Struct { fields, .. } => {
+                saw_wildcard |= fields
+                    .iter()
+                    .all(|field| recursive_pattern_is_irrefutable(&field.pattern));
+            }
+            MatchPattern::Int(_, _)
+            | MatchPattern::IntRange { .. }
+            | MatchPattern::String(_, _) => {}
         }
     }
 
-    patterns_cover_type(
-        value_ty,
+    PatternCoverage {
         saw_wildcard,
         saw_true,
         saw_false,
         saw_option_none,
         saw_option_some,
-        &seen_tag_variants,
-        struct_table,
-    )
+        seen_tag_variants: &seen_tag_variants,
+    }
+    .covers(value_ty, struct_table)
 }
 
-pub(crate) fn patterns_cover_type(
-    value_ty: &Type,
-    saw_wildcard: bool,
-    saw_true: bool,
-    saw_false: bool,
-    saw_option_none: bool,
-    saw_option_some: bool,
-    seen_tag_variants: &HashSet<String>,
-    struct_table: &StructTable,
-) -> bool {
-    saw_wildcard
-        || (matches!(value_ty, Type::Bool) && saw_true && saw_false)
-        || (matches!(value_ty, Type::Option(_)) && saw_option_none && saw_option_some)
-        || tagged_variant_names(value_ty, struct_table).is_some_and(|variant_names| {
-            variant_names
-                .into_iter()
-                .all(|variant_name| seen_tag_variants.contains(variant_name))
-        })
+fn recursive_pattern_is_irrefutable(pattern: &MatchPattern) -> bool {
+    match pattern {
+        MatchPattern::Wildcard(_) | MatchPattern::Binding(_) => true,
+        MatchPattern::Struct { fields, .. } => fields
+            .iter()
+            .all(|field| recursive_pattern_is_irrefutable(&field.pattern)),
+        MatchPattern::Int(_, _)
+        | MatchPattern::IntRange { .. }
+        | MatchPattern::Bool(_, _)
+        | MatchPattern::String(_, _)
+        | MatchPattern::TagVariant { .. }
+        | MatchPattern::OptionNone(_)
+        | MatchPattern::OptionSome { .. } => false,
+    }
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each boolean records an independent exhaustiveness fact"
+)]
+pub(crate) struct PatternCoverage<'a> {
+    pub(crate) saw_wildcard: bool,
+    pub(crate) saw_true: bool,
+    pub(crate) saw_false: bool,
+    pub(crate) saw_option_none: bool,
+    pub(crate) saw_option_some: bool,
+    pub(crate) seen_tag_variants: &'a HashSet<String>,
+}
+
+impl PatternCoverage<'_> {
+    pub(crate) fn covers(&self, value_ty: &Type, struct_table: &StructTable) -> bool {
+        self.saw_wildcard
+            || (matches!(value_ty, Type::Bool) && self.saw_true && self.saw_false)
+            || (matches!(value_ty, Type::Option(_)) && self.saw_option_none && self.saw_option_some)
+            || tagged_variant_names(value_ty, struct_table).is_some_and(|variant_names| {
+                variant_names
+                    .into_iter()
+                    .all(|variant_name| self.seen_tag_variants.contains(variant_name))
+            })
+    }
 }
 
 pub(crate) fn tagged_variant_payload_type<'a>(

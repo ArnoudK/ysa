@@ -1,5 +1,8 @@
 use super::patterns::lookup_field_decl;
-use super::*;
+use super::{
+    BindingInfo, Expr, ExprKind, HashMap, Name, ScopeStack, Span, StructTable, SymbolInterner,
+    Type, Value, syntax,
+};
 
 pub(crate) fn syntax_expr_span(expr: &syntax::ExprSyntax) -> Span {
     match expr {
@@ -21,27 +24,31 @@ pub(crate) fn syntax_expr_span(expr: &syntax::ExprSyntax) -> Span {
         | syntax::ExprSyntax::Catch { span, .. }
         | syntax::ExprSyntax::Neg(_, span)
         | syntax::ExprSyntax::Binary(_, _, _, span) => *span,
-        syntax::ExprSyntax::Type(ty) => match ty {
-            syntax::TypeSyntax::Builtin { span, .. }
-            | syntax::TypeSyntax::Named { span, .. }
-            | syntax::TypeSyntax::Path { span, .. }
-            | syntax::TypeSyntax::Call { span, .. }
-            | syntax::TypeSyntax::BuiltinCall { span, .. }
-            | syntax::TypeSyntax::Slice { span, .. }
-            | syntax::TypeSyntax::UnknownArray { span, .. }
-            | syntax::TypeSyntax::FixedArray { span, .. }
-            | syntax::TypeSyntax::Option { span, .. }
-            | syntax::TypeSyntax::ErrorUnion { span, .. }
-            | syntax::TypeSyntax::Pointer { span, .. }
-            | syntax::TypeSyntax::Proc { span, .. } => *span,
-        },
+        syntax::ExprSyntax::Type(ty) => syntax_type_span(ty),
         syntax::ExprSyntax::Name(name) | syntax::ExprSyntax::InferredMember(name) => name.span,
         syntax::ExprSyntax::Builtin(name) => name.span,
         syntax::ExprSyntax::Field(_, field) => field.span,
         syntax::ExprSyntax::Call(callee, args) => args
             .last()
-            .map(syntax_expr_span)
-            .unwrap_or_else(|| syntax_expr_span(callee)),
+            .map_or_else(|| syntax_expr_span(callee), syntax_expr_span),
+    }
+}
+
+pub(crate) fn syntax_type_span(ty: &syntax::TypeSyntax) -> Span {
+    match ty {
+        syntax::TypeSyntax::Invalid { span }
+        | syntax::TypeSyntax::Builtin { span, .. }
+        | syntax::TypeSyntax::Named { span, .. }
+        | syntax::TypeSyntax::Path { span, .. }
+        | syntax::TypeSyntax::Call { span, .. }
+        | syntax::TypeSyntax::BuiltinCall { span, .. }
+        | syntax::TypeSyntax::Slice { span, .. }
+        | syntax::TypeSyntax::UnknownArray { span, .. }
+        | syntax::TypeSyntax::FixedArray { span, .. }
+        | syntax::TypeSyntax::Option { span, .. }
+        | syntax::TypeSyntax::ErrorUnion { span, .. }
+        | syntax::TypeSyntax::Pointer { span, .. }
+        | syntax::TypeSyntax::Proc { span, .. } => *span,
     }
 }
 
@@ -51,10 +58,7 @@ pub(crate) fn expr_place_is_mutable(
     env: &ScopeStack,
 ) -> bool {
     match &expr.kind {
-        ExprKind::Name(name) => env
-            .get(name)
-            .map(|binding| binding.mutable)
-            .unwrap_or(false),
+        ExprKind::Name(name) => env.get(name).is_some_and(|binding| binding.mutable),
         ExprKind::Deref(base) => match &base.ty {
             Type::Pointer { mutable, .. } => *mutable,
             _ => false,
@@ -77,8 +81,7 @@ pub(crate) fn expr_is_place(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Name(_) => true,
         ExprKind::Deref(base) => matches!(base.ty, Type::Pointer { .. } | Type::Unknown),
-        ExprKind::Field(base, _) => expr_is_place(base),
-        ExprKind::SliceIndex(base, _) => expr_is_place(base),
+        ExprKind::Field(base, _) | ExprKind::SliceIndex(base, _) => expr_is_place(base),
         _ => false,
     }
 }
@@ -86,6 +89,7 @@ pub(crate) fn expr_is_place(expr: &Expr) -> bool {
 impl ScopeStack {
     pub(crate) fn new() -> Self {
         Self {
+            interner: SymbolInterner::new(),
             scopes: vec![HashMap::new()],
         }
     }
@@ -99,14 +103,34 @@ impl ScopeStack {
         self.scopes.pop();
     }
 
-    pub(crate) fn insert(&mut self, name: String, binding: BindingInfo) {
-        self.scopes
-            .last_mut()
-            .expect("scope stack must have a current scope")
-            .insert(name, binding);
+    pub(crate) fn insert(
+        &mut self,
+        name: &str,
+        span: Span,
+        ty: Type,
+        reassignable: bool,
+        mutable: bool,
+        const_value: Option<Value>,
+    ) {
+        let symbol = self.interner.intern(name);
+        let binding = BindingInfo {
+            name: Name { symbol, span },
+            ty,
+            reassignable,
+            mutable,
+            const_value,
+        };
+        let Some(scope) = self.scopes.last_mut() else {
+            panic!("scope stack has no current scope while inserting `{name}`");
+        };
+        scope.insert(symbol, binding);
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&BindingInfo> {
-        self.scopes.iter().rev().find_map(|scope| scope.get(name))
+        let symbol = self.interner.get(name)?;
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(&symbol))
     }
 }

@@ -1,17 +1,73 @@
-
 use std::sync::Arc;
 
-use ysa_diagnostics::{Severity, Span};
+trait RequiredOption<T> {
+    fn required(self) -> T;
+    fn required_with(self, context: &str) -> T;
+}
+
+impl<T> RequiredOption<T> for Option<T> {
+    fn required(self) -> T {
+        self.required_with("expected test value")
+    }
+
+    fn required_with(self, context: &str) -> T {
+        let Some(value) = self else {
+            panic!("{context}");
+        };
+        value
+    }
+}
+
+impl<T, E: std::fmt::Debug> RequiredOption<T> for Result<T, E> {
+    fn required(self) -> T {
+        self.required_with("expected successful test result")
+    }
+
+    fn required_with(self, context: &str) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("{context}: {error:?}"),
+        }
+    }
+}
+
+use ysa_diagnostics::{DiagnosticKind, Severity, Span};
 use ysa_sema::{CanonicalPath, Decl, ModuleKey, Type, Value, standard_library_source_path};
 
-use super::{
-    Database, DefinitionLocation, HoverInfo, LspWorkspace, program_graph_query,
-    reachable_typed_modules_query,
-};
+use super::{Database, DefinitionLocation, HoverInfo, LspWorkspace, program_graph_query};
+
+mod program_graph;
+
+#[test]
+fn default_database_initializes_the_source_catalog() {
+    let mut db = Database::default();
+    let source_id = db.insert_source("default.ysa", "main :: proc() i32 { return 0 }");
+
+    assert_eq!(db.source_id_for_path("default.ysa"), Some(source_id));
+    assert!(db.parse(source_id).diagnostics.is_empty());
+}
+
+#[test]
+fn missing_disk_source_returns_path_aware_io_error() {
+    let missing_path = std::env::temp_dir().join(format!(
+        "ysa-missing-source-{}-{}.ysa",
+        std::process::id(),
+        std::thread::current().name().unwrap_or("unnamed")
+    ));
+    let path = missing_path.to_string_lossy();
+    let mut db = Database::new();
+
+    let Err(error) = db.load_source_tree_from_disk(&path) else {
+        panic!("missing source should return an I/O error");
+    };
+
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(error.to_string().contains(path.as_ref()));
+}
 
 #[test]
 fn exposes_parse_sema_and_mir_queries() {
-    let source = r#"
+    let source = r"
             Vec2 :: struct {
                 x : i64,
                 y : i64,
@@ -21,9 +77,9 @@ fn exposes_parse_sema_and_mir_queries() {
                 value :: 1
                 return value
             }
-        "#;
+        ";
 
-    let (db, source_id) = Database::from_source("<test>", source);
+    let (db, source_id) = Database::from_source("<test>", source).required();
     assert!(
         db.diagnostics(source_id).is_empty(),
         "{:?}",
@@ -31,6 +87,7 @@ fn exposes_parse_sema_and_mir_queries() {
     );
     assert_eq!(db.parse(source_id).value.items.len(), 2);
     assert_eq!(db.declared_module(source_id).value.source_heads.len(), 2);
+    assert_eq!(db.declared_module(source_id).value.module_id.0, source_id.0);
     assert!(
         db.registration_requests(source_id)
             .value
@@ -47,7 +104,11 @@ fn exposes_parse_sema_and_mir_queries() {
     assert_eq!(db.typed_module(source_id).value.module.decls.len(), 2);
     assert_eq!(db.typed_module(source_id).value.module.decls.len(), 2);
     assert_eq!(db.typed_module(source_id).value.module.containers.len(), 2);
-    assert_eq!(db.mir(source_id).value.functions.len(), 1);
+    assert_eq!(
+        db.typed_module(source_id).value.module.module_id.0,
+        source_id.0
+    );
+    assert_eq!(db.mir(source_id).value.required().functions.len(), 1);
     let facts = db.proc_expr_facts(source_id, 1);
     assert!(!facts.is_empty());
     assert_eq!(db.comptime_value(source_id, 1, 0), Some(Value::Int(1)));
@@ -56,20 +117,20 @@ fn exposes_parse_sema_and_mir_queries() {
 
 #[test]
 fn updates_invalidate_salsa_queries() {
-    let good = r#"
+    let good = r"
             main :: proc () i64 {
                 value :: 1
                 return value
             }
-        "#;
-    let bad = r#"
+        ";
+    let bad = r"
             main :: proc () i64 {
                 value :: true
                 return value
             }
-        "#;
+        ";
 
-    let (mut db, source_id) = Database::from_source("<test>", good);
+    let (mut db, source_id) = Database::from_source("<test>", good).required();
     assert!(db.diagnostics(source_id).is_empty());
 
     db.update_source(source_id, bad);
@@ -80,27 +141,35 @@ fn updates_invalidate_salsa_queries() {
             .any(|diag| diag.message.contains("Return type mismatch.")),
         "{diagnostics:?}"
     );
+    assert!(
+        diagnostics.iter().any(|diag| matches!(
+            &diag.kind,
+            DiagnosticKind::ReturnTypeMismatch { expected, actual, .. }
+                if expected == "i64" && actual == "bool"
+        )),
+        "{diagnostics:?}"
+    );
 }
 
 #[test]
 fn lsp_workspace_updates_open_document_diagnostics() {
-    let good = r#"
+    let good = r"
             main :: proc () i64 {
                 value :: 1
                 return value
             }
-        "#;
-    let bad = r#"
+        ";
+    let bad = r"
             main :: proc () i64 {
                 value :: true
                 return value
             }
-        "#;
+        ";
     let path = "src/main.ysa";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     let source_id = workspace.open_document(path, bad);
-    let diagnostics = workspace.mir_diagnostics(path).unwrap();
+    let diagnostics = workspace.mir_diagnostics(path).required();
     assert!(
         diagnostics
             .iter()
@@ -110,28 +179,28 @@ fn lsp_workspace_updates_open_document_diagnostics() {
 
     let changed_source_id = workspace.change_document(path, good);
     assert_eq!(changed_source_id, source_id);
-    let diagnostics = workspace.mir_diagnostics(path).unwrap();
+    let diagnostics = workspace.mir_diagnostics(path).required();
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
 
 #[test]
 fn lsp_workspace_preserves_source_locations_for_diagnostics() {
-    let source = r#"
+    let source = r"
             main :: proc () i64 {
                 value :: true
                 return value
             }
-        "#;
+        ";
     let path = "src/main.ysa";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document(path, source);
-    let diagnostics = workspace.located_mir_diagnostics(path).unwrap();
+    let diagnostics = workspace.located_mir_diagnostics(path).required();
     let diagnostic = diagnostics
         .iter()
         .find(|diagnostic| diagnostic.message.contains("Return type mismatch."))
-        .unwrap();
-    let range = diagnostic.range.as_ref().unwrap();
+        .required();
+    let range = diagnostic.range.as_ref().required();
 
     assert_eq!(diagnostic.severity, Severity::Error);
     assert_eq!(range.start.line, 4);
@@ -139,28 +208,28 @@ fn lsp_workspace_preserves_source_locations_for_diagnostics() {
     assert_eq!(
         diagnostic.span,
         Some(Span::new(
-            source.rfind("value").unwrap(),
-            source.rfind("value").unwrap() + "value".len()
+            source.rfind("value").required(),
+            source.rfind("value").required() + "value".len()
         ))
     );
 }
 
 #[test]
 fn lsp_workspace_queries_hover_and_definition_from_open_document() {
-    let source = r#"
+    let source = r"
             ; proc note
             main :: proc (input: mut i64,) i64 {
                 ; value note
                 value :: input
                 return value
             }
-        "#;
+        ";
     let path = "src/main.ysa";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document(path, source);
-    let value_use = source.rfind("value").unwrap();
-    let value_def = source.find("value ::").unwrap();
+    let value_use = source.rfind("value").required();
+    let value_def = source.find("value ::").required();
 
     assert_eq!(
         workspace.hover_at(path, value_use),
@@ -187,7 +256,7 @@ fn lsp_workspace_queries_hover_and_definition_from_open_document() {
 
 #[test]
 fn lsp_workspace_hovers_specialized_generic_call_result() {
-    let source = r#"
+    let source = r"
             first :: proc(T: type, items: []T) T {
                 return items[0]
             }
@@ -196,22 +265,22 @@ fn lsp_workspace_hovers_specialized_generic_call_result() {
                 picked :: first(i32, values)
                 return picked
             }
-        "#;
+        ";
     let path = "src/main.ysa";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document(path, source);
-    let call_use = source.find("first(i32, values)").unwrap();
+    let call_use = source.find("first(i32, values)").required();
 
-    assert_eq!(workspace.hover_at(path, call_use).unwrap().ty, "i32");
+    assert_eq!(workspace.hover_at(path, call_use).required().ty, "i32");
     assert_eq!(
         workspace.definition_at(path, call_use),
         Some(DefinitionLocation {
             module_key: ModuleKey::SourcePath(path.to_string().into()),
             source_path: Some(path.to_string()),
             span: Span::new(
-                source.find("first :: proc").unwrap(),
-                source.find("first :: proc").unwrap() + "first".len()
+                source.find("first :: proc").required(),
+                source.find("first :: proc").required() + "first".len()
             ),
         })
     );
@@ -219,18 +288,18 @@ fn lsp_workspace_hovers_specialized_generic_call_result() {
 
 #[test]
 fn lsp_workspace_hover_includes_compile_time_known_value() {
-    let source = r#"
+    let source = r"
             main :: proc() i32 {
                 value :: 42
                 return value
             }
-        "#;
+        ";
     let path = "src/main.ysa";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document(path, source);
-    let value_use = source.rfind("value").unwrap();
-    let hover = workspace.hover_at(path, value_use).unwrap();
+    let value_use = source.rfind("value").required();
+    let hover = workspace.hover_at(path, value_use).required();
 
     assert_eq!(hover.ty, "i32");
     assert_eq!(hover.value, Some("42".to_string()));
@@ -245,17 +314,17 @@ fn lsp_workspace_finds_definition_through_imports() {
                 return math.answer()
             }
         "#;
-    let math = r#"
-            answer :: proc() i32 {
+    let math = r"
+            pub answer :: proc() i32 {
                 return 42
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", main);
     workspace.open_document("src/math.ysa", math);
-    let member_use = main.find("answer()").unwrap();
-    let answer_def = math.find("answer ::").unwrap();
+    let member_use = main.find("answer()").required();
+    let answer_def = math.find("answer ::").required();
 
     assert_eq!(
         workspace.definition_at("src/main.ysa", member_use),
@@ -276,42 +345,43 @@ fn lsp_workspace_invalidates_open_documents_when_import_appears_later() {
                 return math.answer()
             }
         "#;
-    let math = r#"
-            answer :: proc() i32 {
+    let math = r"
+            pub answer :: proc() i32 {
                 return 42
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", main);
-    let diagnostics = workspace.mir_diagnostics("src/main.ysa").unwrap();
+    let diagnostics = workspace.mir_diagnostics("src/main.ysa").required();
     assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("has no member `answer`")),
+        diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::UnknownModule { module } if module == "src/math.ysa"
+        )),
         "{diagnostics:?}"
     );
 
     workspace.open_document("src/math.ysa", math);
-    let diagnostics = workspace.mir_diagnostics("src/main.ysa").unwrap();
+    let diagnostics = workspace.mir_diagnostics("src/main.ysa").required();
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
 
 #[test]
 fn lsp_workspace_handles_incomplete_proc_without_panicking() {
-    let source = r#"
+    let source = r"
             main :: proc() i32 {
                 value ::
                 return value
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
 
-    let diagnostics = workspace.located_diagnostics("src/main.ysa").unwrap();
+    let diagnostics = workspace.mir_diagnostics("src/main.ysa").required();
     assert!(!diagnostics.is_empty(), "{diagnostics:?}");
 
-    let offset = source.rfind("value").unwrap() + "value".len();
+    let offset = source.rfind("value").required() + "value".len();
     let _ = workspace.hover_at("src/main.ysa", offset);
     let completions = workspace.completions_at("src/main.ysa", offset);
     assert!(completions.iter().all(|item| !item.label.is_empty()));
@@ -319,7 +389,7 @@ fn lsp_workspace_handles_incomplete_proc_without_panicking() {
 
 #[test]
 fn lsp_workspace_handles_incomplete_nested_const_without_panicking() {
-    let source = r#"
+    let source = r"
             Box :: struct {
                 value ::
             }
@@ -327,12 +397,12 @@ fn lsp_workspace_handles_incomplete_nested_const_without_panicking() {
             main :: proc() i32 {
                 return 0
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
 
-    let diagnostics = workspace.located_diagnostics("src/main.ysa").unwrap();
+    let diagnostics = workspace.located_diagnostics("src/main.ysa").required();
     assert!(!diagnostics.is_empty(), "{diagnostics:?}");
     assert!(
         diagnostics
@@ -340,7 +410,7 @@ fn lsp_workspace_handles_incomplete_nested_const_without_panicking() {
             .all(|diagnostic| diagnostic.range.is_some())
     );
 
-    let offset = source.find("value").unwrap() + "value".len();
+    let offset = source.find("value").required() + "value".len();
     let _ = workspace.hover_at("src/main.ysa", offset);
     let completions = workspace.completions_at("src/main.ysa", offset);
     assert!(completions.iter().all(|item| !item.label.is_empty()));
@@ -348,7 +418,7 @@ fn lsp_workspace_handles_incomplete_nested_const_without_panicking() {
 
 #[test]
 fn lsp_workspace_handles_incomplete_comptime_type_call_without_panicking() {
-    let source = r#"
+    let source = r"
             Pair :: comptime proc(T: type) type {
                 return struct {
                     value : T,
@@ -358,31 +428,31 @@ fn lsp_workspace_handles_incomplete_comptime_type_call_without_panicking() {
             main :: proc(value: Pair() i32 {
                 return value.value
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
 
-    let diagnostics = workspace.located_diagnostics("src/main.ysa").unwrap();
+    let diagnostics = workspace.located_diagnostics("src/main.ysa").required();
     assert!(!diagnostics.is_empty(), "{diagnostics:?}");
-    let offset = source.find("value.value").unwrap() + "value.".len();
+    let offset = source.find("value.value").required() + "value.".len();
     let _ = workspace.hover_at("src/main.ysa", offset);
     let _ = workspace.completions_at("src/main.ysa", offset);
 }
 
 #[test]
 fn lsp_workspace_keeps_local_completion_with_unresolved_names() {
-    let source = r#"
+    let source = r"
             main :: proc(input: i32) i32 {
                 value :: missing_name
                 return in
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
 
-    let offset = source.rfind("in").unwrap() + "in".len();
+    let offset = source.rfind("in").required() + "in".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
     assert_eq!(
         completions
@@ -402,18 +472,18 @@ fn lsp_workspace_completes_imported_module_members() {
                 return math.answer()
             }
         "#;
-    let math = r#"
-            answer :: proc() i32 {
+    let math = r"
+            pub answer :: proc() i32 {
                 return 42
             }
 
-            amount :: 3
-        "#;
+            pub amount :: 3
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", main);
     workspace.open_document("src/math.ysa", math);
-    let offset = main.rfind("math.").unwrap() + "math.".len();
+    let offset = main.rfind("math.").required() + "math.".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -434,18 +504,18 @@ fn lsp_workspace_filters_imported_module_member_completions_by_prefix() {
                 return math.answer()
             }
         "#;
-    let math = r#"
-            answer :: proc() i32 {
+    let math = r"
+            pub answer :: proc() i32 {
                 return 42
             }
 
-            amount :: 3
-        "#;
+            pub amount :: 3
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", main);
     workspace.open_document("src/math.ysa", math);
-    let offset = main.rfind("math.an").unwrap() + "math.an".len();
+    let offset = main.rfind("math.an").required() + "math.an".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -458,9 +528,51 @@ fn lsp_workspace_filters_imported_module_member_completions_by_prefix() {
 }
 
 #[test]
+fn imported_visibility_is_enforced_in_diagnostics_and_completion() {
+    let main = r#"
+            math :: @import("./math.ysa")
+
+            main :: proc() i32 {
+                return math.visible()
+            }
+        "#;
+    let math = r"
+            hidden :: proc() i32 { return 1 }
+            pub visible :: proc() i32 { return 2 }
+        ";
+    let mut workspace = LspWorkspace::new().required();
+    workspace.open_document("src/main.ysa", main);
+    workspace.open_document("src/math.ysa", math);
+
+    let offset = main.find("math.visible").required() + "math.".len();
+    let completions = workspace.completions_at("src/main.ysa", offset);
+    assert_eq!(
+        completions
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>(),
+        vec!["visible"]
+    );
+
+    let private_use = main.replace("visible", "hidden");
+    let mut private_workspace = LspWorkspace::new().required();
+    private_workspace.open_document("src/main.ysa", &private_use);
+    private_workspace.open_document("src/math.ysa", math);
+    let diagnostics = private_workspace.mir_diagnostics("src/main.ysa").required();
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.message.contains("`hidden` is private")
+                && diagnostic.message.contains("add `pub`")
+                && diagnostic.source_path.as_deref() == Some("src/main.ysa")
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
 fn lsp_workspace_completes_struct_fields() {
-    let source = r#"
-            Pair :: struct {
+    let source = r"
+            pub Pair :: struct {
                 left : i32,
                 right : i32,
             }
@@ -468,11 +580,11 @@ fn lsp_workspace_completes_struct_fields() {
             main :: proc(pair: Pair) i32 {
                 return pair.left
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
-    let offset = source.rfind("pair.").unwrap() + "pair.".len();
+    let offset = source.rfind("pair.").required() + "pair.".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -486,8 +598,8 @@ fn lsp_workspace_completes_struct_fields() {
 
 #[test]
 fn lsp_workspace_completes_tag_variants() {
-    let source = r#"
-            Answer :: tag {
+    let source = r"
+            pub Answer :: tag {
                 no : void,
                 yes : i32,
             }
@@ -495,11 +607,11 @@ fn lsp_workspace_completes_tag_variants() {
             main :: proc() Answer {
                 return Answer.yes{42}
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
-    let offset = source.rfind("Answer.").unwrap() + "Answer.".len();
+    let offset = source.rfind("Answer.").required() + "Answer.".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -513,7 +625,7 @@ fn lsp_workspace_completes_tag_variants() {
 
 #[test]
 fn lsp_workspace_completes_inferred_tag_variants_for_binding_type() {
-    let source = r#"
+    let source = r"
             Answer :: tag {
                 no : void,
                 yes : i32,
@@ -523,11 +635,11 @@ fn lsp_workspace_completes_inferred_tag_variants_for_binding_type() {
                 value : Answer = .ye
                 return value
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
-    let offset = source.rfind(".ye").unwrap() + ".ye".len();
+    let offset = source.rfind(".ye").required() + ".ye".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -541,7 +653,7 @@ fn lsp_workspace_completes_inferred_tag_variants_for_binding_type() {
 
 #[test]
 fn lsp_workspace_completes_inferred_tag_variants_for_return_type() {
-    let source = r#"
+    let source = r"
             Answer :: tag {
                 no : void,
                 yes : i32,
@@ -550,11 +662,11 @@ fn lsp_workspace_completes_inferred_tag_variants_for_return_type() {
             main :: proc() Answer {
                 return .n
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
-    let offset = source.rfind(".n").unwrap() + ".n".len();
+    let offset = source.rfind(".n").required() + ".n".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -568,7 +680,7 @@ fn lsp_workspace_completes_inferred_tag_variants_for_return_type() {
 
 #[test]
 fn lsp_workspace_completes_inferred_tag_variants_for_assignment_value() {
-    let source = r#"
+    let source = r"
             Answer :: tag {
                 no : void,
                 yes : i32,
@@ -579,11 +691,11 @@ fn lsp_workspace_completes_inferred_tag_variants_for_assignment_value() {
                 value = .ye
                 return value
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
-    let offset = source.rfind(".ye").unwrap() + ".ye".len();
+    let offset = source.rfind(".ye").required() + ".ye".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -597,7 +709,7 @@ fn lsp_workspace_completes_inferred_tag_variants_for_assignment_value() {
 
 #[test]
 fn lsp_workspace_completes_inferred_tag_variants_for_call_argument() {
-    let source = r#"
+    let source = r"
             Answer :: tag {
                 no : void,
                 yes : i32,
@@ -610,11 +722,11 @@ fn lsp_workspace_completes_inferred_tag_variants_for_call_argument() {
             main :: proc() Answer {
                 return take(.ye)
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
-    let offset = source.rfind(".ye").unwrap() + ".ye".len();
+    let offset = source.rfind(".ye").required() + ".ye".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -628,7 +740,7 @@ fn lsp_workspace_completes_inferred_tag_variants_for_call_argument() {
 
 #[test]
 fn lsp_workspace_completes_inferred_tag_variants_for_struct_field_value() {
-    let source = r#"
+    let source = r"
             Answer :: tag {
                 no : void,
                 yes : i32,
@@ -641,11 +753,11 @@ fn lsp_workspace_completes_inferred_tag_variants_for_struct_field_value() {
             main :: proc() Box {
                 return Box.{ answer: .ye }
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
-    let offset = source.rfind(".ye").unwrap() + ".ye".len();
+    let offset = source.rfind(".ye").required() + ".ye".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -659,7 +771,7 @@ fn lsp_workspace_completes_inferred_tag_variants_for_struct_field_value() {
 
 #[test]
 fn lsp_workspace_completes_inferred_tag_variants_for_match_pattern() {
-    let source = r#"
+    let source = r"
             Answer :: tag {
                 no : void,
                 yes : i32,
@@ -675,11 +787,11 @@ fn lsp_workspace_completes_inferred_tag_variants_for_match_pattern() {
                     }
                 }
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
-    let offset = source.rfind(".ye").unwrap() + ".ye".len();
+    let offset = source.rfind(".ye").required() + ".ye".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -693,16 +805,16 @@ fn lsp_workspace_completes_inferred_tag_variants_for_match_pattern() {
 
 #[test]
 fn lsp_workspace_completes_local_bindings_and_params() {
-    let source = r#"
+    let source = r"
             main :: proc(input: i32) i32 {
                 inner :: 2
                 return in
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
-    let offset = source.rfind("in").unwrap() + "in".len();
+    let offset = source.rfind("in").required() + "in".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -716,16 +828,16 @@ fn lsp_workspace_completes_local_bindings_and_params() {
 
 #[test]
 fn lsp_workspace_completes_builtin_names() {
-    let source = r#"
+    let source = r"
             main :: proc() i32 {
                 target :: @tar
                 return 0
             }
-        "#;
+        ";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
-    let offset = source.find("@tar").unwrap() + "@tar".len();
+    let offset = source.find("@tar").required() + "@tar".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -739,7 +851,7 @@ fn lsp_workspace_completes_builtin_names() {
 
 #[test]
 fn lsp_workspace_hovers_generated_type_members() {
-    let source = r#"
+    let source = r"
             Pair :: comptime proc(T: type) type {
                 return struct {
                     left : T,
@@ -758,19 +870,19 @@ fn lsp_workspace_hovers_generated_type_members() {
                 pair : Pair(i32) = make_pair()
                 return pair.left
             }
-        "#;
+        ";
     let path = "src/main.ysa";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document(path, source);
-    let member_use = source.find("pair.left").unwrap() + "pair.".len();
+    let member_use = source.find("pair.left").required() + "pair.".len();
 
-    assert_eq!(workspace.hover_at(path, member_use).unwrap().ty, "i32");
+    assert_eq!(workspace.hover_at(path, member_use).required().ty, "i32");
 }
 
 #[test]
 fn lsp_workspace_definition_for_generated_type_points_to_type_call() {
-    let source = r#"
+    let source = r"
             Pair :: comptime proc(T: type) type {
                 return struct {
                     left : T,
@@ -781,12 +893,12 @@ fn lsp_workspace_definition_for_generated_type_points_to_type_call() {
             main :: proc(pair: Pair(i32)) i32 {
                 return pair.left
             }
-        "#;
+        ";
     let path = "src/main.ysa";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document(path, source);
-    let type_use = source.find("Pair(i32)").unwrap();
+    let type_use = source.find("Pair(i32)").required();
 
     assert_eq!(
         workspace.definition_at(path, type_use),
@@ -800,7 +912,7 @@ fn lsp_workspace_definition_for_generated_type_points_to_type_call() {
 
 #[test]
 fn lsp_workspace_definition_for_generated_member_points_to_type_call() {
-    let source = r#"
+    let source = r"
             Box :: comptime proc(T: type) type {
                 return struct {
                     value : T,
@@ -814,13 +926,13 @@ fn lsp_workspace_definition_for_generated_member_points_to_type_call() {
             main :: proc(box: Box(i32)) i32 {
                 return box.get()
             }
-        "#;
+        ";
     let path = "src/main.ysa";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     workspace.open_document(path, source);
-    let type_call = source.rfind("Box(i32)").unwrap();
-    let member_use = source.rfind("get").unwrap();
+    let type_call = source.rfind("Box(i32)").required();
+    let member_use = source.rfind("get").required();
 
     assert_eq!(
         workspace.definition_at(path, member_use),
@@ -834,24 +946,24 @@ fn lsp_workspace_definition_for_generated_member_points_to_type_call() {
 
 #[test]
 fn lsp_workspace_close_removes_only_editor_state() {
-    let source = r#"
+    let source = r"
             main :: proc () i64 {
                 return 1
             }
-        "#;
+        ";
     let path = "src/main.ysa";
 
-    let mut workspace = LspWorkspace::new();
+    let mut workspace = LspWorkspace::new().required();
     let source_id = workspace.open_document(path, source);
 
     assert_eq!(workspace.close_document(path), Some(source_id));
     assert_eq!(workspace.source_id_for_path(path), Some(source_id));
-    assert!(workspace.diagnostics(path).unwrap().is_empty());
+    assert!(workspace.diagnostics(path).required().is_empty());
 }
 
 #[test]
 fn invalid_address_of_reports_a_diagnostic_without_crashing_mir_queries() {
-    let source = r#"
+    let source = r"
             add_one :: proc(value: i32) i32 {
                 return value + 1
             }
@@ -860,9 +972,9 @@ fn invalid_address_of_reports_a_diagnostic_without_crashing_mir_queries() {
                 ptr :: ^add_one(1)
                 return 0
             }
-        "#;
+        ";
 
-    let (db, source_id) = Database::from_source("<test>", source);
+    let (db, source_id) = Database::from_source("<test>", source).required();
     let diagnostics = db.mir(source_id).diagnostics;
     assert!(
         diagnostics.iter().any(|diag| diag
@@ -875,13 +987,13 @@ fn invalid_address_of_reports_a_diagnostic_without_crashing_mir_queries() {
 
 #[test]
 fn header_diagnostics_do_not_analyze_proc_bodies() {
-    let source = r#"
+    let source = r"
             main :: proc() i32 {
                 return true
             }
-        "#;
+        ";
 
-    let (db, source_id) = Database::from_source("<test>", source);
+    let (db, source_id) = Database::from_source("<test>", source).required();
     let diagnostics = db.diagnostics(source_id);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 
@@ -896,7 +1008,7 @@ fn header_diagnostics_do_not_analyze_proc_bodies() {
 
 #[test]
 fn mir_only_lowers_and_checks_reachable_proc_bodies() {
-    let source = r#"
+    let source = r"
             main :: proc() i32 {
                 return 1
             }
@@ -904,13 +1016,14 @@ fn mir_only_lowers_and_checks_reachable_proc_bodies() {
             unused :: proc() i32 {
                 return true
             }
-        "#;
+        ";
 
-    let (db, source_id) = Database::from_source("<test>", source);
+    let (db, source_id) = Database::from_source("<test>", source).required();
     let result = db.mir(source_id);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-    assert_eq!(result.value.functions.len(), 1);
-    assert_eq!(result.value.functions[0].name, "main");
+    let mir = result.value.required();
+    assert_eq!(mir.functions.len(), 1);
+    assert_eq!(mir.functions[0].name, "main");
 }
 
 #[test]
@@ -922,11 +1035,11 @@ fn mir_reports_reachable_imported_body_diagnostics() {
                 return math.bad()
             }
         "#;
-    let math = r#"
-            bad :: proc() i32 {
+    let math = r"
+            pub bad :: proc() i32 {
                 return true
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -936,8 +1049,21 @@ fn mir_reports_reachable_imported_body_diagnostics() {
     assert!(
         diagnostics
             .iter()
-            .any(|diag| diag.message.contains("Return type mismatch.")),
+            .any(|diag| diag.message.contains("Return type mismatch.")
+                && diag.source_path.as_deref() == Some("src/math.ysa")),
         "{diagnostics:?}"
+    );
+    let located = db.located_mir_diagnostics(main_id);
+    let imported = located
+        .iter()
+        .find(|diagnostic| {
+            diagnostic.message.contains("Return type mismatch.")
+                && diagnostic.source_path.as_deref() == Some("src/math.ysa")
+        })
+        .required_with("expected imported diagnostic location");
+    assert_eq!(
+        imported.range.as_ref().map(|range| range.start.line),
+        Some(3)
     );
 }
 
@@ -955,7 +1081,7 @@ fn mir_analyzes_imported_bodies_with_resolved_header_types() {
                 return item.run(io_value)
             }
         "#;
-    let io = r#"
+    let io = r"
             Io :: struct {
                 canceled : bool,
 
@@ -963,7 +1089,7 @@ fn mir_analyzes_imported_bodies_with_resolved_header_types() {
                     return self.canceled
                 }
             }
-        "#;
+        ";
     let file = r#"
             io :: @import("./io.ysa")
 
@@ -999,11 +1125,11 @@ fn mir_lowers_reachable_imported_proc_bodies() {
                 return math.add_one(41)
             }
         "#;
-    let math = r#"
-            add_one :: proc(value: i32) i32 {
+    let math = r"
+            pub add_one :: proc(value: i32) i32 {
                 return value + 1
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1011,8 +1137,8 @@ fn mir_lowers_reachable_imported_proc_bodies() {
 
     let result = db.mir(main_id);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-    let names = result
-        .value
+    let mir = result.value.required();
+    let names = mir
         .functions
         .iter()
         .map(|function| function.name.as_str())
@@ -1022,7 +1148,7 @@ fn mir_lowers_reachable_imported_proc_bodies() {
 
 #[test]
 fn invalid_nullable_dereference_reports_a_diagnostic_without_crashing_mir_queries() {
-    let source = r#"
+    let source = r"
             Node :: struct {
                 value : i32,
                 next : ?^Node,
@@ -1035,14 +1161,17 @@ fn invalid_nullable_dereference_reports_a_diagnostic_without_crashing_mir_querie
                 }
                 return node.next^.value
             }
-        "#;
+        ";
 
-    let (db, source_id) = Database::from_source("<test>", source);
+    let (db, source_id) = Database::from_source("<test>", source).required();
     let diagnostics = db.mir(source_id).diagnostics;
     assert!(
-        diagnostics.iter().any(|diag| diag
-            .message
-            .contains("cannot dereference nullable pointer; handle `?T` with `match` first")),
+        diagnostics.iter().any(|diag| matches!(
+            diag.kind,
+            DiagnosticKind::NullableDereference {
+                nullable_pointer: true,
+            } if diag.span.is_some()
+        )),
         "{diagnostics:?}"
     );
     let _ = db.mir(source_id);
@@ -1050,16 +1179,31 @@ fn invalid_nullable_dereference_reports_a_diagnostic_without_crashing_mir_querie
 
 #[test]
 fn invalid_place_diagnostics_have_source_locations() {
-    let source = r#"
+    let source = r"
             main :: proc() i32 {
                 missing = 1
                 value : i32 = 1
                 value^ = 2
                 return value
             }
-        "#;
+        ";
 
-    let (db, source_id) = Database::from_source("<test>", source);
+    let (db, source_id) = Database::from_source("<test>", source).required();
+    let raw_diagnostics = db.mir_diagnostics(source_id);
+    assert!(
+        raw_diagnostics.iter().any(|diag| matches!(
+            &diag.kind,
+            DiagnosticKind::UnknownBinding { name } if name == "missing"
+        )),
+        "{raw_diagnostics:?}"
+    );
+    assert!(
+        raw_diagnostics.iter().any(|diag| matches!(
+            &diag.kind,
+            DiagnosticKind::NonPointerDereference { actual } if actual == "i32"
+        )),
+        "{raw_diagnostics:?}"
+    );
     let diagnostics = db.located_mir_diagnostics(source_id);
     let missing = diagnostics
         .iter()
@@ -1079,7 +1223,7 @@ fn invalid_place_diagnostics_have_source_locations() {
 
 #[test]
 fn invalid_nullable_field_access_reports_a_diagnostic_without_crashing_mir_queries() {
-    let source = r#"
+    let source = r"
             Pair :: struct {
                 left : i32,
                 right : i32,
@@ -1089,14 +1233,16 @@ fn invalid_nullable_field_access_reports_a_diagnostic_without_crashing_mir_queri
                 maybe : ?Pair = None
                 return maybe.left
             }
-        "#;
+        ";
 
-    let (db, source_id) = Database::from_source("<test>", source);
+    let (db, source_id) = Database::from_source("<test>", source).required();
     let diagnostics = db.mir(source_id).diagnostics;
     assert!(
-        diagnostics
-            .iter()
-            .any(|diag| diag.message.contains("handle it with `match` first")),
+        diagnostics.iter().any(|diag| matches!(
+            &diag.kind,
+            DiagnosticKind::NullableFieldAccess { nullable, field }
+                if nullable == "?Pair" && field == "left" && diag.span.is_some()
+        )),
         "{diagnostics:?}"
     );
     let _ = db.mir(source_id);
@@ -1104,20 +1250,20 @@ fn invalid_nullable_field_access_reports_a_diagnostic_without_crashing_mir_queri
 
 #[test]
 fn goto_definition_finds_local_binding_and_param() {
-    let source = r#"
+    let source = r"
             ; proc note
             main :: proc (input: mut i64,) i64 {
                 ; value note
                 value :: input
                 return value
             }
-        "#;
+        ";
 
-    let (db, source_id) = Database::from_source("<test>", source);
-    let input_use = source.find("input\n").unwrap();
-    let value_use = source.rfind("value").unwrap();
-    let input_def = source.find("input: mut i64").unwrap();
-    let value_def = source.find("value ::").unwrap();
+    let (db, source_id) = Database::from_source("<test>", source).required();
+    let input_use = source.find("input\n").required();
+    let value_use = source.rfind("value").required();
+    let input_def = source.find("input: mut i64").required();
+    let value_def = source.find("value ::").required();
 
     assert_eq!(
         db.definition_at(source_id, input_use),
@@ -1144,19 +1290,19 @@ fn goto_definition_finds_local_binding_and_param() {
 
 #[test]
 fn hover_returns_type_and_note() {
-    let source = r#"
+    let source = r"
             ; proc note
             main :: proc (input: mut i64,) i64 {
                 ; value note
                 value :: input
                 return value
             }
-        "#;
+        ";
 
-    let (db, source_id) = Database::from_source("<test>", source);
-    let input_use = source.find("input\n").unwrap();
-    let value_use = source.rfind("value").unwrap();
-    let value_def = source.find("value ::").unwrap();
+    let (db, source_id) = Database::from_source("<test>", source).required();
+    let input_use = source.find("input\n").required();
+    let value_use = source.rfind("value").required();
+    let value_def = source.find("value ::").required();
 
     assert_eq!(
         db.hover_at(source_id, input_use),
@@ -1168,8 +1314,8 @@ fn hover_returns_type_and_note() {
                 module_key: ModuleKey::SourcePath("<test>".to_string().into()),
                 source_path: Some("<test>".to_string()),
                 span: Span::new(
-                    source.find("input: mut i64").unwrap(),
-                    source.find("input: mut i64").unwrap() + "input".len()
+                    source.find("input: mut i64").required(),
+                    source.find("input: mut i64").required() + "input".len()
                 ),
             }),
         })
@@ -1191,7 +1337,7 @@ fn hover_returns_type_and_note() {
 
 #[test]
 fn goto_definition_and_hover_work_for_struct_type_references() {
-    let source = r#"
+    let source = r"
             ; vector note
             Vec2 :: struct {
                 x : i64,
@@ -1204,15 +1350,15 @@ fn goto_definition_and_hover_work_for_struct_type_references() {
                 point : Vec2 : input
                 return point
             }
-        "#;
+        ";
 
-    let (db, source_id) = Database::from_source("<test>", source);
-    let struct_def = source.find("Vec2 :: struct").unwrap();
-    let param_ty_use = source.find("Vec2,\n").unwrap();
+    let (db, source_id) = Database::from_source("<test>", source).required();
+    let struct_def = source.find("Vec2 :: struct").required();
+    let param_ty_use = source.find("Vec2,\n").required();
     let return_ty_use = source
         .rfind("Vec2 {")
-        .unwrap_or_else(|| source.find(") Vec2 {").unwrap() + 2);
-    let binding_ty_use = source.find("Vec2 : input").unwrap();
+        .unwrap_or_else(|| source.find(") Vec2 {").required() + 2);
+    let binding_ty_use = source.find("Vec2 : input").required();
 
     assert_eq!(
         db.definition_at(source_id, param_ty_use),
@@ -1254,8 +1400,30 @@ fn goto_definition_and_hover_work_for_struct_type_references() {
 }
 
 #[test]
+fn references_follow_resolved_declaration_identity() {
+    let source = r"
+        helper :: proc(value: i32) i32 { return value }
+        main :: proc() i32 { return helper(1) + helper(2) }
+    ";
+    let (db, source_id) = Database::from_source("<references>", source).required();
+    let definition = source.find("helper ::").required();
+    let first_call = source.find("helper(1)").required();
+    let second_call = source.find("helper(2)").required();
+    let references = db.references_at(source_id, first_call);
+    let starts = references
+        .iter()
+        .map(|location| location.span.start)
+        .collect::<Vec<_>>();
+    assert_eq!(starts, vec![definition, first_call, second_call]);
+    assert!(references.iter().all(|location| {
+        location.module_key == ModuleKey::SourcePath("<references>".to_string().into())
+            && location.source_path.as_deref() == Some("<references>")
+    }));
+}
+
+#[test]
 fn goto_definition_and_hover_work_for_container_members() {
-    let source = r#"
+    let source = r"
             Vec2 :: struct {
                 x : i64,
 
@@ -1269,11 +1437,11 @@ fn goto_definition_and_hover_work_for_container_members() {
                 value :: Vec2.zero
                 return value
             }
-        "#;
+        ";
 
-    let (db, source_id) = Database::from_source("<test>", source);
-    let member_def = source.find("zero :: proc").unwrap();
-    let member_use = source.rfind("zero").unwrap();
+    let (db, source_id) = Database::from_source("<test>", source).required();
+    let member_def = source.find("zero :: proc").required();
+    let member_use = source.rfind("zero").required();
 
     assert_eq!(
         db.definition_at(source_id, member_use),
@@ -1307,9 +1475,9 @@ fn resolves_builtin_import_aliases_without_using_the_alias_as_identity() {
             }
         "#;
 
-    let (db, source_id) = Database::from_source("src/main.ysa", source);
-    let member_use = source.find("std.debug").unwrap() + "std.".len();
-    let hover = db.hover_at(source_id, member_use).unwrap();
+    let (db, source_id) = Database::from_source("src/main.ysa", source).required();
+    let member_use = source.find("std.debug").required() + "std.".len();
+    let hover = db.hover_at(source_id, member_use).required();
     assert_eq!(hover.ty, "module");
     let typed = db.full_typed_module(source_id).value;
     let Decl::Proc(proc) = &typed.module.decls[0] else {
@@ -1335,12 +1503,12 @@ fn resolves_source_import_members_across_loaded_files() {
                 add :: math.add
             }
         "#;
-    let math = r#"
+    let math = r"
             ; add note
-            add :: proc() i64 {
+            pub add :: proc() i64 {
                 return 1
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1349,15 +1517,15 @@ fn resolves_source_import_members_across_loaded_files() {
     let diagnostics = db.diagnostics(main_id);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 
-    let member_use = main.find("math.add").unwrap() + "math.".len();
+    let member_use = main.find("math.add").required() + "math.".len();
     assert_eq!(
         db.definition_at(main_id, member_use),
         Some(DefinitionLocation {
             module_key: ModuleKey::SourcePath("src/math.ysa".to_string().into()),
             source_path: Some("src/math.ysa".to_string()),
             span: Span::new(
-                math.find("add :: proc").unwrap(),
-                math.find("add :: proc").unwrap() + "add".len()
+                math.find("add :: proc").required(),
+                math.find("add :: proc").required() + "add".len()
             ),
         })
     );
@@ -1386,10 +1554,10 @@ fn resolves_source_imported_module_const_alias_members() {
                 return math.Name.Value
             }
         "#;
-    let math = r#"
-            Name :: @This()
-            Value :: 42
-        "#;
+    let math = r"
+            pub Name :: @This()
+            pub Value :: 42
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1420,13 +1588,13 @@ fn resolves_nested_imported_container_members() {
                 return math.Outer.Inner.Value
             }
         "#;
-    let math = r#"
-            Outer :: struct {
-                Inner :: struct {
-                    Value :: 42
+    let math = r"
+            pub Outer :: struct {
+                pub Inner :: struct {
+                    pub Value :: 42
                 }
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1457,13 +1625,13 @@ fn resolves_imported_container_methods() {
                 return math.Counter.answer()
             }
         "#;
-    let math = r#"
+    let math = r"
             Counter :: struct {
                 answer :: proc() i32 {
                     return 42
                 }
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1482,8 +1650,8 @@ fn resolves_imported_proc_calls_and_value_methods() {
                 return math.make_pair().sum()
             }
         "#;
-    let math = r#"
-            Pair :: struct {
+    let math = r"
+            pub Pair :: struct {
                 left : i32,
                 right : i32,
 
@@ -1498,7 +1666,7 @@ fn resolves_imported_proc_calls_and_value_methods() {
                     right: 22,
                 }
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1518,8 +1686,8 @@ fn resolves_imported_aggregates_passed_to_imported_procs() {
                 return math.sum_pair(pair)
             }
         "#;
-    let math = r#"
-            Pair :: struct {
+    let math = r"
+            pub Pair :: struct {
                 left : i32,
                 right : i32,
             }
@@ -1534,7 +1702,7 @@ fn resolves_imported_aggregates_passed_to_imported_procs() {
                     right: 22,
                 }
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1561,8 +1729,8 @@ fn resolves_imported_tag_values_and_matches() {
                 }
             }
         "#;
-    let math = r#"
-            Answer :: tag {
+    let math = r"
+            pub Answer :: tag {
                 empty : void,
                 int : i32,
             }
@@ -1570,7 +1738,7 @@ fn resolves_imported_tag_values_and_matches() {
             make_answer :: proc() Answer {
                 return Answer.int{42}
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1596,15 +1764,15 @@ fn resolves_imported_error_unions() {
                 return value
             }
         "#;
-    let math = r#"
-            ParseError :: error {
+    let math = r"
+            pub ParseError :: error {
                 invalid,
             }
 
             parse :: proc() ParseError!i32 {
                 return 42
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1633,8 +1801,8 @@ fn resolves_imported_struct_type_aliases_in_params_and_returns() {
                 return sum_pair(pair)
             }
         "#;
-    let math = r#"
-            Pair :: struct {
+    let math = r"
+            pub Pair :: struct {
                 left : i32,
                 right : i32,
             }
@@ -1645,7 +1813,7 @@ fn resolves_imported_struct_type_aliases_in_params_and_returns() {
                     right: 22,
                 }
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1669,7 +1837,7 @@ fn resolves_imported_comptime_type_calls_in_typed_positions() {
                 return sum_pair(pair)
             }
         "#;
-    let math = r#"
+    let math = r"
             Pair :: comptime proc(T: type) type {
                 return struct {
                     left : T,
@@ -1683,7 +1851,7 @@ fn resolves_imported_comptime_type_calls_in_typed_positions() {
                     right: 22,
                 }
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1707,7 +1875,7 @@ fn resolves_imported_nested_comptime_type_calls_in_typed_positions() {
                 return sum_pair(pair)
             }
         "#;
-    let math = r#"
+    let math = r"
             Types :: struct {
                 Pair :: comptime proc(T: type) type {
                     return struct {
@@ -1723,7 +1891,7 @@ fn resolves_imported_nested_comptime_type_calls_in_typed_positions() {
                     right: 22,
                 }
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1754,8 +1922,8 @@ fn resolves_imported_tag_type_aliases_in_params() {
                 return unwrap(math.make_answer())
             }
         "#;
-    let math = r#"
-            Answer :: tag {
+    let math = r"
+            pub Answer :: tag {
                 empty : void,
                 int : i32,
             }
@@ -1763,7 +1931,7 @@ fn resolves_imported_tag_type_aliases_in_params() {
             make_answer :: proc() Answer {
                 return Answer.int{42}
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1798,15 +1966,15 @@ fn resolves_imported_error_type_aliases_in_returns() {
                 return value
             }
         "#;
-    let math = r#"
-            ParseError :: error {
+    let math = r"
+            pub ParseError :: error {
                 invalid,
             }
 
             parse :: proc() ParseError!i32 {
                 return 42
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1824,7 +1992,7 @@ fn resolves_imported_error_type_aliases_in_returns() {
             Decl::Proc(proc) if proc.name == "run" => Some(proc),
             _ => None,
         })
-        .unwrap();
+        .required();
     let Type::ErrorUnion { error, payload } = &run.return_type else {
         panic!("expected error union return");
     };
@@ -1840,7 +2008,7 @@ fn resolves_imported_error_type_aliases_in_returns() {
 
 #[test]
 fn validates_direct_protocol_conformance_with_self_signatures() {
-    let source = r#"
+    let source = r"
             Equatable :: protocol {
                 same :: proc(self: Self, other: Self) bool
             }
@@ -1869,9 +2037,9 @@ fn validates_direct_protocol_conformance_with_self_signatures() {
                     }
                 }
             }
-        "#;
+        ";
 
-    let (db, source_id) = Database::from_source("src/main.ysa", source);
+    let (db, source_id) = Database::from_source("src/main.ysa", source).required();
     let diagnostics = db.mir_diagnostics(source_id);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
@@ -1902,7 +2070,7 @@ fn validates_imported_container_member_protocol_conformance() {
                 }
             }
         "#;
-    let math = r#"
+    let math = r"
             Point :: struct {
                 x : i32,
 
@@ -1910,7 +2078,7 @@ fn validates_imported_container_member_protocol_conformance() {
                     return self.x == other.x
                 }
             }
-        "#;
+        ";
 
     let mut db = Database::new();
     let main_id = db.insert_source("src/main.ysa", main);
@@ -1918,288 +2086,4 @@ fn validates_imported_container_member_protocol_conformance() {
 
     let diagnostics = db.mir_diagnostics(main_id);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-}
-
-#[test]
-fn reachable_graph_keeps_multiple_specializations_of_same_proc() {
-    let source = r#"
-            identity :: proc(T: type, value: T) T {
-                return value
-            }
-
-            main :: proc() i32 {
-                left :: identity(i32, 20)
-                right :: identity(u64, 22)
-                return left + @intCast(i32, right)
-            }
-        "#;
-
-    let (db, source_id) = Database::from_source("src/main.ysa", source);
-    let diagnostics = db.mir_diagnostics(source_id);
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-
-    let reachable = reachable_typed_modules_query(&db, db.lookup_source(source_id));
-    let module = reachable
-        .iter()
-        .find(|module| module.source == db.lookup_source(source_id))
-        .unwrap();
-    let mut instantiated = module
-        .typed
-        .module
-        .decls
-        .iter()
-        .filter_map(|decl| match decl {
-            Decl::Proc(proc)
-                if proc.name == "identity" && proc.canonical_path.instantiation.is_some() =>
-            {
-                Some(proc.return_type.display())
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    instantiated.sort();
-
-    assert_eq!(instantiated, vec!["i32", "u64"]);
-}
-
-#[test]
-fn reachable_graph_specializes_imported_generic_in_owner_module() {
-    let main = r#"
-            gen :: @import("./gen.ysa")
-
-            main :: proc() i32 {
-                return gen.identity(i32, 20)
-            }
-        "#;
-    let generic_module = r#"
-            identity :: proc(T: type, value: T) T {
-                return value
-            }
-        "#;
-
-    let mut db = Database::new();
-    let main_id = db.insert_source("src/main.ysa", main);
-    let gen_id = db.insert_source("src/gen.ysa", generic_module);
-    let diagnostics = db.mir_diagnostics(main_id);
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-
-    let reachable = reachable_typed_modules_query(&db, db.lookup_source(main_id));
-    let gen_module = reachable
-        .iter()
-        .find(|module| module.source == db.lookup_source(gen_id))
-        .unwrap();
-    assert!(
-        gen_module.typed.module.decls.iter().any(|decl| matches!(
-            decl,
-            Decl::Proc(proc)
-                if proc.name == "identity"
-                    && proc.canonical_path.instantiation.as_deref() == Some("i32")
-                    && proc.return_type == Type::I32
-        )),
-        "{:?}",
-        gen_module.typed.module.decls
-    );
-}
-
-#[test]
-fn program_graph_records_reified_specializations() {
-    let source = r#"
-            identity :: proc(T: type, value: T) T {
-                return value
-            }
-
-            main :: proc() i32 {
-                left :: identity(i32, 20)
-                right :: identity(u64, 22)
-                return left + @intCast(i32, right)
-            }
-        "#;
-
-    let (db, source_id) = Database::from_source("src/main.ysa", source);
-    let diagnostics = db.mir_diagnostics(source_id);
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-
-    let graph = program_graph_query(&db, db.lookup_source(source_id));
-    let mut instantiations = graph
-        .reified_specializations
-        .iter()
-        .map(|specialization| {
-            (
-                specialization.source.mangle(),
-                specialization
-                    .instantiated
-                    .instantiation
-                    .as_ref()
-                    .unwrap()
-                    .to_string(),
-            )
-        })
-        .collect::<Vec<_>>();
-    instantiations.sort();
-
-    assert_eq!(
-        instantiations,
-        vec![
-            ("src/main.ysa::identity".to_string(), "i32".to_string()),
-            ("src/main.ysa::identity".to_string(), "u64".to_string())
-        ]
-    );
-}
-
-#[test]
-fn full_typed_module_uses_program_graph_specializations() {
-    let source = r#"
-            identity :: proc(T: type, value: T) T {
-                return value
-            }
-
-            main :: proc() i32 {
-                return identity(i32, 20)
-            }
-        "#;
-
-    let (db, source_id) = Database::from_source("src/main.ysa", source);
-    let typed = db.full_typed_module(source_id).value;
-
-    assert!(
-        typed.module.decls.iter().any(|decl| matches!(
-            decl,
-            Decl::Proc(proc)
-                if proc.name == "identity"
-                    && proc.canonical_path.instantiation.as_deref() == Some("i32")
-                    && proc.return_type == Type::I32
-        )),
-        "{:?}",
-        typed.module.decls
-    );
-    let main = typed
-        .module
-        .decls
-        .iter()
-        .find_map(|decl| match decl {
-            Decl::Proc(proc) if proc.name == "main" => Some(proc),
-            _ => None,
-        })
-        .expect("main proc");
-    let ysa_sema::Stmt::Return {
-        value: Some(call), ..
-    } = &main.body.statements[0]
-    else {
-        panic!("expected return call");
-    };
-    assert_eq!(
-        call.resolved_to
-            .as_ref()
-            .and_then(|resolved| resolved.canonical_path.as_ref())
-            .and_then(|path| path.instantiation.as_deref()),
-        Some("i32")
-    );
-}
-
-#[test]
-fn specialized_proc_body_diagnostics_point_to_generic_source() {
-    let source = r#"
-            bad :: proc(T: type, value: T) T {
-                return true
-            }
-
-            main :: proc() i32 {
-                return bad(i32, 1)
-            }
-        "#;
-
-    let (db, source_id) = Database::from_source("src/main.ysa", source);
-    let diagnostics = db.located_mir_diagnostics(source_id);
-    let diagnostic = diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic.message.contains("Return type mismatch."))
-        .unwrap_or_else(|| panic!("expected specialized return diagnostic: {diagnostics:?}"));
-    let true_expr = source.find("true").unwrap();
-
-    assert_eq!(
-        diagnostic.span,
-        Some(Span::new(true_expr, true_expr + "true".len()))
-    );
-    assert_eq!(diagnostic.range.as_ref().unwrap().start.line, 3);
-}
-
-#[test]
-fn full_diagnostics_include_specialized_proc_body_errors() {
-    let source = r#"
-            bad :: proc(T: type, value: T) T {
-                return true
-            }
-
-            main :: proc() i32 {
-                return bad(i32, 1)
-            }
-        "#;
-
-    let (db, source_id) = Database::from_source("src/main.ysa", source);
-    let diagnostics = db.located_full_diagnostics(source_id);
-    let diagnostic = diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic.message.contains("Return type mismatch."))
-        .unwrap_or_else(|| panic!("expected specialized return diagnostic: {diagnostics:?}"));
-    let true_expr = source.find("true").unwrap();
-
-    assert_eq!(
-        diagnostic.span,
-        Some(Span::new(true_expr, true_expr + "true".len()))
-    );
-}
-
-#[test]
-fn hover_reports_slice_and_pointer_types() {
-    let source = r#"
-            main :: proc(
-                bytes: []u8,
-            ) u64 {
-                length : u64 : bytes.len
-                head : [*]u8 : bytes.ptr
-                return length
-            }
-        "#;
-
-    let (db, source_id) = Database::from_source("src/main.ysa", source);
-    let len_use = source.find("bytes.len").unwrap() + "bytes.".len();
-    let ptr_use = source.find("bytes.ptr").unwrap() + "bytes.".len();
-
-    assert_eq!(db.hover_at(source_id, len_use).unwrap().ty, "u64");
-    assert_eq!(db.hover_at(source_id, ptr_use).unwrap().ty, "[*]u8");
-}
-
-#[test]
-fn mir_query_does_not_panic_on_struct_type_literals_in_proc_bodies() {
-    let source = r#"
-            main :: proc() {
-                t :: struct {
-                    x : i32,
-                }
-            }
-        "#;
-
-    let (db, source_id) = Database::from_source("src/main.ysa", source);
-    let mir = db.mir(source_id).value;
-
-    assert_eq!(mir.functions.len(), 1);
-    assert!(!mir.functions[0].blocks.is_empty());
-}
-
-#[test]
-fn mir_query_does_not_panic_on_import_aliases_in_proc_bodies() {
-    let source = r#"
-            main :: proc() i32 {
-                std :: @import("std")
-                debug :: std.debug
-                value : i32 = 7
-                return value
-            }
-        "#;
-
-    let (db, source_id) = Database::from_source("src/main.ysa", source);
-    let mir = db.mir(source_id).value;
-
-    assert_eq!(mir.functions.len(), 1);
-    assert!(!mir.functions[0].blocks.is_empty());
 }

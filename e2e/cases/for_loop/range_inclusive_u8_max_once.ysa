@@ -1,4 +1,4 @@
-main :: proc() i32 {
+pub main :: proc() i32 {
     start : i32 = 2147483647
     count : i32 = 0
     for start..=start |value| {

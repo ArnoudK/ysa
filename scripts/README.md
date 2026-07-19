@@ -17,28 +17,9 @@ The command requires:
 - `clang`
 - `aarch64-linux-gnu-gcc`
 - `qemu-aarch64`
-- an aarch64 Linux sysroot
 
-Sysroot resolution order:
-
-1. `--aarch64-sysroot <path>`
-2. `YSA_AARCH64_LINUX_SYSROOT`
-3. `aarch64-linux-gnu-gcc -print-sysroot`
-4. `/usr/aarch64-linux-gnu`
-5. `/usr/aarch64-linux-gnu/libc`
-
-Explicit sysroot example:
-
-```sh
-cargo run -p xtask -- test-all-platforms --aarch64-sysroot /usr/aarch64-linux-gnu
-```
-
-Equivalent environment form:
-
-```sh
-YSA_AARCH64_LINUX_SYSROOT=/usr/aarch64-linux-gnu \
-cargo run -p xtask -- test-all-platforms
-```
+The compiler discovers the target runtime from the installed cross toolchain;
+the test task has no sysroot flag or environment-variable override.
 
 ## Driver E2E Only
 
@@ -52,7 +33,6 @@ Run the same driver native e2e suite for `aarch64-linux`:
 
 ```sh
 YSA_NATIVE_E2E_TARGET=aarch64-linux \
-YSA_AARCH64_LINUX_SYSROOT=/usr/aarch64-linux-gnu \
 cargo test -q -p ysa-driver
 ```
 
@@ -73,6 +53,25 @@ cargo run -p xtask -- e2e
 Run the curated cross-target matrix:
 
 ```sh
-cargo run -p xtask -- e2e-matrix --target x86_64-linux --target aarch64-linux \
-  --sysroot /usr/aarch64-linux-gnu
+cargo run -p xtask -- e2e-matrix --target x86_64-linux --target aarch64-linux
+```
+
+## Threaded GC Stress
+
+Build the concurrent allocation/collection workload once in release mode and
+run it repeatedly, requiring the same status and empty output on every run:
+
+```sh
+cargo run -p xtask -- gc-stress --iterations 1000
+```
+
+Native CI runs this gate independently on x86_64 and AArch64 runners.
+
+## Malformed MIR Fuzzing
+
+Exercise deterministic malformed-MIR mutations through validation,
+optimization, interpretation, and LLVM emission:
+
+```sh
+cargo run -p xtask -- fuzz-mir --iterations 10000 --seed 6436483183887043162
 ```

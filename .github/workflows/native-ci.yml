@@ -1,0 +1,88 @@
+name: native-ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage-fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned fuzz toolchain
+        run: rustup toolchain install nightly-2026-07-01 --profile minimal
+      - name: Install pinned cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.1 --locked
+      - name: Coverage-guided parser fuzzing
+        run: cargo +nightly-2026-07-01 fuzz run parser fuzz/corpus/parser -- -max_total_time=60
+      - name: Coverage-guided typechecker fuzzing
+        run: cargo +nightly-2026-07-01 fuzz run typechecker fuzz/corpus/typechecker -- -max_total_time=60
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: '["self-hosted", "linux", "x64", "ysa"]'
+            target: x86_64-linux
+          - runner: '["self-hosted", "linux", "arm64", "ysa"]'
+            target: aarch64-linux
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace tests
+        run: cargo test --workspace
+      - name: Front-end fuzz smoke
+        run: cargo run -p xtask -- fuzz-front-end --iterations 4000 --seed 6436483183887043162
+      - name: Malformed MIR fuzz smoke
+        run: cargo run -p xtask -- fuzz-mir --iterations 4000 --seed 6436483183887043162
+      - name: Compiler and LSP regression budgets
+        run: cargo run -p xtask -- benchmark
+      - name: Interpreter and native conformance
+        run: cargo run -p xtask -- e2e-matrix --target "${{ matrix.target }}"
+
+  threaded-gc-stress:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: '["self-hosted", "linux", "x64", "ysa"]'
+            target: x86_64-linux
+          - runner: '["self-hosted", "linux", "arm64", "ysa"]'
+            target: aarch64-linux
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Repeated concurrent allocation and collection
+        run: cargo run -p xtask -- gc-stress --iterations 1000 --target "${{ matrix.target }}"
+
+  sanitizers:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - '["self-hosted", "linux", "x64", "ysa"]'
+          - '["self-hosted", "linux", "arm64", "ysa"]'
+        sanitizer:
+          - address
+          - leak
+          - undefined
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    env:
+      RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }}
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      LSAN_OPTIONS: exitcode=23
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned sanitizer toolchain
+        run: rustup toolchain install nightly-2026-07-01 --profile minimal
+      - name: Sanitized workspace tests
+        run: cargo +nightly-2026-07-01 test --workspace --all-targets

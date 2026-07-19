@@ -1,6 +1,8 @@
+//! MIR optimization passes.
+
 mod optimize;
 
 #[cfg(test)]
 mod tests;
 
-pub use optimize::optimize;
+pub use optimize::{MirOptimizationError, optimize};

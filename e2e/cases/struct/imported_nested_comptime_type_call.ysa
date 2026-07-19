@@ -1,10 +1,10 @@
-math :: @import("./math_nested_comptime_type_call.ysa")
+pub math :: @import("./math_nested_comptime_type_call.ysa")
 
-sum_pair :: proc(pair: math.Types.Pair(i32)) i32 {
+pub sum_pair :: proc(pair: math.Types.Pair(i32)) i32 {
     return pair.left + pair.right
 }
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     pair : math.Types.Pair(i32) = math.make_pair()
     return sum_pair(pair)
 }

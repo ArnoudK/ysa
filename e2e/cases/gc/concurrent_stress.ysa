@@ -1,0 +1,21 @@
+pub main :: proc() i32 {
+    @withGC()
+    gc :: @createGC()
+    roots :: gc.allocator().alloc(i64, 1024)
+
+    index : u64 = 0
+    while index < roots.len {
+        roots[index] = @intCast(i64, index)
+        index = index + 1
+    }
+
+    index = 0
+    while index < 512 {
+        scratch :: gc.allocator().alloc(i64, 2048)
+        scratch[0] = @intCast(i64, index)
+        index = index + 1
+    }
+
+    _ = gc.collect()
+    return @intCast(i32, roots[777])
+}

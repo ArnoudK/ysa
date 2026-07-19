@@ -1,17 +1,16 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use ysa_mir::{
-    BasicBlock, BasicBlockId, CallAbi, Constant, Local, LocalId, MirAggregateKind, MirFunction,
-    MirModule, MirStruct, Operand, Place, PlaceProjections, Projection, Rvalue, SourceInfo,
-    Statement, Terminator, lower_to_mir,
+    BasicBlock, BasicBlockId, CallAbi, CallTarget, Constant, FunctionId, Local, LocalId,
+    MirAggregateKind, MirFunction, MirModule, MirStruct, MirStructTable, Operand, Place,
+    PlaceProjections, Projection, Rvalue, SourceInfo, Statement, Terminator, lower_to_mir,
 };
-use ysa_sema::{AggregateType, BinaryOp, DeclId, ModuleKey, Type, analyze};
+use ysa_sema::{AggregateType, BinaryOp, CanonicalPath, DeclId, ModuleKey, Type, analyze};
 use ysa_syntax::parse;
 
 use super::{
     CodegenOptions, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel, Target, emit_llvm_ir,
-    emit_object,
+    emit_object, llvm_index,
 };
 
 fn aggregate(name: &str) -> Type {
@@ -20,26 +19,82 @@ fn aggregate(name: &str) -> Type {
         module_key: Some(ysa_sema::ModuleKey::SourcePath(
             "test.ysa".to_string().into(),
         )),
+        generated_identity: None,
         name: name.into(),
     })
+}
+
+fn function_path(path: &str) -> CanonicalPath {
+    let mut segments = path.split("::");
+    let module = segments
+        .next()
+        .unwrap_or_else(|| panic!("test function path `{path}` must include a module"));
+    segments.fold(
+        CanonicalPath::new(ModuleKey::SourcePath(module.into())),
+        |path, segment| path.child(segment),
+    )
 }
 
 #[test]
 fn linux_targets_map_to_expected_llvm_triples() {
     assert_eq!(
         Target::LINUX_X86_64.llvm_triple(),
-        "x86_64-unknown-linux-gnu"
+        Some("x86_64-unknown-linux-gnu")
     );
     assert_eq!(
         Target::LINUX_AARCH64.llvm_triple(),
-        "aarch64-unknown-linux-gnu"
+        Some("aarch64-unknown-linux-gnu")
     );
 }
 
 #[test]
+fn oversized_llvm_indices_return_structured_errors() {
+    let Err(error) = llvm_index(usize::MAX, "regression index") else {
+        panic!("test expected an oversized-index error");
+    };
+    assert_eq!(
+        error,
+        super::BackendError::InvalidMir(
+            "regression index exceeds LLVM's u32 index space".to_string()
+        )
+    );
+}
+
+#[test]
+fn malformed_mir_backend_failure_preserves_source_location() {
+    let source = "main :: proc() i32 { value : i32 = 1 return value }";
+    let analysis = analyze(&parse(source).module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mut mir = lower_to_mir(&analysis.module).required();
+    mir.source_path = Some("malformed.ysa".to_string());
+    let Statement::Assign { source, target, .. } = &mut mir.functions[0].blocks[0].statements[0]
+    else {
+        panic!("malformed MIR fixture must begin with an assignment");
+    };
+    let expected_span = source.span;
+    target.projections.push(Projection::Deref);
+
+    let Err(failure) = emit_llvm_ir(&mir, &CodegenOptions::default()) else {
+        panic!("malformed MIR must not reach LLVM lowering");
+    };
+    assert_eq!(failure.source_path.as_deref(), Some("malformed.ysa"));
+    assert_eq!(failure.span, Some(expected_span));
+    assert!(matches!(
+        failure.error,
+        super::BackendError::InvalidMir(ref message)
+            if message.contains("deref projection requires a pointer")
+    ));
+    assert!(failure.llvm_ir.is_none());
+}
+
+#[test]
 fn linux_targets_use_64_bit_pointers() {
-    assert_eq!(Target::LINUX_X86_64.pointer_size(), 8);
-    assert_eq!(Target::LINUX_AARCH64.pointer_size(), 8);
+    assert_eq!(Target::LINUX_X86_64.pointer_size(), Some(8));
+    assert_eq!(Target::LINUX_AARCH64.pointer_size(), Some(8));
 }
 
 #[test]
@@ -71,7 +126,7 @@ fn default_codegen_options_target_linux_x86_64() {
 #[test]
 fn emits_llvm_ir_for_direct_call_and_checked_add() {
     let module = demo_module();
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("target triple = \"x86_64-unknown-linux-gnu\""));
     assert!(ir.contains("define i32 @\"demo.ysa::add_one\"(i32"));
     assert!(ir.contains("define i32 @\"demo.ysa::main\"()"));
@@ -80,8 +135,32 @@ fn emits_llvm_ir_for_direct_call_and_checked_add() {
 }
 
 #[test]
+fn emits_a_runtime_guard_for_dynamic_shift_counts() {
+    let source = r"
+            shift :: proc(value: u8, count: u8) u8 {
+                return value bShl count
+            }
+
+            main :: proc() i32 {
+                return @intCast(i32, shift(1, 1))
+            }
+        ";
+    let analysis = analyze(&parse(source).module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+
+    assert!(ir.contains("icmp uge i8"), "{ir}");
+    assert!(ir.contains("shift_out_of_range"), "{ir}");
+}
+
+#[test]
 fn emits_llvm_ir_for_gc_allocations_across_calls() {
-    let source = r#"
+    let source = r"
             bump :: proc() i32 {
                 @withGC()
                 return 1
@@ -95,11 +174,11 @@ fn emits_llvm_ir_for_gc_allocations_across_calls() {
                 extra :: bump()
                 return single^ + extra
             }
-        "#;
+        ";
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module);
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).unwrap();
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
     let statepoint_count = ir.matches("llvm.experimental.gc.statepoint").count()
         + ir.matches("llvm.gc.statepoint").count();
 
@@ -152,8 +231,41 @@ fn emits_llvm_ir_for_gc_allocations_across_calls() {
 }
 
 #[test]
+fn keeps_loop_carried_gc_slice_live_across_allocations() {
+    let source = include_str!("../../../e2e/cases/gc/concurrent_stress.ysa");
+    let analysis = analyze(&parse(source).module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(
+        &mir,
+        &CodegenOptions {
+            optimize: true,
+            ..CodegenOptions::default()
+        },
+    )
+    .required();
+    let allocation_statepoints = ir
+        .lines()
+        .filter(|line| line.contains("gc.statepoint") && line.contains("@ysa_gc_alloc"))
+        .collect::<Vec<_>>();
+
+    assert!(allocation_statepoints.len() >= 2, "{ir}");
+    assert!(
+        allocation_statepoints
+            .iter()
+            .any(|line| line.contains("\"gc-live\"(ptr addrspace(1)")),
+        "{ir}"
+    );
+    assert!(ir.contains("gc.relocate.p1"), "{ir}");
+}
+
+#[test]
 fn leaves_non_gc_calls_out_of_statepoint_rewrite() {
-    let source = r#"
+    let source = r"
             bump :: proc() i32 {
                 return 1
             }
@@ -166,11 +278,11 @@ fn leaves_non_gc_calls_out_of_statepoint_rewrite() {
                 extra :: bump()
                 return single^ + extra
             }
-        "#;
+        ";
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module);
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).unwrap();
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
 
     assert!(ir.contains("\"gc-leaf-function\""), "{ir}");
     assert!(
@@ -189,8 +301,60 @@ fn leaves_non_gc_calls_out_of_statepoint_rewrite() {
 }
 
 #[test]
-fn leaves_runtime_gc_thread_hooks_out_of_non_gc_modules() {
+fn gc_functions_exit_around_native_calls() {
     let source = r#"
+            native_value :: @extern(.c, "native_value", proc() i32)
+
+            main :: proc() i32 {
+                @withGC()
+                return native_value()
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+
+    assert!(ir.contains("ysa_gc_exit_managed"), "{ir}");
+    assert!(ir.contains("ysa_gc_enter_managed"), "{ir}");
+    assert!(
+        ir.matches("llvm.experimental.gc.statepoint").count() >= 2,
+        "{ir}"
+    );
+}
+
+#[test]
+fn unsafe_gc_externs_exclude_collection_for_the_call() {
+    let source = r#"
+            native_value :: @extern(.c, "native_value", proc() i32, .gc_unsafe)
+
+            main :: proc() i32 {
+                @withGC()
+                return native_value()
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+
+    assert!(ir.contains("call void @ysa_gc_begin_unsafe_ffi()"), "{ir}");
+    assert!(ir.contains("call void @ysa_gc_end_unsafe_ffi()"), "{ir}");
+}
+
+#[test]
+fn leaves_runtime_gc_thread_hooks_out_of_non_gc_modules() {
+    let source = r"
             bump :: proc() i32 {
                 return 1
             }
@@ -198,11 +362,11 @@ fn leaves_runtime_gc_thread_hooks_out_of_non_gc_modules() {
             main :: proc() i32 {
                 return bump()
             }
-        "#;
+        ";
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module);
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).unwrap();
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
 
     assert!(!ir.contains("ysa_gc_register_current_thread"), "{ir}");
     assert!(!ir.contains("ysa_gc_unregister_current_thread"), "{ir}");
@@ -211,7 +375,7 @@ fn leaves_runtime_gc_thread_hooks_out_of_non_gc_modules() {
 
 #[test]
 fn emits_llvm_ir_for_gc_collect_calls() {
-    let source = r#"
+    let source = r"
             main :: proc() u64 {
                 @withGC()
                 gc :: @createGC()
@@ -222,11 +386,11 @@ fn emits_llvm_ir_for_gc_collect_calls() {
                 dead = live
                 return gc.collect()
             }
-        "#;
+        ";
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module);
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).unwrap();
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
 
     assert!(ir.contains("declare i64 @ysa_gc_collect(ptr)"), "{ir}");
     assert!(ir.contains("@ysa_gc_collect"), "{ir}");
@@ -247,7 +411,7 @@ fn emits_llvm_ir_for_gc_collect_calls() {
 
 #[test]
 fn skips_write_barrier_for_stack_local_gc_pointer_assignments() {
-    let source = r#"
+    let source = r"
             main :: proc() i32 {
                 @withGC()
                 gc :: @createGC()
@@ -259,11 +423,11 @@ fn skips_write_barrier_for_stack_local_gc_pointer_assignments() {
                 gc.collect()
                 return second^
             }
-        "#;
+        ";
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module);
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).unwrap();
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
 
     assert!(
         ir.contains("gc.relocate") || ir.contains("experimental.gc.relocate"),
@@ -273,17 +437,44 @@ fn skips_write_barrier_for_stack_local_gc_pointer_assignments() {
 }
 
 #[test]
+fn optimized_gc_collect_preserves_live_slice_root_metadata() {
+    let source = r"
+            main :: proc() i32 {
+                @withGC()
+                gc :: @createGC()
+                live :: gc.allocator().alloc(i32, 8)
+                live[7] = 7
+                _ = gc.collect()
+                return live[7]
+            }
+        ";
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(
+        &mir,
+        &CodegenOptions {
+            optimize: true,
+            ..CodegenOptions::default()
+        },
+    )
+    .required();
+
+    assert!(ir.contains("gc-live"), "{ir}");
+}
+
+#[test]
 fn lowers_gc_enabled_functions_without_gc_allocations() {
-    let source = r#"
+    let source = r"
             main :: proc() i32 {
                 @withGC()
                 return 5
             }
-        "#;
+        ";
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module);
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).unwrap();
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
 
     assert!(ir.contains("gc \"statepoint-example\""), "{ir}");
     assert!(ir.contains("ysa_gc_safepoint_poll"), "{ir}");
@@ -302,12 +493,10 @@ fn emits_gc_trace_helpers_for_nested_gc_fields() {
         gc_managed: true,
         allocator: Some(ysa_sema::AllocatorKind::Gc),
     };
-    let mut structs = HashMap::new();
+    let mut structs = MirStructTable::new();
     structs.insert(
-        (
-            ysa_sema::ModuleKey::SourcePath("test.ysa".to_string().into()),
-            DeclId(1),
-        ),
+        ysa_sema::ModuleKey::SourcePath("test.ysa".to_string().into()),
+        DeclId(1),
         ysa_mir::MirStruct {
             name: "Node".to_string(),
             kind: ysa_mir::MirAggregateKind::Struct,
@@ -326,7 +515,7 @@ fn emits_gc_trace_helpers_for_nested_gc_fields() {
         structs,
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "test.ysa::main".to_string(),
+            canonical_path: function_path("test.ysa::main"),
             gc_enabled: true,
             param_count: 0,
             locals: vec![Local {
@@ -365,7 +554,7 @@ fn emits_gc_trace_helpers_for_nested_gc_fields() {
             return_type: Type::I32,
         }],
     };
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
 
     assert!(
         ir.contains("declare void @ysa_gc_mark_edge(ptr, ptr)"),
@@ -379,7 +568,7 @@ fn emits_gc_trace_helpers_for_nested_gc_fields() {
 #[test]
 fn emits_llvm_ir_with_debug_metadata() {
     let module = demo_module();
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DICompileUnit"));
     assert!(ir.contains("distinct !DISubprogram"));
     assert!(ir.contains("!dbg !"));
@@ -393,10 +582,10 @@ fn emits_llvm_ir_with_function_signature_debug_types() {
     let module = MirModule {
         source_path: Some("sig.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "flag".to_string(),
-            canonical_name: "sig.ysa::flag".to_string(),
+            canonical_path: function_path("sig.ysa::flag"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![],
@@ -411,7 +600,7 @@ fn emits_llvm_ir_with_function_signature_debug_types() {
             return_type: Type::Bool,
         }],
     };
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DISubprogram(name: \"flag\""));
     assert!(ir.contains("!DISubroutineType(flags: DIFlagPublic, types: !"));
     assert!(ir.contains("!DIBasicType(name: \"bool\""));
@@ -422,10 +611,10 @@ fn emits_llvm_ir_with_lexical_block_for_local_scope() {
     let module = MirModule {
         source_path: Some("scope.ysa".to_string()),
         line_starts: vec![0, 8],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "scope.ysa::main".to_string(),
+            canonical_path: function_path("scope.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -445,23 +634,100 @@ fn emits_llvm_ir_with_lexical_block_for_local_scope() {
             return_type: Type::I32,
         }],
     };
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("distinct !DILexicalBlock(scope: !"));
     assert!(ir.contains("line: 2, column: 1"));
     assert!(ir.contains("!DILocalVariable(name: \"inner\", scope: !"));
 }
 
 #[test]
+fn source_less_blocks_do_not_inherit_another_functions_debug_scope() {
+    let source = SourceInfo {
+        span: ysa_diagnostics::Span::new(8, 9),
+    };
+    let first = MirFunction {
+        name: "first".to_string(),
+        canonical_path: function_path("debug.ysa::first"),
+        gc_enabled: false,
+        param_count: 0,
+        locals: vec![Local {
+            name: "value".to_string(),
+            definition_span: Some(source.span),
+            ty: Type::I32,
+            mutable: false,
+        }],
+        blocks: vec![BasicBlock {
+            id: BasicBlockId(0),
+            statements: vec![Statement::Assign {
+                source,
+                target: Place {
+                    local: LocalId(0),
+                    projections: PlaceProjections::new(),
+                },
+                value: Rvalue::Use {
+                    source,
+                    ty: Type::I32,
+                    operand: Operand::Const(Constant::Int(1)),
+                },
+            }],
+            terminator: Terminator::Return {
+                source: Some(source),
+                value: Some(Operand::Copy(Place {
+                    local: LocalId(0),
+                    projections: PlaceProjections::new(),
+                })),
+            },
+        }],
+        return_type: Type::I32,
+    };
+    let second = MirFunction {
+        name: "second".to_string(),
+        canonical_path: function_path("debug.ysa::second"),
+        gc_enabled: false,
+        param_count: 0,
+        locals: vec![],
+        blocks: vec![
+            BasicBlock {
+                id: BasicBlockId(0),
+                statements: vec![],
+                terminator: Terminator::Goto {
+                    target: BasicBlockId(1),
+                },
+            },
+            BasicBlock {
+                id: BasicBlockId(1),
+                statements: vec![],
+                terminator: Terminator::Return {
+                    source: None,
+                    value: Some(Operand::Const(Constant::Int(2))),
+                },
+            },
+        ],
+        return_type: Type::I32,
+    };
+    let module = MirModule {
+        source_path: Some("debug.ysa".to_string()),
+        line_starts: vec![0, 8],
+        structs: MirStructTable::new(),
+        functions: vec![first, second],
+    };
+
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
+    assert!(ir.contains("!DISubprogram(name: \"first\""));
+    assert!(ir.contains("!DISubprogram(name: \"second\""));
+}
+
+#[test]
 fn emits_llvm_ir_for_switch_control_flow() {
     let module = switch_module();
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("switch i1"));
 }
 
 #[test]
 fn emits_llvm_ir_for_string_match_control_flow() {
     let module = string_match_module();
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("call i32 @memcmp"));
     assert!(ir.contains("str_match_check_0"));
 }
@@ -469,7 +735,7 @@ fn emits_llvm_ir_for_string_match_control_flow() {
 #[test]
 fn emits_object_for_x86_64() {
     let module = demo_module();
-    let object = emit_object(&module, &CodegenOptions::default()).unwrap();
+    let object = emit_object(&module, &CodegenOptions::default()).required();
     assert!(!object.is_empty());
 }
 
@@ -480,7 +746,7 @@ fn emits_object_for_aarch64() {
         target: Target::LINUX_AARCH64,
         ..CodegenOptions::default()
     };
-    let object = emit_object(&module, &options).unwrap();
+    let object = emit_object(&module, &options).required();
     assert!(!object.is_empty());
 }
 
@@ -488,27 +754,14 @@ fn demo_module() -> MirModule {
     MirModule {
         source_path: Some("demo.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![
             MirFunction {
                 name: "add_one".to_string(),
-                canonical_name: "demo.ysa::add_one".to_string(),
+                canonical_path: function_path("demo.ysa::add_one"),
                 gc_enabled: false,
                 param_count: 1,
-                locals: vec![
-                    Local {
-                        name: "value".to_string(),
-                        definition_span: None,
-                        ty: Type::I32,
-                        mutable: false,
-                    },
-                    Local {
-                        name: "result".to_string(),
-                        definition_span: None,
-                        ty: Type::I32,
-                        mutable: false,
-                    },
-                ],
+                locals: demo_add_locals(),
                 blocks: vec![BasicBlock {
                     id: BasicBlockId(0),
                     statements: vec![Statement::Assign {
@@ -544,7 +797,7 @@ fn demo_module() -> MirModule {
             },
             MirFunction {
                 name: "main".to_string(),
-                canonical_name: "demo.ysa::main".to_string(),
+                canonical_path: function_path("demo.ysa::main"),
                 gc_enabled: false,
                 param_count: 0,
                 locals: vec![Local {
@@ -568,10 +821,10 @@ fn demo_module() -> MirModule {
                                 span: ysa_diagnostics::Span::new(0, 0),
                             },
                             ty: Type::I32,
-                            callee: "demo.ysa::add_one".to_string(),
+                            callee: CallTarget::Function(FunctionId(0)),
                             abi: CallAbi::Ysa,
                             safepoint: false,
-                            args: vec![Operand::Const(Constant::Int(41))].into(),
+                            args: Box::new(vec![Operand::Const(Constant::Int(41))].into()),
                         },
                     }],
                     terminator: Terminator::Return {
@@ -588,14 +841,31 @@ fn demo_module() -> MirModule {
     }
 }
 
+fn demo_add_locals() -> Vec<Local> {
+    vec![
+        Local {
+            name: "value".to_string(),
+            definition_span: None,
+            ty: Type::I32,
+            mutable: false,
+        },
+        Local {
+            name: "result".to_string(),
+            definition_span: None,
+            ty: Type::I32,
+            mutable: false,
+        },
+    ]
+}
+
 fn string_match_module() -> MirModule {
     MirModule {
         source_path: Some("demo.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "demo.ysa::main".to_string(),
+            canonical_path: function_path("demo.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -661,10 +931,10 @@ fn switch_module() -> MirModule {
     MirModule {
         source_path: Some("switch.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "switch.ysa::main".to_string(),
+            canonical_path: function_path("switch.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -728,12 +998,10 @@ fn switch_module() -> MirModule {
 
 #[test]
 fn emits_llvm_ir_for_structs() {
-    let mut structs = HashMap::new();
+    let mut structs = MirStructTable::new();
     structs.insert(
-        (
-            ModuleKey::SourcePath("test.ysa".to_string().into()),
-            DeclId(1),
-        ),
+        ModuleKey::SourcePath("test.ysa".to_string().into()),
+        DeclId(1),
         MirStruct {
             name: "Vec2".to_string(),
             kind: MirAggregateKind::Struct,
@@ -747,7 +1015,7 @@ fn emits_llvm_ir_for_structs() {
         structs,
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "vec2.ysa::main".to_string(),
+            canonical_path: function_path("vec2.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![
@@ -819,7 +1087,7 @@ fn emits_llvm_ir_for_structs() {
             return_type: Type::I32,
         }],
     };
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("%Vec2 = type { i32, i32 }"));
     assert!(ir.contains("getelementptr inbounds"));
     assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"Vec2\""));
@@ -829,12 +1097,10 @@ fn emits_llvm_ir_for_structs() {
 
 #[test]
 fn emits_llvm_ir_with_tag_debug_field_metadata() {
-    let mut structs = HashMap::new();
+    let mut structs = MirStructTable::new();
     structs.insert(
-        (
-            ModuleKey::SourcePath("tag.ysa".to_string().into()),
-            DeclId(1),
-        ),
+        ModuleKey::SourcePath("tag.ysa".to_string().into()),
+        DeclId(1),
         MirStruct {
             name: "MyTag".to_string(),
             kind: MirAggregateKind::Tag,
@@ -848,7 +1114,7 @@ fn emits_llvm_ir_with_tag_debug_field_metadata() {
         structs,
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "tag.ysa::main".to_string(),
+            canonical_path: function_path("tag.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -859,6 +1125,7 @@ fn emits_llvm_ir_with_tag_debug_field_metadata() {
                     module_key: Some(ysa_sema::ModuleKey::SourcePath(
                         "tag.ysa".to_string().into(),
                     )),
+                    generated_identity: None,
                     name: "MyTag".into(),
                 }),
                 mutable: false,
@@ -874,7 +1141,7 @@ fn emits_llvm_ir_with_tag_debug_field_metadata() {
             return_type: Type::I32,
         }],
     };
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"MyTag\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"tag\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"num\""));
@@ -885,10 +1152,10 @@ fn emits_llvm_ir_with_option_debug_field_metadata() {
     let module = MirModule {
         source_path: Some("option.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "option.ysa::main".to_string(),
+            canonical_path: function_path("option.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -908,7 +1175,7 @@ fn emits_llvm_ir_with_option_debug_field_metadata() {
             return_type: Type::I32,
         }],
     };
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"?i32\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"tag\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"some\""));
@@ -916,12 +1183,10 @@ fn emits_llvm_ir_with_option_debug_field_metadata() {
 
 #[test]
 fn emits_llvm_ir_with_error_union_debug_field_metadata() {
-    let mut structs = HashMap::new();
+    let mut structs = MirStructTable::new();
     structs.insert(
-        (
-            ModuleKey::SourcePath("result.ysa".to_string().into()),
-            DeclId(1),
-        ),
+        ModuleKey::SourcePath("result.ysa".to_string().into()),
+        DeclId(1),
         MirStruct {
             name: "MyError".to_string(),
             kind: MirAggregateKind::Tag,
@@ -935,7 +1200,7 @@ fn emits_llvm_ir_with_error_union_debug_field_metadata() {
         structs,
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "result.ysa::main".to_string(),
+            canonical_path: function_path("result.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -947,6 +1212,7 @@ fn emits_llvm_ir_with_error_union_debug_field_metadata() {
                         module_key: Some(ysa_sema::ModuleKey::SourcePath(
                             "result.ysa".to_string().into(),
                         )),
+                        generated_identity: None,
                         name: "MyError".into(),
                     })),
                     payload: Arc::new(Type::I32),
@@ -964,7 +1230,7 @@ fn emits_llvm_ir_with_error_union_debug_field_metadata() {
             return_type: Type::I32,
         }],
     };
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"MyError!i32\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"tag\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"err\""));
@@ -976,10 +1242,10 @@ fn emits_llvm_ir_with_string_debug_field_metadata() {
     let module = MirModule {
         source_path: Some("string.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "string.ysa::main".to_string(),
+            canonical_path: function_path("string.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -999,7 +1265,7 @@ fn emits_llvm_ir_with_string_debug_field_metadata() {
             return_type: Type::I32,
         }],
     };
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"string\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"len\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"bytes\""));
@@ -1010,10 +1276,10 @@ fn emits_llvm_ir_with_slice_debug_field_metadata() {
     let module = MirModule {
         source_path: Some("slice.ysa".to_string()),
         line_starts: vec![0],
-        structs: HashMap::new(),
+        structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "slice.ysa::main".to_string(),
+            canonical_path: function_path("slice.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -1039,8 +1305,20 @@ fn emits_llvm_ir_with_slice_debug_field_metadata() {
             return_type: Type::I32,
         }],
     };
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).unwrap();
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"[]i32\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"len\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"ptr\""));
+}
+trait RequiredBackendResult<T> {
+    fn required(self) -> T;
+}
+
+impl<T, E: std::fmt::Debug> RequiredBackendResult<T> for Result<T, E> {
+    fn required(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("expected successful backend result: {error:?}"),
+        }
+    }
 }

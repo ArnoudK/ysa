@@ -1,8 +1,9 @@
-main :: proc() i32 {
-    items := @alloc(.c_alloc, .c_alloc, i32, 2)
-    head :: items.ptr
-    head^ = 5
-    items = @realloc(.c_alloc, .c_alloc, items, 4)
-    grown_head :: items.ptr
-    return grown_head^ + 4
+pub main :: proc() i32 {
+    alloc :: @createAlloc(.c_alloc)
+    items := alloc.alloc(i32, 2)
+    items[0] = 5
+    items = alloc.realloc(items, 4)
+    result :: items[0] + 4
+    alloc.free(items)
+    return result
 }

@@ -4,7 +4,11 @@ use ysa_diagnostics::Span;
 use ysa_syntax as syntax;
 use ysa_target::Target;
 
-use crate::*;
+use crate::{
+    AllocatorKind, ContainerId, DeclId, DeclTable, DeclaredModule, Diagnostic, FieldDecl,
+    InstantiationKey, LinkDirective, MatchPattern, ModuleKey, ProcHead, RegistrationRequest,
+    TargetArchValue, TargetKindValue, TargetOsValue, Type,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ComptimeValue {
@@ -20,6 +24,14 @@ pub(super) enum ComptimeValue {
     Int(i64),
     Bool(bool),
     String(String),
+    Array(Vec<ComptimeValue>),
+    StructValue(Vec<(String, ComptimeValue)>),
+    OptionNone,
+    OptionSome(Box<ComptimeValue>),
+    Variant {
+        name: String,
+        payload: Option<Box<ComptimeValue>>,
+    },
     StructLiteral {
         fields: Vec<FieldDecl>,
         items: Vec<syntax::ItemSyntax>,
@@ -44,7 +56,8 @@ pub(super) enum ComptimeStmtIr {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ComptimeMatchArmIr {
-    pub(super) pattern: syntax::MatchPatternSyntax,
+    pub(super) pattern: MatchPattern,
+    pub(super) guard: Option<(ComptimeExprIr, Span)>,
     pub(super) block: Vec<ComptimeStmtIr>,
 }
 
@@ -53,6 +66,16 @@ pub(super) enum ComptimeExprIr {
     Int(i64),
     Bool(bool),
     String(String),
+    Array(Vec<ComptimeExprIr>, Span),
+    StructValue(Vec<(String, ComptimeExprIr)>, Span),
+    OptionNone(Span),
+    OptionSome(Box<ComptimeExprIr>, Span),
+    Variant {
+        name: String,
+        payload: Option<Box<ComptimeExprIr>>,
+        span: Span,
+    },
+    Type(ComptimeTypeIr),
     Name(String),
     Field(Box<ComptimeExprIr>, String, Span),
     BuiltinCall {
@@ -161,21 +184,23 @@ pub(super) struct ComptimeCall<'a> {
     pub(super) arg_type_syntaxes: Vec<Option<syntax::TypeSyntax>>,
     pub(super) arg_displays: Vec<String>,
     pub(super) call_span: Span,
+    pub(super) target: Option<Target>,
 }
 
 pub(super) struct ComptimeVm<'a, 'b> {
-    pub(super) module_envs: &'a HashMap<ModuleKey, ComptimeModuleEnv<'a>>,
+    pub(super) module_envs: &'a ComptimeModuleEnvs<'a>,
     pub(super) target: Option<Target>,
-    pub(super) seen_instantiations: &'b mut HashMap<String, (DeclId, ContainerId)>,
+    pub(super) seen_instantiations: &'b mut ComptimeInstantiations,
     pub(super) next_decl_id: &'b mut u32,
     pub(super) next_container_id: &'b mut u32,
     pub(super) diagnostics: &'b mut Vec<Diagnostic>,
 }
 
 pub(super) struct ComptimeCollectionCtx<'a, 'b> {
-    pub(super) module_envs: &'a HashMap<ModuleKey, ComptimeModuleEnv<'a>>,
+    pub(super) module_envs: &'a ComptimeModuleEnvs<'a>,
     pub(super) current_declared: &'a DeclaredModule,
-    pub(super) seen_instantiations: &'b mut HashMap<String, (DeclId, ContainerId)>,
+    pub(super) target: Option<Target>,
+    pub(super) seen_instantiations: &'b mut ComptimeInstantiations,
     pub(super) next_decl_id: &'b mut u32,
     pub(super) next_container_id: &'b mut u32,
     pub(super) requests: &'b mut Vec<RegistrationRequest>,
@@ -187,8 +212,11 @@ pub(super) struct RegistrationRequestCollector<'a, 'b> {
 }
 
 #[derive(Clone, Copy)]
+/// Source syntax and declarations available to one compile-time module environment.
 pub struct ComptimeModuleInput<'a> {
+    /// Parsed source syntax for the module.
     pub module: &'a syntax::ModuleSyntax,
+    /// Declared semantic headers for the module.
     pub declared: &'a DeclaredModule,
 }
 
@@ -202,5 +230,74 @@ pub(super) struct ComptimeProcDef<'a> {
 pub(super) struct ComptimeModuleEnv<'a> {
     pub(super) declared: &'a DeclaredModule,
     pub(super) decl_table: DeclTable,
-    pub(super) proc_defs: HashMap<CanonicalPath, ComptimeProcDef<'a>>,
+    pub(super) proc_defs: ComptimeProcDefsById<'a>,
+}
+
+#[derive(Default)]
+pub(super) struct ComptimeProcDefsById<'a> {
+    entries: Vec<Option<ComptimeProcDef<'a>>>,
+}
+
+impl<'a> ComptimeProcDefsById<'a> {
+    pub(super) fn insert(&mut self, decl_id: DeclId, def: ComptimeProcDef<'a>) {
+        let index = decl_id.0 as usize;
+        if self.entries.len() <= index {
+            self.entries.resize(index + 1, None);
+        }
+        assert!(
+            self.entries[index].replace(def).is_none(),
+            "comptime invariant violation: duplicate proc definition for declaration id {decl_id:?}"
+        );
+    }
+
+    pub(super) fn get(&self, decl_id: DeclId) -> Option<ComptimeProcDef<'a>> {
+        self.entries.get(decl_id.0 as usize).copied().flatten()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ComptimeInstantiation {
+    pub(super) decl_id: DeclId,
+    pub(super) container_id: ContainerId,
+}
+
+#[derive(Default)]
+pub(super) struct ComptimeInstantiations {
+    entries: HashMap<InstantiationKey, ComptimeInstantiation>,
+}
+
+impl ComptimeInstantiations {
+    pub(super) fn contains(&self, key: &InstantiationKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    pub(super) fn get(&self, key: &InstantiationKey) -> Option<ComptimeInstantiation> {
+        self.entries.get(key).copied()
+    }
+
+    pub(super) fn insert(&mut self, key: InstantiationKey, instantiation: ComptimeInstantiation) {
+        self.entries.insert(key, instantiation);
+    }
+
+    pub(super) fn find_by_decl_id(&self, decl_id: DeclId) -> Option<ComptimeInstantiation> {
+        self.entries
+            .values()
+            .copied()
+            .find(|instantiation| instantiation.decl_id == decl_id)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ComptimeModuleEnvs<'a> {
+    entries: HashMap<ModuleKey, ComptimeModuleEnv<'a>>,
+}
+
+impl<'a> ComptimeModuleEnvs<'a> {
+    pub(super) fn insert(&mut self, module_key: ModuleKey, env: ComptimeModuleEnv<'a>) {
+        self.entries.insert(module_key, env);
+    }
+
+    pub(super) fn get(&self, module_key: &ModuleKey) -> Option<&ComptimeModuleEnv<'a>> {
+        self.entries.get(module_key)
+    }
 }

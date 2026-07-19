@@ -1,22 +1,32 @@
 use ysa_syntax as syntax;
 
-use crate::{syntax_visit::SyntaxVisitor, typecheck::lower_type, *};
+use crate::{
+    AggregateKind, AggregateType, Binding, CanonicalPath, ConstHead, Container, ContainerId,
+    ContainerKind, ContainerMembers, ContainerParentsById, DeclHead, DeclId, DeclInfo, DeclTable,
+    FieldDecl, InternedName, ModuleId, ModuleKey, ParamMode, ProcHead, ProcParam, ProcTypeParam,
+    ProtocolConstraint, ProtocolConstraints, ProtocolDecl, StructDecl, StructFields,
+    SymbolInterner, Type, Value, Visibility, typecheck::lower_type,
+};
 
 use std::{collections::HashMap, sync::Arc};
 
 struct DeclCollector<'a> {
     module_key: &'a ModuleKey,
+    interner: SymbolInterner,
     heads: Vec<DeclHead>,
     next_decl_id: u32,
     next_container_id: u32,
 }
 
+/// Public collect decl heads semantic operation.
+#[must_use]
 pub fn collect_decl_heads(module: &syntax::ModuleSyntax, module_key: &ModuleKey) -> Vec<DeclHead> {
     let mut heads = DeclCollector::new(module_key).collect_module(module);
     normalize_decl_heads(&mut heads);
     heads
 }
 
+/// Public normalize decl heads semantic operation.
 pub fn normalize_decl_heads(heads: &mut [DeclHead]) {
     let resolver = AggregateResolver::from_heads(heads.iter());
     for head in heads {
@@ -24,112 +34,129 @@ pub fn normalize_decl_heads(heads: &mut [DeclHead]) {
     }
 }
 
-pub(crate) fn resolve_type_in_heads(ty: &mut Type, container_id: ContainerId, heads: &[&DeclHead]) {
-    let resolver = AggregateResolver::from_heads(heads.iter().copied());
+pub(crate) fn resolve_type_in_heads(ty: &mut Type, container_id: ContainerId, heads: &[DeclHead]) {
+    let resolver = AggregateResolver::from_heads(heads.iter());
     normalize_type(ty, container_id, &resolver);
 }
 
-pub fn collect_decl_table<'a>(heads: impl IntoIterator<Item = &'a DeclHead>) -> DeclTable {
+/// Public collect decl table semantic operation.
+pub fn collect_decl_table<'a>(
+    heads: impl IntoIterator<Item = &'a DeclHead>,
+    module_id: ModuleId,
+) -> DeclTable {
     let mut table = DeclTable::default();
     table.register_container_parent(ContainerId(0), None);
     for head in heads {
-        match head {
-            DeclHead::Struct(item) => {
-                let aggregate = Type::Aggregate(AggregateType {
-                    decl_id: item.decl_id,
-                    module_key: Some(item.canonical_path.module.clone()),
-                    name: item.name.clone().into(),
-                });
-                table.register_container_parent(item.container_id, Some(item.parent_container_id));
-                table.insert(DeclInfo {
-                    decl_id: item.decl_id,
-                    name: item.name.clone(),
-                    owner_container_id: item.parent_container_id,
-                    container_id: item.container_id,
-                    definition_span: item.definition_span,
-                    canonical_path: item.canonical_path.clone(),
-                    ty: aggregate.clone(),
-                    const_value: Some(Value::Type(aggregate)),
-                });
-            }
-            DeclHead::Protocol(item) => {
-                table.register_container_parent(item.container_id, Some(item.parent_container_id));
-                table.insert(DeclInfo {
-                    decl_id: item.decl_id,
-                    name: item.name.clone(),
-                    owner_container_id: item.parent_container_id,
-                    container_id: item.container_id,
-                    definition_span: item.definition_span,
-                    canonical_path: item.canonical_path.clone(),
-                    ty: Type::Type,
-                    const_value: None,
-                });
-                for method in &item.methods {
-                    table.insert(DeclInfo {
-                        decl_id: method.decl_id,
-                        name: method.name.clone(),
-                        owner_container_id: item.container_id,
-                        container_id: item.container_id,
-                        definition_span: method.definition_span,
-                        canonical_path: method.canonical_path.clone(),
-                        ty: Type::Proc {
-                            params: method
-                                .params
-                                .iter()
-                                .map(|param| ProcTypeParam {
-                                    name: param.binding.name.clone(),
-                                    ty: param.binding.ty.clone(),
-                                })
-                                .collect(),
-                            return_type: Arc::new(method.return_type.clone()),
-                        },
-                        const_value: None,
-                    });
-                }
-            }
-            DeclHead::Const(item) => {
-                table.insert(DeclInfo {
-                    decl_id: item.decl_id,
-                    name: item.name.clone(),
-                    owner_container_id: item.container_id,
-                    container_id: item.container_id,
-                    definition_span: item.definition_span,
-                    canonical_path: item.canonical_path.clone(),
-                    ty: Type::Unknown,
-                    const_value: None,
-                });
-            }
-            DeclHead::Proc(item) => {
-                let ty = Type::Proc {
-                    params: item
-                        .params
-                        .iter()
-                        .map(|param| ProcTypeParam {
-                            name: param.binding.name.clone(),
-                            ty: param.binding.ty.clone(),
-                        })
-                        .collect(),
-                    return_type: Arc::new(item.return_type.clone()),
-                };
-                table.insert(DeclInfo {
-                    decl_id: item.decl_id,
-                    name: item.name.clone(),
-                    owner_container_id: item.container_id,
-                    container_id: item.container_id,
-                    definition_span: item.definition_span,
-                    canonical_path: item.canonical_path.clone(),
-                    ty: ty.clone(),
-                    const_value: Some(Value::ProcRef {
-                        canonical_path: item.canonical_path.clone(),
-                        ty,
-                    }),
-                });
-            }
-        }
+        insert_decl_head(&mut table, head, module_id);
     }
     table
 }
 
+fn insert_decl_head(table: &mut DeclTable, head: &DeclHead, module_id: ModuleId) {
+    match head {
+        DeclHead::Struct(item) => {
+            let aggregate = Type::Aggregate(AggregateType {
+                decl_id: item.decl_id,
+                module_key: Some(item.canonical_path.module.clone()),
+                generated_identity: item.generated_identity.clone(),
+                name: item.name.clone().into(),
+            });
+            table.register_container_parent(item.container_id, Some(item.parent_container_id));
+            table.insert(DeclInfo {
+                decl_id: item.decl_id,
+                module_id,
+                name: item.name.clone(),
+                visibility: item.visibility,
+                owner_container_id: item.parent_container_id,
+                container_id: item.container_id,
+                definition_span: item.source_name.span,
+                canonical_path: item.canonical_path.clone(),
+                ty: aggregate.clone(),
+                const_value: Some(Value::Type(aggregate)),
+            });
+        }
+        DeclHead::Protocol(item) => {
+            table.register_container_parent(item.container_id, Some(item.parent_container_id));
+            table.insert(DeclInfo {
+                decl_id: item.decl_id,
+                module_id,
+                name: item.name.clone(),
+                visibility: item.visibility,
+                owner_container_id: item.parent_container_id,
+                container_id: item.container_id,
+                definition_span: item.source_name.span,
+                canonical_path: item.canonical_path.clone(),
+                ty: Type::Type,
+                const_value: None,
+            });
+            for method in &item.methods {
+                table.insert(DeclInfo {
+                    decl_id: method.decl_id,
+                    module_id,
+                    name: method.name.clone(),
+                    visibility: method.visibility,
+                    owner_container_id: item.container_id,
+                    container_id: item.container_id,
+                    definition_span: method.source_name.span,
+                    canonical_path: method.canonical_path.clone(),
+                    ty: proc_head_type(method),
+                    const_value: None,
+                });
+            }
+        }
+        DeclHead::Const(item) => {
+            table.insert(DeclInfo {
+                decl_id: item.decl_id,
+                module_id,
+                name: item.name.clone(),
+                visibility: item.visibility,
+                owner_container_id: item.container_id,
+                container_id: item.container_id,
+                definition_span: item.source_name.span,
+                canonical_path: item.canonical_path.clone(),
+                ty: Type::Unknown,
+                const_value: None,
+            });
+        }
+        DeclHead::Proc(item) => {
+            let ty = proc_head_type(item);
+            table.insert(DeclInfo {
+                decl_id: item.decl_id,
+                module_id,
+                name: item.name.clone(),
+                visibility: item.visibility,
+                owner_container_id: item.container_id,
+                container_id: item.container_id,
+                definition_span: item.source_name.span,
+                canonical_path: item.canonical_path.clone(),
+                ty: ty.clone(),
+                const_value: Some(Value::ProcRef {
+                    canonical_path: item.canonical_path.clone(),
+                    module_id,
+                    decl_id: item.decl_id,
+                    ty,
+                }),
+            });
+        }
+    }
+}
+
+fn proc_head_type(head: &ProcHead) -> Type {
+    Type::Proc {
+        params: head
+            .params
+            .iter()
+            .map(|param| ProcTypeParam {
+                name: param.binding.name.clone(),
+                ty: param.binding.ty.clone(),
+            })
+            .collect(),
+        return_type: Arc::new(head.return_type.clone()),
+    }
+}
+
+/// Public collect containers semantic operation.
+#[must_use]
 pub fn collect_containers(heads: &[DeclHead], module_path: CanonicalPath) -> Vec<Container> {
     let mut containers = Vec::new();
     containers.push(Container {
@@ -152,7 +179,7 @@ pub fn collect_containers(heads: &[DeclHead], module_path: CanonicalPath) -> Vec
                         AggregateKind::Struct => ContainerKind::Struct,
                         AggregateKind::Tag => ContainerKind::Tag,
                     },
-                    name: Some(item.name.clone()),
+                    name: Some(item.name.to_string()),
                     decl_id: Some(item.decl_id),
                     parent_container_id: Some(item.parent_container_id),
                     canonical_path: item.canonical_path.clone(),
@@ -164,7 +191,7 @@ pub fn collect_containers(heads: &[DeclHead], module_path: CanonicalPath) -> Vec
                 containers.push(Container {
                     container_id: item.container_id,
                     kind: ContainerKind::Protocol,
-                    name: Some(item.name.clone()),
+                    name: Some(item.name.to_string()),
                     decl_id: Some(item.decl_id),
                     parent_container_id: Some(item.parent_container_id),
                     canonical_path: item.canonical_path.clone(),
@@ -220,42 +247,11 @@ fn classify_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
     }
 }
 
-pub(crate) fn collect_proc_syntaxes(module: &syntax::ModuleSyntax) -> Vec<&syntax::ProcSyntax> {
-    let mut visitor = ProcSyntaxCollector { procs: Vec::new() };
-    visitor.visit_module(module);
-    visitor.procs
-}
-
-struct ProcSyntaxCollector<'a> {
-    procs: Vec<&'a syntax::ProcSyntax>,
-}
-
-impl<'a> SyntaxVisitor<'a> for ProcSyntaxCollector<'a> {
-    fn visit_proc(&mut self, proc: &'a syntax::ProcSyntax) {
-        self.procs.push(proc);
-    }
-}
-
-pub(crate) fn collect_const_syntaxes(module: &syntax::ModuleSyntax) -> Vec<&syntax::ConstSyntax> {
-    let mut visitor = ConstSyntaxCollector { consts: Vec::new() };
-    visitor.visit_module(module);
-    visitor.consts
-}
-
-struct ConstSyntaxCollector<'a> {
-    consts: Vec<&'a syntax::ConstSyntax>,
-}
-
-impl<'a> SyntaxVisitor<'a> for ConstSyntaxCollector<'a> {
-    fn visit_const(&mut self, item: &'a syntax::ConstSyntax) {
-        self.consts.push(item);
-    }
-}
-
 impl DeclCollector<'_> {
     fn new(module_key: &ModuleKey) -> DeclCollector<'_> {
         DeclCollector {
             module_key,
+            interner: SymbolInterner::new(),
             heads: Vec::new(),
             next_decl_id: 0,
             next_container_id: 1,
@@ -285,25 +281,34 @@ impl DeclCollector<'_> {
         parent_container_id: ContainerId,
         parent_path: &CanonicalPath,
     ) {
+        let (item, public) = item.declaration();
+        let visibility = if public {
+            Visibility::Public
+        } else {
+            Visibility::Private
+        };
         match item {
-            syntax::ItemSyntax::Directive(_) => {}
+            syntax::ItemSyntax::Public { item, .. } => {
+                self.collect_item(item, parent_container_id, parent_path);
+            }
+            syntax::ItemSyntax::Directive(_) | syntax::ItemSyntax::Test(_) => {}
             syntax::ItemSyntax::Struct(item) => {
-                self.collect_struct(item, parent_container_id, parent_path)
+                self.collect_struct(item, parent_container_id, parent_path, visibility);
             }
             syntax::ItemSyntax::Tag(item) => {
-                self.collect_tag(item, parent_container_id, parent_path)
+                self.collect_tag(item, parent_container_id, parent_path, visibility);
             }
             syntax::ItemSyntax::Error(item) => {
-                self.collect_error(item, parent_container_id, parent_path)
+                self.collect_error(item, parent_container_id, parent_path, visibility);
             }
             syntax::ItemSyntax::Protocol(item) => {
-                self.collect_protocol(item, parent_container_id, parent_path)
+                self.collect_protocol(item, parent_container_id, parent_path, visibility);
             }
             syntax::ItemSyntax::Proc(item) => {
-                self.collect_proc(item, parent_container_id, parent_path)
+                self.collect_proc(item, parent_container_id, parent_path, visibility);
             }
             syntax::ItemSyntax::Const(item) => {
-                self.collect_const(item, parent_container_id, parent_path)
+                self.collect_const(item, parent_container_id, parent_path, visibility);
             }
         }
     }
@@ -313,10 +318,12 @@ impl DeclCollector<'_> {
         item: &syntax::StructSyntax,
         parent_container_id: ContainerId,
         parent_path: &CanonicalPath,
+        visibility: Visibility,
     ) {
         let decl_id = self.next_decl_id();
         let container_id = self.next_container_id();
-        let canonical_path = parent_path.child(&item.name);
+        let name = InternedName::from(item.name.as_str());
+        let canonical_path = parent_path.child_interned(&name);
         let fields = item
             .members
             .iter()
@@ -330,17 +337,19 @@ impl DeclCollector<'_> {
                 syntax::StructMemberSyntax::Item(_) => None,
             })
             .collect::<StructFields>();
-        self.heads.push(DeclHead::Struct(StructDecl {
+        self.heads.push(DeclHead::Struct(Arc::new(StructDecl {
             decl_id,
             container_id,
             parent_container_id,
             canonical_path: canonical_path.clone(),
-            name: item.name.clone(),
+            generated_identity: None,
+            source_name: self.interner.name(&item.name, item.name_span),
+            name,
+            visibility,
             kind: AggregateKind::Struct,
-            definition_span: item.name_span,
             note: item.note.clone(),
             fields,
-        }));
+        })));
 
         for member in &item.members {
             if let syntax::StructMemberSyntax::Item(nested_item) = member {
@@ -354,10 +363,12 @@ impl DeclCollector<'_> {
         item: &syntax::TagSyntax,
         parent_container_id: ContainerId,
         parent_path: &CanonicalPath,
+        visibility: Visibility,
     ) {
         let decl_id = self.next_decl_id();
         let container_id = self.next_container_id();
-        let canonical_path = parent_path.child(&item.name);
+        let name = InternedName::from(item.name.as_str());
+        let canonical_path = parent_path.child_interned(&name);
         let fields = item
             .variants
             .iter()
@@ -368,17 +379,19 @@ impl DeclCollector<'_> {
                 ty: lower_type(&variant.ty),
             })
             .collect::<StructFields>();
-        self.heads.push(DeclHead::Struct(StructDecl {
+        self.heads.push(DeclHead::Struct(Arc::new(StructDecl {
             decl_id,
             container_id,
             parent_container_id,
             canonical_path,
-            name: item.name.clone(),
+            generated_identity: None,
+            source_name: self.interner.name(&item.name, item.name_span),
+            name,
+            visibility,
             kind: AggregateKind::Tag,
-            definition_span: item.name_span,
             note: item.note.clone(),
             fields,
-        }));
+        })));
     }
 
     fn collect_error(
@@ -386,10 +399,12 @@ impl DeclCollector<'_> {
         item: &syntax::ErrorSyntax,
         parent_container_id: ContainerId,
         parent_path: &CanonicalPath,
+        visibility: Visibility,
     ) {
         let decl_id = self.next_decl_id();
         let container_id = self.next_container_id();
-        let canonical_path = parent_path.child(&item.name);
+        let name = InternedName::from(item.name.as_str());
+        let canonical_path = parent_path.child_interned(&name);
         let fields = item
             .variants
             .iter()
@@ -400,17 +415,19 @@ impl DeclCollector<'_> {
                 ty: Type::Unit,
             })
             .collect::<StructFields>();
-        self.heads.push(DeclHead::Struct(StructDecl {
+        self.heads.push(DeclHead::Struct(Arc::new(StructDecl {
             decl_id,
             container_id,
             parent_container_id,
             canonical_path,
-            name: item.name.clone(),
+            generated_identity: None,
+            source_name: self.interner.name(&item.name, item.name_span),
+            name,
+            visibility,
             kind: AggregateKind::Tag,
-            definition_span: item.name_span,
             note: item.note.clone(),
             fields,
-        }));
+        })));
     }
 
     fn collect_protocol(
@@ -418,21 +435,26 @@ impl DeclCollector<'_> {
         item: &syntax::ProtocolSyntax,
         parent_container_id: ContainerId,
         parent_path: &CanonicalPath,
+        visibility: Visibility,
     ) {
         let decl_id = self.next_decl_id();
         let container_id = self.next_container_id();
-        let canonical_path = parent_path.child(&item.name);
+        let name = InternedName::from(item.name.as_str());
+        let canonical_path = parent_path.child_interned(&name);
         let methods = item
             .methods
             .iter()
             .map(|method| {
                 let method_decl_id = self.next_decl_id();
+                let method_name = InternedName::from(method.name.as_str());
                 ProcHead {
                     decl_id: method_decl_id,
+                    origin_decl_id: None,
                     container_id,
-                    canonical_path: canonical_path.child(&method.name),
-                    name: method.name.clone(),
-                    definition_span: method.name_span,
+                    canonical_path: canonical_path.child_interned(&method_name),
+                    source_name: self.interner.name(&method.name, method.name_span),
+                    name: method_name,
+                    visibility,
                     note: method.note.clone(),
                     comptime: method.comptime,
                     params: method
@@ -441,6 +463,7 @@ impl DeclCollector<'_> {
                         .map(|param| {
                             let ty = lower_type(&param.ty);
                             ProcParam {
+                                name: self.interner.name(&param.name, param.name_span),
                                 mode: classify_param_mode(method.comptime, &ty),
                                 binding: Binding {
                                     name: param.name.clone(),
@@ -450,28 +473,28 @@ impl DeclCollector<'_> {
                                     reassignable: param.mutable,
                                     mutable: param.mutable,
                                 },
-                                constraints: protocol_constraints_from_type(&param.ty),
+                                constraints: protocol_constraints_from_type(
+                                    &param.ty,
+                                    &mut self.interner,
+                                ),
                             }
                         })
                         .collect(),
-                    return_type: method
-                        .return_type
-                        .as_ref()
-                        .map(lower_type)
-                        .unwrap_or(Type::Unit),
+                    return_type: method.return_type.as_ref().map_or(Type::Unit, lower_type),
                 }
             })
             .collect();
-        self.heads.push(DeclHead::Protocol(ProtocolDecl {
+        self.heads.push(DeclHead::Protocol(Arc::new(ProtocolDecl {
             decl_id,
             container_id,
             parent_container_id,
             canonical_path,
-            name: item.name.clone(),
-            definition_span: item.name_span,
+            source_name: self.interner.name(&item.name, item.name_span),
+            name,
+            visibility,
             note: item.note.clone(),
             methods,
-        }));
+        })));
     }
 
     fn collect_proc(
@@ -479,14 +502,18 @@ impl DeclCollector<'_> {
         item: &syntax::ProcSyntax,
         parent_container_id: ContainerId,
         parent_path: &CanonicalPath,
+        visibility: Visibility,
     ) {
         let decl_id = self.next_decl_id();
-        self.heads.push(DeclHead::Proc(ProcHead {
+        let name = InternedName::from(item.name.as_str());
+        self.heads.push(DeclHead::Proc(Arc::new(ProcHead {
             decl_id,
+            origin_decl_id: None,
             container_id: parent_container_id,
-            canonical_path: parent_path.child(&item.name),
-            name: item.name.clone(),
-            definition_span: item.name_span,
+            canonical_path: parent_path.child_interned(&name),
+            source_name: self.interner.name(&item.name, item.name_span),
+            name,
+            visibility,
             note: item.note.clone(),
             comptime: item.comptime,
             params: item
@@ -495,6 +522,7 @@ impl DeclCollector<'_> {
                 .map(|param| {
                     let ty = lower_type(&param.ty);
                     ProcParam {
+                        name: self.interner.name(&param.name, param.name_span),
                         mode: classify_param_mode(item.comptime, &ty),
                         binding: Binding {
                             name: param.name.clone(),
@@ -504,16 +532,12 @@ impl DeclCollector<'_> {
                             reassignable: param.mutable,
                             mutable: param.mutable,
                         },
-                        constraints: protocol_constraints_from_type(&param.ty),
+                        constraints: protocol_constraints_from_type(&param.ty, &mut self.interner),
                     }
                 })
                 .collect(),
-            return_type: item
-                .return_type
-                .as_ref()
-                .map(lower_type)
-                .unwrap_or(Type::Unit),
-        }));
+            return_type: item.return_type.as_ref().map_or(Type::Unit, lower_type),
+        })));
     }
 
     fn collect_const(
@@ -521,16 +545,19 @@ impl DeclCollector<'_> {
         item: &syntax::ConstSyntax,
         parent_container_id: ContainerId,
         parent_path: &CanonicalPath,
+        visibility: Visibility,
     ) {
         let decl_id = self.next_decl_id();
-        self.heads.push(DeclHead::Const(ConstHead {
+        let name = InternedName::from(item.name.as_str());
+        self.heads.push(DeclHead::Const(Arc::new(ConstHead {
             decl_id,
             container_id: parent_container_id,
-            canonical_path: parent_path.child(&item.name),
-            name: item.name.clone(),
-            definition_span: item.name_span,
+            canonical_path: parent_path.child_interned(&name),
+            source_name: self.interner.name(&item.name, item.name_span),
+            name,
+            visibility,
             note: item.note.clone(),
-        }));
+        })));
     }
 
     fn next_decl_id(&mut self) -> DeclId {
@@ -547,37 +574,72 @@ impl DeclCollector<'_> {
 }
 
 struct AggregateResolver {
-    container_parents: HashMap<ContainerId, Option<ContainerId>>,
-    container_aggregates: HashMap<ContainerId, HashMap<String, AggregateType>>,
-    protocols: HashMap<String, DeclId>,
+    container_parents: ContainerParentsById,
+    container_aggregates: ContainerAggregatesById,
+    protocols: ProtocolDeclsByName,
+}
+
+#[derive(Default)]
+struct ContainerAggregatesById {
+    entries: Vec<HashMap<String, AggregateType>>,
+}
+
+#[derive(Default)]
+struct ProtocolDeclsByName {
+    entries: HashMap<String, DeclId>,
+}
+
+impl ContainerAggregatesById {
+    fn insert(&mut self, container_id: ContainerId, name: String, aggregate: AggregateType) {
+        let index = container_id.0 as usize;
+        if self.entries.len() <= index {
+            self.entries.resize_with(index + 1, HashMap::new);
+        }
+        self.entries[index].insert(name, aggregate);
+    }
+
+    fn get(&self, container_id: ContainerId, name: &str) -> Option<&AggregateType> {
+        self.entries
+            .get(container_id.0 as usize)
+            .and_then(|aggregates| aggregates.get(name))
+    }
+}
+
+impl ProtocolDeclsByName {
+    fn insert(&mut self, name: String, decl_id: DeclId) {
+        self.entries.insert(name, decl_id);
+    }
+
+    fn get(&self, name: &str) -> Option<DeclId> {
+        self.entries.get(name).copied()
+    }
 }
 
 impl AggregateResolver {
     fn from_heads<'a>(heads: impl IntoIterator<Item = &'a DeclHead>) -> Self {
-        let mut container_parents = HashMap::from([(ContainerId(0), None)]);
-        let mut container_aggregates: HashMap<ContainerId, HashMap<String, AggregateType>> =
-            HashMap::new();
-        let mut protocols = HashMap::new();
+        let mut container_parents = ContainerParentsById::default();
+        container_parents.insert(ContainerId(0), None);
+        let mut container_aggregates = ContainerAggregatesById::default();
+        let mut protocols = ProtocolDeclsByName::default();
 
         for head in heads {
             match head {
                 DeclHead::Struct(item) => {
                     container_parents.insert(item.container_id, Some(item.parent_container_id));
-                    container_aggregates
-                        .entry(item.parent_container_id)
-                        .or_default()
-                        .insert(
-                            item.name.clone(),
-                            AggregateType {
-                                decl_id: item.decl_id,
-                                module_key: Some(item.canonical_path.module.clone()),
-                                name: item.name.clone().into(),
-                            },
-                        );
+                    container_aggregates.insert(
+                        item.parent_container_id,
+                        item.name.to_string(),
+                        AggregateType {
+                            decl_id: item.decl_id,
+                            module_key: Some(item.canonical_path.module.clone()),
+                            generated_identity: item.generated_identity.clone(),
+                            name: item.name.clone().into(),
+                        },
+                    );
                 }
                 DeclHead::Protocol(item) => {
                     container_parents.insert(item.container_id, Some(item.parent_container_id));
-                    protocols.insert(item.name.clone(), item.decl_id);
+                    protocols.insert(item.name.to_string(), item.decl_id);
                 }
                 DeclHead::Const(_) | DeclHead::Proc(_) => {}
             }
@@ -593,14 +655,10 @@ impl AggregateResolver {
     fn resolve(&self, container_id: ContainerId, name: &str) -> Option<AggregateType> {
         let mut current = Some(container_id);
         while let Some(scope) = current {
-            if let Some(aggregate) = self
-                .container_aggregates
-                .get(&scope)
-                .and_then(|aggregates| aggregates.get(name))
-            {
+            if let Some(aggregate) = self.container_aggregates.get(scope, name) {
                 return Some(aggregate.clone());
             }
-            current = self.container_parents.get(&scope).copied().flatten();
+            current = self.container_parents.parent(scope);
         }
         None
     }
@@ -609,11 +667,13 @@ impl AggregateResolver {
 fn normalize_decl_head(head: &mut DeclHead, resolver: &AggregateResolver) {
     match head {
         DeclHead::Struct(item) => {
+            let item = Arc::make_mut(item);
             for field in &mut item.fields {
                 normalize_type(&mut field.ty, item.container_id, resolver);
             }
         }
         DeclHead::Protocol(item) => {
+            let item = Arc::make_mut(item);
             for method in &mut item.methods {
                 for param in &mut method.params {
                     normalize_type(&mut param.binding.ty, method.container_id, resolver);
@@ -625,6 +685,7 @@ fn normalize_decl_head(head: &mut DeclHead, resolver: &AggregateResolver) {
         }
         DeclHead::Const(_) => {}
         DeclHead::Proc(item) => {
+            let item = Arc::make_mut(item);
             for param in &mut item.params {
                 normalize_type(&mut param.binding.ty, item.container_id, resolver);
                 param.mode = classify_param_mode(item.comptime, &param.binding.ty);
@@ -635,7 +696,10 @@ fn normalize_decl_head(head: &mut DeclHead, resolver: &AggregateResolver) {
     }
 }
 
-fn protocol_constraints_from_type(ty: &syntax::TypeSyntax) -> ProtocolConstraints {
+fn protocol_constraints_from_type(
+    ty: &syntax::TypeSyntax,
+    interner: &mut SymbolInterner,
+) -> ProtocolConstraints {
     let syntax::TypeSyntax::BuiltinCall { builtin, args, .. } = ty else {
         return ProtocolConstraints::new();
     };
@@ -662,8 +726,8 @@ fn protocol_constraints_from_type(ty: &syntax::TypeSyntax) -> ProtocolConstraint
                 _ => return None,
             };
             Some(ProtocolConstraint {
+                name: interner.name(&protocol_name, protocol_span),
                 protocol_name,
-                protocol_span,
                 protocol_decl_id: None,
             })
         })
@@ -675,7 +739,7 @@ fn normalize_protocol_constraints(
     resolver: &AggregateResolver,
 ) {
     for constraint in constraints {
-        constraint.protocol_decl_id = resolver.protocols.get(&constraint.protocol_name).copied();
+        constraint.protocol_decl_id = resolver.protocols.get(&constraint.protocol_name);
     }
 }
 
@@ -693,6 +757,15 @@ fn normalize_type(ty: &mut Type, container_id: ContainerId, resolver: &Aggregate
         }
         Type::Pointer { pointee, .. } => {
             normalize_type(Arc::make_mut(pointee), container_id, resolver);
+        }
+        Type::Proc {
+            params,
+            return_type,
+        } => {
+            for param in Arc::make_mut(params) {
+                normalize_type(&mut param.ty, container_id, resolver);
+            }
+            normalize_type(Arc::make_mut(return_type), container_id, resolver);
         }
         Type::Aggregate(aggregate) if !aggregate.is_resolved() => {
             if let Some(resolved) = resolver.resolve(container_id, &aggregate.name) {

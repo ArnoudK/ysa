@@ -1,9 +1,9 @@
-MyTag :: tag {
+pub MyTag :: tag {
     num : i32,
     flag : bool,
 }
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     value : MyTag = MyTag.num{7}
     match value {
         .num |item| => {

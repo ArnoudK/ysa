@@ -24,6 +24,21 @@ version = "0.1.0"
 license = "MIT OR Apache-2.0"
 authors = ["ysa contributors"]
 
+[workspace.lints.rust]
+warnings = "deny"
+unsafe_code = "deny"
+missing_docs = "deny"
+rust_2018_idioms = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+unimplemented = "deny"
+clone_on_ref_ptr = "deny"
+
 [workspace.dependencies]
 inkwell = { version = "0.9.0", default-features = false, features = ["llvm22-1-prefer-dynamic", "target-x86", "target-aarch64"] }
 llvm-sys = "221.0.0"

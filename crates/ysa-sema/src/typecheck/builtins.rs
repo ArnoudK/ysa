@@ -1,640 +1,89 @@
-use super::*;
+use super::{
+    AbiKind, AggregateType, AllocatorKind, Arc, CanonicalPath, ContainerId, DeclHead, Diagnostic,
+    Expr, ExprAnalysisCtx, ExprKind, MemoryOrder, ResolvedKind, ResolvedName, Span,
+    TargetArchValue, TargetKindValue, TargetOsValue, Type, Value, resolve_import_target, syntax,
+    types_compatible_with_value,
+};
+use crate::ExternGcMode;
+use syntax::BuiltinKind;
 
 pub(crate) fn evaluate_builtin_call(
     callee: &Expr,
     args: &[Expr],
-    current_module: &ModuleKey,
-    current_container_id: ContainerId,
-    heads: &[&DeclHead],
-    _module_registry: &ModuleRegistry,
+    ctx: &ExprAnalysisCtx<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
-    use syntax::BuiltinKind;
-
     match &callee.kind {
         ExprKind::Builtin(BuiltinKind::WithGc) => {
-            if !args.is_empty() {
-                diagnostics.push(Diagnostic::error(
-                    "@withGC expects no arguments",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (Type::Unit, None, None)
+            evaluate_no_arg_builtin("@withGC", Type::Unit, callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::CreateGc) => {
-            if !args.is_empty() {
-                diagnostics.push(Diagnostic::error(
-                    "@createGC expects no arguments",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (Type::Gc, None, None)
+            evaluate_no_arg_builtin("@createGC", Type::Gc, callee.span, args, diagnostics)
         }
-        ExprKind::Builtin(BuiltinKind::GcAllocator) => {
-            if args.len() != 1 {
-                diagnostics.push(Diagnostic::error(
-                    "gc.allocator expects no arguments",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            if args[0].ty != Type::Gc {
-                diagnostics.push(Diagnostic::error(
-                    "gc.allocator expects a `GC` receiver",
-                    Some(args[0].span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (
-                Type::Allocator,
-                Some(Value::Allocator(AllocatorKind::Gc)),
-                None,
-            )
-        }
+        ExprKind::Builtin(BuiltinKind::GcAllocator) => evaluate_gc_receiver_builtin(
+            "gc.allocator",
+            Type::Allocator,
+            Some(Value::Allocator(AllocatorKind::Gc)),
+            callee.span,
+            args,
+            diagnostics,
+        ),
         ExprKind::Builtin(BuiltinKind::CreateAlloc) => {
-            if args.len() != 1 {
-                diagnostics.push(Diagnostic::error(
-                    "@createAlloc expects 1 argument",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            let Some(Value::Allocator(allocator)) = args[0].const_value.as_ref() else {
-                diagnostics.push(Diagnostic::error(
-                    "@createAlloc expects an allocator policy",
-                    Some(args[0].span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            if matches!(allocator, AllocatorKind::Gc) {
-                diagnostics.push(Diagnostic::error(
-                    "@createAlloc cannot create a GC allocator; use `gc.allocator()`",
-                    Some(args[0].span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (Type::Allocator, Some(Value::Allocator(*allocator)), None)
+            evaluate_create_alloc_builtin(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::Null) => {
-            if args.len() != 1 {
-                diagnostics.push(Diagnostic::error(
-                    "@null expects 1 type argument",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            let Some(Value::Type(target_ty)) = args[0].const_value.as_ref() else {
-                diagnostics.push(Diagnostic::error(
-                    "@null expects a pointer type",
-                    Some(args[0].span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            if !matches!(target_ty, Type::Pointer { .. } | Type::UnknownArray { .. }) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "@null expects a pointer type but got `{}`",
-                        target_ty.display()
-                    ),
-                    Some(args[0].span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (
-                target_ty.clone(),
-                Some(Value::Null(target_ty.clone())),
-                None,
-            )
+            evaluate_null_builtin(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::CompileError) => {
-            if args.len() != 1 {
-                diagnostics.push(Diagnostic::error(
-                    "@compileError expects one string argument",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            if args[0].ty != Type::String {
-                diagnostics.push(Diagnostic::error(
-                    "@compileError expects a string argument",
-                    Some(args[0].span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (Type::Unknown, None, None)
+            evaluate_compile_error_builtin(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(
             kind @ (BuiltinKind::IntCast | BuiltinKind::Truncate | BuiltinKind::PtrCast),
-        ) => {
-            let name = kind.name();
-            if args.len() != 2 {
-                diagnostics.push(Diagnostic::error(
-                    format!("@{name} expects 2 arguments"),
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            let Some(Value::Type(target_ty)) = args[0].const_value.as_ref() else {
-                diagnostics.push(Diagnostic::error(
-                    format!("@{name} expects a type as its first argument"),
-                    Some(args[0].span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            let value = &args[1];
-            let valid = match kind {
-                BuiltinKind::IntCast => {
-                    int_cast_allowed(target_ty, &value.ty, value.const_value.as_ref())
-                }
-                BuiltinKind::Truncate => truncate_allowed(target_ty, &value.ty),
-                BuiltinKind::PtrCast => ptr_cast_allowed(target_ty, &value.ty),
-                _ => unreachable!("matched cast builtin"),
-            };
-            if !valid {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "@{name} cannot convert `{}` to `{}`",
-                        value.ty.display(),
-                        target_ty.display()
-                    ),
-                    Some(value.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (target_ty.clone(), None, None)
-        }
+        ) => evaluate_cast_builtin(kind, callee.span, args, diagnostics),
         ExprKind::Builtin(kind @ (BuiltinKind::MemCopy | BuiltinKind::MemCopyN)) => {
-            let name = kind.name();
-            let expected_args = if matches!(kind, BuiltinKind::MemCopyN) {
-                3
-            } else {
-                2
-            };
-            if args.len() != expected_args {
-                diagnostics.push(Diagnostic::error(
-                    format!("@{name} expects {expected_args} arguments"),
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            let dst = &args[0];
-            let src = &args[1];
-            let Type::Slice {
-                element: dst_element,
-                mutable: dst_mutable,
-                zero_terminated: dst_zero_terminated,
-                gc_managed: dst_gc_managed,
-                allocator: dst_allocator,
-            } = &dst.ty
-            else {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "@memCopy destination must be a mutable slice, got `{}`",
-                        dst.ty.display()
-                    ),
-                    Some(dst.span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            if !dst_mutable {
-                diagnostics.push(Diagnostic::error(
-                    "@memCopy destination must be mutable",
-                    Some(dst.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            let Type::Slice {
-                element: src_element,
-                zero_terminated: src_zero_terminated,
-                gc_managed: src_gc_managed,
-                allocator: src_allocator,
-                mutable: _,
-            } = &src.ty
-            else {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "@memCopy source must be a slice, got `{}`",
-                        src.ty.display()
-                    ),
-                    Some(src.span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            if dst_zero_terminated != src_zero_terminated
-                || dst_gc_managed != src_gc_managed
-                || dst_allocator != src_allocator
-                || dst_element.as_ref() != src_element.as_ref()
-            {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "@{name} requires matching slice storage types, got `{}` and `{}`",
-                        dst.ty.display(),
-                        src.ty.display()
-                    ),
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            if matches!(kind, BuiltinKind::MemCopyN) {
-                let count = &args[2];
-                if !gc_length_argument_valid(count) {
-                    diagnostics.push(Diagnostic::error(
-                        format!(
-                            "@memCopyN count expects an integer value, got `{}`",
-                            count.ty.display()
-                        ),
-                        Some(count.span),
-                    ));
-                    return (Type::Unknown, None, None);
-                }
-                if matches!(count.const_value, Some(Value::Int(value)) if value < 0) {
-                    diagnostics.push(Diagnostic::error(
-                        "@memCopyN count cannot be negative",
-                        Some(count.span),
-                    ));
-                    return (Type::Unknown, None, None);
-                }
-            }
-            if let Some(diagnostic) =
-                mem_copy_overlap_diagnostic(name, dst, src, args.get(2), callee.span)
-            {
-                diagnostics.push(diagnostic);
-                return (Type::Unknown, None, None);
-            }
-            (Type::Unit, None, None)
+            evaluate_mem_copy_builtin(kind, callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::MemSet) => {
-            if args.len() != 2 {
-                diagnostics.push(Diagnostic::error(
-                    "@memSet expects 2 arguments",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            let dst = &args[0];
-            let value = &args[1];
-            let Type::Slice {
-                element, mutable, ..
-            } = &dst.ty
-            else {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "@memSet destination must be a mutable slice, got `{}`",
-                        dst.ty.display()
-                    ),
-                    Some(dst.span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            if !mutable {
-                diagnostics.push(Diagnostic::error(
-                    "@memSet destination must be mutable",
-                    Some(dst.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            if value.ty != Type::Unknown
-                && !types_compatible_with_value(element, &value.ty, value.const_value.as_ref())
-            {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "@memSet value expects `{}`, got `{}`",
-                        element.display(),
-                        value.ty.display()
-                    ),
-                    Some(value.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (Type::Unit, None, None)
+            evaluate_mem_set_builtin(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::AllocatorCreate) => {
-            let Some(allocator_value) =
-                builtin_allocator_argument("allocator.create", callee.span, args, 2, diagnostics)
-            else {
-                return (Type::Unknown, None, None);
-            };
-            let type_arg = &args[1];
-            let Some(Value::Type(element_ty)) = type_arg.const_value.as_ref() else {
-                diagnostics.push(Diagnostic::error(
-                    "allocator.create expects a type as its first argument",
-                    Some(type_arg.span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            if !gc_allocatable_type(element_ty) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "allocator.create cannot allocate compile-time-only `{}`",
-                        element_ty.display()
-                    ),
-                    Some(type_arg.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (
-                Type::Pointer {
-                    pointee: Arc::new(element_ty.clone()),
-                    mutable: true,
-                    gc_managed: matches!(
-                        allocator_value.const_value,
-                        Some(Value::Allocator(AllocatorKind::Gc))
-                    ),
-                    allocator: allocator_kind_from_value(allocator_value),
-                },
-                None,
-                None,
-            )
+            evaluate_allocator_create(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::AllocatorAlloc) => {
-            let Some(allocator_value) =
-                builtin_allocator_argument("allocator.alloc", callee.span, args, 3, diagnostics)
-            else {
-                return (Type::Unknown, None, None);
-            };
-            let type_arg = &args[1];
-            let Some(Value::Type(element_ty)) = type_arg.const_value.as_ref() else {
-                diagnostics.push(Diagnostic::error(
-                    "allocator.alloc expects a type as its first argument",
-                    Some(type_arg.span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            if !gc_allocatable_type(element_ty) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "allocator.alloc cannot allocate compile-time-only `{}`",
-                        element_ty.display()
-                    ),
-                    Some(type_arg.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            let length = &args[2];
-            if !gc_length_argument_valid(length) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "allocator.alloc length expects an integer value, got `{}`",
-                        length.ty.display()
-                    ),
-                    Some(length.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            if matches!(length.const_value, Some(Value::Int(value)) if value < 0) {
-                diagnostics.push(Diagnostic::error(
-                    "allocator.alloc length cannot be negative",
-                    Some(length.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (
-                Type::Slice {
-                    element: Arc::new(element_ty.clone()),
-                    zero_terminated: false,
-                    mutable: true,
-                    gc_managed: matches!(
-                        allocator_value.const_value,
-                        Some(Value::Allocator(AllocatorKind::Gc))
-                    ),
-                    allocator: allocator_kind_from_value(allocator_value),
-                },
-                None,
-                None,
-            )
+            evaluate_allocator_alloc(callee.span, args, diagnostics)
         }
-        ExprKind::Builtin(BuiltinKind::GcCollect) => {
-            if args.len() != 1 {
-                diagnostics.push(Diagnostic::error(
-                    "gc.collect expects no arguments",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            if args[0].ty != Type::Gc {
-                diagnostics.push(Diagnostic::error(
-                    "gc.collect expects a `GC` receiver",
-                    Some(args[0].span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (Type::U64, None, None)
-        }
+        ExprKind::Builtin(BuiltinKind::GcCollect) => evaluate_gc_receiver_builtin(
+            "gc.collect",
+            Type::U64,
+            None,
+            callee.span,
+            args,
+            diagnostics,
+        ),
         ExprKind::Builtin(BuiltinKind::AllocatorRealloc) => {
-            let Some(allocator_value) =
-                builtin_allocator_argument("allocator.realloc", callee.span, args, 3, diagnostics)
-            else {
-                return (Type::Unknown, None, None);
-            };
-            let allocator = allocator_kind_from_value(allocator_value);
-            if matches!(allocator, Some(AllocatorKind::Arena | AllocatorKind::Stack)) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "allocator.realloc does not support `{}`",
-                        allocator.expect("allocator kind checked above").display()
-                    ),
-                    Some(args[0].span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            let value = &args[1];
-            let Type::Slice {
-                element,
-                zero_terminated,
-                mutable,
-                gc_managed,
-                allocator: value_allocator,
-            } = &value.ty
-            else {
-                diagnostics.push(Diagnostic::error(
-                    "allocator.realloc expects a slice value",
-                    Some(value.span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            if let (Some(value_allocator), Some(allocator)) = (value_allocator, allocator)
-                && *value_allocator != allocator
-            {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "allocator.realloc with `{}` does not match value allocated with `{}`",
-                        allocator.display(),
-                        value_allocator.display()
-                    ),
-                    Some(value.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            let length = &args[2];
-            if !gc_length_argument_valid(length) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "allocator.realloc length expects an integer value, got `{}`",
-                        length.ty.display()
-                    ),
-                    Some(length.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            if matches!(length.const_value, Some(Value::Int(value)) if value < 0) {
-                diagnostics.push(Diagnostic::error(
-                    "allocator.realloc length cannot be negative",
-                    Some(length.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (
-                Type::Slice {
-                    element: element.clone(),
-                    zero_terminated: *zero_terminated,
-                    mutable: *mutable,
-                    gc_managed: *gc_managed,
-                    allocator,
-                },
-                None,
-                None,
-            )
+            evaluate_allocator_realloc(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::AllocatorFree) => {
-            let Some(allocator_value) =
-                builtin_allocator_argument("allocator.free", callee.span, args, 2, diagnostics)
-            else {
-                return (Type::Unknown, None, None);
-            };
-            let allocator = allocator_kind_from_value(allocator_value);
-            if matches!(allocator, Some(kind) if !matches!(kind, AllocatorKind::C)) {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "allocator.free only supports `{}`",
-                        AllocatorKind::C.display()
-                    ),
-                    Some(args[0].span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            let value = &args[1];
-            if let (Some(value_allocator), Some(allocator)) = (value.ty.allocator_kind(), allocator)
-                && value_allocator != allocator
-            {
-                diagnostics.push(Diagnostic::error(
-                    format!(
-                        "allocator.free with `{}` does not match value allocated with `{}`",
-                        allocator.display(),
-                        value_allocator.display()
-                    ),
-                    Some(value.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            if !matches!(value.ty, Type::Pointer { .. } | Type::Slice { .. }) {
-                diagnostics.push(Diagnostic::error(
-                    "allocator.free expects a pointer or slice value",
-                    Some(value.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (Type::Unit, None, None)
+            evaluate_allocator_free(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::Extern) => {
-            if args.len() != 3 {
-                diagnostics.push(Diagnostic::error(
-                    "@extern expects 3 arguments",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            let Some(Value::Abi(abi)) = args[0].const_value.as_ref() else {
-                diagnostics.push(Diagnostic::error(
-                    "@extern expects an `Abi` as its first argument",
-                    Some(args[0].span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            let ExprKind::String(symbol) = &args[1].kind else {
-                diagnostics.push(Diagnostic::error(
-                    "@extern expects a string literal as its second argument",
-                    Some(args[1].span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            let Some(Value::Type(ty)) = args[2].const_value.as_ref() else {
-                diagnostics.push(Diagnostic::error(
-                    "@extern expects a proc type as its third argument",
-                    Some(args[2].span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            let Type::Proc { .. } = ty else {
-                diagnostics.push(Diagnostic::error(
-                    "@extern expects a proc type as its third argument",
-                    Some(args[2].span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            (
-                ty.clone(),
-                Some(Value::ExternProc {
-                    abi: *abi,
-                    symbol: symbol.clone(),
-                    ty: ty.clone(),
-                }),
-                None,
-            )
+            evaluate_extern_builtin(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::Target) => {
-            if !args.is_empty() {
-                diagnostics.push(Diagnostic::error(
-                    "@target expects no arguments",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (Type::Target, None, None)
+            evaluate_no_arg_builtin("@target", Type::Target, callee.span, args, diagnostics)
         }
-        ExprKind::Builtin(BuiltinKind::SystemLibrary) => {
-            let Some(arg) = args.first() else {
-                diagnostics.push(Diagnostic::error(
-                    "@systemLibrary expects one string argument",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            if !matches!(arg.kind, ExprKind::String(_)) {
-                diagnostics.push(Diagnostic::error(
-                    "@systemLibrary expects a string literal",
-                    Some(arg.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (Type::Link, None, None)
-        }
-        ExprKind::Builtin(BuiltinKind::JsModule) => {
-            let Some(arg) = args.first() else {
-                diagnostics.push(Diagnostic::error(
-                    "@jsModule expects one string argument",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            if !matches!(arg.kind, ExprKind::String(_)) {
-                diagnostics.push(Diagnostic::error(
-                    "@jsModule expects a string literal",
-                    Some(arg.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            (Type::Link, None, None)
-        }
+        ExprKind::Builtin(
+            kind @ (BuiltinKind::SystemLibrary
+            | BuiltinKind::JsModule
+            | BuiltinKind::ObjectFile
+            | BuiltinKind::LibraryFile),
+        ) => evaluate_link_builtin(&format!("@{}", kind.name()), callee.span, args, diagnostics),
         ExprKind::Builtin(BuiltinKind::LinkSet) => {
             for arg in args {
                 if !matches!(arg.ty, Type::Link | Type::LinkSet | Type::Unknown) {
-                    diagnostics.push(Diagnostic::error(
-                        format!(
-                            "@linkSet expects `Link` or `LinkSet` arguments, got `{}`",
-                            arg.ty.display()
-                        ),
+                    diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+                        "@linkSet",
+                        format!("`Link` or `LinkSet` arguments, got `{}`", arg.ty.display()),
                         Some(arg.span),
                     ));
                     return (Type::Unknown, None, None);
@@ -643,77 +92,1104 @@ pub(crate) fn evaluate_builtin_call(
             (Type::LinkSet, None, None)
         }
         ExprKind::Builtin(BuiltinKind::This) => {
-            if !args.is_empty() {
-                diagnostics.push(Diagnostic::error(
-                    "@This expects no arguments",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            }
-            let this_ty = heads.iter().find_map(|head| match head {
-                DeclHead::Struct(item) if item.container_id == current_container_id => {
-                    Some(Type::Aggregate(AggregateType {
-                        decl_id: item.decl_id,
-                        module_key: Some(item.canonical_path.module.clone()),
-                        name: item.name.clone().into(),
-                    }))
-                }
-                DeclHead::Const(_) => None,
-                _ => None,
-            });
-            match this_ty {
-                Some(ty) => (Type::Type, Some(Value::Type(ty)), None),
-                None if current_container_id == ContainerId(0) => (
-                    Type::Type,
-                    Some(Value::Type(Type::Module(CanonicalPath::new(
-                        current_module.clone(),
-                    )))),
-                    None,
-                ),
-                None => {
-                    diagnostics.push(Diagnostic::error(
-                        "`@This()` is only valid inside a type container",
-                        Some(callee.span),
-                    ));
-                    (Type::Unknown, None, None)
-                }
-            }
+            evaluate_this_builtin(callee.span, args, ctx, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::Import) => {
-            let Some(arg) = args.first() else {
-                diagnostics.push(Diagnostic::error(
-                    "@import expects one string argument",
-                    Some(callee.span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            let ExprKind::String(target) = &arg.kind else {
-                diagnostics.push(Diagnostic::error(
-                    "@import expects a string literal",
-                    Some(arg.span),
-                ));
-                return (Type::Unknown, None, None);
-            };
-            let Some(module_key) =
-                resolve_import_target(current_module, target, arg.span, diagnostics)
-            else {
-                return (Type::Unknown, None, None);
-            };
-            let canonical_path = CanonicalPath::new(module_key);
-            (
-                Type::Module(canonical_path.clone()),
-                Some(Value::Type(Type::Module(canonical_path.clone()))),
-                Some(Arc::new(ResolvedName {
-                    name: target.clone(),
-                    definition_module: canonical_path.module.clone(),
-                    definition_span: arg.span,
-                    kind: ResolvedKind::ContainerMember,
-                    canonical_path: Some(canonical_path),
-                })),
-            )
+            evaluate_import_builtin(callee.span, args, ctx, diagnostics)
         }
+        ExprKind::Builtin(
+            kind @ (BuiltinKind::AtomicInit
+            | BuiltinKind::AtomicLoad
+            | BuiltinKind::AtomicStore
+            | BuiltinKind::AtomicExchange
+            | BuiltinKind::AtomicCompareExchange
+            | BuiltinKind::AtomicFetchAdd
+            | BuiltinKind::AtomicFetchSub
+            | BuiltinKind::AtomicFetchAnd
+            | BuiltinKind::AtomicFetchOr
+            | BuiltinKind::AtomicFetchXor),
+        ) => evaluate_atomic_builtin(kind, callee.span, args, diagnostics),
         _ => (Type::Unknown, None, None),
     }
+}
+
+fn evaluate_atomic_builtin(
+    kind: &BuiltinKind,
+    span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    match kind {
+        BuiltinKind::AtomicInit => evaluate_atomic_init(span, args, diagnostics),
+        BuiltinKind::AtomicLoad => evaluate_atomic_load(span, args, diagnostics),
+        BuiltinKind::AtomicStore => evaluate_atomic_store(span, args, diagnostics),
+        BuiltinKind::AtomicCompareExchange => {
+            evaluate_atomic_compare_exchange(span, args, diagnostics)
+        }
+        BuiltinKind::AtomicExchange
+        | BuiltinKind::AtomicFetchAdd
+        | BuiltinKind::AtomicFetchSub
+        | BuiltinKind::AtomicFetchAnd
+        | BuiltinKind::AtomicFetchOr
+        | BuiltinKind::AtomicFetchXor => evaluate_atomic_update(kind, span, args, diagnostics),
+        _ => (Type::Unknown, None, None),
+    }
+}
+
+fn evaluate_atomic_init(
+    span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if !expect_atomic_arg_count("@atomicInit", span, args, 2, diagnostics) {
+        return (Type::Unknown, None, None);
+    }
+    let Some(Value::Type(inner)) = args[0].const_value.as_ref() else {
+        atomic_expectation(
+            "@atomicInit",
+            "a type as its first argument",
+            &args[0],
+            diagnostics,
+        );
+        return (Type::Unknown, None, None);
+    };
+    if !atomic_value_type_supported(inner) {
+        atomic_expectation(
+            "@atomicInit",
+            "an integer, boolean, or non-GC pointer type",
+            &args[0],
+            diagnostics,
+        );
+        return (Type::Unknown, None, None);
+    }
+    if !types_compatible_with_value(inner, &args[1].ty, args[1].const_value.as_ref()) {
+        atomic_expectation(
+            "@atomicInit",
+            format!("an initial value of type `{}`", inner.display()),
+            &args[1],
+            diagnostics,
+        );
+        return (Type::Unknown, None, None);
+    }
+    (Type::Atomic(Arc::new(inner.clone())), None, None)
+}
+
+fn evaluate_atomic_load(
+    span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if !expect_atomic_arg_count("@atomicLoad", span, args, 2, diagnostics) {
+        return (Type::Unknown, None, None);
+    }
+    let Some(inner) = atomic_pointee(&args[0], false, "@atomicLoad", diagnostics) else {
+        return (Type::Unknown, None, None);
+    };
+    let Some(order) = atomic_order(&args[1], "@atomicLoad", diagnostics) else {
+        return (Type::Unknown, None, None);
+    };
+    if matches!(order, MemoryOrder::Release | MemoryOrder::AcqRel) {
+        atomic_expectation(
+            "@atomicLoad",
+            "`.relaxed`, `.acquire`, or `.seq_cst` ordering",
+            &args[1],
+            diagnostics,
+        );
+        return (Type::Unknown, None, None);
+    }
+    (inner, None, None)
+}
+
+fn evaluate_atomic_store(
+    span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if !expect_atomic_arg_count("@atomicStore", span, args, 3, diagnostics) {
+        return (Type::Unknown, None, None);
+    }
+    let Some(inner) = atomic_pointee(&args[0], true, "@atomicStore", diagnostics) else {
+        return (Type::Unknown, None, None);
+    };
+    if !types_compatible_with_value(&inner, &args[1].ty, args[1].const_value.as_ref()) {
+        atomic_expectation(
+            "@atomicStore",
+            format!("a value of type `{}`", inner.display()),
+            &args[1],
+            diagnostics,
+        );
+        return (Type::Unknown, None, None);
+    }
+    let Some(order) = atomic_order(&args[2], "@atomicStore", diagnostics) else {
+        return (Type::Unknown, None, None);
+    };
+    if matches!(order, MemoryOrder::Acquire | MemoryOrder::AcqRel) {
+        atomic_expectation(
+            "@atomicStore",
+            "`.relaxed`, `.release`, or `.seq_cst` ordering",
+            &args[2],
+            diagnostics,
+        );
+        return (Type::Unknown, None, None);
+    }
+    (Type::Unit, None, None)
+}
+
+fn evaluate_atomic_update(
+    kind: &BuiltinKind,
+    span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let name = format!("@{}", kind.name());
+    if !expect_atomic_arg_count(&name, span, args, 3, diagnostics) {
+        return (Type::Unknown, None, None);
+    }
+    let Some(inner) = atomic_pointee(&args[0], true, &name, diagnostics) else {
+        return (Type::Unknown, None, None);
+    };
+    if !atomic_update_type_supported(kind, &inner) {
+        atomic_expectation(
+            &name,
+            "an atomic value type supported by this operation",
+            &args[0],
+            diagnostics,
+        );
+        return (Type::Unknown, None, None);
+    }
+    if !types_compatible_with_value(&inner, &args[1].ty, args[1].const_value.as_ref()) {
+        atomic_expectation(
+            &name,
+            format!("a value of type `{}`", inner.display()),
+            &args[1],
+            diagnostics,
+        );
+        return (Type::Unknown, None, None);
+    }
+    if atomic_order(&args[2], &name, diagnostics).is_none() {
+        return (Type::Unknown, None, None);
+    }
+    (inner, None, None)
+}
+
+fn atomic_update_type_supported(kind: &BuiltinKind, ty: &Type) -> bool {
+    match kind {
+        BuiltinKind::AtomicExchange => atomic_value_type_supported(ty),
+        BuiltinKind::AtomicFetchAdd | BuiltinKind::AtomicFetchSub => is_atomic_integer(ty),
+        BuiltinKind::AtomicFetchAnd | BuiltinKind::AtomicFetchOr | BuiltinKind::AtomicFetchXor => {
+            is_atomic_integer(ty) || matches!(ty, Type::Bool)
+        }
+        _ => false,
+    }
+}
+
+fn evaluate_atomic_compare_exchange(
+    span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let name = "@atomicCompareExchange";
+    if !expect_atomic_arg_count(name, span, args, 5, diagnostics) {
+        return (Type::Unknown, None, None);
+    }
+    let Some(inner) = atomic_pointee(&args[0], true, name, diagnostics) else {
+        return (Type::Unknown, None, None);
+    };
+    for value in &args[1..=2] {
+        if !types_compatible_with_value(&inner, &value.ty, value.const_value.as_ref()) {
+            atomic_expectation(
+                name,
+                format!("expected and desired values of type `{}`", inner.display()),
+                value,
+                diagnostics,
+            );
+            return (Type::Unknown, None, None);
+        }
+    }
+    let Some(success) = atomic_order(&args[3], name, diagnostics) else {
+        return (Type::Unknown, None, None);
+    };
+    let Some(failure) = atomic_order(&args[4], name, diagnostics) else {
+        return (Type::Unknown, None, None);
+    };
+    if !valid_failure_order(success, failure) {
+        atomic_expectation(
+            name,
+            "a failure ordering no stronger than success and without release semantics",
+            &args[4],
+            diagnostics,
+        );
+        return (Type::Unknown, None, None);
+    }
+    (inner, None, None)
+}
+
+fn expect_atomic_arg_count(
+    name: &str,
+    span: Span,
+    args: &[Expr],
+    expected: usize,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> bool {
+    if args.len() == expected {
+        return true;
+    }
+    diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+        name,
+        format!("{expected} arguments"),
+        Some(span),
+    ));
+    false
+}
+
+fn atomic_pointee(
+    expr: &Expr,
+    require_mutable: bool,
+    name: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Type> {
+    match &expr.ty {
+        Type::Pointer {
+            pointee, mutable, ..
+        } if !require_mutable || *mutable => {
+            if let Type::Atomic(inner) = pointee.as_ref() {
+                Some(inner.as_ref().clone())
+            } else {
+                atomic_expectation(name, "a pointer to an atomic value", expr, diagnostics);
+                None
+            }
+        }
+        _ => {
+            atomic_expectation(
+                name,
+                if require_mutable {
+                    "a mutable pointer to an atomic value"
+                } else {
+                    "a pointer to an atomic value"
+                },
+                expr,
+                diagnostics,
+            );
+            None
+        }
+    }
+}
+
+fn atomic_order(expr: &Expr, name: &str, diagnostics: &mut Vec<Diagnostic>) -> Option<MemoryOrder> {
+    let Some(Value::MemoryOrder(order)) = expr.const_value.as_ref() else {
+        atomic_expectation(
+            name,
+            "an explicit atomic memory ordering",
+            expr,
+            diagnostics,
+        );
+        return None;
+    };
+    Some(*order)
+}
+
+fn atomic_expectation(
+    name: &str,
+    expectation: impl Into<String>,
+    expr: &Expr,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+        name,
+        expectation,
+        Some(expr.span),
+    ));
+}
+
+fn atomic_value_type_supported(ty: &Type) -> bool {
+    ty.supports_atomic_storage()
+}
+
+fn is_atomic_integer(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::U8 | Type::U16 | Type::U32 | Type::U64
+    )
+}
+
+fn valid_failure_order(success: MemoryOrder, failure: MemoryOrder) -> bool {
+    match failure {
+        MemoryOrder::Release | MemoryOrder::AcqRel => false,
+        MemoryOrder::Relaxed => true,
+        MemoryOrder::Acquire => matches!(
+            success,
+            MemoryOrder::Acquire | MemoryOrder::AcqRel | MemoryOrder::SeqCst
+        ),
+        MemoryOrder::SeqCst => matches!(success, MemoryOrder::SeqCst),
+    }
+}
+
+pub(crate) fn memory_order_for_member(name: &str) -> Option<MemoryOrder> {
+    match name {
+        "relaxed" => Some(MemoryOrder::Relaxed),
+        "acquire" => Some(MemoryOrder::Acquire),
+        "release" => Some(MemoryOrder::Release),
+        "acq_rel" => Some(MemoryOrder::AcqRel),
+        "seq_cst" => Some(MemoryOrder::SeqCst),
+        _ => None,
+    }
+}
+
+fn evaluate_no_arg_builtin(
+    name: &str,
+    result: Type,
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if !args.is_empty() {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            name,
+            "no arguments",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    (result, None, None)
+}
+
+fn evaluate_gc_receiver_builtin(
+    name: &str,
+    result: Type,
+    value: Option<Value>,
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if args.len() != 1 {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            name,
+            "no arguments",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    if args[0].ty != Type::Gc {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            name,
+            "a `GC` receiver",
+            Some(args[0].span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    (result, value, None)
+}
+
+fn evaluate_create_alloc_builtin(
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if args.len() != 1 {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@createAlloc",
+            "1 argument",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let Some(Value::Allocator(allocator)) = args[0].const_value.as_ref() else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@createAlloc",
+            "an allocator policy",
+            Some(args[0].span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    if matches!(allocator, AllocatorKind::Gc) {
+        diagnostics.push(Diagnostic::create_alloc_cannot_create_gc_allocator(Some(
+            args[0].span,
+        )));
+        return (Type::Unknown, None, None);
+    }
+    (Type::Allocator, Some(Value::Allocator(*allocator)), None)
+}
+
+fn evaluate_null_builtin(
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if args.len() != 1 {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@null",
+            "1 type argument",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let Some(Value::Type(target_ty @ (Type::Pointer { .. } | Type::UnknownArray { .. }))) =
+        args[0].const_value.as_ref()
+    else {
+        let actual = args[0].const_value.as_ref().and_then(|value| match value {
+            Value::Type(ty) => Some(ty.display()),
+            _ => None,
+        });
+        if let Some(actual) = actual {
+            diagnostics.push(Diagnostic::null_requires_pointer_type(
+                actual,
+                Some(args[0].span),
+            ));
+        } else {
+            diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+                "@null",
+                "a pointer type",
+                Some(args[0].span),
+            ));
+        }
+        return (Type::Unknown, None, None);
+    };
+    (
+        target_ty.clone(),
+        Some(Value::Null(target_ty.clone())),
+        None,
+    )
+}
+
+fn evaluate_compile_error_builtin(
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if args.len() != 1 {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@compileError",
+            "one string argument",
+            Some(callee_span),
+        ));
+    } else if args[0].ty != Type::String {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@compileError",
+            "a string argument",
+            Some(args[0].span),
+        ));
+    }
+    (Type::Unknown, None, None)
+}
+
+fn evaluate_link_builtin(
+    name: &str,
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let Some(arg) = args.first() else {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            name,
+            "one string argument",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    if !matches!(arg.kind, ExprKind::String(_)) {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            name,
+            "a string literal",
+            Some(arg.span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    (Type::Link, None, None)
+}
+
+fn evaluate_extern_builtin(
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if !matches!(args.len(), 3 | 4) {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@extern",
+            "3 arguments, or 4 with `.gc_unsafe`",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let Some(Value::Abi(abi)) = args[0].const_value.as_ref() else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@extern",
+            "an `Abi` as its first argument",
+            Some(args[0].span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    let ExprKind::String(symbol) = &args[1].kind else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@extern",
+            "a string literal as its second argument",
+            Some(args[1].span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    let Some(Value::Type(ty @ Type::Proc { .. })) = args[2].const_value.as_ref() else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@extern",
+            "a proc type as its third argument",
+            Some(args[2].span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    let gc_mode = match args.get(3) {
+        None => ExternGcMode::Safe,
+        Some(arg)
+            if matches!(
+                arg.const_value,
+                Some(Value::ExternGcMode(ExternGcMode::UnsafeBorrow))
+            ) =>
+        {
+            ExternGcMode::UnsafeBorrow
+        }
+        Some(arg) => {
+            diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+                "@extern",
+                "`.gc_unsafe` as its optional fourth argument",
+                Some(arg.span),
+            ));
+            return (Type::Unknown, None, None);
+        }
+    };
+    if gc_mode == ExternGcMode::Safe && ty.uses_gc_managed_refs() {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@extern",
+            "a signature without GC-managed references; add `.gc_unsafe` for a call-borrowed native reference",
+            Some(args[2].span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    if let Type::Proc { params, .. } = ty
+        && params.iter().any(|param| {
+            matches!(&param.ty, Type::Proc { .. })
+                && !c_callback_signature_uses_only_abi_types(&param.ty)
+        })
+    {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@extern",
+            "C callback signatures containing only C ABI-compatible value types",
+            Some(args[2].span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    (
+        ty.clone(),
+        Some(Value::ExternProc {
+            abi: *abi,
+            gc_mode,
+            symbol: symbol.clone(),
+            ty: ty.clone(),
+        }),
+        None,
+    )
+}
+
+fn c_callback_signature_uses_only_abi_types(ty: &Type) -> bool {
+    match ty {
+        Type::Unit
+        | Type::Bool
+        | Type::I8
+        | Type::I16
+        | Type::I32
+        | Type::I64
+        | Type::U8
+        | Type::U16
+        | Type::U32
+        | Type::U64
+        | Type::F32
+        | Type::F64
+        | Type::Pointer { .. }
+        | Type::UnknownArray { .. }
+        | Type::Aggregate(_) => true,
+        Type::FixedArray { element, .. } => c_callback_signature_uses_only_abi_types(element),
+        Type::Proc {
+            params,
+            return_type,
+        } => {
+            params
+                .iter()
+                .all(|param| c_callback_signature_uses_only_abi_types(&param.ty))
+                && c_callback_signature_uses_only_abi_types(return_type)
+        }
+        _ => false,
+    }
+}
+
+fn evaluate_cast_builtin(
+    kind: &BuiltinKind,
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let name = kind.name();
+    if args.len() != 2 {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            format!("@{name}"),
+            "2 arguments",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let Some(Value::Type(target_ty)) = args[0].const_value.as_ref() else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            format!("@{name}"),
+            "a type as its first argument",
+            Some(args[0].span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    let value = &args[1];
+    let valid = match kind {
+        BuiltinKind::IntCast => int_cast_allowed(target_ty, &value.ty, value.const_value.as_ref()),
+        BuiltinKind::Truncate => truncate_allowed(target_ty, &value.ty),
+        BuiltinKind::PtrCast => ptr_cast_allowed(target_ty, &value.ty),
+        _ => {
+            diagnostics.push(Diagnostic::compile_error(
+                format!("compiler routed non-cast builtin `@{name}` to cast evaluation"),
+                Some(callee_span),
+            ));
+            return (Type::Unknown, None, None);
+        }
+    };
+    if !valid {
+        diagnostics.push(Diagnostic::builtin_conversion_not_allowed(
+            format!("@{name}"),
+            value.ty.display(),
+            target_ty.display(),
+            Some(value.span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    (target_ty.clone(), None, None)
+}
+
+fn evaluate_mem_set_builtin(
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if args.len() != 2 {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@memSet",
+            "2 arguments",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let dst = &args[0];
+    let value = &args[1];
+    let Type::Slice {
+        element,
+        mutable: true,
+        ..
+    } = &dst.ty
+    else {
+        let diagnostic = if matches!(dst.ty, Type::Slice { .. }) {
+            Diagnostic::mem_set_destination_requires_mutable(Some(dst.span))
+        } else {
+            Diagnostic::mem_set_destination_requires_mutable_slice(dst.ty.display(), Some(dst.span))
+        };
+        diagnostics.push(diagnostic);
+        return (Type::Unknown, None, None);
+    };
+    if value.ty != Type::Unknown
+        && !types_compatible_with_value(element, &value.ty, value.const_value.as_ref())
+    {
+        diagnostics.push(Diagnostic::mem_set_value_type_mismatch(
+            element.display(),
+            value.ty.display(),
+            Some(value.span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    (Type::Unit, None, None)
+}
+
+fn evaluate_allocator_free(
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let Some(allocator_value) =
+        builtin_allocator_argument("allocator.free", callee_span, args, 2, diagnostics)
+    else {
+        return (Type::Unknown, None, None);
+    };
+    let allocator = allocator_kind_from_value(allocator_value);
+    if matches!(allocator, Some(kind) if !matches!(kind, AllocatorKind::C)) {
+        diagnostics.push(Diagnostic::allocator_free_unsupported(
+            AllocatorKind::C.display(),
+            Some(args[0].span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let value = &args[1];
+    if let (Some(value_allocator), Some(allocator)) = (value.ty.allocator_kind(), allocator)
+        && value_allocator != allocator
+    {
+        diagnostics.push(Diagnostic::allocator_value_mismatch(
+            "allocator.free",
+            allocator.display(),
+            value_allocator.display(),
+            Some(value.span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    if !matches!(value.ty, Type::Pointer { .. } | Type::Slice { .. }) {
+        diagnostics.push(Diagnostic::allocator_free_requires_pointer_or_slice(Some(
+            value.span,
+        )));
+        return (Type::Unknown, None, None);
+    }
+    (Type::Unit, None, None)
+}
+
+fn evaluate_this_builtin(
+    callee_span: Span,
+    args: &[Expr],
+    ctx: &ExprAnalysisCtx<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if !args.is_empty() {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@This",
+            "no arguments",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let this_ty = ctx.heads.iter().find_map(|head| match head {
+        DeclHead::Struct(item) if item.container_id == ctx.current_container_id => {
+            Some(Type::Aggregate(AggregateType {
+                decl_id: item.decl_id,
+                module_key: Some(item.canonical_path.module.clone()),
+                generated_identity: item.generated_identity.clone(),
+                name: item.name.clone().into(),
+            }))
+        }
+        _ => None,
+    });
+    match this_ty {
+        Some(ty) => (Type::Type, Some(Value::Type(ty)), None),
+        None if ctx.current_container_id == ContainerId(0) => (
+            Type::Type,
+            Some(Value::Type(Type::Module(CanonicalPath::new(
+                ctx.local_module.clone(),
+            )))),
+            None,
+        ),
+        None => {
+            diagnostics.push(Diagnostic::this_requires_type_container(Some(callee_span)));
+            (Type::Unknown, None, None)
+        }
+    }
+}
+
+fn evaluate_import_builtin(
+    callee_span: Span,
+    args: &[Expr],
+    ctx: &ExprAnalysisCtx<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let Some(arg) = args.first() else {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@import",
+            "one string argument",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    let ExprKind::String(target) = &arg.kind else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@import",
+            "a string literal",
+            Some(arg.span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    let Some(module_key) = resolve_import_target(ctx.local_module, target, arg.span, diagnostics)
+    else {
+        return (Type::Unknown, None, None);
+    };
+    let module_id = if module_key == *ctx.local_module {
+        ctx.local_module_id
+    } else if let Some(module) = ctx.module_registry.get_by_module_key(&module_key) {
+        module.module_id
+    } else {
+        diagnostics.push(Diagnostic::unknown_module(
+            CanonicalPath::new(module_key).mangle(),
+            Some(arg.span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    let canonical_path = CanonicalPath::new(module_key);
+    (
+        Type::Module(canonical_path.clone()),
+        Some(Value::Type(Type::Module(canonical_path.clone()))),
+        Some(Arc::new(ResolvedName {
+            name: target.clone(),
+            decl_id: None,
+            definition_module: canonical_path.module.clone(),
+            definition_module_id: module_id,
+            definition_span: arg.span,
+            kind: ResolvedKind::ContainerMember,
+            canonical_path: Some(canonical_path),
+        })),
+    )
+}
+
+fn evaluate_mem_copy_builtin(
+    kind: &BuiltinKind,
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let name = kind.name();
+    let expected_args = if matches!(kind, BuiltinKind::MemCopyN) {
+        3
+    } else {
+        2
+    };
+    if args.len() != expected_args {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            format!("@{name}"),
+            format!("{expected_args} arguments"),
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let dst = &args[0];
+    let src = &args[1];
+    let Type::Slice {
+        element: dst_element,
+        mutable: true,
+        zero_terminated: dst_zero_terminated,
+        gc_managed: dst_gc_managed,
+        allocator: dst_allocator,
+    } = &dst.ty
+    else {
+        let diagnostic = if matches!(dst.ty, Type::Slice { .. }) {
+            Diagnostic::mem_copy_destination_requires_mutable(Some(dst.span))
+        } else {
+            Diagnostic::mem_copy_destination_requires_mutable_slice(
+                dst.ty.display(),
+                Some(dst.span),
+            )
+        };
+        diagnostics.push(diagnostic);
+        return (Type::Unknown, None, None);
+    };
+    let Type::Slice {
+        element: src_element,
+        zero_terminated: src_zero_terminated,
+        gc_managed: src_gc_managed,
+        allocator: src_allocator,
+        ..
+    } = &src.ty
+    else {
+        diagnostics.push(Diagnostic::mem_copy_source_requires_slice(
+            src.ty.display(),
+            Some(src.span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    if dst_zero_terminated != src_zero_terminated
+        || dst_gc_managed != src_gc_managed
+        || dst_allocator != src_allocator
+        || dst_element.as_ref() != src_element.as_ref()
+    {
+        diagnostics.push(Diagnostic::mem_copy_slice_storage_mismatch(
+            format!("@{name}"),
+            dst.ty.display(),
+            src.ty.display(),
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    if let Some(count) = args.get(2)
+        && !validate_nonnegative_length("@memCopyN", "count", count, diagnostics)
+    {
+        return (Type::Unknown, None, None);
+    }
+    if let Some(diagnostic) = mem_copy_overlap_diagnostic(name, dst, src, args.get(2), callee_span)
+    {
+        diagnostics.push(diagnostic);
+        return (Type::Unknown, None, None);
+    }
+    (Type::Unit, None, None)
+}
+
+fn evaluate_allocator_realloc(
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let Some(allocator_value) =
+        builtin_allocator_argument("allocator.realloc", callee_span, args, 3, diagnostics)
+    else {
+        return (Type::Unknown, None, None);
+    };
+    let allocator = allocator_kind_from_value(allocator_value);
+    if let Some(allocator @ (AllocatorKind::Arena | AllocatorKind::Stack)) = allocator {
+        diagnostics.push(Diagnostic::allocator_unsupported_operation(
+            "allocator.realloc",
+            allocator.display(),
+            Some(args[0].span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let value = &args[1];
+    let Type::Slice {
+        element,
+        zero_terminated,
+        mutable,
+        gc_managed,
+        allocator: value_allocator,
+    } = &value.ty
+    else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "allocator.realloc",
+            "a slice value",
+            Some(value.span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    if let (Some(value_allocator), Some(allocator)) = (value_allocator, allocator)
+        && *value_allocator != allocator
+    {
+        diagnostics.push(Diagnostic::allocator_value_mismatch(
+            "allocator.realloc",
+            allocator.display(),
+            value_allocator.display(),
+            Some(value.span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    if !validate_nonnegative_length("allocator.realloc", "length", &args[2], diagnostics) {
+        return (Type::Unknown, None, None);
+    }
+    (
+        Type::Slice {
+            element: Arc::clone(element),
+            zero_terminated: *zero_terminated,
+            mutable: *mutable,
+            gc_managed: *gc_managed,
+            allocator,
+        },
+        None,
+        None,
+    )
+}
+
+fn evaluate_allocator_create(
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let Some((allocator_value, element_ty)) =
+        allocator_element_type("allocator.create", callee_span, args, 2, diagnostics)
+    else {
+        return (Type::Unknown, None, None);
+    };
+    (
+        Type::Pointer {
+            pointee: Arc::new(element_ty.clone()),
+            mutable: true,
+            gc_managed: matches!(
+                allocator_value.const_value,
+                Some(Value::Allocator(AllocatorKind::Gc))
+            ),
+            allocator: allocator_kind_from_value(allocator_value),
+        },
+        None,
+        None,
+    )
+}
+
+fn evaluate_allocator_alloc(
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let Some((allocator_value, element_ty)) =
+        allocator_element_type("allocator.alloc", callee_span, args, 3, diagnostics)
+    else {
+        return (Type::Unknown, None, None);
+    };
+    if !validate_nonnegative_length("allocator.alloc", "length", &args[2], diagnostics) {
+        return (Type::Unknown, None, None);
+    }
+    (
+        Type::Slice {
+            element: Arc::new(element_ty.clone()),
+            zero_terminated: false,
+            mutable: true,
+            gc_managed: matches!(
+                allocator_value.const_value,
+                Some(Value::Allocator(AllocatorKind::Gc))
+            ),
+            allocator: allocator_kind_from_value(allocator_value),
+        },
+        None,
+        None,
+    )
+}
+
+fn allocator_element_type<'a>(
+    name: &str,
+    callee_span: Span,
+    args: &'a [Expr],
+    expected_args: usize,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<(&'a Expr, &'a Type)> {
+    let allocator =
+        builtin_allocator_argument(name, callee_span, args, expected_args, diagnostics)?;
+    let type_arg = &args[1];
+    let Some(Value::Type(element_ty)) = type_arg.const_value.as_ref() else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            name,
+            "a type as its first argument",
+            Some(type_arg.span),
+        ));
+        return None;
+    };
+    if !gc_allocatable_type(element_ty) {
+        diagnostics.push(Diagnostic::allocator_cannot_allocate_comptime_only(
+            name,
+            element_ty.display(),
+            Some(type_arg.span),
+        ));
+        return None;
+    }
+    Some((allocator, element_ty))
+}
+
+fn validate_nonnegative_length(
+    builtin: &str,
+    argument: &str,
+    value: &Expr,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> bool {
+    if !gc_length_argument_valid(value) {
+        diagnostics.push(Diagnostic::builtin_integer_argument_type_mismatch(
+            builtin,
+            argument,
+            value.ty.display(),
+            Some(value.span),
+        ));
+        return false;
+    }
+    if matches!(value.const_value, Some(Value::Int(value)) if value < 0) {
+        diagnostics.push(Diagnostic::builtin_integer_argument_negative(
+            builtin,
+            argument,
+            Some(value.span),
+        ));
+        return false;
+    }
+    true
 }
 
 fn int_cast_allowed(target: &Type, actual: &Type, const_value: Option<&Value>) -> bool {
@@ -860,8 +1336,8 @@ fn mem_copy_overlap_diagnostic(
         return None;
     }
 
-    Some(Diagnostic::error(
-        format!("@{name} source and destination overlap; overlapping copies are not allowed"),
+    Some(Diagnostic::mem_copy_overlap(
+        format!("@{name}"),
         Some(if src.span == Span::new(0, 0) {
             callee_span
         } else {
@@ -937,16 +1413,18 @@ pub(crate) fn builtin_allocator_argument<'a>(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<&'a Expr> {
     if args.len() != explicit_len {
-        diagnostics.push(Diagnostic::error(
-            format!("{builtin_name} expects {explicit_len} arguments"),
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            builtin_name,
+            format!("{explicit_len} arguments"),
             Some(builtin_span),
         ));
         return None;
     }
     let allocator_value = &args[0];
     if allocator_value.ty != Type::Allocator {
-        diagnostics.push(Diagnostic::error(
-            format!("{builtin_name} expects an `Allocator` as its first argument"),
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            builtin_name,
+            "an `Allocator` as its first argument",
             Some(allocator_value.span),
         ));
         return None;

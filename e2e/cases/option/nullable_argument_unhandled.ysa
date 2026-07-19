@@ -1,6 +1,6 @@
-takes :: proc(value: i32) void {}
+pub takes :: proc(value: i32) void {}
 
-main :: proc() void {
+pub main :: proc() void {
     maybe : ?i32 = None
     takes(maybe)
 }

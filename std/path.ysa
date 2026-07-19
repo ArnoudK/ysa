@@ -1,9 +1,9 @@
-is_separator :: proc(byte: u8) bool {
+pub is_separator :: proc(byte: u8) bool {
     slash : u8 : 47
     return byte == slash
 }
 
-trim_trailing_separators :: proc(path: []u8) []u8 {
+pub trim_trailing_separators :: proc(path: []u8) []u8 {
     end : u64 = path.len
     while end > 1 {
         match is_separator(path.ptr[end - 1]) {
@@ -18,7 +18,7 @@ trim_trailing_separators :: proc(path: []u8) []u8 {
     return path[0..end]
 }
 
-basename :: proc(path: []u8) []u8 {
+pub basename :: proc(path: []u8) []u8 {
     trimmed :: trim_trailing_separators(path)
     index : u64 = trimmed.len
     while index > 0 {
@@ -33,7 +33,7 @@ basename :: proc(path: []u8) []u8 {
     return trimmed
 }
 
-dirname :: proc(path: []u8) []u8 {
+pub dirname :: proc(path: []u8) []u8 {
     trimmed :: trim_trailing_separators(path)
     index : u64 = trimmed.len
     while index > 0 {
@@ -55,7 +55,7 @@ dirname :: proc(path: []u8) []u8 {
     return path[0..0]
 }
 
-extension :: proc(path: []u8) ?[]u8 {
+pub extension :: proc(path: []u8) ?[]u8 {
     name :: basename(path)
     index : u64 = name.len
     while index > 0 {
@@ -78,7 +78,7 @@ extension :: proc(path: []u8) ?[]u8 {
     return None
 }
 
-join_needs_separator :: proc(left: []u8, right: []u8) bool {
+pub join_needs_separator :: proc(left: []u8, right: []u8) bool {
     match left.len == 0 {
         true => {
             return false

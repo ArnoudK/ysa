@@ -7,11 +7,18 @@ use ysa_syntax::{
     TagSyntax, TypeSyntax, WhileSyntax, parse,
 };
 
+/// Failure returned when source cannot be formatted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FormatError {
+    /// Parsing failed; contains every source-located parser diagnostic.
     Parse(Vec<Diagnostic>),
 }
 
+/// Parses and canonically formats a complete YSA source file.
+///
+/// # Errors
+///
+/// Returns all parser diagnostics when the source is not syntactically valid.
 pub fn format_source(source: &str) -> Result<String, FormatError> {
     let parsed = parse(source);
     if !parsed.diagnostics.is_empty() {
@@ -21,6 +28,8 @@ pub fn format_source(source: &str) -> Result<String, FormatError> {
     Ok(format_module(&parsed.module))
 }
 
+/// Canonically formats an already parsed syntax module.
+#[must_use]
 pub fn format_module(module: &ModuleSyntax) -> String {
     let mut out = String::new();
 
@@ -28,18 +37,43 @@ pub fn format_module(module: &ModuleSyntax) -> String {
         if index > 0 {
             out.push('\n');
         }
-        match item {
-            ItemSyntax::Directive(item) => format_directive(&mut out, item),
-            ItemSyntax::Struct(item) => format_struct(&mut out, item),
-            ItemSyntax::Tag(item) => format_tag(&mut out, item),
-            ItemSyntax::Error(item) => format_error(&mut out, item),
-            ItemSyntax::Protocol(item) => format_protocol(&mut out, item),
-            ItemSyntax::Const(item) => format_const(&mut out, item, 0),
-            ItemSyntax::Proc(item) => format_proc(&mut out, item),
-        }
+        format_item(&mut out, item, 0, false);
     }
 
     out
+}
+
+fn format_item(out: &mut String, item: &ItemSyntax, indent: usize, public: bool) {
+    match item {
+        ItemSyntax::Public { item, .. } => format_item(out, item, indent, true),
+        ItemSyntax::Test(item) => {
+            out.push_str(&" ".repeat(indent));
+            out.push_str("@test(");
+            format_string_literal(out, &item.display_name);
+            out.push_str(") {\n");
+            format_block(out, &item.body, indent + 4);
+            out.push_str(&" ".repeat(indent));
+            out.push_str("}\n");
+        }
+        ItemSyntax::Directive(item) => {
+            out.push_str(&" ".repeat(indent));
+            format_directive(out, item);
+        }
+        ItemSyntax::Struct(item) => format_struct_with_indent(out, item, indent, public),
+        ItemSyntax::Tag(item) => format_tag_with_indent(out, item, indent, public),
+        ItemSyntax::Error(item) => format_error_with_indent(out, item, indent, public),
+        ItemSyntax::Protocol(item) => format_protocol_with_indent(out, item, indent, public),
+        ItemSyntax::Const(item) => format_const(out, item, indent, public),
+        ItemSyntax::Proc(item) => format_proc_with_indent(out, item, indent, public),
+    }
+}
+
+fn format_decl_start(out: &mut String, indent: usize, public: bool, name: &str) {
+    out.push_str(&" ".repeat(indent));
+    if public {
+        out.push_str("pub ");
+    }
+    out.push_str(name);
 }
 
 fn format_directive(out: &mut String, item: &DirectiveSyntax) {
@@ -47,44 +81,31 @@ fn format_directive(out: &mut String, item: &DirectiveSyntax) {
     out.push('\n');
 }
 
-fn format_struct(out: &mut String, item: &StructSyntax) {
-    format_struct_with_indent(out, item, 0);
-}
-
-fn format_tag(out: &mut String, item: &TagSyntax) {
-    format_note(out, &item.note, 0);
-    out.push_str(&item.name);
+fn format_tag_with_indent(out: &mut String, item: &TagSyntax, indent: usize, public: bool) {
+    format_note(out, item.note.as_ref(), indent);
+    format_decl_start(out, indent, public, &item.name);
     out.push_str(" :: tag {\n");
     for variant in &item.variants {
-        out.push_str("    ");
+        out.push_str(&" ".repeat(indent + 4));
         format_field(out, variant);
         out.push_str(",\n");
     }
+    out.push_str(&" ".repeat(indent));
     out.push('}');
     out.push('\n');
 }
 
-fn format_error(out: &mut String, item: &ErrorSyntax) {
-    format_error_with_indent(out, item, 0);
-}
-
-fn format_protocol(out: &mut String, item: &ProtocolSyntax) {
-    format_protocol_with_indent(out, item, 0);
-}
-
-fn format_const(out: &mut String, item: &ConstSyntax, indent: usize) {
-    format_note(out, &item.note, indent);
-    out.push_str(&" ".repeat(indent));
-    out.push_str(&item.name);
+fn format_const(out: &mut String, item: &ConstSyntax, indent: usize, public: bool) {
+    format_note(out, item.note.as_ref(), indent);
+    format_decl_start(out, indent, public, &item.name);
     out.push_str(" :: ");
     format_expr(out, &item.value);
     out.push('\n');
 }
 
-fn format_error_with_indent(out: &mut String, item: &ErrorSyntax, indent: usize) {
-    format_note(out, &item.note, indent);
-    out.push_str(&" ".repeat(indent));
-    out.push_str(&item.name);
+fn format_error_with_indent(out: &mut String, item: &ErrorSyntax, indent: usize, public: bool) {
+    format_note(out, item.note.as_ref(), indent);
+    format_decl_start(out, indent, public, &item.name);
     out.push_str(" :: error {\n");
     for variant in &item.variants {
         out.push_str(&" ".repeat(indent + 4));
@@ -96,10 +117,9 @@ fn format_error_with_indent(out: &mut String, item: &ErrorSyntax, indent: usize)
     out.push('\n');
 }
 
-fn format_struct_with_indent(out: &mut String, item: &StructSyntax, indent: usize) {
-    format_note(out, &item.note, indent);
-    out.push_str(&" ".repeat(indent));
-    out.push_str(&item.name);
+fn format_struct_with_indent(out: &mut String, item: &StructSyntax, indent: usize, public: bool) {
+    format_note(out, item.note.as_ref(), indent);
+    format_decl_start(out, indent, public, &item.name);
     out.push_str(" :: struct {\n");
     for member in &item.members {
         format_struct_member(out, member, indent + 4);
@@ -116,35 +136,7 @@ fn format_struct_member(out: &mut String, member: &StructMemberSyntax, indent: u
             format_field(out, field);
             out.push_str(",\n");
         }
-        StructMemberSyntax::Item(ItemSyntax::Struct(item)) => {
-            format_struct_with_indent(out, item, indent);
-        }
-        StructMemberSyntax::Item(ItemSyntax::Tag(item)) => {
-            format_note(out, &item.note, indent);
-            out.push_str(&" ".repeat(indent));
-            out.push_str(&item.name);
-            out.push_str(" :: tag {\n");
-            for variant in &item.variants {
-                out.push_str(&" ".repeat(indent + 4));
-                format_field(out, variant);
-                out.push_str(",\n");
-            }
-            out.push_str(&" ".repeat(indent));
-            out.push_str("}\n");
-        }
-        StructMemberSyntax::Item(ItemSyntax::Error(item)) => {
-            format_error_with_indent(out, item, indent);
-        }
-        StructMemberSyntax::Item(ItemSyntax::Protocol(item)) => {
-            format_protocol_with_indent(out, item, indent);
-        }
-        StructMemberSyntax::Item(ItemSyntax::Const(item)) => {
-            format_const(out, item, indent);
-        }
-        StructMemberSyntax::Item(ItemSyntax::Proc(item)) => {
-            format_proc_with_indent(out, item, indent);
-        }
-        StructMemberSyntax::Item(ItemSyntax::Directive(_)) => unreachable!(),
+        StructMemberSyntax::Item(item) => format_item(out, item, indent, false),
     }
 }
 
@@ -154,17 +146,17 @@ fn format_field(out: &mut String, field: &FieldSyntax) {
     format_type(out, &field.ty);
 }
 
-fn format_proc(out: &mut String, item: &ProcSyntax) {
-    format_proc_with_indent(out, item, 0);
-}
-
-fn format_protocol_with_indent(out: &mut String, item: &ProtocolSyntax, indent: usize) {
-    format_note(out, &item.note, indent);
-    out.push_str(&" ".repeat(indent));
-    out.push_str(&item.name);
+fn format_protocol_with_indent(
+    out: &mut String,
+    item: &ProtocolSyntax,
+    indent: usize,
+    public: bool,
+) {
+    format_note(out, item.note.as_ref(), indent);
+    format_decl_start(out, indent, public, &item.name);
     out.push_str(" :: protocol {\n");
     for method in &item.methods {
-        format_proc_signature_with_indent(out, method, indent + 4);
+        format_proc_signature_with_indent(out, method, indent + 4, false);
         out.push('\n');
     }
     out.push_str(&" ".repeat(indent));
@@ -172,8 +164,8 @@ fn format_protocol_with_indent(out: &mut String, item: &ProtocolSyntax, indent: 
     out.push('\n');
 }
 
-fn format_proc_with_indent(out: &mut String, item: &ProcSyntax, indent: usize) {
-    format_proc_signature_with_indent(out, item, indent);
+fn format_proc_with_indent(out: &mut String, item: &ProcSyntax, indent: usize, public: bool) {
+    format_proc_signature_with_indent(out, item, indent, public);
     out.push_str(" {\n");
     format_block(out, &item.body, indent + 4);
     out.push_str(&" ".repeat(indent));
@@ -181,10 +173,14 @@ fn format_proc_with_indent(out: &mut String, item: &ProcSyntax, indent: usize) {
     out.push('\n');
 }
 
-fn format_proc_signature_with_indent(out: &mut String, item: &ProcSyntax, indent: usize) {
-    format_note(out, &item.note, indent);
-    out.push_str(&" ".repeat(indent));
-    out.push_str(&item.name);
+fn format_proc_signature_with_indent(
+    out: &mut String,
+    item: &ProcSyntax,
+    indent: usize,
+    public: bool,
+) {
+    format_note(out, item.note.as_ref(), indent);
+    format_decl_start(out, indent, public, &item.name);
     if item.comptime {
         out.push_str(" :: comptime proc");
     } else {
@@ -256,11 +252,11 @@ fn format_block(out: &mut String, block: &BlockSyntax, indent: usize) {
 fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
     match statement {
         StmtSyntax::Binding(statement) => {
-            format_note(out, &statement.note, indent);
+            format_note(out, statement.note.as_ref(), indent);
             if statement.note.is_some() {
                 out.push_str(&" ".repeat(indent));
             }
-            format_binding(out, statement)
+            format_binding(out, statement);
         }
         StmtSyntax::Assign(statement) => {
             format_place(out, &statement.target);
@@ -270,18 +266,24 @@ fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
         StmtSyntax::Match(statement) => format_match(out, statement, indent),
         StmtSyntax::For(statement) => format_for(out, statement, indent),
         StmtSyntax::While(statement) => format_while(out, statement, indent),
-        StmtSyntax::Defer(block) => format_defer(out, block, indent),
+        StmtSyntax::Defer { block, .. } => format_defer(out, block, indent),
         StmtSyntax::Break(_) => out.push_str("break"),
         StmtSyntax::Continue(_) => out.push_str("continue"),
         StmtSyntax::Give(expr) => {
             out.push_str("give ");
             format_expr(out, expr);
         }
-        StmtSyntax::Return(Some(expr)) => {
+        StmtSyntax::Return {
+            value: Some(expr), ..
+        } => {
             out.push_str("return ");
             format_expr(out, expr);
         }
-        StmtSyntax::Return(None) => out.push_str("return"),
+        StmtSyntax::Return { value: None, .. } => out.push_str("return"),
+        StmtSyntax::Discard { value, .. } => {
+            out.push_str("_ = ");
+            format_expr(out, value);
+        }
         StmtSyntax::Expr(expr) => format_expr(out, expr),
     }
 }
@@ -290,8 +292,7 @@ fn format_binding(out: &mut String, binding: &BindingSyntax) {
     out.push_str(&binding.name);
     match (&binding.ty, binding.reassignable, binding.mutable) {
         (None, false, false) => out.push_str(" :: "),
-        (None, true, false) => out.push_str(" := "),
-        (None, _, true) => out.push_str(" := "),
+        (None, true, false) | (None, _, true) => out.push_str(" := "),
         (Some(ty), false, false) => {
             out.push_str(" : ");
             format_type(out, ty);
@@ -302,12 +303,7 @@ fn format_binding(out: &mut String, binding: &BindingSyntax) {
             format_type(out, ty);
             out.push_str(" = ");
         }
-        (Some(ty), true, true) => {
-            out.push_str(" : mut ");
-            format_type(out, ty);
-            out.push_str(" = ");
-        }
-        (Some(ty), false, true) => {
+        (Some(ty), _, true) => {
             out.push_str(" : mut ");
             format_type(out, ty);
             out.push_str(" = ");
@@ -323,6 +319,10 @@ fn format_match(out: &mut String, match_stmt: &MatchSyntax, indent: usize) {
     for arm in &match_stmt.arms {
         out.push_str(&" ".repeat(indent + 4));
         format_match_pattern(out, &arm.pattern);
+        if let Some(guard) = &arm.guard {
+            out.push_str(" if ");
+            format_expr(out, guard);
+        }
         out.push_str(" => {\n");
         format_block(out, &arm.block, indent + 8);
         out.push_str(&" ".repeat(indent + 4));
@@ -378,35 +378,64 @@ fn format_defer(out: &mut String, block: &BlockSyntax, indent: usize) {
 fn format_match_pattern(out: &mut String, pattern: &MatchPatternSyntax) {
     match pattern {
         MatchPatternSyntax::Wildcard(_) => out.push('_'),
+        MatchPatternSyntax::Binding(name, _) => out.push_str(name),
         MatchPatternSyntax::Int(value, _) => out.push_str(&value.to_string()),
-        MatchPatternSyntax::Bool(value, _) => out.push_str(if *value { "true" } else { "false" }),
-        MatchPatternSyntax::String(value, _) => {
-            out.push('"');
-            out.push_str(value);
-            out.push('"');
+        MatchPatternSyntax::IntRange {
+            start,
+            end,
+            inclusive,
+            ..
+        } => {
+            out.push_str(&start.to_string());
+            out.push_str(if *inclusive { "..=" } else { "..<" });
+            out.push_str(&end.to_string());
         }
-        MatchPatternSyntax::TagVariant { name, binding, .. } => {
+        MatchPatternSyntax::Bool(value, _) => out.push_str(if *value { "true" } else { "false" }),
+        MatchPatternSyntax::String(value, _) => format_string_literal(out, value),
+        MatchPatternSyntax::TagVariant { name, payload, .. } => {
             out.push('.');
             out.push_str(name);
-            if let Some(binding) = binding {
+            if let Some(payload) = payload {
                 out.push_str(" |");
-                match binding {
-                    ysa_syntax::OptionPatternBindingSyntax::Wildcard(_) => out.push('_'),
-                    ysa_syntax::OptionPatternBindingSyntax::Name(name, _) => out.push_str(name),
-                }
+                format_match_pattern(out, payload);
                 out.push('|');
             }
         }
         MatchPatternSyntax::OptionNone(_) => out.push_str("None"),
-        MatchPatternSyntax::OptionSome { binding, .. } => {
+        MatchPatternSyntax::OptionSome { payload, .. } => {
             out.push_str("Some(");
-            match binding {
-                ysa_syntax::OptionPatternBindingSyntax::Wildcard(_) => out.push('_'),
-                ysa_syntax::OptionPatternBindingSyntax::Name(name, _) => out.push_str(name),
-            }
+            format_match_pattern(out, payload);
             out.push(')');
         }
+        MatchPatternSyntax::Struct { fields, .. } => {
+            out.push_str("{ ");
+            for (index, field) in fields.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&field.name);
+                out.push_str(": ");
+                format_match_pattern(out, &field.pattern);
+            }
+            out.push_str(" }");
+        }
     }
+}
+
+fn format_string_literal(out: &mut String, value: &str) {
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
 }
 
 fn format_place(out: &mut String, place: &PlaceSyntax) {
@@ -427,16 +456,16 @@ fn format_place(out: &mut String, place: &PlaceSyntax) {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive syntax formatting table keeps every expression variant visibly covered"
+)]
 fn format_expr(out: &mut String, expr: &ExprSyntax) {
     match expr {
         ExprSyntax::Int(value, _) => out.push_str(&value.to_string()),
         ExprSyntax::Float(bits, _) => out.push_str(&f64::from_bits(*bits).to_string()),
         ExprSyntax::Bool(value, _) => out.push_str(if *value { "true" } else { "false" }),
-        ExprSyntax::String(value, _) => {
-            out.push('"');
-            out.push_str(value);
-            out.push('"');
-        }
+        ExprSyntax::String(value, _) => format_string_literal(out, value),
         ExprSyntax::ArrayValue(values, _) => {
             out.push('[');
             for (index, value) in values.iter().enumerate() {
@@ -608,8 +637,13 @@ fn format_struct_value_field(out: &mut String, field: &StructValueFieldSyntax) {
     format_expr(out, &field.value);
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive syntax formatting table keeps every type variant visibly covered"
+)]
 fn format_type(out: &mut String, ty: &TypeSyntax) {
     match ty {
+        TypeSyntax::Invalid { .. } => out.push_str("<invalid>"),
         TypeSyntax::Builtin { kind, .. } => out.push_str(kind.name()),
         TypeSyntax::Named { name, .. } => out.push_str(name),
         TypeSyntax::Path { segments, .. } => {
@@ -740,7 +774,7 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
     }
 }
 
-fn format_note(out: &mut String, note: &Option<Note>, indent: usize) {
+fn format_note(out: &mut String, note: Option<&Note>, indent: usize) {
     let Some(note) = note else {
         return;
     };

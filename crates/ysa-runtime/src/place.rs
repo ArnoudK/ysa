@@ -1,12 +1,11 @@
-use std::collections::HashMap;
-
 use ysa_diagnostics::Span;
 use ysa_mir::{LocalId, MirModule, Place, PlaceIndex, Projection, Statement};
 use ysa_sema::Type;
 
 use crate::{
-    eval::{RuntimeHeap, display_type},
-    types::{RuntimeAllocationId, RuntimeError, RuntimePointer, RuntimeValue},
+    eval::{display_type, local_value, local_value_mut, set_local_value},
+    heap::{RuntimeLocals, RuntimeState},
+    types::{RuntimeAllocationId, RuntimeError, RuntimeFrameId, RuntimePointer, RuntimeValue},
 };
 
 #[derive(Clone, Debug)]
@@ -17,55 +16,131 @@ struct ResolvedRuntimePlace {
 
 #[derive(Clone, Copy, Debug)]
 enum RuntimePlaceRoot {
-    Local(LocalId),
+    Frame {
+        frame: RuntimeFrameId,
+        local: LocalId,
+    },
     Heap {
         allocation: RuntimeAllocationId,
         element_index: usize,
     },
 }
 
-fn aggregate_key(aggregate: &ysa_sema::AggregateType) -> (ysa_sema::ModuleKey, ysa_sema::DeclId) {
-    (
-        aggregate.module_key.clone().unwrap_or_else(|| {
-            panic!(
-                "TODO: runtime aggregate `{}` missing module identity",
-                aggregate.name
-            )
-        }),
-        aggregate.decl_id,
-    )
-}
-
-fn aggregate_shape<'a>(
-    module: &'a MirModule,
-    aggregate: &ysa_sema::AggregateType,
-) -> Option<&'a ysa_mir::MirStruct> {
-    module.structs.get(&aggregate_key(aggregate))
-}
-
 pub(crate) fn eval_place(
     place: &Place,
-    locals: &HashMap<LocalId, RuntimeValue>,
-    heap: &RuntimeHeap,
+    frame: RuntimeFrameId,
+    state: &RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
-    let resolved = resolve_runtime_place(place, locals, heap, None, None)?;
-    eval_resolved_place(&resolved, locals, heap)
+    let resolved = resolve_runtime_place(place, frame, state, None, None)?;
+    eval_resolved_place(&resolved, state)
+}
+
+pub(crate) fn address_of_place(
+    place: &Place,
+    frame: RuntimeFrameId,
+    state: &RuntimeState,
+    source_path: Option<String>,
+    span: Option<Span>,
+) -> Result<RuntimePointer, RuntimeError> {
+    let resolved = resolve_runtime_place(place, frame, state, source_path, span)?;
+    Ok(match resolved.root {
+        RuntimePlaceRoot::Frame { frame, local } => RuntimePointer::Frame {
+            frame,
+            local,
+            projections: resolved.projections,
+        },
+        RuntimePlaceRoot::Heap {
+            allocation,
+            element_index,
+        } => RuntimePointer::Heap {
+            allocation,
+            element_index,
+            projections: resolved.projections,
+        },
+    })
+}
+
+pub(crate) fn eval_pointer(
+    pointer: &RuntimePointer,
+    state: &RuntimeState,
+    source_path: Option<String>,
+    span: Option<Span>,
+) -> Result<RuntimeValue, RuntimeError> {
+    let resolved = resolved_pointer(pointer, source_path, span)?;
+    eval_resolved_place(&resolved, state)
+}
+
+pub(crate) fn assign_pointer(
+    pointer: &RuntimePointer,
+    value: RuntimeValue,
+    state: &mut RuntimeState,
+    source_path: Option<String>,
+    span: Option<Span>,
+) -> Result<(), RuntimeError> {
+    let resolved = resolved_pointer(pointer, source_path.clone(), span)?;
+    assign_resolved_place(&resolved, value, state, source_path, span)
+}
+
+fn resolved_pointer(
+    pointer: &RuntimePointer,
+    source_path: Option<String>,
+    span: Option<Span>,
+) -> Result<ResolvedRuntimePlace, RuntimeError> {
+    match pointer {
+        RuntimePointer::Frame {
+            frame,
+            local,
+            projections,
+        } => Ok(ResolvedRuntimePlace {
+            root: RuntimePlaceRoot::Frame {
+                frame: *frame,
+                local: *local,
+            },
+            projections: projections.clone(),
+        }),
+        RuntimePointer::Heap {
+            allocation,
+            element_index,
+            projections,
+        } => Ok(ResolvedRuntimePlace {
+            root: RuntimePlaceRoot::Heap {
+                allocation: *allocation,
+                element_index: *element_index,
+            },
+            projections: projections.clone(),
+        }),
+        RuntimePointer::Dangling => Err(RuntimeError::message(
+            "atomic operation used a dangling pointer",
+            source_path,
+            span,
+        )),
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct AssignContext {
+    pub(crate) root_ty: Type,
+    pub(crate) source_path: Option<String>,
+    pub(crate) span: Option<Span>,
 }
 
 pub(crate) fn assign_place(
     module: &MirModule,
     place: &Place,
     value: RuntimeValue,
-    locals: &mut HashMap<LocalId, RuntimeValue>,
-    heap: &mut RuntimeHeap,
-    root_ty: &Type,
-    source_path: Option<String>,
-    span: Option<Span>,
+    frame: RuntimeFrameId,
+    state: &mut RuntimeState,
+    context: AssignContext,
 ) -> Result<(), RuntimeError> {
-    let resolved = resolve_runtime_place(place, locals, heap, source_path.clone(), span)?;
-    let target_ty = place_target_type(module, place, root_ty, source_path.clone(), span)?;
+    let AssignContext {
+        root_ty,
+        source_path,
+        span,
+    } = context;
+    let resolved = resolve_runtime_place(place, frame, state, source_path.clone(), span)?;
+    let target_ty = place_target_type(module, place, &root_ty, source_path.as_ref(), span)?;
     let value = coerce_runtime_value(value, &target_ty, source_path.clone(), span)?;
-    assign_resolved_place(&resolved, value, locals, heap, source_path, span)
+    assign_resolved_place(&resolved, value, state, source_path, span)
 }
 
 fn assign_projected_value(
@@ -127,27 +202,39 @@ fn assign_projected_value(
 fn assign_resolved_place(
     place: &ResolvedRuntimePlace,
     value: RuntimeValue,
-    locals: &mut HashMap<LocalId, RuntimeValue>,
-    heap: &mut RuntimeHeap,
+    state: &mut RuntimeState,
     source_path: Option<String>,
     span: Option<Span>,
 ) -> Result<(), RuntimeError> {
     match place.root {
-        RuntimePlaceRoot::Local(local) => {
+        RuntimePlaceRoot::Frame { frame, local } => {
+            let locals = &mut state
+                .frame_mut(frame)
+                .ok_or_else(|| {
+                    RuntimeError::message(
+                        "runtime pointer references a frame that is no longer live",
+                        source_path.clone(),
+                        span,
+                    )
+                })?
+                .locals;
             if place.projections.is_empty() {
-                locals.insert(local, value);
-                return Ok(());
+                return set_local_value(locals, local, value, source_path, span);
             }
-            let root = locals.get_mut(&local).ok_or_else(|| {
-                RuntimeError::message("uninitialized local", source_path.clone(), span)
-            })?;
+            let root = local_value_mut(
+                locals,
+                local,
+                "uninitialized local",
+                source_path.clone(),
+                span,
+            )?;
             assign_projected_value(root, &place.projections, value, source_path, span)
         }
         RuntimePlaceRoot::Heap {
             allocation,
             element_index,
         } => {
-            let allocation = heap.allocations.get_mut(&allocation).ok_or_else(|| {
+            let allocation = state.heap.allocation_mut(allocation).ok_or_else(|| {
                 RuntimeError::message(
                     "runtime heap allocation not found (possibly freed)",
                     source_path.clone(),
@@ -168,109 +255,32 @@ fn assign_resolved_place(
 
 fn resolve_runtime_place(
     place: &Place,
-    locals: &HashMap<LocalId, RuntimeValue>,
-    heap: &RuntimeHeap,
+    frame: RuntimeFrameId,
+    state: &RuntimeState,
     source_path: Option<String>,
     span: Option<Span>,
 ) -> Result<ResolvedRuntimePlace, RuntimeError> {
     let mut resolved = ResolvedRuntimePlace {
-        root: RuntimePlaceRoot::Local(place.local),
+        root: RuntimePlaceRoot::Frame {
+            frame,
+            local: place.local,
+        },
         projections: Vec::new(),
     };
 
     for projection in &place.projections {
         match projection {
             Projection::Field(index) => resolved.projections.push(Projection::Field(*index)),
-            Projection::Index(index) => {
-                let value = eval_resolved_place(&resolved, locals, heap)?;
-                let index = eval_place_index(index, locals, heap, source_path.clone(), span)?;
-                let index = usize::try_from(index).map_err(|_| {
-                    RuntimeError::message(
-                        "runtime index must be non-negative",
-                        source_path.clone(),
-                        span,
-                    )
-                })?;
-                match value {
-                    RuntimeValue::Slice(slice) => {
-                        if index >= slice.len {
-                            return Err(RuntimeError::message(
-                                "runtime slice index out of bounds",
-                                source_path,
-                                span,
-                            ));
-                        }
-                        let allocation = slice.allocation.ok_or_else(|| {
-                            RuntimeError::message(
-                                "runtime slice has no backing allocation",
-                                source_path.clone(),
-                                span,
-                            )
-                        })?;
-                        resolved = ResolvedRuntimePlace {
-                            root: RuntimePlaceRoot::Heap {
-                                allocation,
-                                element_index: slice.offset + index,
-                            },
-                            projections: Vec::new(),
-                        };
-                    }
-                    RuntimeValue::Pointer(RuntimePointer::Heap {
-                        allocation,
-                        element_index,
-                        projections,
-                    }) if projections.is_empty() => {
-                        resolved = ResolvedRuntimePlace {
-                            root: RuntimePlaceRoot::Heap {
-                                allocation,
-                                element_index: element_index + index,
-                            },
-                            projections: Vec::new(),
-                        };
-                    }
-                    RuntimeValue::Pointer(RuntimePointer::Dangling) => {
-                        return Err(RuntimeError::message(
-                            "runtime indexing on dangling unknown-length array",
-                            source_path,
-                            span,
-                        ));
-                    }
-                    RuntimeValue::Pointer(RuntimePointer::Local { .. })
-                    | RuntimeValue::Pointer(RuntimePointer::Heap { .. }) => {
-                        return Err(RuntimeError::message(
-                            "runtime unknown-length array indexing requires a flat heap pointer",
-                            source_path,
-                            span,
-                        ));
-                    }
-                    RuntimeValue::Struct(values) => {
-                        if index >= values.len() {
-                            return Err(RuntimeError::message(
-                                "runtime fixed array index out of bounds",
-                                source_path,
-                                span,
-                            ));
-                        }
-                        let index = u32::try_from(index).map_err(|_| {
-                            RuntimeError::message(
-                                "runtime fixed array index is too large",
-                                source_path.clone(),
-                                span,
-                            )
-                        })?;
-                        resolved.projections.push(Projection::Field(index));
-                    }
-                    _ => {
-                        return Err(RuntimeError::message(
-                            "runtime index projection requires a sequence value",
-                            source_path,
-                            span,
-                        ));
-                    }
-                }
-            }
+            Projection::Index(index) => resolve_index_projection(
+                &mut resolved,
+                index,
+                frame,
+                state,
+                source_path.clone(),
+                span,
+            )?,
             Projection::Deref => {
-                let pointer_value = eval_resolved_place(&resolved, locals, heap)?;
+                let pointer_value = eval_resolved_place(&resolved, state)?;
                 let RuntimeValue::Pointer(pointer) = pointer_value else {
                     return Err(RuntimeError::message(
                         "runtime dereference on non-pointer value",
@@ -286,8 +296,12 @@ fn resolve_runtime_place(
                             span,
                         ));
                     }
-                    RuntimePointer::Local { local, projections } => ResolvedRuntimePlace {
-                        root: RuntimePlaceRoot::Local(local),
+                    RuntimePointer::Frame {
+                        frame,
+                        local,
+                        projections,
+                    } => ResolvedRuntimePlace {
+                        root: RuntimePlaceRoot::Frame { frame, local },
                         projections,
                     },
                     RuntimePointer::Heap {
@@ -309,24 +323,120 @@ fn resolve_runtime_place(
     Ok(resolved)
 }
 
+fn resolve_index_projection(
+    resolved: &mut ResolvedRuntimePlace,
+    place_index: &PlaceIndex,
+    frame: RuntimeFrameId,
+    state: &RuntimeState,
+    source_path: Option<String>,
+    span: Option<Span>,
+) -> Result<(), RuntimeError> {
+    let index = place_index;
+    let value = eval_resolved_place(resolved, state)?;
+    let locals = &state
+        .frame(frame)
+        .ok_or_else(|| RuntimeError::message("runtime frame is no longer live", None, None))?
+        .locals;
+    let index = eval_place_index(index, locals, source_path.clone(), span)?;
+    let index = usize::try_from(index).map_err(|_| {
+        RuntimeError::message(
+            "runtime index must be non-negative",
+            source_path.clone(),
+            span,
+        )
+    })?;
+    match value {
+        RuntimeValue::Slice(slice) => {
+            if index >= slice.len {
+                return Err(RuntimeError::message(
+                    "runtime slice index out of bounds",
+                    source_path,
+                    span,
+                ));
+            }
+            let allocation = slice.allocation.ok_or_else(|| {
+                RuntimeError::message("runtime slice has no backing allocation", None, None)
+            })?;
+            *resolved = ResolvedRuntimePlace {
+                root: RuntimePlaceRoot::Heap {
+                    allocation,
+                    element_index: slice.offset + index,
+                },
+                projections: Vec::new(),
+            };
+        }
+        RuntimeValue::Pointer(RuntimePointer::Heap {
+            allocation,
+            element_index,
+            projections,
+        }) if projections.is_empty() => {
+            *resolved = ResolvedRuntimePlace {
+                root: RuntimePlaceRoot::Heap {
+                    allocation,
+                    element_index: element_index + index,
+                },
+                projections: Vec::new(),
+            };
+        }
+        RuntimeValue::Pointer(RuntimePointer::Dangling) => {
+            return Err(RuntimeError::message(
+                "runtime indexing on dangling unknown-length array",
+                source_path,
+                span,
+            ));
+        }
+        RuntimeValue::Pointer(RuntimePointer::Frame { .. } | RuntimePointer::Heap { .. }) => {
+            return Err(RuntimeError::message(
+                "runtime unknown-length array indexing requires a flat heap pointer",
+                source_path,
+                span,
+            ));
+        }
+        RuntimeValue::Struct(values) => {
+            if index >= values.len() {
+                return Err(RuntimeError::message(
+                    "runtime fixed array index out of bounds",
+                    source_path,
+                    span,
+                ));
+            }
+            let index = u32::try_from(index).map_err(|_| {
+                RuntimeError::message(
+                    "runtime fixed array index is too large",
+                    source_path.clone(),
+                    span,
+                )
+            })?;
+            resolved.projections.push(Projection::Field(index));
+        }
+        _ => {
+            return Err(RuntimeError::message(
+                "runtime index projection requires a sequence value",
+                source_path,
+                span,
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn eval_place_index(
     index: &PlaceIndex,
-    locals: &HashMap<LocalId, RuntimeValue>,
-    _heap: &RuntimeHeap,
+    locals: &RuntimeLocals,
     source_path: Option<String>,
     span: Option<Span>,
 ) -> Result<i64, RuntimeError> {
     match index {
         PlaceIndex::Const(value) => Ok(*value),
         PlaceIndex::Local(local) => {
-            let RuntimeValue::Int(value) = locals.get(local).cloned().ok_or_else(|| {
-                RuntimeError::message(
-                    "uninitialized local used as slice index",
-                    source_path.clone(),
-                    span,
-                )
-            })?
-            else {
+            let RuntimeValue::Int(value) = local_value(
+                locals,
+                *local,
+                "uninitialized local used as slice index",
+                source_path.clone(),
+                span,
+            )?
+            .clone() else {
                 return Err(RuntimeError::message(
                     "runtime index projection requires an integer index",
                     source_path,
@@ -340,20 +450,39 @@ fn eval_place_index(
 
 fn eval_resolved_place(
     place: &ResolvedRuntimePlace,
-    locals: &HashMap<LocalId, RuntimeValue>,
-    heap: &RuntimeHeap,
+    state: &RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
-    let mut value = match place.root {
-        RuntimePlaceRoot::Local(local) => locals
-            .get(&local)
-            .cloned()
-            .ok_or_else(|| RuntimeError::message("uninitialized local", None, None))?,
+    let mut value = eval_place_root(place.root, state)?;
+    for projection in &place.projections {
+        value = eval_value_projection(value, projection)?;
+    }
+    Ok(value)
+}
+
+fn eval_place_root(
+    root: RuntimePlaceRoot,
+    state: &RuntimeState,
+) -> Result<RuntimeValue, RuntimeError> {
+    match root {
+        RuntimePlaceRoot::Frame { frame, local } => {
+            let locals = &state
+                .frame(frame)
+                .ok_or_else(|| {
+                    RuntimeError::message(
+                        "runtime pointer references a frame that is no longer live",
+                        None,
+                        None,
+                    )
+                })?
+                .locals;
+            Ok(local_value(locals, local, "uninitialized local", None, None)?.clone())
+        }
         RuntimePlaceRoot::Heap {
             allocation,
             element_index,
-        } => heap
-            .allocations
-            .get(&allocation)
+        } => Ok(state
+            .heap
+            .allocation(allocation)
             .and_then(|allocation| allocation.elements.get(element_index))
             .cloned()
             .ok_or_else(|| {
@@ -362,199 +491,87 @@ fn eval_resolved_place(
                     None,
                     None,
                 )
-            })?,
-    };
-
-    for projection in &place.projections {
-        match projection {
-            Projection::Deref => {
-                return Err(RuntimeError::message(
-                    "runtime dereference must be resolved before place evaluation",
-                    None,
-                    None,
-                ));
-            }
-            Projection::Index(_) => {
-                return Err(RuntimeError::message(
-                    "runtime index projection must be resolved before place evaluation",
-                    None,
-                    None,
-                ));
-            }
-            Projection::Field(index) => match value {
-                RuntimeValue::Struct(fields) => {
-                    value = fields.get(*index as usize).cloned().ok_or_else(|| {
-                        RuntimeError::message("runtime field index out of bounds", None, None)
-                    })?;
-                }
-                RuntimeValue::Option(payload) => match index {
-                    0 => value = RuntimeValue::Bool(payload.is_some()),
-                    1 => {
-                        value = payload.map(|value| *value).ok_or_else(|| {
-                            RuntimeError::message(
-                                "runtime option payload access requires `Some`",
-                                None,
-                                None,
-                            )
-                        })?;
-                    }
-                    _ => {
-                        return Err(RuntimeError::message(
-                            "runtime option field projection on unsupported field",
-                            None,
-                            None,
-                        ));
-                    }
-                },
-                RuntimeValue::Slice(slice) => match index {
-                    0 => value = RuntimeValue::Int(slice.len as i64),
-                    1 => {
-                        value = RuntimeValue::Pointer(match slice.allocation {
-                            Some(allocation) => RuntimePointer::Heap {
-                                allocation,
-                                element_index: slice.offset,
-                                projections: Vec::new(),
-                            },
-                            None => RuntimePointer::Dangling,
-                        });
-                    }
-                    _ => {
-                        return Err(RuntimeError::message(
-                            "runtime slice field projection on unsupported field",
-                            None,
-                            None,
-                        ));
-                    }
-                },
-                _ => {
-                    return Err(RuntimeError::message(
-                        "runtime field projection on non-struct value",
-                        None,
-                        None,
-                    ));
-                }
-            },
-        }
+            })?),
     }
-
-    Ok(value)
 }
 
+fn eval_value_projection(
+    value: RuntimeValue,
+    projection: &Projection,
+) -> Result<RuntimeValue, RuntimeError> {
+    match projection {
+        Projection::Field(index) => eval_field_projection(value, *index),
+        Projection::Deref => Err(RuntimeError::message(
+            "runtime dereference must be resolved before place evaluation",
+            None,
+            None,
+        )),
+        Projection::Index(_) => Err(RuntimeError::message(
+            "runtime index projection must be resolved before place evaluation",
+            None,
+            None,
+        )),
+    }
+}
+
+fn eval_field_projection(value: RuntimeValue, index: u32) -> Result<RuntimeValue, RuntimeError> {
+    match value {
+        RuntimeValue::Struct(fields) => fields
+            .get(index as usize)
+            .cloned()
+            .ok_or_else(|| RuntimeError::message("runtime field index out of bounds", None, None)),
+        RuntimeValue::Option(payload) => match index {
+            0 => Ok(RuntimeValue::Bool(payload.is_some())),
+            1 => payload.map(|value| *value).ok_or_else(|| {
+                RuntimeError::message("runtime option payload access requires `Some`", None, None)
+            }),
+            _ => Err(RuntimeError::message(
+                "runtime option field projection on unsupported field",
+                None,
+                None,
+            )),
+        },
+        RuntimeValue::Slice(slice) => match index {
+            0 => i64::try_from(slice.len)
+                .map(RuntimeValue::Int)
+                .map_err(|_| {
+                    RuntimeError::message(
+                        "runtime slice length exceeds the signed integer range",
+                        None,
+                        None,
+                    )
+                }),
+            1 => Ok(RuntimeValue::Pointer(match slice.allocation {
+                Some(allocation) => RuntimePointer::Heap {
+                    allocation,
+                    element_index: slice.offset,
+                    projections: Vec::new(),
+                },
+                None => RuntimePointer::Dangling,
+            })),
+            _ => Err(RuntimeError::message(
+                "runtime slice field projection on unsupported field",
+                None,
+                None,
+            )),
+        },
+        _ => Err(RuntimeError::message(
+            "runtime field projection on non-struct value",
+            None,
+            None,
+        )),
+    }
+}
 pub(crate) fn place_target_type(
     module: &MirModule,
     place: &Place,
     root_ty: &Type,
-    source_path: Option<String>,
+    source_path: Option<&String>,
     span: Option<Span>,
 ) -> Result<Type, RuntimeError> {
-    let mut current_ty = root_ty.clone();
-    for projection in &place.projections {
-        match projection {
-            Projection::Deref => match current_ty {
-                Type::Pointer { pointee, .. } => current_ty = pointee.as_ref().clone(),
-                _ => {
-                    return Err(RuntimeError::message(
-                        "runtime dereference requires a pointer-typed place",
-                        source_path.clone(),
-                        span,
-                    ));
-                }
-            },
-            Projection::Index(_) => match current_ty {
-                Type::Slice { element, .. }
-                | Type::UnknownArray { element, .. }
-                | Type::FixedArray { element, .. } => current_ty = element.as_ref().clone(),
-                _ => {
-                    return Err(RuntimeError::message(
-                        "runtime index projection requires a slice or unknown-length array place",
-                        source_path.clone(),
-                        span,
-                    ));
-                }
-            },
-            Projection::Field(index) => {
-                current_ty = match &current_ty {
-                    Type::Aggregate(aggregate) => {
-                        let shape = aggregate_shape(module, aggregate).ok_or_else(|| {
-                            RuntimeError::message(
-                                format!("runtime struct shape missing for `{}`", aggregate.name),
-                                source_path.clone(),
-                                span,
-                            )
-                        })?;
-                        shape
-                            .field_types
-                            .get(*index as usize)
-                            .cloned()
-                            .ok_or_else(|| {
-                                RuntimeError::message(
-                                    format!(
-                                        "runtime field index out of bounds for `{}`",
-                                        aggregate.name
-                                    ),
-                                    source_path.clone(),
-                                    span,
-                                )
-                            })?
-                    }
-                    Type::Option(inner) => match index {
-                        0 => Type::Bool,
-                        1 => inner.as_ref().clone(),
-                        _ => {
-                            return Err(RuntimeError::message(
-                                "runtime option field projection on unsupported field",
-                                source_path.clone(),
-                                span,
-                            ));
-                        }
-                    },
-                    Type::ErrorUnion { error, payload } => match index {
-                        0 => Type::Bool,
-                        1 => error.as_ref().clone(),
-                        2 => payload.as_ref().clone(),
-                        _ => {
-                            return Err(RuntimeError::message(
-                                "runtime error union field projection on unsupported field",
-                                source_path.clone(),
-                                span,
-                            ));
-                        }
-                    },
-                    Type::Slice {
-                        element,
-                        zero_terminated: _,
-                        gc_managed,
-                        allocator,
-                        mutable,
-                    } => match index {
-                        0 => Type::U64,
-                        1 => Type::UnknownArray {
-                            element: element.clone(),
-                            zero_terminated: false,
-                            mutable: *mutable,
-                            gc_managed: *gc_managed,
-                            allocator: *allocator,
-                        },
-                        _ => {
-                            return Err(RuntimeError::message(
-                                "runtime slice field projection on unsupported field",
-                                source_path.clone(),
-                                span,
-                            ));
-                        }
-                    },
-                    _ => {
-                        return Err(RuntimeError::message(
-                            "runtime field projection requires an aggregate-typed place",
-                            source_path.clone(),
-                            span,
-                        ));
-                    }
-                };
-            }
-        }
-    }
-    Ok(current_ty)
+    module
+        .project_place_type(root_ty, &place.projections)
+        .map_err(|error| RuntimeError::message(error.message, source_path.cloned(), span))
 }
 
 pub(crate) fn coerce_runtime_value(
@@ -563,6 +580,9 @@ pub(crate) fn coerce_runtime_value(
     source_path: Option<String>,
     span: Option<Span>,
 ) -> Result<RuntimeValue, RuntimeError> {
+    if let Type::Atomic(inner) = ty {
+        return coerce_runtime_value(value, inner, source_path, span);
+    }
     match (value, ty) {
         (RuntimeValue::Int(value), Type::I8) => i8::try_from(value)
             .map(|value| RuntimeValue::Int(i64::from(value)))
@@ -618,11 +638,9 @@ pub(crate) fn coerce_runtime_value(
         | (value @ RuntimeValue::String(_), Type::String)
         | (value @ RuntimeValue::Allocator(_), Type::Allocator)
         | (value @ RuntimeValue::Gc, Type::Gc)
-        | (value @ RuntimeValue::Struct(_), Type::Aggregate(_))
-        | (value @ RuntimeValue::Struct(_), Type::FixedArray { .. })
+        | (value @ RuntimeValue::Struct(_), Type::Aggregate(_) | Type::FixedArray { .. })
         | (value @ RuntimeValue::Slice(_), Type::Slice { .. })
-        | (value @ RuntimeValue::Pointer(_), Type::Pointer { .. })
-        | (value @ RuntimeValue::Pointer(_), Type::UnknownArray { .. })
+        | (value @ RuntimeValue::Pointer(_), Type::Pointer { .. } | Type::UnknownArray { .. })
         | (value @ RuntimeValue::Unit, Type::Unit) => Ok(value),
         (RuntimeValue::Option(None), Type::Option(_)) => Ok(RuntimeValue::Option(None)),
         (RuntimeValue::Option(Some(value)), Type::Option(inner)) => Ok(RuntimeValue::Option(Some(

@@ -2,225 +2,553 @@ use smallvec::SmallVec;
 use ysa_diagnostics::Span;
 use ysa_sema::{AllocatorKind, BinaryOp, Type};
 
-use crate::{BasicBlockId, LocalId};
+use crate::{BasicBlockId, FunctionId, LocalId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// MIR representation of `SourceInfo`.
 pub struct SourceInfo {
+    /// The `span` component.
     pub span: Span,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// MIR alternatives for `CallAbi`.
 pub enum CallAbi {
+    /// The `Ysa` alternative.
     Ysa,
+    /// The `NativeC` alternative.
     NativeC,
+    /// Native C call borrowing GC-managed values while collection is excluded.
+    NativeCUnsafe,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR alternatives for `Statement`.
 pub enum Statement {
+    /// The `Assign` alternative.
     Assign {
+        /// The `source` operand.
         source: SourceInfo,
+        /// The `target` operand.
         target: Place,
+        /// The `value` operand.
         value: Rvalue,
     },
+    /// The `Eval` alternative.
     Eval {
+        /// The `source` operand.
         source: SourceInfo,
+        /// The `value` operand.
         value: Rvalue,
     },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR alternatives for `Terminator`.
 pub enum Terminator {
+    /// Reaches a semantically impossible path, trapping in native code and reporting in the interpreter.
+    Unreachable {
+        /// Source pattern whose exhaustiveness made this path impossible.
+        source: SourceInfo,
+    },
+    /// The `Return` alternative.
     Return {
+        /// The `source` operand.
         source: Option<SourceInfo>,
+        /// The `value` operand.
         value: Option<Operand>,
     },
+    /// The `Goto` alternative.
     Goto {
+        /// The `target` operand.
         target: BasicBlockId,
     },
+    /// The `Switch` alternative.
     Switch {
+        /// The `source` operand.
         source: SourceInfo,
+        /// The `discr` operand.
         discr: Operand,
+        /// The `arms` operand.
         arms: Vec<(Constant, BasicBlockId)>,
+        /// The `otherwise` operand.
         otherwise: Option<BasicBlockId>,
     },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR representation of `Place`.
 pub struct Place {
+    /// The `local` component.
     pub local: LocalId,
+    /// The `projections` component.
     pub projections: PlaceProjections,
 }
 
+/// MIR alias for `PlaceProjections`.
 pub type PlaceProjections = SmallVec<[Projection; 2]>;
+/// MIR alias for `CallOperands`.
 pub type CallOperands = SmallVec<[Operand; 4]>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR alternatives for `Projection`.
 pub enum Projection {
+    /// The `Deref` alternative.
     Deref,
+    /// The `Field` alternative.
     Field(u32),
+    /// The `Index` alternative.
     Index(PlaceIndex),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR alternatives for `PlaceIndex`.
 pub enum PlaceIndex {
+    /// The `Const` alternative.
     Const(i64),
+    /// The `Local` alternative.
     Local(LocalId),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Rvalue {
-    Use {
-        source: SourceInfo,
-        ty: Type,
-        operand: Operand,
-    },
-    Binary {
-        source: SourceInfo,
-        ty: Type,
-        lhs: Operand,
-        op: BinaryOp,
-        rhs: Operand,
-    },
-    Compare {
-        source: SourceInfo,
-        ty: Type,
-        lhs: Operand,
-        op: crate::CompareOp,
-        rhs: Operand,
-    },
-    Not {
-        source: SourceInfo,
-        operand: Operand,
-    },
-    AggregateStruct {
-        source: SourceInfo,
-        ty: Type,
-        fields: Vec<Operand>,
-    },
-    Variant {
-        source: SourceInfo,
-        ty: Type,
-        variant_index: u32,
-        payload: Option<Operand>,
-    },
-    AddressOf {
-        source: SourceInfo,
-        ty: Type,
-        place: Place,
-    },
-    Cast {
-        source: SourceInfo,
-        kind: CastKind,
-        ty: Type,
-        source_ty: Type,
-        value: Operand,
-    },
-    SliceIndex {
-        source: SourceInfo,
-        element_ty: Type,
-        slice: Operand,
-        index: Operand,
-    },
-    SliceRange {
-        source: SourceInfo,
-        ty: Type,
-        slice: Operand,
-        start: Operand,
-        end: Option<Operand>,
-    },
-    MemCopy {
-        source: SourceInfo,
-        dst: Operand,
-        src: Operand,
-        count: Option<Operand>,
-    },
-    MemSet {
-        source: SourceInfo,
-        dst: Operand,
-        value: Operand,
-    },
-    GcEnable {
-        source: SourceInfo,
-    },
-    InitGc {
-        source: SourceInfo,
-    },
-    GcAllocator {
-        source: SourceInfo,
-        gc: Operand,
-    },
-    Alloc {
-        source: SourceInfo,
-        allocator_value: Operand,
-        ty: Type,
-        element_ty: Type,
-        count: Operand,
-    },
-    Collect {
-        source: SourceInfo,
-        gc: Operand,
-    },
-    Realloc {
-        source: SourceInfo,
-        allocator_value: Operand,
-        ty: Type,
-        value: Operand,
-        count: Operand,
-    },
-    Free {
-        source: SourceInfo,
-        allocator_value: Operand,
-        value: Operand,
-    },
-    Call {
-        source: SourceInfo,
-        ty: Type,
-        callee: String,
-        abi: CallAbi,
-        safepoint: bool,
-        args: CallOperands,
-    },
-    CallPtr {
-        source: SourceInfo,
-        ty: Type,
-        callee: Operand,
-        params: ysa_sema::ProcTypeParams,
-        return_type: Type,
-        args: CallOperands,
-    },
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Read-modify-write operation used by an atomic instruction.
+pub enum AtomicRmwOp {
+    /// Replace with the supplied value.
+    Exchange,
+    /// Add and return the previous value.
+    Add,
+    /// Subtract and return the previous value.
+    Sub,
+    /// Bitwise AND and return the previous value.
+    And,
+    /// Bitwise OR and return the previous value.
+    Or,
+    /// Bitwise XOR and return the previous value.
+    Xor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR alternatives for `Rvalue`.
+pub enum Rvalue {
+    /// The `Use` alternative.
+    Use {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `ty` operand.
+        ty: Type,
+        /// The `operand` operand.
+        operand: Operand,
+    },
+    /// Constructs an atomic value before it becomes shared.
+    AtomicInit {
+        /// Source location.
+        source: SourceInfo,
+        /// Atomic result type.
+        ty: Type,
+        /// Initial underlying value.
+        value: Operand,
+    },
+    /// Atomically loads from a pointer.
+    AtomicLoad {
+        /// Source location.
+        source: SourceInfo,
+        /// Loaded value type.
+        ty: Type,
+        /// Pointer to atomic storage.
+        pointer: Operand,
+        /// Requested ordering.
+        order: ysa_sema::MemoryOrder,
+    },
+    /// Atomically stores through a mutable pointer.
+    AtomicStore {
+        /// Source location.
+        source: SourceInfo,
+        /// Stored value type.
+        ty: Type,
+        /// Pointer to atomic storage.
+        pointer: Operand,
+        /// New value.
+        value: Operand,
+        /// Requested ordering.
+        order: ysa_sema::MemoryOrder,
+    },
+    /// Performs an atomic read-modify-write and returns the previous value.
+    AtomicRmw {
+        /// Source location.
+        source: SourceInfo,
+        /// Underlying value type.
+        ty: Type,
+        /// Pointer to atomic storage.
+        pointer: Operand,
+        /// Read-modify-write operation.
+        op: AtomicRmwOp,
+        /// Operation operand.
+        value: Operand,
+        /// Requested ordering.
+        order: ysa_sema::MemoryOrder,
+    },
+    /// Performs compare-exchange and returns the observed previous value.
+    AtomicCompareExchange {
+        /// Source location.
+        source: SourceInfo,
+        /// Underlying value type.
+        ty: Type,
+        /// Pointer to atomic storage.
+        pointer: Operand,
+        /// Expected current value.
+        expected: Operand,
+        /// Desired replacement value.
+        desired: Operand,
+        /// Success ordering.
+        success: ysa_sema::MemoryOrder,
+        /// Failure ordering.
+        failure: ysa_sema::MemoryOrder,
+    },
+    /// The `Binary` alternative.
+    Binary {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `ty` operand.
+        ty: Type,
+        /// The `lhs` operand.
+        lhs: Operand,
+        /// The `op` operand.
+        op: BinaryOp,
+        /// The `rhs` operand.
+        rhs: Operand,
+    },
+    /// The `Compare` alternative.
+    Compare {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `ty` operand.
+        ty: Type,
+        /// The `lhs` operand.
+        lhs: Operand,
+        /// The `op` operand.
+        op: crate::CompareOp,
+        /// The `rhs` operand.
+        rhs: Operand,
+    },
+    /// The `Not` alternative.
+    Not {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `operand` operand.
+        operand: Operand,
+    },
+    /// The `AggregateStruct` alternative.
+    AggregateStruct {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `ty` operand.
+        ty: Type,
+        /// The `fields` operand.
+        fields: Vec<Operand>,
+    },
+    /// The `Variant` alternative.
+    Variant {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `ty` operand.
+        ty: Type,
+        /// The `variant_index` operand.
+        variant_index: u32,
+        /// The `payload` operand.
+        payload: Option<Operand>,
+    },
+    /// The `AddressOf` alternative.
+    AddressOf {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `ty` operand.
+        ty: Type,
+        /// The `place` operand.
+        place: Place,
+    },
+    /// The `Cast` alternative.
+    Cast {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `kind` operand.
+        kind: CastKind,
+        /// The `ty` operand.
+        ty: Type,
+        /// The `source_ty` operand.
+        source_ty: Type,
+        /// The `value` operand.
+        value: Operand,
+    },
+    /// The `SliceIndex` alternative.
+    SliceIndex {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `element_ty` operand.
+        element_ty: Type,
+        /// The `slice` operand.
+        slice: Operand,
+        /// The `index` operand.
+        index: Operand,
+    },
+    /// The `SliceRange` alternative.
+    SliceRange {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `ty` operand.
+        ty: Type,
+        /// The `slice` operand.
+        slice: Operand,
+        /// The `start` operand.
+        start: Operand,
+        /// The `end` operand.
+        end: Option<Operand>,
+    },
+    /// The `MemCopy` alternative.
+    MemCopy {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `dst` operand.
+        dst: Operand,
+        /// The `src` operand.
+        src: Operand,
+        /// The `count` operand.
+        count: Option<Operand>,
+    },
+    /// The `MemSet` alternative.
+    MemSet {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `dst` operand.
+        dst: Operand,
+        /// The `value` operand.
+        value: Operand,
+    },
+    /// The `GcEnable` alternative.
+    GcEnable {
+        /// The `source` operand.
+        source: SourceInfo,
+    },
+    /// The `InitGc` alternative.
+    InitGc {
+        /// The `source` operand.
+        source: SourceInfo,
+    },
+    /// The `GcAllocator` alternative.
+    GcAllocator {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `gc` operand.
+        gc: Operand,
+    },
+    /// The `Alloc` alternative.
+    Alloc {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `allocator_value` operand.
+        allocator_value: Operand,
+        /// The `ty` operand.
+        ty: Type,
+        /// The `element_ty` operand.
+        element_ty: Type,
+        /// The `count` operand.
+        count: Operand,
+    },
+    /// The `Collect` alternative.
+    Collect {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `gc` operand.
+        gc: Operand,
+    },
+    /// The `Realloc` alternative.
+    Realloc {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `allocator_value` operand.
+        allocator_value: Operand,
+        /// The `ty` operand.
+        ty: Type,
+        /// The `value` operand.
+        value: Operand,
+        /// The `count` operand.
+        count: Operand,
+    },
+    /// The `Free` alternative.
+    Free {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `allocator_value` operand.
+        allocator_value: Operand,
+        /// The `value` operand.
+        value: Operand,
+    },
+    /// The `Call` alternative.
+    Call {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `ty` operand.
+        ty: Type,
+        /// The `callee` operand.
+        callee: CallTarget,
+        /// The `abi` operand.
+        abi: CallAbi,
+        /// The `safepoint` operand.
+        safepoint: bool,
+        /// The `args` operand.
+        args: Box<CallOperands>,
+    },
+    /// The `CallPtr` alternative.
+    CallPtr {
+        /// The `source` operand.
+        source: SourceInfo,
+        /// The `ty` operand.
+        ty: Type,
+        /// The `callee` operand.
+        callee: Operand,
+        /// The `params` operand.
+        params: ysa_sema::ProcTypeParams,
+        /// The `return_type` operand.
+        return_type: Type,
+        /// The `args` operand.
+        args: Box<CallOperands>,
+    },
+}
+
+impl Rvalue {
+    /// Returns the source information attached to this operation.
+    #[must_use]
+    pub fn source(&self) -> &SourceInfo {
+        match self {
+            Self::Use { source, .. }
+            | Self::AtomicInit { source, .. }
+            | Self::AtomicLoad { source, .. }
+            | Self::AtomicStore { source, .. }
+            | Self::AtomicRmw { source, .. }
+            | Self::AtomicCompareExchange { source, .. }
+            | Self::Binary { source, .. }
+            | Self::Compare { source, .. }
+            | Self::Not { source, .. }
+            | Self::AggregateStruct { source, .. }
+            | Self::Variant { source, .. }
+            | Self::AddressOf { source, .. }
+            | Self::Cast { source, .. }
+            | Self::SliceIndex { source, .. }
+            | Self::SliceRange { source, .. }
+            | Self::MemCopy { source, .. }
+            | Self::MemSet { source, .. }
+            | Self::GcEnable { source }
+            | Self::InitGc { source }
+            | Self::GcAllocator { source, .. }
+            | Self::Alloc { source, .. }
+            | Self::Collect { source, .. }
+            | Self::Realloc { source, .. }
+            | Self::Free { source, .. }
+            | Self::Call { source, .. }
+            | Self::CallPtr { source, .. } => source,
+        }
+    }
+
+    /// Returns the semantic type produced by this MIR operation.
+    #[must_use]
+    pub fn result_type(&self) -> Type {
+        match self {
+            Self::Use { ty, .. }
+            | Self::AtomicInit { ty, .. }
+            | Self::AtomicLoad { ty, .. }
+            | Self::AtomicRmw { ty, .. }
+            | Self::AtomicCompareExchange { ty, .. }
+            | Self::Binary { ty, .. }
+            | Self::AggregateStruct { ty, .. }
+            | Self::Variant { ty, .. }
+            | Self::AddressOf { ty, .. }
+            | Self::Cast { ty, .. }
+            | Self::SliceRange { ty, .. }
+            | Self::Alloc { ty, .. }
+            | Self::Realloc { ty, .. }
+            | Self::Call { ty, .. }
+            | Self::CallPtr { ty, .. } => ty.clone(),
+            Self::Compare { .. } | Self::Not { .. } => Type::Bool,
+            Self::SliceIndex { element_ty, .. } => element_ty.clone(),
+            Self::MemCopy { .. }
+            | Self::MemSet { .. }
+            | Self::AtomicStore { .. }
+            | Self::GcEnable { .. }
+            | Self::Free { .. } => Type::Unit,
+            Self::InitGc { .. } => Type::Gc,
+            Self::GcAllocator { .. } => Type::Allocator,
+            Self::Collect { .. } => Type::U64,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR alternatives for `Operand`.
 pub enum Operand {
+    /// The `Const` alternative.
     Const(Constant),
+    /// The `Copy` alternative.
     Copy(Place),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR alternatives for `Constant`.
 pub enum Constant {
+    /// The `Int` alternative.
     Int(i64),
+    /// The `F32` alternative.
     F32(u32),
+    /// The `F64` alternative.
     F64(u64),
+    /// The `Bool` alternative.
     Bool(bool),
+    /// The `String` alternative.
     String(String),
+    /// The `Allocator` alternative.
     Allocator(AllocatorKind),
+    /// The `Null` alternative.
     Null(Type),
-    ProcRef { symbol: String, ty: Type },
+    /// The `ProcRef` alternative.
+    ProcRef {
+        /// Referenced MIR function.
+        function: FunctionId,
+        /// Procedure value type.
+        ty: Type,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// MIR alternatives for `CallTarget`.
+pub enum CallTarget {
+    /// The `Function` alternative.
+    Function(FunctionId),
+    /// The `Extern` alternative.
+    Extern(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// MIR alternatives for `CastKind`.
 pub enum CastKind {
+    /// The `Int` alternative.
     Int,
+    /// The `Truncate` alternative.
     Truncate,
+    /// The `Ptr` alternative.
     Ptr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// MIR alternatives for `CompareOp`.
 pub enum CompareOp {
+    /// The `Lt` alternative.
     Lt,
+    /// The `Le` alternative.
     Le,
+    /// The `Eq` alternative.
     Eq,
+    /// The `FloatLt` alternative.
     FloatLt,
+    /// The `FloatLe` alternative.
     FloatLe,
+    /// The `FloatEq` alternative.
     FloatEq,
 }

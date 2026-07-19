@@ -1,2 +1,2 @@
-Name :: @This()
-Value :: 42
+pub Name :: @This()
+pub Value :: 42

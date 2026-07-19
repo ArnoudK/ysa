@@ -1,6 +1,6 @@
-Name :: @This()
-Value :: 42
+pub Name :: @This()
+pub Value :: 42
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     return Name.Value
 }

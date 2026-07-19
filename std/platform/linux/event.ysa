@@ -1,14 +1,14 @@
-POLLIN :: 1
-POLLPRI :: 2
-POLLOUT :: 4
-POLLERR :: 8
-POLLHUP :: 16
-POLLNVAL :: 32
+pub POLLIN :: 1
+pub POLLPRI :: 2
+pub POLLOUT :: 4
+pub POLLERR :: 8
+pub POLLHUP :: 16
+pub POLLNVAL :: 32
 
-PollFd :: struct {
+pub PollFd :: struct {
     fd : i32,
     events : i16,
     revents : i16,
 }
 
-poll :: @extern(.c, "poll", proc(fds: [*]mut PollFd, count: u64, timeout_ms: i32) i32)
+pub poll :: @extern(.c, "poll", proc(fds: [*]mut PollFd, count: u64, timeout_ms: i32) i32)

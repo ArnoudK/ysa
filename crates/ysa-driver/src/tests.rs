@@ -1,18 +1,22 @@
-use std::{fs, path::PathBuf, process::Command, sync::Arc};
+use std::{fmt::Debug, fs, path::PathBuf, process::Command, sync::Arc};
 
 use ysa_backend_llvm::{BackendError, BackendFailure, LlvmCodeModel, LlvmRelocationModel};
 use ysa_target::Target;
 
 use crate::{
     build::{
-        build_defaults_for_input, build_native_executable, default_output_path, host_target,
-        host_target_for, module_uses_alloc_runtime, parse_profile_name, parse_target_name,
-        persist_backend_failure, resolve_toolchain, unique_temp_dir,
+        build_defaults_for_input, build_native_executable, build_native_library, compile_path,
+        default_output_path, host_target, host_target_for, module_uses_alloc_runtime,
+        parse_profile_name, parse_target_name, persist_backend_failure, resolve_toolchain,
+        unique_temp_dir,
     },
-    config::{load_project_config_for_input, merge_llvm_options, merge_toolchain_options},
+    config::{
+        load_project_config_for_input, merge_llvm_options, merge_toolchain_options,
+        resolve_project_manifest, target_config_key, write_project_lockfile,
+    },
     types::{
-        BackendKind, BuildProfile, NativeBuildError, NativeBuildOptions, NativeLlvmOptions,
-        NativeRunner, NativeToolchainOptions, ProjectLinkConfig, ProjectLlvmConfig,
+        BackendKind, BuildProfile, NativeBuildError, NativeBuildOptions, NativeLibraryKind,
+        NativeLlvmOptions, NativeRunner, NativeToolchainOptions, ProjectLlvmConfig,
         ProjectRuntimeConfig, ProjectTargetConfig,
     },
 };
@@ -21,15 +25,48 @@ use ysa_mir::{
     BasicBlock, BasicBlockId, Constant, MirFunction, MirModule, Operand, Rvalue, SourceInfo,
     Statement, Terminator,
 };
-use ysa_sema::{AllocatorKind, Type};
+use ysa_sema::{AllocatorKind, CanonicalPath, ModuleKey, Type};
 
 const NATIVE_E2E_TARGET_ENV: &str = "YSA_NATIVE_E2E_TARGET";
+
+trait Required<T> {
+    fn required(self) -> T;
+}
+
+impl<T> Required<T> for Option<T> {
+    fn required(self) -> T {
+        let Some(value) = self else {
+            panic!("test expected a value");
+        };
+        value
+    }
+}
+
+impl<T, E: Debug> Required<T> for Result<T, E> {
+    fn required(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("test operation failed: {error:?}"),
+        }
+    }
+}
+
+fn function_path(path: &str) -> CanonicalPath {
+    let mut segments = path.split("::");
+    let module = segments
+        .next()
+        .unwrap_or_else(|| panic!("test function path `{path}` must include a module"));
+    segments.fold(
+        CanonicalPath::new(ModuleKey::SourcePath(module.into())),
+        |path, segment| path.child(segment),
+    )
+}
 
 fn native_e2e_target() -> Target {
     match std::env::var(NATIVE_E2E_TARGET_ENV) {
         Ok(value) => parse_target_name(&value)
             .unwrap_or_else(|| panic!("unknown {NATIVE_E2E_TARGET_ENV} value `{value}`")),
-        Err(std::env::VarError::NotPresent) => host_target().unwrap(),
+        Err(std::env::VarError::NotPresent) => host_target().required(),
         Err(std::env::VarError::NotUnicode(_)) => {
             panic!("{NATIVE_E2E_TARGET_ENV} must be valid unicode")
         }
@@ -47,19 +84,19 @@ fn compile_c_object(source_path: &std::path::Path, object_path: &std::path::Path
     let status = Command::new("clang")
         .args([
             "-c",
-            source_path.to_str().unwrap(),
+            source_path.to_str().required(),
             "-o",
-            object_path.to_str().unwrap(),
+            object_path.to_str().required(),
         ])
         .status()
-        .unwrap();
-    assert!(status.success(), "failed to compile {:?}", source_path);
+        .required();
+    assert!(status.success(), "failed to compile {source_path:?}");
 }
 
 #[test]
 fn host_toolchain_defaults_to_direct_runner() {
     let toolchain =
-        resolve_toolchain(host_target().unwrap(), &NativeToolchainOptions::default()).unwrap();
+        resolve_toolchain(host_target().required(), &NativeToolchainOptions::default()).required();
     assert_eq!(toolchain.linker, std::path::PathBuf::from("clang"));
     assert_eq!(toolchain.sysroot, None);
     assert_eq!(toolchain.runner, NativeRunner::Direct);
@@ -76,40 +113,21 @@ fn host_target_rejects_non_linux_hosts() {
 }
 
 #[test]
-fn default_native_output_path_uses_workspace_out_dir() {
-    assert_eq!(
-        default_output_path("examples/demo.ysa", Target::LINUX_X86_64),
-        PathBuf::from("out").join("demo")
-    );
+fn project_target_key_rejects_non_native_targets_without_panicking() {
+    let target = Target::JAVASCRIPT;
+    match target_config_key(target) {
+        Err(NativeBuildError::Unsupported(message)) => {
+            assert!(message.contains("does not have a native project configuration"));
+        }
+        other => panic!("expected unsupported target error, got {other:?}"),
+    }
 }
 
 #[test]
-fn aarch64_toolchain_uses_qemu_with_explicit_sysroot() {
-    let temp_dir = unique_temp_dir("ysa-driver-sysroot-test");
-    fs::create_dir_all(&temp_dir).unwrap();
-
-    let toolchain = resolve_toolchain(
-        Target::LINUX_AARCH64,
-        &NativeToolchainOptions {
-            linker: None,
-            sysroot: Some(temp_dir.clone()),
-            runner: None,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-
-    assert_eq!(toolchain.sysroot, Some(temp_dir.clone()));
+fn default_native_output_path_uses_workspace_out_dir() {
     assert_eq!(
-        toolchain.linker,
-        std::path::PathBuf::from("aarch64-linux-gnu-gcc")
-    );
-    assert_eq!(
-        toolchain.runner,
-        NativeRunner::Command {
-            program: "qemu-aarch64".to_string(),
-            args: vec!["-L".to_string(), temp_dir.to_string_lossy().into_owned()].into(),
-        }
+        default_output_path("examples/demo.ysa", Target::LINUX_X86_64).required(),
+        PathBuf::from("out").join("demo")
     );
 }
 
@@ -118,10 +136,10 @@ fn links_gc_runtime_for_gc_enabled_procs_without_allocations() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
         line_starts: vec![0],
-        structs: std::collections::HashMap::new(),
+        structs: ysa_mir::MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "demo.ysa::main".to_string(),
+            canonical_path: function_path("demo.ysa::main"),
             gc_enabled: true,
             param_count: 0,
             locals: vec![],
@@ -157,10 +175,10 @@ fn links_alloc_runtime_for_realloc() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
         line_starts: vec![0],
-        structs: std::collections::HashMap::new(),
+        structs: ysa_mir::MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "demo.ysa::main".to_string(),
+            canonical_path: function_path("demo.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![],
@@ -202,10 +220,10 @@ fn links_alloc_runtime_for_runtime_allocator_values() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
         line_starts: vec![0],
-        structs: std::collections::HashMap::new(),
+        structs: ysa_mir::MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
-            canonical_name: "demo.ysa::main".to_string(),
+            canonical_path: function_path("demo.ysa::main"),
             gc_enabled: false,
             param_count: 0,
             locals: vec![ysa_mir::Local {
@@ -247,60 +265,36 @@ fn links_alloc_runtime_for_runtime_allocator_values() {
 }
 
 #[test]
-fn loads_nearest_project_config_and_resolves_relative_paths() {
-    let temp_dir = unique_temp_dir("ysa-driver-config-test");
+fn loads_nearest_project_runtime_config() {
+    let temp_dir = unique_temp_dir("ysa-driver-config-test").required();
     let project_dir = temp_dir.join("project");
     let src_dir = project_dir.join("src");
-    let sysroot_dir = project_dir.join("toolchains/sysroot");
-    fs::create_dir_all(&src_dir).unwrap();
-    fs::create_dir_all(&sysroot_dir).unwrap();
+    fs::create_dir_all(&src_dir).required();
     let source_path = src_dir.join("main.ysa");
-    fs::write(&source_path, "main :: proc() i32 { return 1 }").unwrap();
+    fs::write(&source_path, "main :: proc() i32 { return 1 }").required();
     fs::write(
         project_dir.join("ysa.toml"),
         r#"
-                [targets."aarch64-linux"]
-                [targets."aarch64-linux".link]
-                linker = "./toolchains/linker"
-                sysroot = "./toolchains/sysroot"
-
                 [targets."aarch64-linux".runtime]
-                runner = ["qemu-aarch64", "-L", "./toolchains/sysroot"]
+                runner = ["qemu-aarch64"]
             "#,
     )
-    .unwrap();
+    .required();
 
-    let config = load_project_config_for_input(source_path.to_str().unwrap())
-        .unwrap()
-        .unwrap();
-    let target = config.targets.get("aarch64-linux").unwrap();
+    let config = load_project_config_for_input(source_path.to_str().required())
+        .required()
+        .required();
+    let target = config.targets.get("aarch64-linux").required();
 
     assert_eq!(
-        target.link.linker.as_ref().unwrap(),
-        &project_dir.join("toolchains/linker")
-    );
-    assert_eq!(
-        target.link.sysroot.as_ref().unwrap(),
-        &project_dir.join("toolchains/sysroot")
-    );
-    assert_eq!(
-        target.runtime.runner.as_ref().unwrap(),
-        &vec![
-            "qemu-aarch64".to_string(),
-            "-L".to_string(),
-            "./toolchains/sysroot".to_string()
-        ]
+        target.runtime.runner.as_ref().required(),
+        &vec!["qemu-aarch64".to_string()]
     );
 }
 
 #[test]
-fn cli_toolchain_options_override_project_config() {
+fn runtime_options_override_project_runtime_config() {
     let project = ProjectTargetConfig {
-        link: ProjectLinkConfig {
-            linker: Some(PathBuf::from("/project/linker")),
-            sysroot: Some(PathBuf::from("/project/sysroot")),
-            args: Vec::new(),
-        },
         runtime: ProjectRuntimeConfig {
             runner: Some(vec!["project-runner".to_string()]),
         },
@@ -309,15 +303,10 @@ fn cli_toolchain_options_override_project_config() {
     let merged = merge_toolchain_options(
         Some(&project),
         &NativeToolchainOptions {
-            linker: Some(PathBuf::from("/cli/linker")),
-            sysroot: None,
             runner: Some(vec!["cli-runner".to_string(), "--flag".to_string()]),
-            ..Default::default()
         },
     );
 
-    assert_eq!(merged.linker, Some(PathBuf::from("/cli/linker")));
-    assert_eq!(merged.sysroot, Some(PathBuf::from("/project/sysroot")));
     assert_eq!(
         merged.runner,
         Some(vec!["cli-runner".to_string(), "--flag".to_string()])
@@ -326,12 +315,12 @@ fn cli_toolchain_options_override_project_config() {
 
 #[test]
 fn rejects_flat_target_toolchain_keys() {
-    let temp_dir = unique_temp_dir("ysa-driver-config-flat-target-test");
+    let temp_dir = unique_temp_dir("ysa-driver-config-flat-target-test").required();
     let project_dir = temp_dir.join("project");
     let src_dir = project_dir.join("src");
-    fs::create_dir_all(&src_dir).unwrap();
+    fs::create_dir_all(&src_dir).required();
     let source_path = src_dir.join("main.ysa");
-    fs::write(&source_path, "main :: proc() i32 { return 1 }").unwrap();
+    fs::write(&source_path, "main :: proc() i32 { return 1 }").required();
     fs::write(
         project_dir.join("ysa.toml"),
         r#"
@@ -341,9 +330,9 @@ fn rejects_flat_target_toolchain_keys() {
                 runner = ["qemu-aarch64", "-L", "./toolchains/sysroot"]
             "#,
     )
-    .unwrap();
+    .required();
 
-    match load_project_config_for_input(source_path.to_str().unwrap()) {
+    match load_project_config_for_input(source_path.to_str().required()) {
         Err(NativeBuildError::Config(message)) => {
             assert!(message.contains("unknown field"));
             assert!(message.contains("linker"));
@@ -353,14 +342,9 @@ fn rejects_flat_target_toolchain_keys() {
 }
 
 #[test]
-fn namespaced_target_config_merges_with_cli_and_build_defaults() {
+fn namespaced_target_runtime_config_merges_with_runtime_override() {
     let project = ProjectTargetConfig {
         backend: Some("llvm".to_string()),
-        link: ProjectLinkConfig {
-            linker: Some(PathBuf::from("/project/linker")),
-            sysroot: Some(PathBuf::from("/project/sysroot")),
-            args: vec!["-fuse-ld=lld".to_string()].into(),
-        },
         runtime: ProjectRuntimeConfig {
             runner: Some(vec!["project-runner".to_string()]),
         },
@@ -369,25 +353,20 @@ fn namespaced_target_config_merges_with_cli_and_build_defaults() {
     let merged = merge_toolchain_options(
         Some(&project),
         &NativeToolchainOptions {
-            linker: Some(PathBuf::from("/cli/linker")),
             runner: Some(vec!["cli-runner".to_string(), "--flag".to_string()]),
-            ..Default::default()
         },
     );
 
-    assert_eq!(merged.linker, Some(PathBuf::from("/cli/linker")));
-    assert_eq!(merged.sysroot, Some(PathBuf::from("/project/sysroot")));
     assert_eq!(
         merged.runner,
         Some(vec!["cli-runner".to_string(), "--flag".to_string()])
     );
-    assert_eq!(merged.link_args, vec!["-fuse-ld=lld".to_string()]);
 }
 
 #[test]
 fn compiles_imported_std_array_list_gc_init_only() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-array-list-gc-init-only");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-array-list-gc-init-only").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -400,9 +379,11 @@ fn compiles_imported_std_array_list_gc_init_only() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
-    let output = crate::build::compile_path(source_path.to_str().unwrap()).unwrap();
+    let output =
+        crate::build::compile_path_for_target(source_path.to_str().required(), native_e2e_target())
+            .required();
     assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
     assert!(output.metrics.allocations.allocation_count > 0);
     assert!(output.metrics.allocations.allocated_bytes > 0);
@@ -410,8 +391,8 @@ fn compiles_imported_std_array_list_gc_init_only() {
 
 #[test]
 fn compiles_imported_std_array_list_gc_type_only() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-array-list-gc-type-only");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-array-list-gc-type-only").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -423,9 +404,11 @@ fn compiles_imported_std_array_list_gc_type_only() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
-    let output = crate::build::compile_path(source_path.to_str().unwrap()).unwrap();
+    let output =
+        crate::build::compile_path_for_target(source_path.to_str().required(), native_e2e_target())
+            .required();
     assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
 }
 
@@ -447,7 +430,7 @@ fn namespaced_llvm_config_merges_with_cli() {
             ..Default::default()
         },
     )
-    .unwrap();
+    .required();
 
     assert_eq!(merged.cpu.as_deref(), Some("cortex-a72"));
     assert_eq!(
@@ -460,12 +443,12 @@ fn namespaced_llvm_config_merges_with_cli() {
 
 #[test]
 fn loads_build_defaults_from_project_config() {
-    let temp_dir = unique_temp_dir("ysa-driver-build-defaults-test");
+    let temp_dir = unique_temp_dir("ysa-driver-build-defaults-test").required();
     let project_dir = temp_dir.join("project");
     let src_dir = project_dir.join("src");
-    fs::create_dir_all(&src_dir).unwrap();
+    fs::create_dir_all(&src_dir).required();
     let source_path = src_dir.join("main.ysa");
-    fs::write(&source_path, "main :: proc() i32 { return 1 }").unwrap();
+    fs::write(&source_path, "main :: proc() i32 { return 1 }").required();
     fs::write(
         project_dir.join("ysa.toml"),
         r#"
@@ -475,12 +458,353 @@ fn loads_build_defaults_from_project_config() {
                 profile = "release"
             "#,
     )
-    .unwrap();
+    .required();
 
-    let defaults = build_defaults_for_input(source_path.to_str().unwrap()).unwrap();
+    let defaults = build_defaults_for_input(source_path.to_str().required()).required();
     assert_eq!(defaults.target, Target::LINUX_AARCH64);
     assert_eq!(defaults.backend, BackendKind::Llvm);
     assert_eq!(defaults.profile, BuildProfile::Release);
+}
+
+#[test]
+fn resolves_project_targets_and_path_dependencies() {
+    let temp_dir = unique_temp_dir("ysa-driver-project-manifest-test").required();
+    let project_dir = temp_dir.join("app");
+    let dependency_dir = temp_dir.join("math");
+    fs::create_dir_all(project_dir.join("sources/tools")).required();
+    fs::create_dir_all(dependency_dir.join("src")).required();
+    fs::write(
+        project_dir.join("ysa.toml"),
+        r#"
+            [package]
+            name = "app"
+            source = "sources"
+
+            [[executable]]
+            name = "app"
+            path = "main.ysa"
+
+            [[executable]]
+            name = "inspect"
+            path = "tools/inspect.ysa"
+
+            [library]
+            path = "lib.ysa"
+
+            [dependencies.math]
+            path = "../math"
+        "#,
+    )
+    .required();
+    fs::write(
+        dependency_dir.join("ysa.toml"),
+        r#"
+            [package]
+            name = "math"
+
+            [library]
+            path = "lib.ysa"
+        "#,
+    )
+    .required();
+
+    let project = resolve_project_manifest(&project_dir).required();
+    assert_eq!(project.package_name, "app");
+    assert_eq!(project.source_root, project_dir.join("sources"));
+    assert_eq!(
+        project.executables[0].path,
+        project_dir.join("sources/main.ysa")
+    );
+    assert_eq!(
+        project.executables[1].path,
+        project_dir.join("sources/tools/inspect.ysa")
+    );
+    assert_eq!(
+        project.library.as_ref().required().path,
+        project_dir.join("sources/lib.ysa")
+    );
+    let dependency = project.dependencies.get("math").required();
+    assert_eq!(dependency.package_name, "math");
+    assert_eq!(dependency.manifest_path, dependency_dir.join("ysa.toml"));
+    assert_eq!(dependency.library_path, dependency_dir.join("src/lib.ysa"));
+
+    let lock_path = write_project_lockfile(&project).required();
+    let lock = fs::read_to_string(lock_path).required();
+    assert_eq!(
+        lock,
+        r#"# Generated by YSA. Do not edit.
+version = 1
+
+[[package]]
+alias = "math"
+name = "math"
+path = "../math"
+library = "src/lib.ysa"
+"#
+    );
+}
+
+#[test]
+fn compiles_explicit_named_package_imports() {
+    let temp_dir = unique_temp_dir("ysa-driver-package-import-test").required();
+    let app_dir = temp_dir.join("app");
+    let math_dir = temp_dir.join("math");
+    let util_dir = temp_dir.join("util");
+    fs::create_dir_all(app_dir.join("src")).required();
+    fs::create_dir_all(math_dir.join("src")).required();
+    fs::create_dir_all(util_dir.join("src")).required();
+    fs::write(
+        app_dir.join("ysa.toml"),
+        r#"
+            [package]
+            name = "app"
+
+            [dependencies.math]
+            path = "../math"
+        "#,
+    )
+    .required();
+    fs::write(
+        app_dir.join("src/main.ysa"),
+        r#"
+            math :: @import("math")
+
+            main :: proc() i32 {
+                return math.answer
+            }
+        "#,
+    )
+    .required();
+    fs::write(
+        math_dir.join("ysa.toml"),
+        r#"
+            [package]
+            name = "math"
+
+            [library]
+            path = "lib.ysa"
+
+            [dependencies.util]
+            path = "../util"
+        "#,
+    )
+    .required();
+    fs::write(
+        math_dir.join("src/lib.ysa"),
+        "util :: @import(\"util\")\npub answer :: util.answer",
+    )
+    .required();
+    fs::write(
+        util_dir.join("ysa.toml"),
+        r#"
+            [package]
+            name = "util"
+
+            [library]
+            path = "lib.ysa"
+        "#,
+    )
+    .required();
+    fs::write(util_dir.join("src/lib.ysa"), "pub answer :: 42").required();
+
+    let output =
+        compile_path(app_dir.join("src/main.ysa").to_string_lossy().into_owned()).required();
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    assert!(
+        output
+            .source_ids
+            .iter()
+            .map(|source_id| output.db.source(*source_id))
+            .any(|source| source.path == "package:math/lib.ysa")
+    );
+    assert!(
+        output
+            .source_ids
+            .iter()
+            .map(|source_id| output.db.source(*source_id))
+            .any(|source| source.path == "package:util/lib.ysa")
+    );
+}
+
+#[test]
+fn project_defaults_to_package_named_main_target() {
+    let temp_dir = unique_temp_dir("ysa-driver-project-default-target-test").required();
+    fs::create_dir_all(temp_dir.join("src")).required();
+    fs::write(
+        temp_dir.join("ysa.toml"),
+        r#"
+            [package]
+            name = "demo"
+        "#,
+    )
+    .required();
+
+    let project = resolve_project_manifest(&temp_dir).required();
+    assert_eq!(project.source_root, temp_dir.join("src"));
+    assert_eq!(
+        project.executables,
+        vec![crate::ProjectExecutable {
+            name: "demo".to_string(),
+            path: temp_dir.join("src/main.ysa"),
+        }]
+    );
+}
+
+#[test]
+fn project_rejects_duplicate_executable_names() {
+    let temp_dir = unique_temp_dir("ysa-driver-project-duplicate-target-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    fs::write(
+        temp_dir.join("ysa.toml"),
+        r#"
+            [package]
+            name = "demo"
+
+            [[executable]]
+            name = "demo"
+            path = "main.ysa"
+
+            [[executable]]
+            name = "demo"
+            path = "other.ysa"
+        "#,
+    )
+    .required();
+
+    match resolve_project_manifest(&temp_dir) {
+        Err(NativeBuildError::Config(message)) => {
+            assert!(message.contains("duplicate executable target `demo`"));
+        }
+        other => panic!("expected duplicate executable error, got {other:?}"),
+    }
+}
+
+#[test]
+fn project_rejects_unpinned_git_dependencies() {
+    let temp_dir = unique_temp_dir("ysa-driver-project-unpinned-git-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    fs::write(
+        temp_dir.join("ysa.toml"),
+        r#"
+            [package]
+            name = "demo"
+
+            [dependencies.math]
+            git = "https://example.invalid/math.git"
+            rev = "main"
+        "#,
+    )
+    .required();
+
+    match resolve_project_manifest(&temp_dir) {
+        Err(NativeBuildError::Config(message)) => {
+            assert!(message.contains("rev must be a full 40- or 64-digit commit id"));
+        }
+        other => panic!("expected unpinned Git dependency error, got {other:?}"),
+    }
+}
+
+#[test]
+fn project_native_build_reuses_content_addressed_objects() {
+    let temp_dir = unique_temp_dir("ysa-driver-project-object-cache-test").required();
+    let source_dir = temp_dir.join("src");
+    fs::create_dir_all(&source_dir).required();
+    fs::write(
+        temp_dir.join("ysa.toml"),
+        r#"
+            [package]
+            name = "cache_test"
+        "#,
+    )
+    .required();
+    let source_path = source_dir.join("main.ysa");
+    fs::write(&source_path, "main :: proc() i32 { return 0 }").required();
+    let options = NativeBuildOptions {
+        output_path: Some(temp_dir.join("out/cache_test")),
+        ..NativeBuildOptions::default()
+    };
+
+    let first = build_native_executable(source_path.to_str().required(), &options).required();
+    assert_eq!(first.metrics.object_cache_hits, 0);
+    let second = build_native_executable(source_path.to_str().required(), &options).required();
+    assert_eq!(
+        second.metrics.object_cache_hits,
+        second.metrics.object_count
+    );
+    assert!(temp_dir.join(".ysa/cache/objects").is_dir());
+}
+
+#[test]
+fn builds_object_static_and_shared_library_outputs_without_main() {
+    let temp_dir = unique_temp_dir("ysa-driver-library-output-test").required();
+    fs::create_dir_all(temp_dir.join("src")).required();
+    fs::write(
+        temp_dir.join("ysa.toml"),
+        r#"
+            [package]
+            name = "library_output"
+
+            [library]
+            path = "lib.ysa"
+        "#,
+    )
+    .required();
+    let source_path = temp_dir.join("src/lib.ysa");
+    fs::write(&source_path, "answer :: proc() i32 { return 42 }").required();
+
+    for (kind, name) in [
+        (NativeLibraryKind::Object, "library.o"),
+        (NativeLibraryKind::Static, "liblibrary.a"),
+        (NativeLibraryKind::Shared, "liblibrary.so"),
+    ] {
+        let output_path = temp_dir.join(name);
+        let artifact = build_native_library(
+            source_path.to_str().required(),
+            kind,
+            &NativeBuildOptions {
+                output_path: Some(output_path.clone()),
+                ..NativeBuildOptions::default()
+            },
+        )
+        .required();
+        assert_eq!(artifact.output_path, output_path);
+        assert!(artifact.output_path.is_file());
+    }
+}
+
+#[test]
+fn missing_source_declared_link_file_is_a_located_diagnostic() {
+    let temp_dir = unique_temp_dir("ysa-driver-missing-link-file-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+            @link(@objectFile("./missing.o"))
+            main :: proc() i32 { return 0 }
+        "#,
+    )
+    .required();
+
+    match build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            output_path: Some(temp_dir.join("main")),
+            ..NativeBuildOptions::default()
+        },
+    ) {
+        Err(NativeBuildError::Diagnostics(diagnostics)) => {
+            assert!(diagnostics.iter().any(|diagnostic| matches!(
+                &diagnostic.kind,
+                ysa_diagnostics::DiagnosticKind::NativeLinkFileInvalid { path, .. }
+                    if path == "./missing.o"
+                        && diagnostic.span.is_some()
+                        && diagnostic.source_path.as_deref()
+                            == source_path.to_str()
+            )));
+        }
+        other => panic!("expected located missing link file diagnostic, got {other:?}"),
+    }
 }
 
 #[test]
@@ -492,31 +816,23 @@ fn rejects_target_and_profile_aliases() {
 
 #[test]
 fn rejects_unknown_llvm_target_config_values() {
-    let temp_dir = unique_temp_dir("ysa-driver-llvm-config-error-test");
+    let temp_dir = unique_temp_dir("ysa-driver-llvm-config-error-test").required();
     let project_dir = temp_dir.join("project");
     let src_dir = project_dir.join("src");
-    fs::create_dir_all(&src_dir).unwrap();
-    let sysroot_dir = project_dir.join("toolchains/sysroot");
-    fs::create_dir_all(&sysroot_dir).unwrap();
+    fs::create_dir_all(&src_dir).required();
     let source_path = src_dir.join("main.ysa");
-    fs::write(&source_path, "main :: proc() i32 { return 1 }").unwrap();
+    fs::write(&source_path, "main :: proc() i32 { return 1 }").required();
     fs::write(
         project_dir.join("ysa.toml"),
-        format!(
-            r#"
-                [targets."aarch64-linux".link]
-                sysroot = "{}"
-
+        r#"
                 [targets."aarch64-linux".llvm]
                 relocation_model = "weird"
             "#,
-            sysroot_dir.display()
-        ),
     )
-    .unwrap();
+    .required();
 
     match build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: Target::LINUX_AARCH64,
             ..NativeBuildOptions::default()
@@ -531,9 +847,9 @@ fn rejects_unknown_llvm_target_config_values() {
 
 #[test]
 fn rejects_single_argument_link_system_library_directive() {
-    let temp_dir = unique_temp_dir("ysa-driver-link-directive-arity-test");
+    let temp_dir = unique_temp_dir("ysa-driver-link-directive-arity-test").required();
     let source_path = temp_dir.join("main.ysa");
-    fs::create_dir_all(&temp_dir).unwrap();
+    fs::create_dir_all(&temp_dir).required();
     fs::write(
         &source_path,
         r#"
@@ -544,10 +860,10 @@ fn rejects_single_argument_link_system_library_directive() {
             }
         "#,
     )
-    .unwrap();
+    .required();
 
     match build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions::default(),
     ) {
         Err(NativeBuildError::Diagnostics(diagnostics)) => {
@@ -560,9 +876,9 @@ fn rejects_single_argument_link_system_library_directive() {
 
 #[test]
 fn rejects_invalid_link_system_library_directive() {
-    let temp_dir = unique_temp_dir("ysa-driver-link-directive-invalid-test");
+    let temp_dir = unique_temp_dir("ysa-driver-link-directive-invalid-test").required();
     let source_path = temp_dir.join("main.ysa");
-    fs::create_dir_all(&temp_dir).unwrap();
+    fs::create_dir_all(&temp_dir).required();
     fs::write(
         &source_path,
         r#"
@@ -573,10 +889,10 @@ fn rejects_invalid_link_system_library_directive() {
             }
         "#,
     )
-    .unwrap();
+    .required();
 
     match build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions::default(),
     ) {
         Err(NativeBuildError::Diagnostics(diagnostics)) => {
@@ -589,9 +905,9 @@ fn rejects_invalid_link_system_library_directive() {
 
 #[test]
 fn skips_inactive_target_conditioned_link_requirements() {
-    let temp_dir = unique_temp_dir("ysa-driver-link-directive-condition-test");
+    let temp_dir = unique_temp_dir("ysa-driver-link-directive-condition-test").required();
     let source_path = temp_dir.join("main.ysa");
-    fs::create_dir_all(&temp_dir).unwrap();
+    fs::create_dir_all(&temp_dir).required();
     fs::write(
         &source_path,
         r#"
@@ -613,24 +929,24 @@ fn skips_inactive_target_conditioned_link_requirements() {
             }
         "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
     assert!(artifact.executable_path.is_file());
 }
 
 #[test]
 fn reports_comptime_compile_error_in_target_selected_link_directive() {
-    let temp_dir = unique_temp_dir("ysa-driver-comptime-compile-error-test");
+    let temp_dir = unique_temp_dir("ysa-driver-comptime-compile-error-test").required();
     let source_path = temp_dir.join("main.ysa");
-    fs::create_dir_all(&temp_dir).unwrap();
+    fs::create_dir_all(&temp_dir).required();
     fs::write(
         &source_path,
         r#"
@@ -652,12 +968,12 @@ fn reports_comptime_compile_error_in_target_selected_link_directive() {
             }
         "#,
     )
-    .unwrap();
+    .required();
 
     match build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
-            target: host_target_for("x86_64", "linux").unwrap(),
+            target: host_target_for("x86_64", "linux").required(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
@@ -672,9 +988,9 @@ fn reports_comptime_compile_error_in_target_selected_link_directive() {
 
 #[test]
 fn rejects_non_native_module_link_requirement_for_native_builds() {
-    let temp_dir = unique_temp_dir("ysa-driver-link-directive-module-test");
+    let temp_dir = unique_temp_dir("ysa-driver-link-directive-module-test").required();
     let source_path = temp_dir.join("main.ysa");
-    fs::create_dir_all(&temp_dir).unwrap();
+    fs::create_dir_all(&temp_dir).required();
     fs::write(
         &source_path,
         r#"
@@ -696,10 +1012,10 @@ fn rejects_non_native_module_link_requirement_for_native_builds() {
             }
         "#,
     )
-    .unwrap();
+    .required();
 
     match build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions::default(),
     ) {
         Err(NativeBuildError::Diagnostics(diagnostics)) => {
@@ -715,13 +1031,15 @@ fn rejects_non_native_module_link_requirement_for_native_builds() {
 
 #[test]
 fn persists_llvm_ir_when_backend_failure_contains_it() {
-    let temp_dir = unique_temp_dir("ysa-driver-llvm-ir-failure-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-llvm-ir-failure-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let executable_path = temp_dir.join("demo");
 
     let error = persist_backend_failure(
         BackendFailure {
             error: BackendError::Llvm("verify failed".to_string()),
+            source_path: None,
+            span: None,
             llvm_ir: Some("define i32 @main() { ret i32 0 }\n".to_string()),
         },
         &executable_path,
@@ -730,12 +1048,15 @@ fn persists_llvm_ir_when_backend_failure_contains_it() {
     match error {
         NativeBuildError::Backend {
             error: BackendError::Llvm(message),
+            source_path: None,
+            span: None,
             llvm_ir_path: Some(path),
+            llvm_ir_write_error: None,
         } => {
             assert_eq!(message, "verify failed");
             assert_eq!(path, executable_path.with_extension("ll"));
             assert_eq!(
-                fs::read_to_string(path).unwrap(),
+                fs::read_to_string(path).required(),
                 "define i32 @main() { ret i32 0 }\n"
             );
         }
@@ -744,81 +1065,190 @@ fn persists_llvm_ir_when_backend_failure_contains_it() {
 }
 
 #[test]
+fn reports_failure_to_persist_backend_failure_ir() {
+    let executable_path = unique_temp_dir("ysa-driver-missing-llvm-ir-dir")
+        .required()
+        .join("missing")
+        .join("demo");
+
+    let error = persist_backend_failure(
+        BackendFailure {
+            error: BackendError::Llvm("verify failed".to_string()),
+            source_path: None,
+            span: None,
+            llvm_ir: Some("invalid llvm ir".to_string()),
+        },
+        &executable_path,
+    );
+
+    match error {
+        NativeBuildError::Backend {
+            error: BackendError::Llvm(message),
+            source_path: None,
+            span: None,
+            llvm_ir_path: None,
+            llvm_ir_write_error: Some(error),
+        } => {
+            assert_eq!(message, "verify failed");
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        }
+        other => panic!("expected explicit LLVM IR persistence failure, got {other:?}"),
+    }
+}
+
+#[test]
 fn builds_and_runs_a_native_host_executable() {
-    let temp_dir = unique_temp_dir("ysa-driver-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 main :: proc() i32 {
                     return 41 + 1
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(42));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
-fn builds_and_runs_a_native_host_executable_with_fixed_array_index_assignment() {
-    let temp_dir = unique_temp_dir("ysa-driver-fixed-array");
-    fs::create_dir_all(&temp_dir).unwrap();
+fn gc_collect_keeps_a_root_live_only_in_its_caller() {
+    let temp_dir = unique_temp_dir("ysa-driver-gc-caller-root").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
+                force_collect :: proc(gc: GC) void {
+                    _ = gc.collect()
+                }
+
+                middle :: proc(gc: GC) void {
+                    force_collect(gc)
+                }
+
+                main :: proc() i32 {
+                    gc :: @createGC()
+                    value :: gc.allocator().create(i32)
+                    value^ = 42
+                    middle(gc)
+                    return value^
+                }
+            ",
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("gc-caller-root")),
+            profile: BuildProfile::Release,
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn gc_stress_application_preserves_live_payload_and_collects_churn() {
+    let source_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../e2e/cases/gc/concurrent_stress.ysa");
+    let temp_dir = unique_temp_dir("ysa-driver-gc-stress").required();
+    fs::create_dir_all(&temp_dir).required();
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("gc-stress")),
+            profile: BuildProfile::Release,
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(
+        output.status.code(),
+        Some(9),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_fixed_array_index_assignment() {
+    let temp_dir = unique_temp_dir("ysa-driver-fixed-array").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r"
                 main :: proc() i32 {
                     items : mut [3]i32 = [1, 2, 3]
                     items[1] = 7
                     return items[1]
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_ptr_cast_slice_to_unknown_array() {
-    let temp_dir = unique_temp_dir("ysa-driver-ptr-cast-slice-unknown-array");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-ptr-cast-slice-unknown-array").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 write_first :: proc(items: [*]mut i32) void {
                     items[0] = 9
                 }
@@ -829,108 +1259,108 @@ fn builds_and_runs_a_native_host_executable_with_ptr_cast_slice_to_unknown_array
                     write_first(@ptrCast([*]mut i32, items))
                     return items[0]
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(9));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_explicit_integer_conversions() {
-    let temp_dir = unique_temp_dir("ysa-driver-explicit-integer-conversions");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-explicit-integer-conversions").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 main :: proc() u8 {
                     value : u64 = 258
                     low : u8 = @truncate(u8, value)
                     widened : u64 = @intCast(u64, low)
                     return @intCast(u8, widened)
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_mem_set() {
-    let temp_dir = unique_temp_dir("ysa-driver-mem-set-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-mem-set-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 main :: proc() i32 {
                     alloc :: @createAlloc(.c_alloc)
                     values :: alloc.alloc(i32, 3)
                     @memSet(values, 4)
                     return values[0] + values[1] + values[2]
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(12));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_specialized_generic_proc() {
-    let temp_dir = unique_temp_dir("ysa-driver-specialized-generic-proc-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-specialized-generic-proc-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 first :: proc(T: type, items: []T) T {
                     return items[0]
                 }
@@ -947,36 +1377,36 @@ fn builds_and_runs_a_native_host_executable_with_specialized_generic_proc() {
                     same :: passthrough(i32, values)
                     return first(i32, same)
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_defer() {
-    let temp_dir = unique_temp_dir("ysa-driver-defer-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-defer-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 cleanup :: proc(values: []mut i32) void {
                     defer {
                         values[0] = 11
@@ -993,36 +1423,91 @@ fn builds_and_runs_a_native_host_executable_with_defer() {
                     cleanup(values)
                     return values[0]
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(11));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
-fn builds_and_runs_a_native_host_executable_with_break_and_continue() {
-    let temp_dir = unique_temp_dir("ysa-driver-break-continue-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+fn try_error_path_runs_defer_before_propagating() {
+    let temp_dir = unique_temp_dir("ysa-driver-try-defer-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
+                Failure :: error {
+                    failed,
+                }
+
+                fail :: proc() Failure!void {
+                    return Failure.failed
+                }
+
+                run :: proc(values: []mut i32) Failure!void {
+                    defer {
+                        values[0] = 7
+                    }
+                    try fail()
+                    return
+                }
+
+                main :: proc() i32 {
+                    alloc :: @createAlloc(.c_alloc)
+                    values :: alloc.alloc(i32, 1)
+                    values[0] = 0
+                    run(values) catch |err| {
+                        return values[0]
+                    }
+                    return 1
+                }
+            ",
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(7));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_a_native_host_executable_with_break_and_continue() {
+    let temp_dir = unique_temp_dir("ysa-driver-break-continue-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r"
                 main :: proc() i32 {
                     result : mut i64 = 0
                     for 0..<5 |index| {
@@ -1042,78 +1527,78 @@ fn builds_and_runs_a_native_host_executable_with_break_and_continue() {
                     }
                     return @intCast(i32, result)
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_reassignable_nonmut_binding() {
-    let temp_dir = unique_temp_dir("ysa-driver-reassignable-binding-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-reassignable-binding-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 main :: proc() i32 {
                     value : i32 = 1
                     value = 9
                     return value
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(9));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_imported_proc_body() {
-    let temp_dir = unique_temp_dir("ysa-driver-imported-proc-body-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-imported-proc-body-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     let helper_path = temp_dir.join("helper.ysa");
     fs::write(
         &helper_path,
-        r#"
-                add_one :: proc(value: i32) i32 {
+        r"
+                pub add_one :: proc(value: i32) i32 {
                     return value + 1
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
     fs::write(
         &source_path,
         r#"
@@ -1124,34 +1609,34 @@ fn builds_and_runs_a_native_host_executable_with_imported_proc_body() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(42));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn reports_diagnostic_for_field_assignment_through_reassignable_nonmut_binding() {
-    let temp_dir = unique_temp_dir("ysa-driver-reassignable-nonmut-field-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-reassignable-nonmut-field-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 Pair :: struct {
                     left : i32,
                     right : i32,
@@ -1165,11 +1650,11 @@ fn reports_diagnostic_for_field_assignment_through_reassignable_nonmut_binding()
                     pair.left = 7
                     return pair.left
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
-    let output = crate::build::compile_path(source_path.to_str().unwrap()).unwrap();
+    let output = crate::build::compile_path(source_path.to_str().required()).required();
     assert!(output.mir.is_none());
     assert!(
         output
@@ -1183,42 +1668,42 @@ fn reports_diagnostic_for_field_assignment_through_reassignable_nonmut_binding()
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_string_args() {
-    let temp_dir = unique_temp_dir("ysa-driver-args-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-args-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 main :: proc(args: []string) u64 {
                     return args.len
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .args(["alpha", "beta", "gamma"])
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(3));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_buffer_reader() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-buffer-reader-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-buffer-reader-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1248,30 +1733,30 @@ fn builds_and_runs_imported_std_io_buffer_reader() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(9));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_buffer_writer() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-buffer-writer-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-buffer-writer-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1301,30 +1786,30 @@ fn builds_and_runs_imported_std_io_buffer_writer() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(13));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_buffered_reader_adapter() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-buffered-reader-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-buffered-reader-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1364,30 +1849,30 @@ fn builds_and_runs_imported_std_io_buffered_reader_adapter() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(17));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_buffered_writer_adapter() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-buffered-writer-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-buffered-writer-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1427,30 +1912,30 @@ fn builds_and_runs_imported_std_io_buffered_writer_adapter() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(15));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_read_exact() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-read-exact-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-read-exact-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1474,30 +1959,30 @@ fn builds_and_runs_imported_std_io_read_exact() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(9));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_write_exact() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-write-exact-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-write-exact-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1521,30 +2006,30 @@ fn builds_and_runs_imported_std_io_write_exact() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(18));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_flush_protocol() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-flush-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-flush-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1563,30 +2048,30 @@ fn builds_and_runs_imported_std_io_flush_protocol() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_copy() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-copy-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-copy-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1620,30 +2105,30 @@ fn builds_and_runs_imported_std_io_copy() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(15));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_discard() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-discard-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-discard-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1674,30 +2159,30 @@ fn builds_and_runs_imported_std_io_discard() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(4));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_read_all_alloc() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-read-all-alloc-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-read-all-alloc-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1728,30 +2213,30 @@ fn builds_and_runs_imported_std_io_read_all_alloc() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(12));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_limit_helpers() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-limit-helpers-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-limit-helpers-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1798,30 +2283,30 @@ fn builds_and_runs_imported_std_io_limit_helpers() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(8));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_time_now_and_sleep() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-time-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-time-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1852,30 +2337,34 @@ fn builds_and_runs_imported_std_io_time_now_and_sleep() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end scenario keeps its source fixture and all observable assertions together"
+)]
 fn builds_and_runs_imported_std_io_helper_cancellation() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-helper-cancel-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-helper-cancel-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -1911,7 +2400,7 @@ fn builds_and_runs_imported_std_io_helper_cancellation() {
                 }
 
                 check_read_all_alloc :: proc(io_value: std.io.Io, reader: ^mut std.io.BufferReader, alloc: Allocator) u8 {
-                    std.io.read_all_alloc(std.io.BufferReader, io_value, reader, alloc, std.io.Limit.limited{3}) catch |err| {
+                    _ = std.io.read_all_alloc(std.io.BufferReader, io_value, reader, alloc, std.io.Limit.limited{3}) catch |err| {
                         match err {
                             .canceled => {
                                 return 0
@@ -1925,7 +2414,7 @@ fn builds_and_runs_imported_std_io_helper_cancellation() {
                 }
 
                 check_copy :: proc(io_value: std.io.Io, reader: ^mut std.io.BufferReader, writer: ^mut std.io.BufferWriter, scratch: []mut u8) u8 {
-                    std.io.copy(std.io.BufferReader, std.io.BufferWriter, io_value, reader, writer, scratch) catch |err| {
+                    _ = std.io.copy(std.io.BufferReader, std.io.BufferWriter, io_value, reader, writer, scratch) catch |err| {
                         match err {
                             .canceled => {
                                 return 0
@@ -1939,7 +2428,7 @@ fn builds_and_runs_imported_std_io_helper_cancellation() {
                 }
 
                 check_discard :: proc(io_value: std.io.Io, reader: ^mut std.io.BufferReader, scratch: []mut u8) u8 {
-                    std.io.discard(std.io.BufferReader, io_value, reader, scratch) catch |err| {
+                    _ = std.io.discard(std.io.BufferReader, io_value, reader, scratch) catch |err| {
                         match err {
                             .canceled => {
                                 return 0
@@ -2026,30 +2515,30 @@ fn builds_and_runs_imported_std_io_helper_cancellation() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_sync_future_and_group_tasks() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-future-group-tasks-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-future-group-tasks-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2086,30 +2575,30 @@ fn builds_and_runs_imported_std_io_sync_future_and_group_tasks() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_typed_future_value_storage() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-typed-future-value-storage-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-typed-future-value-storage-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2144,30 +2633,30 @@ fn builds_and_runs_imported_std_io_typed_future_value_storage() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_sync_typed_future_task() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-typed-future-task-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-typed-future-task-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2204,30 +2693,31 @@ fn builds_and_runs_imported_std_io_sync_typed_future_task() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_sync_typed_future_task_errors() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-typed-future-task-errors-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir =
+        unique_temp_dir("ysa-driver-std-io-sync-typed-future-task-errors-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2271,30 +2761,30 @@ fn builds_and_runs_imported_std_io_sync_typed_future_task_errors() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_sync_future_task_errors() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-future-task-errors-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-future-task-errors-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2324,30 +2814,30 @@ fn builds_and_runs_imported_std_io_sync_future_task_errors() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_sync_group_task_errors() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-group-task-errors-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-group-task-errors-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2378,30 +2868,30 @@ fn builds_and_runs_imported_std_io_sync_group_task_errors() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_sync_cancellation_controls() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-cancel-controls-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-cancel-controls-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2426,30 +2916,30 @@ fn builds_and_runs_imported_std_io_sync_cancellation_controls() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_platform_thread_identity() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-platform-thread-identity-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-platform-thread-identity-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2470,30 +2960,30 @@ fn builds_and_runs_imported_std_platform_thread_identity() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_threaded_future_task() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-future-task-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-future-task-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2517,30 +3007,30 @@ fn builds_and_runs_imported_std_io_threaded_future_task() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_threaded_future_task_errors() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-future-task-errors-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-future-task-errors-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2571,30 +3061,30 @@ fn builds_and_runs_imported_std_io_threaded_future_task_errors() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_threaded_typed_future_task() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-typed-future-task-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-typed-future-task-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2632,30 +3122,30 @@ fn builds_and_runs_imported_std_io_threaded_typed_future_task() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_threaded_group_tasks() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-group-tasks-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-group-tasks-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2690,30 +3180,30 @@ fn builds_and_runs_imported_std_io_threaded_group_tasks() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_threaded_group_task_errors() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-group-task-errors-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-group-task-errors-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2752,30 +3242,30 @@ fn builds_and_runs_imported_std_io_threaded_group_task_errors() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_evented_future_task() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-future-task-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-future-task-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2799,30 +3289,30 @@ fn builds_and_runs_imported_std_io_evented_future_task() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_evented_future_task_errors() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-future-task-errors-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-future-task-errors-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2853,30 +3343,30 @@ fn builds_and_runs_imported_std_io_evented_future_task_errors() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_evented_typed_future_task() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-typed-future-task-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-typed-future-task-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2914,30 +3404,30 @@ fn builds_and_runs_imported_std_io_evented_typed_future_task() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_evented_group_tasks() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-group-tasks-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-group-tasks-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -2972,30 +3462,30 @@ fn builds_and_runs_imported_std_io_evented_group_tasks() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_io_evented_group_task_errors() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-group-task-errors-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-io-evented-group-task-errors-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -3034,30 +3524,30 @@ fn builds_and_runs_imported_std_io_evented_group_task_errors() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_platform_event_poll() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-platform-event-poll-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-platform-event-poll-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -3084,30 +3574,30 @@ fn builds_and_runs_imported_std_platform_event_poll() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_file_round_trip() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-file-round-trip-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-file-round-trip-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     let data_path = temp_dir.join("data.txt");
     fs::write(
@@ -3153,30 +3643,30 @@ fn builds_and_runs_imported_std_file_round_trip() {
             data_path.display()
         ),
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(60));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_file_process_streams() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-file-process-streams-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-file-process-streams-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -3190,30 +3680,30 @@ fn builds_and_runs_imported_std_file_process_streams() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(3));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_imported_std_path_helpers() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-path-helpers-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-path-helpers-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -3259,30 +3749,34 @@ fn builds_and_runs_imported_std_path_helpers() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(46));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end scenario keeps its source fixture and all observable assertions together"
+)]
 fn builds_and_runs_imported_std_file_stat_flags_and_errors() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-file-stat-flags-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-file-stat-flags-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     let data_path = temp_dir.join("data.txt");
     let child_dir = temp_dir.join("child");
@@ -3359,7 +3853,7 @@ fn builds_and_runs_imported_std_file_stat_flags_and_errors() {
                             return 10
                         }}
                     }}
-                    dir.stat_path(canceled_io, "{}") catch |err| {{
+                    _ = dir.stat_path(canceled_io, "{}") catch |err| {{
                         match err {{
                             .canceled => {{
                                 return 11
@@ -3378,35 +3872,39 @@ fn builds_and_runs_imported_std_file_stat_flags_and_errors() {
             data_path.display()
         ),
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(11));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end scenario keeps its source fixture and all observable assertions together"
+)]
 fn builds_and_runs_imported_std_file_directory_iteration() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-file-dir-iteration-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-std-file-dir-iteration-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     let dir_path = temp_dir.join("entries");
-    fs::create_dir_all(&dir_path).unwrap();
-    fs::write(dir_path.join("target.txt"), "hello").unwrap();
-    fs::write(dir_path.join("other.txt"), "ignored").unwrap();
+    fs::create_dir_all(&dir_path).required();
+    fs::write(dir_path.join("target.txt"), "hello").required();
+    fs::write(dir_path.join("other.txt"), "ignored").required();
     fs::write(
         &source_path,
         format!(
@@ -3513,30 +4011,59 @@ fn builds_and_runs_imported_std_file_directory_iteration() {
             dir_path.display()
         ),
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
+fn builds_and_runs_deterministic_file_indexer_example() {
+    let temp_dir = unique_temp_dir("ysa-driver-file-indexer-example-test").required();
+    let entries = temp_dir.join("entries");
+    fs::create_dir_all(&entries).required();
+    fs::write(entries.join("zeta"), []).required();
+    fs::write(entries.join("alpha"), []).required();
+    fs::write(entries.join("middle"), []).required();
+    let source_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/file_indexer/main.ysa");
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("file-indexer")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .arg(&entries)
+        .output()
+        .required();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"alpha\nmiddle\nzeta\n");
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
 fn builds_and_runs_a_native_host_executable_with_string_match() {
-    let temp_dir = unique_temp_dir("ysa-driver-string-match-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-string-match-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -3554,34 +4081,34 @@ fn builds_and_runs_a_native_host_executable_with_string_match() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_structs() {
-    let temp_dir = unique_temp_dir("ysa-driver-struct-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-struct-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 Vec2 :: struct {
                     x : i32,
                     y : i32,
@@ -3594,36 +4121,36 @@ fn builds_and_runs_a_native_host_executable_with_structs() {
                     }
                     return point.x + point.y
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(42));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_mut_struct_param_calls() {
-    let temp_dir = unique_temp_dir("ysa-driver-struct-mut-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-struct-mut-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 Pair :: struct {
                     left : i32,
                     right : i32,
@@ -3643,36 +4170,36 @@ fn builds_and_runs_a_native_host_executable_with_mut_struct_param_calls() {
                     swap_field(^pair)
                     return pair.left
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(32));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_inclusive_max_bound_range() {
-    let temp_dir = unique_temp_dir("ysa-driver-inclusive-range-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-inclusive-range-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 main :: proc() i32 {
                     start : i32 = 2147483647
                     count : i32 = 0
@@ -3688,36 +4215,36 @@ fn builds_and_runs_a_native_host_executable_with_inclusive_max_bound_range() {
                         }
                     }
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_nested_pointer_field_write() {
-    let temp_dir = unique_temp_dir("ysa-driver-nested-pointer-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-nested-pointer-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 Pair :: struct {
                     left : i32,
                     right : i32,
@@ -3733,36 +4260,36 @@ fn builds_and_runs_a_native_host_executable_with_nested_pointer_field_write() {
                     ptr_ptr^^.left = 77
                     return pair.left
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(77));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_nested_struct_pointer_chain() {
-    let temp_dir = unique_temp_dir("ysa-driver-nested-struct-chain-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-nested-struct-chain-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 Tail :: struct {
                     value : i32,
                 }
@@ -3789,36 +4316,36 @@ fn builds_and_runs_a_native_host_executable_with_nested_struct_pointer_chain() {
                     }
                     return list.head^.value + list.head^.next^.value
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(42));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_option_pointer_match_chain() {
-    let temp_dir = unique_temp_dir("ysa-driver-option-pointer-chain-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-option-pointer-chain-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 Node :: struct {
                     value : i32,
                     next : ?^Node,
@@ -3842,36 +4369,36 @@ fn builds_and_runs_a_native_host_executable_with_option_pointer_match_chain() {
                         }
                     }
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(42));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_tag_match() {
-    let temp_dir = unique_temp_dir("ysa-driver-tag-match-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-tag-match-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 MyTag :: tag {
                     num : i32,
                     flag : bool,
@@ -3888,36 +4415,36 @@ fn builds_and_runs_a_native_host_executable_with_tag_match() {
                         }
                     }
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_tag_struct_payload() {
-    let temp_dir = unique_temp_dir("ysa-driver-tag-struct-payload-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-tag-struct-payload-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 Pair :: struct {
                     left : i32,
                     right : i32,
@@ -3942,36 +4469,36 @@ fn builds_and_runs_a_native_host_executable_with_tag_struct_payload() {
                         }
                     }
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(32));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_empty_tag_variant() {
-    let temp_dir = unique_temp_dir("ysa-driver-tag-empty-variant-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-tag-empty-variant-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 MyTag :: tag {
                     empty : void,
                     int : i32,
@@ -3988,36 +4515,36 @@ fn builds_and_runs_a_native_host_executable_with_empty_tag_variant() {
                         }
                     }
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_float_literals_and_ordered_comparisons() {
-    let temp_dir = unique_temp_dir("ysa-driver-float-ops-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-float-ops-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 main :: proc() i32 {
                     a : f32 = 1.5
                     b : f32 = 2.0
@@ -4049,36 +4576,36 @@ fn builds_and_runs_a_native_host_executable_with_float_literals_and_ordered_comp
                         }
                     }
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_float_proc_params_and_returns() {
-    let temp_dir = unique_temp_dir("ysa-driver-float-proc-signature-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-float-proc-signature-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 scale :: proc(value: f32, factor: f32) f32 {
                     return value *. factor
                 }
@@ -4100,36 +4627,36 @@ fn builds_and_runs_a_native_host_executable_with_float_proc_params_and_returns()
                         }
                     }
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn builds_and_runs_a_native_host_executable_with_nested_float_struct_updates() {
-    let temp_dir = unique_temp_dir("ysa-driver-nested-float-struct-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-nested-float-struct-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 Vector2 :: struct {
                     x : f32,
                     y : f32,
@@ -4173,24 +4700,24 @@ fn builds_and_runs_a_native_host_executable_with_nested_float_struct_updates() {
                         }
                     }
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
 }
@@ -4208,8 +4735,8 @@ fn builds_and_runs_a_native_host_executable_with_raylib_color_struct_abi() {
         return;
     }
 
-    let temp_dir = unique_temp_dir("ysa-driver-raylib-color-abi-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-raylib-color-abi-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -4240,22 +4767,22 @@ fn builds_and_runs_a_native_host_executable_with_raylib_color_struct_abi() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
 }
@@ -4273,8 +4800,8 @@ fn builds_and_runs_a_native_host_executable_with_raylib_vector4_struct_abi() {
         return;
     }
 
-    let temp_dir = unique_temp_dir("ysa-driver-raylib-vector4-abi-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-raylib-vector4-abi-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -4337,22 +4864,22 @@ fn builds_and_runs_a_native_host_executable_with_raylib_vector4_struct_abi() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
 }
@@ -4370,8 +4897,8 @@ fn builds_and_runs_a_native_host_executable_with_raylib_rectangle_struct_abi() {
         return;
     }
 
-    let temp_dir = unique_temp_dir("ysa-driver-raylib-rectangle-abi-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-raylib-rectangle-abi-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
@@ -4441,22 +4968,22 @@ fn builds_and_runs_a_native_host_executable_with_raylib_rectangle_struct_abi() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
 }
@@ -4470,14 +4997,14 @@ fn builds_and_runs_a_native_host_executable_with_pointer_length_struct_abi() {
         return;
     }
 
-    let temp_dir = unique_temp_dir("ysa-driver-pointer-length-struct-abi-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-pointer-length-struct-abi-test").required();
+    fs::create_dir_all(&temp_dir).required();
 
     let c_path = temp_dir.join("pair.c");
     let object_path = temp_dir.join("pair.o");
     fs::write(
         &c_path,
-        r#"
+        r"
             #include <stdint.h>
 
             typedef struct {
@@ -4492,15 +5019,17 @@ fn builds_and_runs_a_native_host_executable_with_pointer_length_struct_abi() {
             int pair_is_hello(Pair value) {
                 return value.len == 5 && value.ptr[0] == 'h';
             }
-        "#,
+        ",
     )
-    .unwrap();
+    .required();
     compile_c_object(&c_path, &object_path);
 
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
         r#"
+                @link(@objectFile("./pair.o"))
+
                 Pair :: struct {
                     ptr : [*]u8,
                     len : u64,
@@ -4526,26 +5055,22 @@ fn builds_and_runs_a_native_host_executable_with_pointer_length_struct_abi() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
-            toolchain: NativeToolchainOptions {
-                link_args: vec![object_path.to_string_lossy().into_owned()].into(),
-                ..NativeToolchainOptions::default()
-            },
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
 }
@@ -4557,14 +5082,14 @@ fn builds_and_runs_a_native_host_executable_with_bool_struct_abi() {
         return;
     }
 
-    let temp_dir = unique_temp_dir("ysa-driver-extern-bool-struct-abi-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-extern-bool-struct-abi-test").required();
+    fs::create_dir_all(&temp_dir).required();
 
     let c_path = temp_dir.join("flags.c");
     let object_path = temp_dir.join("flags.o");
     fs::write(
         &c_path,
-        r#"
+        r"
             typedef struct {
                 _Bool enabled;
                 int code;
@@ -4573,15 +5098,17 @@ fn builds_and_runs_a_native_host_executable_with_bool_struct_abi() {
             Flags flags_identity(Flags value) {
                 return value;
             }
-        "#,
+        ",
     )
-    .unwrap();
+    .required();
     compile_c_object(&c_path, &object_path);
 
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
         r#"
+                @link(@objectFile("./flags.o"))
+
                 Flags :: struct {
                     enabled : bool,
                     code : i32,
@@ -4606,26 +5133,22 @@ fn builds_and_runs_a_native_host_executable_with_bool_struct_abi() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
-            toolchain: NativeToolchainOptions {
-                link_args: vec![object_path.to_string_lossy().into_owned()].into(),
-                ..NativeToolchainOptions::default()
-            },
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
@@ -4637,14 +5160,14 @@ fn builds_and_runs_a_native_host_executable_with_nested_struct_abi() {
         return;
     }
 
-    let temp_dir = unique_temp_dir("ysa-driver-extern-nested-struct-abi-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-extern-nested-struct-abi-test").required();
+    fs::create_dir_all(&temp_dir).required();
 
     let c_path = temp_dir.join("outer.c");
     let object_path = temp_dir.join("outer.o");
     fs::write(
         &c_path,
-        r#"
+        r"
             typedef struct {
                 int value;
             } Inner;
@@ -4656,15 +5179,17 @@ fn builds_and_runs_a_native_host_executable_with_nested_struct_abi() {
             Outer outer_identity(Outer value) {
                 return value;
             }
-        "#,
+        ",
     )
-    .unwrap();
+    .required();
     compile_c_object(&c_path, &object_path);
 
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
         r#"
+                @link(@objectFile("./outer.o"))
+
                 Inner :: struct {
                     value : i32,
                 }
@@ -4686,26 +5211,22 @@ fn builds_and_runs_a_native_host_executable_with_nested_struct_abi() {
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
-            toolchain: NativeToolchainOptions {
-                link_args: vec![object_path.to_string_lossy().into_owned()].into(),
-                ..NativeToolchainOptions::default()
-            },
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
@@ -4719,14 +5240,14 @@ fn builds_and_runs_a_native_host_executable_with_mixed_float_plain_struct_abi() 
         return;
     }
 
-    let temp_dir = unique_temp_dir("ysa-driver-extern-mixed-float-plain-abi-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-extern-mixed-float-plain-abi-test").required();
+    fs::create_dir_all(&temp_dir).required();
 
     let c_path = temp_dir.join("mixed.c");
     let object_path = temp_dir.join("mixed.o");
     fs::write(
         &c_path,
-        r#"
+        r"
             typedef struct {
                 float scale;
                 int code;
@@ -4735,15 +5256,17 @@ fn builds_and_runs_a_native_host_executable_with_mixed_float_plain_struct_abi() 
             Mixed mixed_identity(Mixed value) {
                 return value;
             }
-        "#,
+        ",
     )
-    .unwrap();
+    .required();
     compile_c_object(&c_path, &object_path);
 
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
         r#"
+                @link(@objectFile("./mixed.o"))
+
                 Mixed :: struct {
                     scale : f32,
                     code : i32,
@@ -4768,68 +5291,64 @@ fn builds_and_runs_a_native_host_executable_with_mixed_float_plain_struct_abi() 
                 }
             "#,
     )
-    .unwrap();
+    .required();
 
     let artifact = build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
-            toolchain: NativeToolchainOptions {
-                link_args: vec![object_path.to_string_lossy().into_owned()].into(),
-                ..NativeToolchainOptions::default()
-            },
             ..NativeBuildOptions::default()
         },
     )
-    .unwrap();
+    .required();
 
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
-        .unwrap();
+        .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn returns_diagnostics_for_invalid_input_before_requesting_mir() {
-    let temp_dir = unique_temp_dir("ysa-driver-invalid-before-mir-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-invalid-before-mir-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 main :: proc() i32 {
                     value := )
                     return 0
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
-    let output = crate::build::compile_path(source_path.to_str().unwrap()).unwrap();
+    let output = crate::build::compile_path(source_path.to_str().required()).required();
     assert!(!output.diagnostics.is_empty());
     assert!(output.mir.is_none());
 }
 
 #[test]
 fn rejects_top_level_non_proc_main_during_native_build() {
-    let temp_dir = unique_temp_dir("ysa-driver-main-reserved-test");
-    fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = unique_temp_dir("ysa-driver-main-reserved-test").required();
+    fs::create_dir_all(&temp_dir).required();
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r#"
+        r"
                 main :: struct {
                     value : i32,
                 }
-            "#,
+            ",
     )
-    .unwrap();
+    .required();
 
     match build_native_executable(
-        source_path.to_str().unwrap(),
+        source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
             output_path: Some(temp_dir.join("demo")),
@@ -4844,41 +5363,5 @@ fn rejects_top_level_non_proc_main_during_native_build() {
             );
         }
         other => panic!("expected reserved main diagnostics, got {other:?}"),
-    }
-}
-
-#[test]
-fn aarch64_build_rejects_invalid_explicit_sysroot() {
-    let temp_dir = unique_temp_dir("ysa-driver-aarch64-test");
-    fs::create_dir_all(&temp_dir).unwrap();
-    let source_path = temp_dir.join("main.ysa");
-    fs::write(
-        &source_path,
-        r#"
-                main :: proc() i32 {
-                    return 1
-                }
-            "#,
-    )
-    .unwrap();
-
-    let result = build_native_executable(
-        source_path.to_str().unwrap(),
-        &NativeBuildOptions {
-            target: Target::LINUX_AARCH64,
-            output_path: Some(temp_dir.join("demo")),
-            toolchain: NativeToolchainOptions {
-                sysroot: Some(temp_dir.join("missing-sysroot")),
-                ..NativeToolchainOptions::default()
-            },
-            ..NativeBuildOptions::default()
-        },
-    );
-
-    match result {
-        Err(NativeBuildError::Unsupported(message)) => {
-            assert!(message.contains("toolchain sysroot must point at an existing directory"));
-        }
-        other => panic!("expected unsupported sysroot error, got {other:?}"),
     }
 }

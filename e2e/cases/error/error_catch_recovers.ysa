@@ -1,8 +1,8 @@
-MyError :: error {
+pub MyError :: error {
     bad_input,
 }
 
-parse :: proc(flag: bool) MyError!i32 {
+pub parse :: proc(flag: bool) MyError!i32 {
     match flag {
         true => {
             return 9
@@ -13,7 +13,7 @@ parse :: proc(flag: bool) MyError!i32 {
     }
 }
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     value := parse(false) catch |err| {
         match err {
             .bad_input => {

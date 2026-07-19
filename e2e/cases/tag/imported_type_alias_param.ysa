@@ -1,7 +1,7 @@
-math :: @import("./math_type_alias_param.ysa")
-Answer :: math.Answer
+pub math :: @import("./math_type_alias_param.ysa")
+pub Answer :: math.Answer
 
-unwrap :: proc(value: Answer) i32 {
+pub unwrap :: proc(value: Answer) i32 {
     match value {
         .int |item| => {
             return item
@@ -12,6 +12,6 @@ unwrap :: proc(value: Answer) i32 {
     }
 }
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     return unwrap(math.make_answer())
 }

@@ -1,8 +1,8 @@
-bump :: proc() i32 {
+pub bump :: proc() i32 {
     return 1
 }
 
-main :: proc() i32 {
+pub main :: proc() i32 {
     @withGC()
     single :: @createGC().allocator().create(i32)
     single^ = 41

@@ -90,8 +90,8 @@ the only dynamic protocol erasure form.
 
 ```ysa
 log_line :: proc(io: Io, out: AnyWriter, text: []u8) Error!void {
-    _ := try out.write(io, text)
-    _ := try out.write(io, "\n")
+    _ = try out.write(io, text)
+    _ = try out.write(io, "\n")
     try out.flush(io)
 }
 ```

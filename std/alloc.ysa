@@ -1,10 +1,10 @@
-ArrayList :: comptime proc(T: type) type {
+pub ArrayList :: comptime proc(T: type) type {
     return struct {
         size : u64,
         items : []mut T,
 
-        init :: proc(alloc: Allocator) ArrayList(T) {
-            return ArrayList(T).{
+        init :: proc(alloc: Allocator) @This() {
+            return @This().{
                 size: 0,
                 items: alloc.alloc(T, 1),
             }
