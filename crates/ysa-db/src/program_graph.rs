@@ -5,8 +5,8 @@ use std::{
 
 use ysa_diagnostics::{Diagnostic, ProcSyntaxAction};
 use ysa_sema::{
-    CanonicalPath, ComptimeModuleInput, Decl, DeclId, ElaborationResult, GeneratedDeclSyntax,
-    RegistrationRequest, SemanticModule, Stmt, TypedModule, Value,
+    CanonicalPath, ComptimeModuleInput, ContainerId, Decl, DeclId, ElaborationResult,
+    GeneratedDeclSyntax, RegistrationRequest, SemanticModule, Stmt, TypedModule, Value,
     collect_registration_requests_for_proc_with_modules, elaborate_declared_module_with_requests,
     resolve_proc_head_syntax_types, specialization_registration_request, substitute_type_args,
 };
@@ -28,6 +28,34 @@ pub(crate) struct ProgramGraph {
     pub(crate) modules: Vec<ReachableTypedModule>,
     pub(crate) reified_specializations: Vec<ReifiedSpecialization>,
     pub(crate) reified_generated_decls: Vec<ReifiedGeneratedDecl>,
+}
+
+pub(crate) fn duplicate_native_export_diagnostics(
+    db: &dyn Db,
+    graph: &ProgramGraph,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let mut native_exports = HashMap::<String, String>::new();
+    for module in &graph.modules {
+        let source_path = module.source.path(db);
+        for export in &module.typed.module.exports {
+            if let Some(first_path) = native_exports.get(&export.symbol) {
+                diagnostics.push(
+                    Diagnostic::invalid_export(
+                        format!(
+                            "native export symbol `{}` is also declared in `{first_path}`",
+                            export.symbol
+                        ),
+                        Some(export.span),
+                    )
+                    .with_source_path(source_path.clone()),
+                );
+            } else {
+                native_exports.insert(export.symbol.clone(), source_path.clone());
+            }
+        }
+    }
+    diagnostics
 }
 
 #[derive(PartialEq, Eq)]
@@ -52,6 +80,7 @@ pub(crate) struct ProcLocation<'a> {
     pub(crate) analysis_head: Option<ysa_sema::ProcHead>,
     pub(crate) generated_syntax: Option<GeneratedProcSyntax<'a>>,
     pub(crate) origin_source: Option<SourceProgram>,
+    pub(crate) origin_container: Option<ContainerId>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -179,8 +208,10 @@ fn build_program_graph(db: &dyn Db, root: SourceProgram) -> ProgramGraph {
         source_by_module_id.insert(typed.module.module_id, *source);
     }
     let mut program_registry = ysa_sema::ModuleRegistry::new();
-    for (_, typed) in &headers {
-        program_registry.insert(ysa_sema::source_module_info(&typed.module));
+    for (source, _) in &headers {
+        program_registry.insert_shared(super::module_registry::source_module_info_query(
+            db, *source,
+        ));
     }
     let mut proc_locations =
         collect_proc_locations(&headers, &elaborated_modules, &source_by_module_id);
@@ -188,6 +219,15 @@ fn build_program_graph(db: &dyn Db, root: SourceProgram) -> ProgramGraph {
 
     let mut queue = VecDeque::new();
     proc_locations.enqueue_root_main(root, &mut queue);
+    for (source, typed) in &headers {
+        queue.extend(
+            typed
+                .module
+                .exports
+                .iter()
+                .map(|export| ProcKey::source_proc(*source, export.decl_id)),
+        );
+    }
 
     let mut reachable = HashSet::new();
     let mut bodies = HashMap::new();
@@ -368,6 +408,7 @@ fn collect_proc_locations<'a>(
             });
             let origin_source = generated
                 .and_then(|decl| source_by_module_id.get(decl.provenance.origin_module_id));
+            let origin_container = generated.and_then(|decl| decl.provenance.origin_container_id);
             locations.insert(
                 ProcKey::source_proc(*source, proc.decl_id),
                 ProcLocation {
@@ -377,6 +418,7 @@ fn collect_proc_locations<'a>(
                     analysis_head: None,
                     generated_syntax,
                     origin_source,
+                    origin_container,
                 },
             );
         }
@@ -456,6 +498,7 @@ fn module_with_reachable_proc_bodies<'a>(
         package: module.package.clone(),
         containers: module.containers.clone(),
         decls,
+        exports: module.exports.clone(),
     }
 }
 
@@ -574,6 +617,16 @@ fn collect_specialization_use(
         fill_specialized_head_types(&mut head, &resolved_head);
         fill_specialized_head_types(&mut analysis_head, &resolved_head);
     }
+    resolve_head_generated_types(
+        &mut head,
+        source_location_source,
+        context.reified_generated_decls,
+    );
+    resolve_head_generated_types(
+        &mut analysis_head,
+        source_location_source,
+        context.reified_generated_decls,
+    );
     head.canonical_path = specialization_use.instantiated.clone();
     analysis_head.canonical_path = head.canonical_path.clone();
     context.reified_specializations.push(ReifiedSpecialization {
@@ -591,7 +644,10 @@ fn collect_specialization_use(
             head,
             analysis_head: Some(analysis_head),
             generated_syntax: Some(GeneratedProcSyntax::Owned(Arc::new(syntax))),
-            origin_source: Some(source_location_source),
+            origin_source: source_location
+                .origin_source
+                .or(Some(source_location_source)),
+            origin_container: source_location.origin_container,
         },
     );
     context.queue.push_back(key);
@@ -619,6 +675,69 @@ fn fill_specialized_head_types(target: &mut ysa_sema::ProcHead, resolved: &ysa_s
         }
     }
     fill_unresolved_aggregates(&mut target.return_type, &resolved.return_type);
+}
+
+fn resolve_head_generated_types(
+    head: &mut ysa_sema::ProcHead,
+    owner: SourceProgram,
+    generated: &[ReifiedGeneratedDecl],
+) {
+    for param in &mut head.params {
+        resolve_generated_type(&mut param.binding.ty, owner, generated);
+    }
+    resolve_generated_type(&mut head.return_type, owner, generated);
+}
+
+fn resolve_generated_type(
+    ty: &mut ysa_sema::Type,
+    owner: SourceProgram,
+    generated: &[ReifiedGeneratedDecl],
+) {
+    match ty {
+        ysa_sema::Type::Aggregate(aggregate) if !aggregate.is_resolved() => {
+            let Some(item) = generated.iter().rev().find_map(|entry| {
+                if entry.owner != owner {
+                    return None;
+                }
+                match &entry.decl {
+                    Decl::Struct(item) if item.name.as_ref() == aggregate.name.as_ref() => {
+                        Some(item)
+                    }
+                    _ => None,
+                }
+            }) else {
+                return;
+            };
+            aggregate.decl_id = item.decl_id;
+            aggregate.module_key = Some(item.canonical_path.module.clone());
+            aggregate.generated_identity = item.generated_identity.clone();
+        }
+        ysa_sema::Type::Slice { element, .. }
+        | ysa_sema::Type::UnknownArray { element, .. }
+        | ysa_sema::Type::FixedArray { element, .. }
+        | ysa_sema::Type::Pointer {
+            pointee: element, ..
+        }
+        | ysa_sema::Type::Option(element)
+        | ysa_sema::Type::Atomic(element) => {
+            resolve_generated_type(Arc::make_mut(element), owner, generated);
+        }
+        ysa_sema::Type::ErrorUnion { error, payload } => {
+            resolve_generated_type(Arc::make_mut(error), owner, generated);
+            resolve_generated_type(Arc::make_mut(payload), owner, generated);
+        }
+        ysa_sema::Type::Proc {
+            params,
+            return_type,
+            ..
+        } => {
+            for param in Arc::make_mut(params) {
+                resolve_generated_type(&mut param.ty, owner, generated);
+            }
+            resolve_generated_type(Arc::make_mut(return_type), owner, generated);
+        }
+        _ => {}
+    }
 }
 
 fn collect_generated_type_decls_for_specialization(
@@ -755,10 +874,12 @@ fn fill_unresolved_aggregates(target: &mut ysa_sema::Type, resolved: &ysa_sema::
             ysa_sema::Type::Proc {
                 params: target_params,
                 return_type: target_return,
+                ..
             },
             ysa_sema::Type::Proc {
                 params: resolved_params,
                 return_type: resolved_return,
+                ..
             },
         ) => {
             for (target_param, resolved_param) in Arc::make_mut(target_params)
@@ -898,6 +1019,15 @@ fn collect_called_proc_paths_from_expr(
         | ysa_sema::ExprKind::ErrorUnionErr(inner)
         | ysa_sema::ExprKind::Field(inner, _) => {
             collect_called_proc_paths_from_expr(inner, proc_locations, source_by_module_id, queue);
+        }
+        ysa_sema::ExprKind::ProtocolObject { object, methods } => {
+            for method in methods {
+                enqueue_resolved_proc(method, proc_locations, source_by_module_id, queue);
+            }
+            collect_called_proc_paths_from_expr(object, proc_locations, source_by_module_id, queue);
+        }
+        ysa_sema::ExprKind::ProtocolMethod { object, .. } => {
+            collect_called_proc_paths_from_expr(object, proc_locations, source_by_module_id, queue);
         }
         ysa_sema::ExprKind::SliceIndex(lhs, rhs)
         | ysa_sema::ExprKind::OrElse(lhs, rhs)

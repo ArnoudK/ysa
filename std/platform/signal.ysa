@@ -1,0 +1,2 @@
+pub current :: @import("./current.ysa")
+pub backend :: current.signal

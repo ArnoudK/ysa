@@ -102,6 +102,15 @@ pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
             format_type_syntax(ty),
             format_struct_value_fields(fields)
         ),
+        syntax::ExprSyntax::FlagsValue(ty, members, _) => format!(
+            "{}.{{{}}}",
+            format_type_syntax(ty),
+            members
+                .iter()
+                .map(|member| member.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         syntax::ExprSyntax::ArrayValue(values, _) => format!("[{}]", format_expr_list(values)),
         syntax::ExprSyntax::Index(base, index, _) => format!(
             "{}[{}]",
@@ -213,6 +222,10 @@ fn format_struct_item(formatted: &mut String, item: &syntax::ItemSyntax) {
             formatted.push_str(&item.name);
             formatted.push_str(" :: tag { .. }");
         }
+        syntax::ItemSyntax::Flags(item) => {
+            formatted.push_str(&item.name);
+            formatted.push_str(" :: flags(..) { .. }");
+        }
         syntax::ItemSyntax::Error(item) => {
             formatted.push_str(&item.name);
             formatted.push_str(" :: error { .. }");
@@ -220,6 +233,10 @@ fn format_struct_item(formatted: &mut String, item: &syntax::ItemSyntax) {
         syntax::ItemSyntax::Protocol(item) => {
             formatted.push_str(&item.name);
             formatted.push_str(" :: protocol { .. }");
+        }
+        syntax::ItemSyntax::Opaque(item) => {
+            formatted.push_str(&item.name);
+            formatted.push_str(" :: opaque");
         }
     }
 }

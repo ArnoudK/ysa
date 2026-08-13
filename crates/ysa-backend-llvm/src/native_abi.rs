@@ -33,6 +33,11 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
     fn lower_native_c_param_abi(&self, ty: &Type) -> Result<ExternParamAbi<'ctx>, BackendError> {
         match ty {
             Type::Aggregate(aggregate) => self.lower_native_c_aggregate_param_abi(aggregate),
+            Type::Proc { .. } => Ok(ExternParamAbi::Direct(
+                self.context
+                    .ptr_type(inkwell::AddressSpace::default())
+                    .into(),
+            )),
             _ => self.lower_basic_type(ty).map(ExternParamAbi::Direct),
         }
     }
@@ -43,6 +48,10 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
     ) -> Result<BasicTypeEnum<'ctx>, BackendError> {
         match ty {
             Type::Aggregate(aggregate) => self.lower_native_c_aggregate_return_abi_type(aggregate),
+            Type::Proc { .. } => Ok(self
+                .context
+                .ptr_type(inkwell::AddressSpace::default())
+                .into()),
             _ => self.lower_basic_type(ty),
         }
     }

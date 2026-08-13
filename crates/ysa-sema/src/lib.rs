@@ -7,6 +7,7 @@ mod builtins;
 mod comptime;
 mod decls;
 mod elaboration;
+mod exports;
 mod layout;
 mod model;
 mod native_c_abi;
@@ -20,7 +21,7 @@ mod typecheck;
 pub use builtins::{
     builtin_module_registry, decl_table_from_decls, extend_decl_table_from_decls,
     package_source_path, source_module_decl_table, source_module_info,
-    standard_library_source_path,
+    source_module_info_with_imports, standard_library_source_path,
 };
 pub use comptime::{
     ComptimeModuleInput, collect_link_directives_with_modules, collect_registration_requests,
@@ -32,10 +33,12 @@ pub use elaboration::{
     elaborate_declared_module_with_requests, elaborated_containers, register_generated_container,
     register_generated_decl,
 };
+pub use exports::collect_export_decls;
 pub use layout::{
-    collect_struct_table_from_heads, default_target_layout, elaborated_heads,
-    extend_struct_table_from_decls, layout_of_type, source_module_struct_table,
-    struct_table_from_decls, validate_struct_layouts_from_heads,
+    collect_struct_table_from_heads, collect_struct_table_from_heads_with_imports,
+    default_target_layout, elaborated_heads, extend_struct_table_from_decls, layout_of_type,
+    source_module_struct_table, struct_table_from_decls, struct_table_from_decls_with_imports,
+    validate_struct_layouts_from_heads, validate_struct_layouts_from_heads_with_imports,
 };
 pub use model::*;
 pub use native_c_abi::{

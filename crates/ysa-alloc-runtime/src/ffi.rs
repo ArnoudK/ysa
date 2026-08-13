@@ -109,6 +109,13 @@ pub extern "C" fn ysa_gc_unregister_current_thread(runtime: *mut c_void) {
 }
 
 #[unsafe(no_mangle)]
+/// Reports whether the calling native thread is registered with a YSA collector.
+#[must_use]
+pub extern "C" fn ysa_gc_current_thread_is_registered() -> u8 {
+    u8::from(current_thread().is_some())
+}
+
+#[unsafe(no_mangle)]
 /// Allocates zeroed, garbage-collected storage with explicit layout and trace metadata.
 ///
 /// Returns null when the layout is invalid or allocation fails.
@@ -292,7 +299,10 @@ pub extern "C" fn ysa_gc_exit_managed() {
     let runtime = current_thread_runtime();
     let thread_id = current_thread_id()
         .unwrap_or_else(|| panic!("ysa GC managed exit requires a registered thread"));
-    let requested_epoch = active_safepoint_epoch(runtime);
+    let mut state = match runtime.safepoint.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
     let mut newly_parked = false;
     with_threads_mut(runtime, |threads| {
         let record = threads
@@ -307,20 +317,13 @@ pub extern "C" fn ysa_gc_exit_managed() {
             "ysa GC thread attempted to exit managed execution twice"
         );
         record.exited = true;
-        if let Some(requested_epoch) = requested_epoch
-            && record.local_epoch < requested_epoch
-            && !record.parked
-        {
-            record.local_epoch = requested_epoch;
+        if state.collector_active && record.local_epoch < state.requested_epoch && !record.parked {
+            record.local_epoch = state.requested_epoch;
             record.parked = true;
             newly_parked = true;
         }
     });
     if newly_parked {
-        let mut state = match runtime.safepoint.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
         state.parked_threads = state.parked_threads.saturating_add(1);
         runtime.safepoint_cv.notify_all();
     }
@@ -471,16 +474,11 @@ pub(super) extern "C" fn ysa_gc_safepoint_poll_impl(context: *const SafepointCon
         .map(|stack_maps| capture_current_stack_roots(stack_maps, &context))
         .unwrap_or_default();
 
-    let Some(requested_epoch) = active_safepoint_epoch(runtime) else {
-        with_threads_mut(runtime, |threads| {
-            let Some(record) = threads.get_mut(&thread_id) else {
-                panic!("ysa GC runtime poll observed a missing registered thread");
-            };
-            record.context = Some(context);
-            record.roots = roots;
-        });
-        return;
+    let mut state = match runtime.safepoint.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
     };
+    let requested_epoch = state.requested_epoch;
     let mut should_park = false;
     with_threads_mut(runtime, |threads| {
         let Some(record) = threads.get_mut(&thread_id) else {
@@ -488,7 +486,7 @@ pub(super) extern "C" fn ysa_gc_safepoint_poll_impl(context: *const SafepointCon
         };
         record.context = Some(context);
         record.roots.clone_from(&roots);
-        if record.local_epoch < requested_epoch {
+        if state.collector_active && record.local_epoch < requested_epoch {
             record.local_epoch = requested_epoch;
             if !record.parked {
                 record.parked = true;
@@ -501,10 +499,6 @@ pub(super) extern "C" fn ysa_gc_safepoint_poll_impl(context: *const SafepointCon
         return;
     }
 
-    let mut state = match runtime.safepoint.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
     state.parked_threads = state.parked_threads.saturating_add(1);
     runtime.safepoint_cv.notify_all();
 

@@ -1,6 +1,23 @@
+pub byte_buffer :: @import("./buffer.ysa")
+
 pub is_separator :: proc(byte: u8) bool {
     slash : u8 : 47
     return byte == slash
+}
+
+pub is_absolute :: proc(path: []u8) bool {
+    match path.len == 0 {
+        true => { return false }
+        false => { return is_separator(path.ptr[0]) }
+    }
+}
+
+pub is_root :: proc(path: []u8) bool {
+    trimmed :: trim_trailing_separators(path)
+    match trimmed.len == 1 {
+        true => { return is_absolute(trimmed) }
+        false => { return false }
+    }
 }
 
 pub trim_trailing_separators :: proc(path: []u8) []u8 {
@@ -78,6 +95,14 @@ pub extension :: proc(path: []u8) ?[]u8 {
     return None
 }
 
+pub stem :: proc(path: []u8) []u8 {
+    name :: basename(path)
+    match extension(name) {
+        Some(ext) => { return name[0..name.len - ext.len - 1] }
+        None => { return name }
+    }
+}
+
 pub join_needs_separator :: proc(left: []u8, right: []u8) bool {
     match left.len == 0 {
         true => {
@@ -105,4 +130,21 @@ pub join_needs_separator :: proc(left: []u8, right: []u8) bool {
             return true
         }
     }
+}
+
+pub append_join :: proc(out: ^mut byte_buffer.Buffer, left: []u8, right: []u8) void {
+    match is_absolute(right) {
+        true => {
+            out^.append(right)
+            return
+        }
+        false => {}
+    }
+    out^.append(left)
+    match join_needs_separator(left, right) {
+        true => { out^.append_byte(47) }
+        false => {}
+    }
+    out^.append(right)
+    return
 }

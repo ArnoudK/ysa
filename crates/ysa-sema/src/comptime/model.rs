@@ -28,7 +28,10 @@ pub(super) enum ComptimeValue {
     StructValue(Vec<(String, ComptimeValue)>),
     OptionNone,
     OptionSome(Box<ComptimeValue>),
+    ErrorOk(Box<ComptimeValue>),
+    ErrorErr(Box<ComptimeValue>),
     Variant {
+        type_name: Option<String>,
         name: String,
         payload: Option<Box<ComptimeValue>>,
     },
@@ -71,6 +74,7 @@ pub(super) enum ComptimeExprIr {
     OptionNone(Span),
     OptionSome(Box<ComptimeExprIr>, Span),
     Variant {
+        type_name: Option<String>,
         name: String,
         payload: Option<Box<ComptimeExprIr>>,
         span: Span,
@@ -263,27 +267,42 @@ pub(super) struct ComptimeInstantiation {
 
 #[derive(Default)]
 pub(super) struct ComptimeInstantiations {
-    entries: HashMap<InstantiationKey, ComptimeInstantiation>,
+    entries: HashMap<(ModuleKey, InstantiationKey), ComptimeInstantiation>,
 }
 
 impl ComptimeInstantiations {
-    pub(super) fn contains(&self, key: &InstantiationKey) -> bool {
-        self.entries.contains_key(key)
+    pub(super) fn contains(&self, module: &ModuleKey, key: &InstantiationKey) -> bool {
+        self.entries.contains_key(&(module.clone(), key.clone()))
     }
 
-    pub(super) fn get(&self, key: &InstantiationKey) -> Option<ComptimeInstantiation> {
-        self.entries.get(key).copied()
+    pub(super) fn get(
+        &self,
+        module: &ModuleKey,
+        key: &InstantiationKey,
+    ) -> Option<ComptimeInstantiation> {
+        self.entries.get(&(module.clone(), key.clone())).copied()
     }
 
-    pub(super) fn insert(&mut self, key: InstantiationKey, instantiation: ComptimeInstantiation) {
-        self.entries.insert(key, instantiation);
+    pub(super) fn insert(
+        &mut self,
+        module: ModuleKey,
+        key: InstantiationKey,
+        instantiation: ComptimeInstantiation,
+    ) {
+        self.entries.insert((module, key), instantiation);
     }
 
-    pub(super) fn find_by_decl_id(&self, decl_id: DeclId) -> Option<ComptimeInstantiation> {
+    pub(super) fn find_by_identity(
+        &self,
+        module: &ModuleKey,
+        decl_id: DeclId,
+    ) -> Option<ComptimeInstantiation> {
         self.entries
-            .values()
-            .copied()
-            .find(|instantiation| instantiation.decl_id == decl_id)
+            .iter()
+            .find_map(|((entry_module, _), instantiation)| {
+                (entry_module == module && instantiation.decl_id == decl_id)
+                    .then_some(*instantiation)
+            })
     }
 }
 

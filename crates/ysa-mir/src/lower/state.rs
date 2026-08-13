@@ -19,6 +19,7 @@ struct FunctionKey {
 pub(super) struct RuntimeProc<'a> {
     pub(super) module_id: ysa_sema::ModuleId,
     pub(super) proc: &'a ysa_sema::ProcDecl,
+    pub(super) export: Option<&'a ysa_sema::ExportDecl>,
 }
 
 impl FunctionIds {
@@ -148,10 +149,57 @@ pub(super) struct StructLoweringInfo {
     pub(super) field_indices: HashMap<String, u32>,
 }
 
+#[derive(Default)]
+pub(super) struct StructLoweringTable {
+    by_key: HashMap<AggregateKey, StructLoweringInfo>,
+    generated: HashMap<ysa_sema::CanonicalPath, AggregateKey>,
+}
+
+impl StructLoweringTable {
+    pub(super) fn insert(
+        &mut self,
+        key: AggregateKey,
+        generated_identity: Option<ysa_sema::CanonicalPath>,
+        info: StructLoweringInfo,
+    ) {
+        if let Some(identity) = generated_identity {
+            self.generated.insert(identity, key.clone());
+        }
+        self.by_key.insert(key, info);
+    }
+
+    pub(super) fn get(&self, aggregate: &ysa_sema::AggregateType) -> Option<&StructLoweringInfo> {
+        if let Some(key) = aggregate.resolved_key()
+            && let Some(info) = self.by_key.get(&key)
+        {
+            return Some(info);
+        }
+        if let Some(identity) = aggregate.generated_identity.as_ref()
+            && let Some(key) = self.generated.get(identity)
+            && let Some(info) = self.by_key.get(key)
+        {
+            return Some(info);
+        }
+        let mut matches = self.by_key.values().filter(|info| {
+            info.name == aggregate.name.as_ref()
+                || aggregate
+                    .name
+                    .rsplit_once('.')
+                    .is_some_and(|(_, name)| info.name == name)
+        });
+        let info = matches.next()?;
+        matches.next().is_none().then_some(info)
+    }
+
+    pub(super) fn into_entries(self) -> HashMap<AggregateKey, StructLoweringInfo> {
+        self.by_key
+    }
+}
+
 pub(super) struct FunctionLowerer<'sema, 'context> {
     pub(super) source_path: Option<&'context str>,
     pub(super) function: &'context str,
-    pub(super) struct_info: &'sema HashMap<AggregateKey, StructLoweringInfo>,
+    pub(super) struct_info: &'sema StructLoweringTable,
     pub(super) gc_enabled_procs: &'sema [bool],
     pub(super) runtime_proc_param_types: &'sema [Vec<&'sema Type>],
     pub(super) function_ids: &'sema FunctionIds,

@@ -220,12 +220,12 @@ pub(crate) fn resolve_type_reference_in_expr(
             decl_table,
             current_container_id,
         ),
+        syntax::ExprSyntax::FlagsValue(ty, _, _) | syntax::ExprSyntax::Type(ty) => {
+            resolve_type_reference(ty, struct_table, decl_table, current_container_id)
+        }
         syntax::ExprSyntax::ArrayValue(values, _) => values.iter().find_map(|value| {
             resolve_type_reference_in_expr(value, struct_table, decl_table, current_container_id)
         }),
-        syntax::ExprSyntax::Type(ty) => {
-            resolve_type_reference(ty, struct_table, decl_table, current_container_id)
-        }
         syntax::ExprSyntax::Call(callee, args) => {
             resolve_call_reference(callee, args, struct_table, decl_table, current_container_id)
         }
@@ -425,7 +425,9 @@ fn collect_type_references_from_item(
             current_container_id,
             refs,
         ),
-        syntax::ItemSyntax::Test(_) | syntax::ItemSyntax::Error(_) => {}
+        syntax::ItemSyntax::Test(_)
+        | syntax::ItemSyntax::Error(_)
+        | syntax::ItemSyntax::Opaque(_) => {}
         syntax::ItemSyntax::Directive(item) => {
             collect_type_reference_in_expr(
                 &item.expr,
@@ -455,6 +457,16 @@ fn collect_type_references_from_item(
                 current_container_id,
                 refs,
             );
+        }
+        syntax::ItemSyntax::Flags(item) => {
+            if let Some(reference) = resolve_type_reference(
+                &item.backing,
+                struct_table,
+                decl_table,
+                current_container_id,
+            ) {
+                refs.push(reference);
+            }
         }
         syntax::ItemSyntax::Protocol(item) => {
             let nested_container_id = decl_table

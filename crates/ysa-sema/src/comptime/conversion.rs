@@ -28,6 +28,8 @@ pub(super) fn display_comptime_value(value: &ComptimeValue) -> String {
         ComptimeValue::StructValue(fields) => format!("<struct-value:{}>", fields.len()),
         ComptimeValue::OptionNone => "None".to_string(),
         ComptimeValue::OptionSome(_) => "Some(...)".to_string(),
+        ComptimeValue::ErrorOk(_) => ".ok(...)".to_string(),
+        ComptimeValue::ErrorErr(_) => ".err(...)".to_string(),
         ComptimeValue::Variant { name, .. } => format!(".{name}"),
         ComptimeValue::StructLiteral { span, .. } => format!("<anonymous-struct@{}>", span.start),
     }
@@ -64,6 +66,7 @@ pub(super) fn comptime_value_from_semantic_value(value: &Value) -> Option<Compti
         Value::Float(_)
         | Value::Abi(_)
         | Value::ExternGcMode(_)
+        | Value::ExternCallbackBinding(_)
         | Value::MemoryOrder(_)
         | Value::Null(_)
         | Value::Builtin(_)
@@ -74,6 +77,8 @@ pub(super) fn comptime_value_from_semantic_value(value: &Value) -> Option<Compti
 
 pub(super) fn comptime_tag_name(value: &ComptimeValue) -> Option<&str> {
     match value {
+        ComptimeValue::ErrorOk(_) => Some("ok"),
+        ComptimeValue::ErrorErr(_) => Some("err"),
         ComptimeValue::Enum(value) => Some(value.as_str()),
         ComptimeValue::Variant { name, .. } => Some(name.as_str()),
         ComptimeValue::TargetKind(value) => Some(match value {

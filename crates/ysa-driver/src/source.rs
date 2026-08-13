@@ -123,7 +123,11 @@ fn collect_item_imports(item: &ItemSyntax, imports: &mut Vec<String>, target: Op
             }
         }
         ItemSyntax::Const(item) => collect_expr_imports(&item.value, imports, target),
-        ItemSyntax::Tag(_) | ItemSyntax::Error(_) | ItemSyntax::Protocol(_) => {}
+        ItemSyntax::Tag(_)
+        | ItemSyntax::Flags(_)
+        | ItemSyntax::Error(_)
+        | ItemSyntax::Protocol(_)
+        | ItemSyntax::Opaque(_) => {}
         ItemSyntax::Proc(item) => {
             for statement in &item.body.statements {
                 collect_stmt_imports(statement, imports, target);

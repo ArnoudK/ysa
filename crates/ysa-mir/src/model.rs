@@ -3,7 +3,9 @@ use std::{collections::HashMap, fmt, sync::Arc};
 use ysa_diagnostics::Span;
 use ysa_sema::{AggregateKey, AggregateType, CanonicalPath, DeclId, ModuleKey, Type};
 
-use crate::{CallTarget, Constant, Operand, Place, Projection, Rvalue, Statement, Terminator};
+use crate::{
+    CallAbi, CallTarget, Constant, Operand, Place, Projection, Rvalue, Statement, Terminator,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// MIR representation of `MirModule`.
@@ -293,6 +295,7 @@ impl MirStructTable {
             AggregateKey {
                 module: module_key,
                 decl_id,
+                generated_identity: None,
             },
             shape,
         );
@@ -307,7 +310,31 @@ impl MirStructTable {
     /// Performs the MIR `get_aggregate` operation.
     #[must_use]
     pub fn get_aggregate(&self, aggregate: &AggregateType) -> Option<&MirStruct> {
-        self.by_key.get(&aggregate.resolved_key()?)
+        let key = self.key_for_aggregate(aggregate)?;
+        self.by_key.get(key)
+    }
+
+    /// Resolves a source identity or the unique display name of a generated body type.
+    #[must_use]
+    pub fn key_for_aggregate(&self, aggregate: &AggregateType) -> Option<&AggregateKey> {
+        if let Some(key) = aggregate.resolved_key()
+            && let Some((stored, _)) = self.by_key.get_key_value(&key)
+        {
+            return Some(stored);
+        }
+        let mut matches = self
+            .by_key
+            .iter()
+            .filter(|(_, shape)| {
+                shape.name == aggregate.name.as_ref()
+                    || aggregate
+                        .name
+                        .rsplit_once('.')
+                        .is_some_and(|(_, name)| shape.name == name)
+            })
+            .map(|(key, _)| key);
+        let key = matches.next()?;
+        matches.next().is_none().then_some(key)
     }
 
     /// Performs the MIR `values` operation.
@@ -422,6 +449,8 @@ impl MirStats {
             | Rvalue::Not { operand, .. } => {
                 self.count_operand(operand);
             }
+            Rvalue::Closure { environment, .. } => self.count_operand(environment),
+            Rvalue::ProtocolObject { object, .. } => self.count_operand(object),
             Rvalue::AtomicStore { .. }
             | Rvalue::AtomicRmw { .. }
             | Rvalue::AtomicCompareExchange { .. } => self.count_atomic_rvalue(value),
@@ -471,6 +500,11 @@ impl MirStats {
             Rvalue::GcAllocator { gc, .. } | Rvalue::Collect { gc, .. } => {
                 self.count_operand(gc);
             }
+            Rvalue::GcSpawn { gc, arg, out, .. } => {
+                self.count_operand(gc);
+                self.count_operand(arg);
+                self.count_operand(out);
+            }
             Rvalue::Alloc {
                 allocator_value,
                 count,
@@ -498,6 +532,12 @@ impl MirStats {
                 self.count_operand(value);
             }
             Rvalue::Call { .. } | Rvalue::CallPtr { .. } => self.count_call_rvalue(value),
+            Rvalue::ProtocolCall { object, args, .. } => {
+                self.count_operand(object);
+                for arg in args.iter() {
+                    self.count_operand(arg);
+                }
+            }
         }
     }
 
@@ -592,6 +632,10 @@ pub enum MirAggregateKind {
     Struct,
     /// The `Tag` alternative.
     Tag,
+    /// Nominal scalar flags metadata.
+    Flags,
+    /// Representation-hidden aggregate usable only behind pointers.
+    Opaque,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -601,6 +645,8 @@ pub struct MirFunction {
     pub name: String,
     /// The `canonical_path` component.
     pub canonical_path: CanonicalPath,
+    /// Explicit native export attached to this procedure, when declared in source.
+    pub export: Option<MirExport>,
     /// The `gc_enabled` component.
     pub gc_enabled: bool,
     /// The `param_count` component.
@@ -611,6 +657,17 @@ pub struct MirFunction {
     pub blocks: Vec<BasicBlock>,
     /// The `return_type` component.
     pub return_type: Type,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Native symbol contract carried from source through MIR.
+pub struct MirExport {
+    /// Exact native symbol name.
+    pub symbol: String,
+    /// Export calling convention.
+    pub abi: CallAbi,
+    /// Source span of the export declaration.
+    pub span: Span,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

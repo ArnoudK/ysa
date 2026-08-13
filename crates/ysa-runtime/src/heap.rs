@@ -297,10 +297,16 @@ impl RuntimeHeap {
             | RuntimeValue::Allocator(_)
             | RuntimeValue::Null
             | RuntimeValue::ProcRef(_)
+            | RuntimeValue::Closure { .. }
+            | RuntimeValue::ProtocolObject { .. }
             | RuntimeValue::Gc
             | RuntimeValue::String(_)
             | RuntimeValue::Unit
-            | RuntimeValue::Pointer(RuntimePointer::Dangling | RuntimePointer::Frame { .. }) => {}
+            | RuntimeValue::Pointer(
+                RuntimePointer::Dangling
+                | RuntimePointer::String { .. }
+                | RuntimePointer::Frame { .. },
+            ) => {}
             RuntimeValue::Struct(fields) => {
                 for field in fields {
                     self.mark_value(field, reachable);

@@ -382,6 +382,8 @@ pub(super) fn expected_type_for_inferred_member_in_expr(
         | ysa_sema::ExprKind::Not(value)
         | ysa_sema::ExprKind::Deref(value)
         | ysa_sema::ExprKind::Try(value)
+        | ysa_sema::ExprKind::ProtocolObject { object: value, .. }
+        | ysa_sema::ExprKind::ProtocolMethod { object: value, .. }
         | ysa_sema::ExprKind::Field(value, _) => expected_type_for_inferred_member_in_expr(
             value,
             module,

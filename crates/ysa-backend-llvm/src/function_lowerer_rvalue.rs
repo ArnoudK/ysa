@@ -2,15 +2,17 @@
 use std::sync::Arc;
 
 use inkwell::{
+    IntPredicate,
+    basic_block::BasicBlock,
     types::{BasicMetadataTypeEnum, BasicType},
-    values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue},
+    values::{BasicMetadataValueEnum, BasicValueEnum, CallSiteValue, FunctionValue},
 };
 use ysa_mir::{CallAbi, CallOperands, CallTarget, Operand, Rvalue, SourceInfo};
 use ysa_sema::{AllocatorKind, Type};
 
 use super::{
-    BackendError, ExternAbiKind, ExternParamAbi, FunctionLowerer, aggregate_key, allocator_tag,
-    llvm_struct_type, lower_variant_value, mir_struct_shape, operand_type,
+    BackendError, ExternAbiKind, ExternParamAbi, FunctionLowerer, allocator_tag,
+    lower_variant_value, mir_struct_shape, operand_type,
 };
 
 impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
@@ -38,15 +40,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 variant_index,
                 payload,
                 ..
-            } => {
-                let variant_ty = match expected_ty {
-                    Some(Type::Option(inner)) if matches!(ty, Type::Option(_)) => {
-                        Type::Option(Arc::clone(inner))
-                    }
-                    _ => ty.clone(),
-                };
-                lower_variant_value(self, &variant_ty, *variant_index, payload.as_ref())
-            }
+            } => self.lower_variant(ty, expected_ty, *variant_index, payload.as_ref()),
             Rvalue::AddressOf { place, .. } => Ok(self.lower_place_ptr(place)?.into()),
             Rvalue::Cast {
                 ty,
@@ -60,6 +54,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             )),
             Rvalue::InitGc { .. } => self.lower_gc_allocator_value(),
             Rvalue::GcAllocator { gc, .. } => self.lower_operand_with_type(gc, Some(&Type::Gc)),
+            Rvalue::GcSpawn { .. } => self.lower_gc_thread_rvalue(rvalue),
             Rvalue::Collect { source, gc } => self.lower_collect(gc, source),
             Rvalue::Realloc {
                 allocator_value,
@@ -90,6 +85,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 callee,
                 abi,
                 safepoint,
+                c_variadic: _,
+                fixed_param_count: _,
                 args,
             } => self.lower_direct_call_rvalue(source, ty, callee, *abi, *safepoint, args),
             Rvalue::CallPtr {
@@ -100,6 +97,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 args,
                 ..
             } => self.lower_indirect_call(ty, callee, params, return_type, args),
+            Rvalue::Closure {
+                function,
+                environment,
+                ..
+            } => self.lower_closure(*function, environment),
+            Rvalue::ProtocolObject { .. } | Rvalue::ProtocolCall { .. } => {
+                self.lower_protocol_rvalue(rvalue)
+            }
             Rvalue::SliceIndex {
                 element_ty,
                 slice,
@@ -128,6 +133,22 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             _ => ty,
         };
         self.lower_operand_with_type(operand, Some(effective_ty))
+    }
+
+    fn lower_variant(
+        &mut self,
+        ty: &Type,
+        expected_ty: Option<&Type>,
+        variant_index: u32,
+        payload: Option<&Operand>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let variant_ty = match expected_ty {
+            Some(Type::Option(inner)) if matches!(ty, Type::Option(_)) => {
+                Type::Option(Arc::clone(inner))
+            }
+            _ => ty.clone(),
+        };
+        lower_variant_value(self, &variant_ty, variant_index, payload)
     }
 
     fn lower_aggregate(
@@ -165,24 +186,20 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 "aggregate struct rvalue must carry a struct type".to_string(),
             ));
         };
-        let key = aggregate_key(aggregate).ok_or_else(|| {
-            BackendError::InvalidMir(format!(
-                "aggregate `{}` has unresolved semantic identity",
-                aggregate.name
-            ))
-        })?;
-        let struct_ty = self
+        let key = self
             .module
-            .struct_types
-            .get(&key)
-            .copied()
-            .or_else(|| llvm_struct_type(&self.module.struct_types, aggregate))
+            .mir
+            .structs
+            .key_for_aggregate(aggregate)
             .ok_or_else(|| {
                 BackendError::InvalidMir(format!(
-                    "missing LLVM struct type for `{}`",
+                    "aggregate `{}` has unresolved semantic identity",
                     aggregate.name
                 ))
             })?;
+        let struct_ty = self.module.struct_types.get(key).copied().ok_or_else(|| {
+            BackendError::InvalidMir(format!("missing LLVM struct type for `{}`", aggregate.name))
+        })?;
         let shape = mir_struct_shape(self.module.mir, aggregate).ok_or_else(|| {
             BackendError::InvalidMir(format!("missing MIR struct shape for `{}`", aggregate.name))
         })?;
@@ -228,7 +245,17 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             Some(return_ty) => return_ty.fn_type(&param_types, false),
             None => self.context().void_type().fn_type(&param_types, false),
         };
-        let callee_value = self.lower_operand(callee)?.into_pointer_value();
+        let callable = self.lower_operand(callee)?.into_struct_value();
+        let callee_value = self
+            .builder
+            .build_extract_value(callable, 0, "callable_code")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_pointer_value();
+        let environment = self
+            .builder
+            .build_extract_value(callable, 1, "callable_environment")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_pointer_value();
         let llvm_args = args
             .iter()
             .zip(params.iter())
@@ -238,18 +265,284 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                     .map(Into::into)
             })
             .collect::<Result<Vec<BasicMetadataValueEnum<'ctx>>, _>>()?;
+        let environment_address = self
+            .builder
+            .build_ptr_to_int(
+                environment,
+                self.context().i64_type(),
+                "callable_environment_address",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let has_environment = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                environment_address,
+                self.context().i64_type().const_zero(),
+                "callable_has_environment",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let plain_block = self
+            .context()
+            .append_basic_block(self.llvm_function, "callable_plain");
+        let closure_block = self
+            .context()
+            .append_basic_block(self.llvm_function, "callable_closure");
+        let continue_block = self
+            .context()
+            .append_basic_block(self.llvm_function, "callable_continue");
+        self.builder
+            .build_conditional_branch(has_environment, closure_block, plain_block)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+        self.builder.position_at_end(plain_block);
+        let plain_call = self
+            .builder
+            .build_indirect_call(fn_type, callee_value, &llvm_args, "callable_plain_call")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.builder
+            .build_unconditional_branch(continue_block)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+        self.builder.position_at_end(closure_block);
+        let environment_type = self.context().ptr_type(inkwell::AddressSpace::default());
+        let mut closure_param_types = Vec::with_capacity(param_types.len() + 1);
+        closure_param_types.push(environment_type.into());
+        closure_param_types.extend(param_types.iter().copied());
+        let closure_fn_type = match self.module.lower_return_type(return_type)? {
+            Some(return_ty) => return_ty.fn_type(&closure_param_types, false),
+            None => self
+                .context()
+                .void_type()
+                .fn_type(&closure_param_types, false),
+        };
+        let mut closure_args = Vec::with_capacity(llvm_args.len() + 1);
+        closure_args.push(environment.into());
+        closure_args.extend(llvm_args.iter().copied());
+        let closure_call = self
+            .builder
+            .build_indirect_call(
+                closure_fn_type,
+                callee_value,
+                &closure_args,
+                "callable_closure_call",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.builder
+            .build_unconditional_branch(continue_block)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+        self.builder.position_at_end(continue_block);
+        self.merge_callable_results(ty, plain_call, closure_call, plain_block, closure_block)
+    }
+
+    fn merge_callable_results(
+        &mut self,
+        ty: &Type,
+        plain_call: CallSiteValue<'ctx>,
+        closure_call: CallSiteValue<'ctx>,
+        plain_block: BasicBlock<'ctx>,
+        closure_block: BasicBlock<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        if ty == &Type::Unit {
+            return Ok(self.context().struct_type(&[], false).get_undef().into());
+        }
+        let plain_value = plain_call.try_as_basic_value().basic().ok_or_else(|| {
+            BackendError::InvalidMir("non-unit plain callable did not produce a value".to_string())
+        })?;
+        let closure_value = closure_call.try_as_basic_value().basic().ok_or_else(|| {
+            BackendError::InvalidMir(
+                "non-unit environment callable did not produce a value".to_string(),
+            )
+        })?;
+        let expected_ty = self.module.lower_basic_type(ty)?;
+        let plain_value = self.coerce_value_to_llvm_type(plain_value, expected_ty)?;
+        let closure_value = self.coerce_value_to_llvm_type(closure_value, expected_ty)?;
+        let phi = self
+            .builder
+            .build_phi(expected_ty, "callable_result")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        phi.add_incoming(&[(&plain_value, plain_block), (&closure_value, closure_block)]);
+        Ok(phi.as_basic_value())
+    }
+
+    fn lower_protocol_rvalue(
+        &mut self,
+        value: &Rvalue,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        match value {
+            Rvalue::ProtocolObject {
+                object, methods, ..
+            } => self.lower_protocol_object(object, methods),
+            Rvalue::ProtocolCall {
+                ty,
+                object,
+                method_index,
+                params,
+                args,
+                ..
+            } => self.lower_protocol_call(ty, object, *method_index, params, args),
+            _ => Err(BackendError::InvalidMir(
+                "non-protocol rvalue reached protocol lowering".to_string(),
+            )),
+        }
+    }
+
+    fn lower_closure(
+        &mut self,
+        function: ysa_mir::FunctionId,
+        environment: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let code = self
+            .module
+            .mir_function_value(function)?
+            .as_global_value()
+            .as_pointer_value();
+        let environment = self.lower_operand(environment)?.into_pointer_value();
+        let pointer_type = self.context().ptr_type(inkwell::AddressSpace::default());
+        let callable_type = self
+            .context()
+            .struct_type(&[pointer_type.into(), pointer_type.into()], false);
+        let callable = self
+            .builder
+            .build_insert_value(callable_type.get_undef(), code, 0, "closure_code")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_struct_value();
+        self.builder
+            .build_insert_value(callable, environment, 1, "closure_environment")
+            .map_err(|error| BackendError::Llvm(error.to_string()))
+            .map(|value| value.into_struct_value().into())
+    }
+
+    fn lower_protocol_object(
+        &mut self,
+        object: &Operand,
+        methods: &[ysa_mir::FunctionId],
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let object = self.lower_operand(object)?.into_pointer_value();
+        let pointer_type = self.context().ptr_type(inkwell::AddressSpace::default());
+        let method_pointers = methods
+            .iter()
+            .map(|method| {
+                self.module
+                    .mir_function_value(*method)
+                    .map(|function| function.as_global_value().as_pointer_value())
+            })
+            .collect::<Result<Vec<_>, BackendError>>()?;
+        let method_array = pointer_type.const_array(&method_pointers);
+        let table_name = format!(
+            "ysa.protocol.table.{}",
+            methods
+                .iter()
+                .map(|method| method.0.to_string())
+                .collect::<Vec<_>>()
+                .join(".")
+        );
+        let table = if let Some(table) = self.module.module.get_global(&table_name) {
+            table
+        } else {
+            let table = self
+                .module
+                .module
+                .add_global(method_array.get_type(), None, &table_name);
+            table.set_constant(true);
+            table.set_initializer(&method_array);
+            table
+        };
+        let protocol_type = self
+            .context()
+            .struct_type(&[pointer_type.into(), pointer_type.into()], false);
+        let value = self
+            .builder
+            .build_insert_value(protocol_type.get_undef(), object, 0, "protocol_object")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_struct_value();
+        self.builder
+            .build_insert_value(value, table.as_pointer_value(), 1, "protocol_method_table")
+            .map_err(|error| BackendError::Llvm(error.to_string()))
+            .map(|value| value.into_struct_value().into())
+    }
+
+    fn lower_protocol_call(
+        &mut self,
+        ty: &Type,
+        object: &Operand,
+        method_index: u32,
+        params: &[ysa_sema::ProcTypeParam],
+        args: &CallOperands,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let protocol = self.lower_operand(object)?.into_struct_value();
+        let object_pointer = self
+            .builder
+            .build_extract_value(protocol, 0, "protocol_object_pointer")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_pointer_value();
+        let table_pointer = self
+            .builder
+            .build_extract_value(protocol, 1, "protocol_method_table_pointer")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_pointer_value();
+        let pointer_type = self.context().ptr_type(inkwell::AddressSpace::default());
+        // SAFETY: MIR validation guarantees a protocol-table receiver. Semantic lowering supplies
+        // the declaration-order slot into the immutable table emitted with this protocol object.
+        let method_pointer_address = unsafe {
+            self.builder
+                .build_gep(
+                    pointer_type,
+                    table_pointer,
+                    &[self
+                        .context()
+                        .i64_type()
+                        .const_int(u64::from(method_index), false)],
+                    "protocol_method_pointer_address",
+                )
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+        };
+        let method_pointer = self
+            .builder
+            .build_load(
+                pointer_type,
+                method_pointer_address,
+                "protocol_method_pointer",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_pointer_value();
+        let mut param_types = Vec::with_capacity(params.len() + 1);
+        param_types.push(pointer_type.into());
+        param_types.extend(
+            params
+                .iter()
+                .map(|param| self.module.lower_basic_type(&param.ty).map(Into::into))
+                .collect::<Result<Vec<BasicMetadataTypeEnum<'ctx>>, BackendError>>()?,
+        );
+        let fn_type = match self.module.lower_return_type(ty)? {
+            Some(return_ty) => return_ty.fn_type(&param_types, false),
+            None => self.context().void_type().fn_type(&param_types, false),
+        };
+        let mut llvm_args = Vec::with_capacity(args.len() + 1);
+        llvm_args.push(object_pointer.into());
+        llvm_args.extend(
+            args.iter()
+                .zip(params)
+                .map(|(arg, param)| {
+                    let param_ty = self.module.lower_basic_type(&param.ty)?;
+                    self.lower_operand_with_llvm_type(arg, param_ty)
+                        .map(Into::into)
+                })
+                .collect::<Result<Vec<BasicMetadataValueEnum<'ctx>>, BackendError>>()?,
+        );
         let call = self
             .builder
-            .build_indirect_call(fn_type, callee_value, &llvm_args, "call_ptr")
+            .build_indirect_call(fn_type, method_pointer, &llvm_args, "protocol_call")
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
         if ty == &Type::Unit {
             return Ok(self.context().struct_type(&[], false).get_undef().into());
         }
-        let value = call.try_as_basic_value().basic().ok_or_else(|| {
-            BackendError::InvalidMir("non-unit indirect call did not produce a value".to_string())
-        })?;
-        let expected_ty = self.module.lower_basic_type(ty)?;
-        self.coerce_value_to_llvm_type(value, expected_ty)
+        call.try_as_basic_value().basic().ok_or_else(|| {
+            BackendError::InvalidMir(
+                "non-unit dynamic protocol call did not produce a value".to_string(),
+            )
+        })
     }
 
     fn lower_direct_call_rvalue(
@@ -290,6 +583,29 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 "non-unit call to `{callee_symbol}` did not produce a value"
             ))
         })?;
+        if native_call && matches!(ty, Type::Proc { .. }) {
+            let code = value.into_pointer_value();
+            let pointer_type = self.context().ptr_type(inkwell::AddressSpace::default());
+            let callable_type = self
+                .context()
+                .struct_type(&[pointer_type.into(), pointer_type.into()], false);
+            let callable = self
+                .builder
+                .build_insert_value(callable_type.get_undef(), code, 0, "c_callback_code")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+                .into_struct_value();
+            let callable = self
+                .builder
+                .build_insert_value(
+                    callable,
+                    pointer_type.const_null(),
+                    1,
+                    "c_callback_environment",
+                )
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+                .into_struct_value();
+            return Ok(callable.into());
+        }
         let expected_ty = self.module.lower_basic_type(ty)?;
         self.coerce_value_to_llvm_type(value, expected_ty)
     }
@@ -332,6 +648,17 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         let mut llvm_args = Vec::new();
         for operand in args {
             let operand_ty = operand_type(self.function, operand, self.module.mir)?;
+            if matches!(operand_ty, Type::Proc { .. }) {
+                let callable = self
+                    .lower_operand_with_type(operand, Some(&operand_ty))?
+                    .into_struct_value();
+                let code = self
+                    .builder
+                    .build_extract_value(callable, 0, "c_callback_code")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                llvm_args.push(code.into());
+                continue;
+            }
             match self
                 .module
                 .lower_extern_param_abi(ExternAbiKind::NativeC, &operand_ty)?

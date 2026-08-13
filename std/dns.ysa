@@ -1,0 +1,60 @@
+pub platform :: @import("./platform/dns.ysa")
+io :: @import("./io.ysa")
+
+pub Error :: error {
+    canceled,
+    not_found,
+    temporary_failure,
+    unsupported,
+    unexpected,
+}
+
+pub resolve_ipv4 :: proc(io_value: io.Io, hostname: string) Error!u32 {
+    io.check_canceled(io_value) catch |err| { return Error.canceled }
+    hints : mut platform.backend.AddrInfo = platform.backend.AddrInfo.{
+        flags: 0,
+        family: platform.backend.AF_INET,
+        socket_kind: platform.backend.SOCK_STREAM,
+        protocol_value: 0,
+        address_len: 0,
+        address: @null(^mut platform.backend.SockAddrIn),
+        canonical_name: @null([*]mut u8),
+        next: @null([*]mut u8),
+    }
+    result : mut ^mut platform.backend.AddrInfo = @null(^mut platform.backend.AddrInfo)
+    service : string = "0"
+    status :: platform.backend.getaddrinfo(hostname.ptr, service.ptr, ^hints, ^result)
+    match status == 0 {
+        true => {
+            address :: platform.backend.ntohl(result^.address^.address)
+            platform.backend.freeaddrinfo(result)
+            return address
+        }
+        false => {
+            return error_from_status(status)
+        }
+    }
+}
+
+error_from_status :: proc(status: i32) Error {
+    match status == -2 {
+        true => {
+            return Error.not_found
+        }
+        false => {}
+    }
+    match status == -3 {
+        true => {
+            return Error.temporary_failure
+        }
+        false => {}
+    }
+    match status == -6 {
+        true => {
+            return Error.unsupported
+        }
+        false => {
+            return Error.unexpected
+        }
+    }
+}

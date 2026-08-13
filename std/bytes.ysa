@@ -1,0 +1,53 @@
+pub compare :: proc(left: []u8, right: []u8) i8 {
+    shared : u64 = left.len
+    match right.len < shared {
+        true => {
+            shared = right.len
+        }
+        false => {}
+    }
+    index : u64 = 0
+    while index < shared {
+        match left[index] < right[index] {
+            true => {
+                return -1
+            }
+            false => {}
+        }
+        match left[index] > right[index] {
+            true => {
+                return 1
+            }
+            false => {}
+        }
+        index = index + 1
+    }
+    match left.len < right.len {
+        true => {
+            return -1
+        }
+        false => {}
+    }
+    match left.len > right.len {
+        true => {
+            return 1
+        }
+        false => {
+            return 0
+        }
+    }
+}
+
+pub less :: proc(left: []u8, right: []u8) bool {
+    return compare(left, right) < 0
+}
+
+pub equal :: proc(left: []u8, right: []u8) bool {
+    return compare(left, right) == 0
+}
+
+pub clone :: proc(alloc: Allocator, source: []u8) []mut u8 {
+    result :: alloc.alloc(u8, source.len)
+    @memCopyN(result, source, source.len)
+    return result
+}

@@ -90,6 +90,9 @@ where
                 visitor.visit_expr(value);
             }
         }
+        ExprKind::ProtocolObject { object, .. } | ExprKind::ProtocolMethod { object, .. } => {
+            visitor.visit_expr(object);
+        }
         ExprKind::ErrorUnionOk(inner)
         | ExprKind::ErrorUnionErr(inner)
         | ExprKind::OptionSome(inner)
@@ -243,6 +246,9 @@ where
             if let Some(value) = value {
                 folder.fold_expr(value);
             }
+        }
+        ExprKind::ProtocolObject { object, .. } | ExprKind::ProtocolMethod { object, .. } => {
+            folder.fold_expr(object);
         }
         ExprKind::ErrorUnionOk(inner)
         | ExprKind::ErrorUnionErr(inner)

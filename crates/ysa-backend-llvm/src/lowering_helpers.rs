@@ -2,7 +2,7 @@ use inkwell::values::BasicValueEnum;
 use ysa_mir::{MirFunction, MirModule, Operand, Place};
 use ysa_sema::{BinaryOp, Type};
 
-use super::{BackendError, FunctionLowerer, aggregate_key, llvm_struct_type, mir_struct_shape};
+use super::{BackendError, FunctionLowerer, mir_struct_shape};
 
 pub(super) fn op_name(op: BinaryOp) -> &'static str {
     match op {
@@ -80,7 +80,9 @@ pub(super) fn display_type(ty: &Type) -> &'static str {
         Type::Atomic(_) => "atomic",
         Type::Pointer { .. } => "pointer",
         Type::Proc { .. } => "proc",
+        Type::DynamicProtocol(_) => "dynamic protocol",
         Type::Aggregate(_) => "struct",
+        Type::Flags { .. } => "flags",
         Type::Module(_) => "module",
         Type::ConstInt => "untyped int",
         Type::ConstFloat => "untyped float",
@@ -203,18 +205,22 @@ fn lower_aggregate_variant<'ctx>(
     variant_index: u32,
     payload: Option<&Operand>,
 ) -> Result<BasicValueEnum<'ctx>, BackendError> {
-    let key = aggregate_key(aggregate).ok_or_else(|| {
-        BackendError::InvalidMir(format!(
-            "aggregate `{}` has unresolved semantic identity",
-            aggregate.name
-        ))
-    })?;
+    let key = lowerer
+        .module
+        .mir
+        .structs
+        .key_for_aggregate(aggregate)
+        .ok_or_else(|| {
+            BackendError::InvalidMir(format!(
+                "aggregate `{}` has unresolved semantic identity",
+                aggregate.name
+            ))
+        })?;
     let struct_ty = lowerer
         .module
         .struct_types
-        .get(&key)
+        .get(key)
         .copied()
-        .or_else(|| llvm_struct_type(&lowerer.module.struct_types, aggregate))
         .ok_or_else(|| {
             BackendError::InvalidMir(format!("missing LLVM tag type for `{}`", aggregate.name))
         })?;

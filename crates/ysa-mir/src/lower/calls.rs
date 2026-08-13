@@ -9,7 +9,7 @@ use crate::{
 use super::{
     MirLowerError,
     helpers::builtin_element_type_at,
-    state::{FunctionLowerer, LocalIds},
+    state::{FunctionLowerer, LocalIds, proc_ref_constant_from_expr},
 };
 
 impl<'a> FunctionLowerer<'a, '_> {
@@ -34,6 +34,9 @@ impl<'a> FunctionLowerer<'a, '_> {
             ExprKind::Builtin(
                 BuiltinKind::IntCast | BuiltinKind::Truncate | BuiltinKind::PtrCast,
             ) => self.lower_cast_call(expr, callee, args, current, local_ids),
+            ExprKind::Builtin(BuiltinKind::CVarArg) => {
+                self.lower_c_var_arg_call(expr, args, current, local_ids)
+            }
             ExprKind::Builtin(BuiltinKind::MemCopy | BuiltinKind::MemCopyN) => {
                 self.lower_mem_copy_call(expr, args, current, local_ids)
             }
@@ -49,6 +52,9 @@ impl<'a> FunctionLowerer<'a, '_> {
             ExprKind::Builtin(BuiltinKind::GcCollect) => {
                 self.lower_gc_collect_call(expr, args, current, local_ids)
             }
+            ExprKind::Builtin(BuiltinKind::GcSpawn) => {
+                self.lower_gc_spawn(expr, args, current, local_ids)
+            }
             ExprKind::Builtin(BuiltinKind::AllocatorRealloc) => {
                 self.lower_allocator_realloc_call(expr, args, current, local_ids)
             }
@@ -56,6 +62,9 @@ impl<'a> FunctionLowerer<'a, '_> {
                 self.lower_allocator_free_call(expr, args, current, local_ids)
             }
             ExprKind::Builtin(BuiltinKind::Null) => self.lower_null_call(expr, args),
+            ExprKind::Builtin(BuiltinKind::Closure) => {
+                self.lower_runtime_call(expr, callee, args, current, local_ids)
+            }
             ExprKind::Builtin(
                 kind @ (BuiltinKind::AtomicInit
                 | BuiltinKind::AtomicLoad
@@ -77,6 +86,23 @@ impl<'a> FunctionLowerer<'a, '_> {
             )),
             _ => self.lower_runtime_call(expr, callee, args, current, local_ids),
         }
+    }
+
+    fn lower_c_var_arg_call(
+        &mut self,
+        expr: &'a Expr,
+        args: &'a [Expr],
+        current: &mut BasicBlockId,
+        local_ids: &LocalIds,
+    ) -> Result<Rvalue, MirLowerError> {
+        let value = self.call_arg(args, 0, expr, "@cVarArg")?;
+        Ok(Rvalue::Cast {
+            source: SourceInfo { span: expr.span },
+            ty: expr.ty.clone(),
+            source_ty: value.ty.clone(),
+            kind: CastKind::CVarArg,
+            value: self.lower_expr_operand(value, current, local_ids)?,
+        })
     }
 
     fn lower_atomic_call(
@@ -421,6 +447,40 @@ impl<'a> FunctionLowerer<'a, '_> {
         current: &mut BasicBlockId,
         local_ids: &LocalIds,
     ) -> Result<Rvalue, MirLowerError> {
+        if let ExprKind::ProtocolMethod {
+            object: base,
+            method_index,
+            ..
+        } = &callee.kind
+            && matches!(base.ty, Type::DynamicProtocol(_))
+        {
+            return self.lower_protocol_call(expr, base, *method_index, args, current, local_ids);
+        }
+        if matches!(
+            callee.kind,
+            ExprKind::Builtin(ysa_syntax::BuiltinKind::Closure)
+        ) {
+            let [code, environment] = args else {
+                return Err(self.error(
+                    Some(expr.span),
+                    "validated @closure call does not have two arguments",
+                ));
+            };
+            let Some(Constant::ProcRef { function, .. }) =
+                proc_ref_constant_from_expr(code, self.function_ids)
+            else {
+                return Err(self.error(
+                    Some(code.span),
+                    "validated @closure code does not resolve to a function identity",
+                ));
+            };
+            return Ok(Rvalue::Closure {
+                source: SourceInfo { span: expr.span },
+                ty: expr.ty.clone(),
+                function,
+                environment: self.lower_expr_operand(environment, current, local_ids)?,
+            });
+        }
         let Some((callee_target, safepoint)) = self.direct_call_target(expr, callee)? else {
             return self.lower_indirect_call(expr, callee, args, current, local_ids);
         };
@@ -432,7 +492,58 @@ impl<'a> FunctionLowerer<'a, '_> {
             callee: callee_target,
             abi: Self::call_abi(callee),
             safepoint,
+            c_variadic: matches!(
+                &callee.ty,
+                Type::Proc {
+                    c_variadic: true,
+                    ..
+                }
+            ),
+            fixed_param_count: match &callee.ty {
+                Type::Proc {
+                    params,
+                    c_variadic: true,
+                    ..
+                } => params.len(),
+                _ => args.len(),
+            },
             args: Box::new(args),
+        })
+    }
+
+    fn lower_protocol_call(
+        &mut self,
+        expr: &'a Expr,
+        object: &'a Expr,
+        method_index: u32,
+        args: &'a [Expr],
+        current: &mut BasicBlockId,
+        local_ids: &LocalIds,
+    ) -> Result<Rvalue, MirLowerError> {
+        let callee_ty = match &expr.kind {
+            ExprKind::Call(callee, _) => &callee.ty,
+            _ => &Type::Unknown,
+        };
+        let Type::Proc { params, .. } = callee_ty else {
+            return Err(self.error(
+                Some(expr.span),
+                "dynamic protocol callee is not a procedure",
+            ));
+        };
+        let lowered_args = args
+            .iter()
+            .zip(params.iter())
+            .map(|(arg, param)| {
+                self.lower_expr_operand_as(arg, Some(&param.ty), current, local_ids)
+            })
+            .collect::<Result<crate::CallOperands, MirLowerError>>()?;
+        Ok(Rvalue::ProtocolCall {
+            source: SourceInfo { span: expr.span },
+            ty: expr.ty.clone(),
+            object: self.lower_expr_operand(object, current, local_ids)?,
+            method_index,
+            params: Arc::clone(params),
+            args: Box::new(lowered_args),
         })
     }
 
@@ -484,6 +595,7 @@ impl<'a> FunctionLowerer<'a, '_> {
         let Type::Proc {
             params,
             return_type,
+            c_variadic,
         } = &callee.ty
         else {
             return Err(self.error(
@@ -494,11 +606,11 @@ impl<'a> FunctionLowerer<'a, '_> {
                 ),
             ));
         };
-        if args.len() != params.len() {
+        if *c_variadic || args.len() != params.len() {
             return Err(self.error(
                 Some(expr.span),
                 format!(
-                    "indirect call has {} arguments, but expects {}",
+                    "indirect calls cannot use a C-variadic signature ({} arguments, {} fixed parameters)",
                     args.len(),
                     params.len()
                 ),
@@ -562,10 +674,19 @@ impl<'a> FunctionLowerer<'a, '_> {
             match &callee.ty {
                 Type::Proc { params, .. } => args
                     .iter()
-                    .zip(params.iter())
-                    .filter(|(_, param)| param.ty != Type::Type)
-                    .map(|(arg, param)| {
-                        self.lower_expr_operand_as(arg, Some(&param.ty), current, local_ids)
+                    .enumerate()
+                    .filter(|(index, _)| {
+                        params
+                            .get(*index)
+                            .is_none_or(|param| param.ty != Type::Type)
+                    })
+                    .map(|(index, arg)| {
+                        self.lower_expr_operand_as(
+                            arg,
+                            params.get(index).map(|param| &param.ty),
+                            current,
+                            local_ids,
+                        )
                     })
                     .collect::<Result<_, MirLowerError>>()?,
                 _ => args

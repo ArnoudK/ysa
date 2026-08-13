@@ -71,6 +71,59 @@ pub struct CompletionItem {
     pub detail: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Semantic call signature presented to editor clients.
+pub struct SignatureHelp {
+    /// Complete human-readable signature.
+    pub label: String,
+    /// Individual parameter labels in declaration order.
+    pub parameters: Vec<String>,
+    /// Zero-based parameter containing the cursor.
+    pub active_parameter: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Editor-facing semantic token category.
+pub enum SemanticTokenKind {
+    /// Named type declaration or reference.
+    Type,
+    /// Protocol declaration.
+    Interface,
+    /// Procedure declaration or call.
+    Function,
+    /// Constant or local value.
+    Variable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Located semantic token derived from resolved compiler identities.
+pub struct SemanticToken {
+    /// Source byte range occupied by the identifier.
+    pub span: Span,
+    /// Semantic classification.
+    pub kind: SemanticTokenKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Editor hint for an inferred source type.
+pub struct InlayHint {
+    /// Byte position immediately after the inferred binding name.
+    pub position: usize,
+    /// Source-facing type annotation.
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// A source edit offered as an editor code action.
+pub struct CodeAction {
+    /// Human-readable action title.
+    pub title: String,
+    /// Source range replaced by the action.
+    pub span: Span,
+    /// Replacement text.
+    pub new_text: String,
+}
+
 /// Database representation of `LspWorkspace`.
 pub struct LspWorkspace {
     db: Database,
@@ -183,6 +236,36 @@ impl LspWorkspace {
         self.db.completions_at(source_id, byte_offset)
     }
 
+    /// Returns semantic signature help for the call containing `byte_offset`.
+    pub fn signature_help_at(&self, path: &str, byte_offset: usize) -> Option<SignatureHelp> {
+        let source_id = self.source_id_for_path(path)?;
+        self.db.signature_help_at(source_id, byte_offset)
+    }
+
+    /// Returns resolved semantic tokens for an editor document.
+    pub fn semantic_tokens(&self, path: &str) -> Vec<SemanticToken> {
+        let Some(source_id) = self.source_id_for_path(path) else {
+            return Vec::new();
+        };
+        self.db.semantic_tokens(source_id)
+    }
+
+    /// Returns type hints for bindings whose annotations are inferred.
+    pub fn inlay_hints(&self, path: &str) -> Vec<InlayHint> {
+        let Some(source_id) = self.source_id_for_path(path) else {
+            return Vec::new();
+        };
+        self.db.inlay_hints(source_id)
+    }
+
+    /// Returns safe structured fixes derived from compiler diagnostic kinds.
+    pub fn code_actions(&self, path: &str, range: Span) -> Vec<CodeAction> {
+        let Some(source_id) = self.source_id_for_path(path) else {
+            return Vec::new();
+        };
+        self.db.code_actions(source_id, range)
+    }
+
     fn upsert_source(&mut self, path: String, text: impl Into<String>) -> SourceId {
         if let Some(source_id) = self.db.source_id_for_path(&path) {
             self.db.update_source(source_id, text);
@@ -266,6 +349,7 @@ pub(crate) fn display_type(ty: &Type) -> String {
         }
         Type::Proc {
             params,
+            c_variadic,
             return_type,
         } => {
             let mut display = String::from("proc(");
@@ -277,11 +361,15 @@ pub(crate) fn display_type(ty: &Type) -> String {
                 display.push_str(": ");
                 display.push_str(&display_type(&param.ty));
             }
+            if *c_variadic {
+                display.push_str(", ..");
+            }
             display.push_str(") ");
             display.push_str(&display_type(return_type));
             display
         }
-        Type::Aggregate(aggregate) => aggregate.name.to_string(),
+        Type::Aggregate(aggregate) | Type::Flags { aggregate, .. } => aggregate.name.to_string(),
+        Type::DynamicProtocol(protocol) => format!("@protocol({})", protocol.name),
         Type::Module(_) => "module".to_string(),
         Type::ConstInt => "untyped int".to_string(),
         Type::ConstFloat => "untyped float".to_string(),
@@ -333,6 +421,7 @@ pub(crate) fn display_value(value: &Value) -> String {
         Value::ExternProc {
             abi,
             gc_mode,
+            callback_bindings,
             symbol,
             ty,
         } => {
@@ -340,14 +429,41 @@ pub(crate) fn display_value(value: &Value) -> String {
                 ysa_sema::ExternGcMode::Safe => "",
                 ysa_sema::ExternGcMode::UnsafeBorrow => ", .gc_unsafe",
             };
+            let callback_suffix = callback_bindings
+                .iter()
+                .map(|binding| match (&binding.mode, &binding.userdata_param) {
+                    (ysa_sema::ExternCallbackMode::Borrowed, _) => {
+                        format!(", @callbackBorrowed({:?})", binding.callback_param)
+                    }
+                    (ysa_sema::ExternCallbackMode::Retained, Some(userdata)) => format!(
+                        ", @callbackRetained({:?}, {userdata:?})",
+                        binding.callback_param
+                    ),
+                    (ysa_sema::ExternCallbackMode::Retained, None) => {
+                        format!(", @callbackRetained({:?})", binding.callback_param)
+                    }
+                })
+                .collect::<String>();
             format!(
-                "@extern({}, {symbol:?}, {}{gc_suffix})",
+                "@extern({}, {symbol:?}, {}{gc_suffix}{callback_suffix})",
                 abi.display(),
                 display_type(ty)
             )
         }
         Value::ExternGcMode(ysa_sema::ExternGcMode::Safe) => ".gc_safe".to_string(),
         Value::ExternGcMode(ysa_sema::ExternGcMode::UnsafeBorrow) => ".gc_unsafe".to_string(),
+        Value::ExternCallbackBinding(binding) => match (&binding.mode, &binding.userdata_param) {
+            (ysa_sema::ExternCallbackMode::Borrowed, _) => {
+                format!("@callbackBorrowed({:?})", binding.callback_param)
+            }
+            (ysa_sema::ExternCallbackMode::Retained, Some(userdata)) => format!(
+                "@callbackRetained({:?}, {userdata:?})",
+                binding.callback_param
+            ),
+            (ysa_sema::ExternCallbackMode::Retained, None) => {
+                format!("@callbackRetained({:?})", binding.callback_param)
+            }
+        },
         Value::ProcRef { canonical_path, .. } => {
             ysa_sema::display_path_segments(&canonical_path.segments, ".")
         }

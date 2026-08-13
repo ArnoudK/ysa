@@ -1,0 +1,14 @@
+pub raise :: @extern(.c, "raise", proc(signal: i32) i32)
+pub install_handler :: @extern(.c, "signal", proc(signal: i32, handler: proc(signal: i32) void) [*]u8, @callbackRetained("handler"))
+
+errno_location :: @extern(.c, "__errno_location", proc() ^mut i32)
+
+pub clear_errno :: proc() void {
+    location :: errno_location()
+    location^ = 0
+}
+
+pub errno :: proc() i32 {
+    location :: errno_location()
+    return location^
+}

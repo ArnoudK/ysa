@@ -1,10 +1,15 @@
 mod atomic;
 mod casts;
+mod gc_threads;
 mod locals;
+mod protocol;
+mod value_types;
 
 use atomic::eval_atomic_rvalue;
 use casts::eval_cast;
 pub(crate) use locals::{local_value, local_value_mut, set_local_value};
+use protocol::{eval_protocol_call_rvalue, eval_protocol_object};
+use value_types::{eval_string_pointer_index, runtime_effective_type};
 use ysa_diagnostics::Span;
 use ysa_mir::{
     BasicBlockId, CompareOp, Constant, FunctionId, FunctionLiveness, LocalId, MirFunction,
@@ -36,8 +41,7 @@ fn aggregate_shape<'a>(
 ///
 /// # Errors
 ///
-/// Returns a source-located runtime error for invalid MIR, a missing entry point, or a trapped
-/// operation during execution.
+/// Returns a source-located error for invalid MIR, a missing entry point, or a runtime trap.
 pub fn run_main(module: &MirModule) -> Result<RuntimeValue, RuntimeError> {
     ysa_mir::validate_mir(module).map_err(|error| {
         RuntimeError::message(error.to_string(), error.source_path.clone(), error.span)
@@ -247,9 +251,29 @@ fn eval_rvalue(
         Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => {
             eval_memory_rvalue(module, value, frame, state)
         }
-        Rvalue::Call { .. } | Rvalue::CallPtr { .. } => {
+        Rvalue::Call { .. } | Rvalue::CallPtr { .. } | Rvalue::ProtocolCall { .. } => {
             eval_call_rvalue(module, value, frame, expected_ty, state)
         }
+        Rvalue::Closure {
+            function,
+            environment,
+            ..
+        } => {
+            let RuntimeValue::Pointer(environment) = eval_operand(environment, frame, state)?
+            else {
+                return Err(RuntimeError::message(
+                    "closure environment did not evaluate to a pointer",
+                    module.source_path.clone(),
+                    Some(value.source().span),
+                ));
+            };
+            Ok(RuntimeValue::Closure {
+                function: *function,
+                environment,
+            })
+        }
+        Rvalue::ProtocolObject { .. } => eval_protocol_object(module, value, frame, state),
+        Rvalue::GcSpawn { .. } => gc_threads::eval_gc_spawn(module, value),
         Rvalue::SliceIndex { .. } | Rvalue::SliceRange { .. } => {
             eval_slice_rvalue(module, value, frame, expected_ty, state)
         }
@@ -586,6 +610,9 @@ fn eval_call_rvalue(
         Rvalue::CallPtr { .. } => {
             eval_indirect_call_rvalue(module, value, frame, expected_ty, state)
         }
+        Rvalue::ProtocolCall { .. } => {
+            eval_protocol_call_rvalue(module, value, frame, expected_ty, state)
+        }
         _ => Err(invalid_rvalue_category(module, value, "call")),
     }
 }
@@ -675,12 +702,19 @@ fn eval_indirect_call_rvalue(
     else {
         return Err(invalid_rvalue_category(module, value, "indirect call"));
     };
-    let RuntimeValue::ProcRef(callee) = eval_operand(callee, frame, state)? else {
-        return Err(RuntimeError::message(
-            "runtime indirect call callee is not a proc",
-            module.source_path.clone(),
-            Some(source.span),
-        ));
+    let (callee, environment) = match eval_operand(callee, frame, state)? {
+        RuntimeValue::ProcRef(callee) => (callee, None),
+        RuntimeValue::Closure {
+            function,
+            environment,
+        } => (function, Some(environment)),
+        _ => {
+            return Err(RuntimeError::message(
+                "runtime indirect call callee is not a proc",
+                module.source_path.clone(),
+                Some(source.span),
+            ));
+        }
     };
     let function = module.function(callee).ok_or_else(|| {
         RuntimeError::message(
@@ -689,12 +723,16 @@ fn eval_indirect_call_rvalue(
             Some(source.span),
         )
     })?;
-    let mut values = Vec::with_capacity(args.len());
+    let environment_offset = usize::from(environment.is_some());
+    let mut values = Vec::with_capacity(args.len() + environment_offset);
+    if let Some(environment) = environment {
+        values.push(RuntimeValue::Pointer(environment));
+    }
     for (index, operand) in args.iter().enumerate() {
         let value = eval_operand(operand, frame, state)?;
         let param_ty = function
             .locals
-            .get(index)
+            .get(index + environment_offset)
             .map(|local| &local.ty)
             .ok_or_else(|| {
                 RuntimeError::message(
@@ -766,32 +804,6 @@ fn eval_slice_rvalue(
         }
         _ => Err(invalid_rvalue_category(module, value, "slice")),
     }
-}
-
-fn runtime_effective_type<'a>(ty: &'a Type, expected_ty: Option<&'a Type>) -> &'a Type {
-    if matches!(ty, Type::ConstInt)
-        && let Some(expected_ty) = expected_ty
-        && is_runtime_integer_type(expected_ty)
-    {
-        expected_ty
-    } else {
-        ty
-    }
-}
-
-fn is_runtime_integer_type(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::I8
-            | Type::I16
-            | Type::I32
-            | Type::I64
-            | Type::U8
-            | Type::U16
-            | Type::U32
-            | Type::U64
-            | Type::ConstInt
-    )
 }
 
 fn runtime_usize(
@@ -916,6 +928,11 @@ fn eval_compare(
             RuntimeValue::Int(lhs),
             RuntimeValue::Int(rhs),
         ) => eval_unsigned_compare(module, span, op, lhs, rhs)?,
+        (Type::Flags { .. }, RuntimeValue::Int(lhs), RuntimeValue::Int(rhs))
+            if matches!(op, CompareOp::Eq) =>
+        {
+            lhs == rhs
+        }
         (Type::F32, RuntimeValue::F32(lhs), RuntimeValue::F32(rhs)) => {
             let lhs = f32::from_bits(lhs);
             let rhs = f32::from_bits(rhs);
@@ -1059,6 +1076,9 @@ fn eval_slice_index(
                 module.source_path.clone(),
                 Some(span),
             ));
+        }
+        RuntimeValue::Pointer(RuntimePointer::String { bytes, byte_index }) => {
+            eval_string_pointer_index(module, span, &bytes, byte_index, index)?
         }
         RuntimeValue::Pointer(RuntimePointer::Frame { .. } | RuntimePointer::Heap { .. }) => {
             return Err(RuntimeError::message(
@@ -1592,7 +1612,9 @@ pub(crate) fn display_type(ty: &Type) -> &'static str {
         Type::Atomic(_) => "atomic",
         Type::Pointer { .. } => "pointer",
         Type::Proc { .. } => "proc",
+        Type::DynamicProtocol(_) => "dynamic protocol",
         Type::Aggregate(_) => "struct",
+        Type::Flags { .. } => "flags",
         Type::Module(_) => "module",
         Type::ConstInt => "untyped int",
         Type::ConstFloat => "untyped float",
@@ -1751,6 +1773,7 @@ fn default_runtime_value_for_type(
         | Type::U16
         | Type::U32
         | Type::U64
+        | Type::Flags { .. }
         | Type::ConstInt => Ok(RuntimeValue::Int(0)),
         Type::String => Ok(RuntimeValue::String(String::new())),
         Type::Allocator => Ok(RuntimeValue::Allocator(AllocatorKind::C)),
@@ -1809,6 +1832,7 @@ fn default_runtime_value_for_type(
         | Type::LinkSet
         | Type::MemoryOrder
         | Type::Proc { .. }
+        | Type::DynamicProtocol(_)
         | Type::Module(_)
         | Type::Unknown
         | Type::ConstFloat => Err(RuntimeError::message(

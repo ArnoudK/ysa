@@ -118,6 +118,73 @@ fn reachable_graph_specializes_imported_generic_in_owner_module() {
 }
 
 #[test]
+fn imported_generated_methods_keep_their_lexical_module() {
+    let main = r#"
+            gen :: @import("./gen.ysa")
+
+            main :: proc() i32 {
+                value : gen.Box(i32) = gen.Box(i32).{value: 42}
+                return value.read()
+            }
+        "#;
+    let generic_module = r"
+            helper :: proc(T: type, value: T) T {
+                return value
+            }
+
+            pub Box :: comptime proc(T: type) type {
+                return struct {
+                    value : T,
+
+                    read :: proc(self: @This()) T {
+                        return helper(T, self.value)
+                    }
+                }
+            }
+        ";
+
+    let mut db = Database::new();
+    let main_id = db.insert_source("src/main.ysa", main);
+    let gen_id = db.insert_source("src/gen.ysa", generic_module);
+    let elaborated = db.elaborated_module(main_id);
+    let expected_origin = db.declared_module(gen_id).value.module_key.clone();
+    let expected_origin_id = db.declared_module(gen_id).value.module_id;
+    let gen_typed = db.typed_module(gen_id);
+    assert!(
+        gen_typed
+            .value
+            .module
+            .decls
+            .iter()
+            .any(|decl| matches!(decl, Decl::Proc(proc) if proc.name == "helper")),
+        "{:?}",
+        gen_typed.value.module.decls
+    );
+    assert!(
+        elaborated
+            .value
+            .module
+            .generated_decls
+            .iter()
+            .all(|decl| decl.provenance.origin_module_key == expected_origin),
+        "{:?}",
+        elaborated.value.module.generated_decls
+    );
+    assert!(
+        elaborated
+            .value
+            .module
+            .generated_decls
+            .iter()
+            .all(|decl| decl.provenance.origin_module_id == expected_origin_id),
+        "{:?}",
+        elaborated.value.module.generated_decls
+    );
+    let diagnostics = db.mir_diagnostics(main_id);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
 fn program_graph_records_reified_specializations() {
     let source = r"
             pub identity :: proc(T: type, value: T) T {
@@ -263,6 +330,57 @@ fn full_diagnostics_include_specialized_proc_body_errors() {
         diagnostic.span,
         Some(Span::new(true_expr, true_expr + "true".len()))
     );
+}
+
+#[test]
+fn duplicate_native_export_symbols_across_modules_are_located() {
+    let main = r#"
+        dependency :: @import("./dependency.ysa")
+        @export(.c, "duplicate_symbol", root_proc)
+        root_proc :: proc() i32 { return dependency.value() }
+    "#;
+    let dependency = r#"
+        @export(.c, "duplicate_symbol", value)
+        pub value :: proc() i32 { return 1 }
+    "#;
+    let mut db = Database::new();
+    let main_id = db.insert_source("src/main.ysa", main);
+    db.insert_source("src/dependency.ysa", dependency);
+
+    let diagnostics = db.full_diagnostics(main_id);
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic.kind,
+                ysa_diagnostics::DiagnosticKind::InvalidExport { .. }
+            ) && diagnostic.span.is_some()
+                && diagnostic.source_path.is_some()
+                && diagnostic.message.contains("duplicate_symbol")
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn imported_aggregate_layouts_compose_inside_local_structs() {
+    let main = r#"
+        dependency :: @import("./dependency.ysa")
+        Outer :: struct { inner: dependency.Inner }
+        main :: proc() i32 {
+            value :: Outer.{ inner: dependency.Inner.{ number: 42 } }
+            return value.inner.number
+        }
+    "#;
+    let dependency = "pub Inner :: struct { number: i32 }";
+    let mut db = Database::new();
+    let main_id = db.insert_source("src/main.ysa", main);
+    db.insert_source("src/dependency.ysa", dependency);
+
+    let diagnostics = db.mir_diagnostics(main_id);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let mir = db.mir(main_id).value.required();
+    assert!(mir.structs.values().any(|shape| shape.name == "Inner"));
+    assert!(mir.structs.values().any(|shape| shape.name == "Outer"));
 }
 
 #[test]

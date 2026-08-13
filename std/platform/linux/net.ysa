@@ -1,0 +1,39 @@
+pub AF_INET :: 2
+pub SOCK_STREAM :: 1
+pub SOCK_DGRAM :: 2
+pub POLLIN :: 1
+pub POLLOUT :: 4
+pub F_GETFL :: 3
+pub F_SETFL :: 4
+pub O_NONBLOCK :: 2048
+
+pub SockAddrIn :: struct {
+    family : u16,
+    port : u16,
+    address : u32,
+    zero : [8]u8,
+}
+
+pub PollFd :: struct {
+    fd : i32,
+    events : i16,
+    returned_events : i16,
+}
+
+pub socket :: @extern(.c, "socket", proc(domain: i32, kind: i32, protocol_value: i32) i32)
+pub bind :: @extern(.c, "bind", proc(fd: i32, address: ^SockAddrIn, length: u32) i32)
+pub listen :: @extern(.c, "listen", proc(fd: i32, backlog: i32) i32)
+pub accept :: @extern(.c, "accept", proc(fd: i32, address: ^mut SockAddrIn, length: ^mut u32) i32)
+pub getsockname :: @extern(.c, "getsockname", proc(fd: i32, address: ^mut SockAddrIn, length: ^mut u32) i32)
+pub connect :: @extern(.c, "connect", proc(fd: i32, address: ^SockAddrIn, length: u32) i32)
+pub recv :: @extern(.c, "recv", proc(fd: i32, bytes: [*]mut u8, len: u64, flags: i32) i64)
+pub send :: @extern(.c, "send", proc(fd: i32, bytes: [*]u8, len: u64, flags: i32) i64)
+pub recvfrom :: @extern(.c, "recvfrom", proc(fd: i32, bytes: [*]mut u8, len: u64, flags: i32, address: ^mut SockAddrIn, address_len: ^mut u32) i64)
+pub sendto :: @extern(.c, "sendto", proc(fd: i32, bytes: [*]u8, len: u64, flags: i32, address: ^SockAddrIn, address_len: u32) i64)
+pub poll :: @extern(.c, "poll", proc(fds: ^mut PollFd, count: u64, timeout_ms: i32) i32)
+pub fcntl :: @extern(.c, "fcntl", proc(fd: i32, command: i32, ..) i32)
+pub close :: @extern(.c, "close", proc(fd: i32) i32)
+pub htons :: @extern(.c, "htons", proc(value: u16) u16)
+pub htonl :: @extern(.c, "htonl", proc(value: u32) u32)
+pub ntohs :: @extern(.c, "ntohs", proc(value: u16) u16)
+pub ntohl :: @extern(.c, "ntohl", proc(value: u32) u32)

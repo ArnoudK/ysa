@@ -44,8 +44,10 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
             syntax::ItemSyntax::Directive(_)
             | syntax::ItemSyntax::Test(_)
             | syntax::ItemSyntax::Tag(_)
+            | syntax::ItemSyntax::Flags(_)
             | syntax::ItemSyntax::Protocol(_)
-            | syntax::ItemSyntax::Error(_) => {}
+            | syntax::ItemSyntax::Error(_)
+            | syntax::ItemSyntax::Opaque(_) => {}
             syntax::ItemSyntax::Proc(proc) => self.collect_proc(proc, container_id),
         }
     }
@@ -223,7 +225,9 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                     }
                 }
             }
-            syntax::ExprSyntax::Type(ty) => self.collect_type(ty, container_id),
+            syntax::ExprSyntax::Type(ty) | syntax::ExprSyntax::FlagsValue(ty, _, _) => {
+                self.collect_type(ty, container_id);
+            }
             syntax::ExprSyntax::StructValue(ty, fields, _) => {
                 self.collect_type(ty, container_id);
                 for field in fields {

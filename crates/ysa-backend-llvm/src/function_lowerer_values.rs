@@ -148,7 +148,31 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             }
             Constant::ProcRef { function, .. } => {
                 let function = self.module.mir_function_value(*function)?;
-                Ok(function.as_global_value().as_pointer_value().into())
+                let pointer_type = self.context().ptr_type(AddressSpace::default());
+                let callable_type = self
+                    .context()
+                    .struct_type(&[pointer_type.into(), pointer_type.into()], false);
+                let callable = self
+                    .builder
+                    .build_insert_value(
+                        callable_type.get_undef(),
+                        function.as_global_value().as_pointer_value(),
+                        0,
+                        "callable_code",
+                    )
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_struct_value();
+                let callable = self
+                    .builder
+                    .build_insert_value(
+                        callable,
+                        pointer_type.const_null(),
+                        1,
+                        "callable_environment",
+                    )
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_struct_value();
+                Ok(callable.into())
             }
         }
     }

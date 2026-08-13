@@ -120,6 +120,7 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
             Some(ComptimeExprIr::Not(Box::new(lower_comptime_expr(expr)?)))
         }
         syntax::ExprSyntax::Float(_, _)
+        | syntax::ExprSyntax::FlagsValue(_, _, _)
         | syntax::ExprSyntax::Builtin(_)
         | syntax::ExprSyntax::AddressOf(_, _)
         | syntax::ExprSyntax::Deref(_, _)
@@ -160,10 +161,11 @@ fn lower_comptime_tag_value(
     payload: Option<&syntax::ExprSyntax>,
     span: Span,
 ) -> Option<ComptimeExprIr> {
-    let syntax::ExprSyntax::Field(_, variant) = base else {
+    let syntax::ExprSyntax::Field(owner, variant) = base else {
         return None;
     };
     Some(ComptimeExprIr::Variant {
+        type_name: lower_comptime_callee(owner).map(|segments| segments.join(".")),
         name: variant.name.clone(),
         payload: match payload {
             Some(payload) => Some(Box::new(lower_comptime_expr(payload)?)),

@@ -4,6 +4,29 @@ use super::{
 };
 
 impl Diagnostic {
+    /// Creates a structured diagnostic for an invalid flags declaration or operation.
+    #[must_use]
+    pub fn invalid_flags(message: impl Into<String>, span: Option<Span>) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::InvalidFlags {
+                message: message.into(),
+            },
+            span,
+        )
+    }
+
+    /// Creates a structured diagnostic for an invalid native export declaration.
+    #[must_use]
+    pub fn invalid_export(message: impl Into<String>, span: Option<Span>) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::InvalidExport {
+                message: message.into(),
+            },
+            span,
+        )
+    }
     /// Creates a structured diagnostic for malformed MIR.
     #[must_use]
     pub fn invalid_mir(message: impl Into<String>, span: Option<Span>) -> Self {
@@ -954,26 +977,6 @@ impl Diagnostic {
         )
     }
 
-    /// Creates a structured diagnostic for comptime match payload capture unsupported.
-    #[must_use]
-    pub fn comptime_match_payload_capture_unsupported(span: Option<Span>) -> Self {
-        Self::from_kind(
-            Severity::Error,
-            DiagnosticKind::ComptimeMatchPayloadCaptureUnsupported,
-            span,
-        )
-    }
-
-    /// Creates a structured diagnostic for comptime match pattern unsupported.
-    #[must_use]
-    pub fn comptime_match_pattern_unsupported(span: Option<Span>) -> Self {
-        Self::from_kind(
-            Severity::Error,
-            DiagnosticKind::ComptimeMatchPatternUnsupported,
-            span,
-        )
-    }
-
     /// Creates a structured diagnostic for anonymous struct nested item unsupported.
     #[must_use]
     pub fn anonymous_struct_nested_item_unsupported(span: Option<Span>) -> Self {
@@ -1367,6 +1370,23 @@ impl Diagnostic {
         Self::from_kind(
             Severity::Error,
             DiagnosticKind::TagStructLiteralConstruction,
+            span,
+        )
+    }
+
+    /// Creates a diagnostic for an operation requiring an opaque representation.
+    #[must_use]
+    pub fn opaque_operation(
+        name: impl Into<String>,
+        operation: impl Into<String>,
+        span: Option<Span>,
+    ) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::OpaqueOperation {
+                name: name.into(),
+                operation: operation.into(),
+            },
             span,
         )
     }

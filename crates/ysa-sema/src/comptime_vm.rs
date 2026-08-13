@@ -84,7 +84,12 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 .params
                 .iter()
                 .zip(call.args.iter())
-                .map(|(param, arg)| (param.binding.name.clone(), arg.clone()))
+                .map(|(param, arg)| {
+                    (
+                        param.binding.name.clone(),
+                        Self::contextualize_comptime_value(arg.clone(), &param.binding.ty),
+                    )
+                })
                 .collect(),
             local_type_syntaxes: call
                 .proc_head
@@ -275,7 +280,13 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
             ComptimeExprIr::OptionSome(value, _) => Some(ComptimeValue::OptionSome(Box::new(
                 self.eval_expr(value, frame, effects)?,
             ))),
-            ComptimeExprIr::Variant { name, payload, .. } => Some(ComptimeValue::Variant {
+            ComptimeExprIr::Variant {
+                type_name,
+                name,
+                payload,
+                ..
+            } => Some(ComptimeValue::Variant {
+                type_name: type_name.clone(),
                 name: name.clone(),
                 payload: match payload {
                     Some(payload) => Some(Box::new(self.eval_expr(payload, frame, effects)?)),
@@ -339,6 +350,11 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
             ComptimeValue::Type(Type::Module(path)) => {
                 self.resolve_module_member_value(&path, field, span)
             }
+            ComptimeValue::Type(Type::Aggregate(aggregate)) => Some(ComptimeValue::Variant {
+                type_name: Some(aggregate.name.to_string()),
+                name: field.to_string(),
+                payload: None,
+            }),
             ComptimeValue::StructValue(fields) => {
                 let value = fields
                     .into_iter()
@@ -773,9 +789,20 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 payload,
                 span: _,
             } => {
+                let error_payload = match (name.as_str(), value) {
+                    ("ok", ComptimeValue::ErrorOk(value))
+                    | ("err", ComptimeValue::ErrorErr(value)) => Some(value.as_ref()),
+                    _ => None,
+                };
+                if let Some(value) = error_payload {
+                    return payload
+                        .as_ref()
+                        .is_some_and(|pattern| Self::match_pattern(value, pattern, bindings));
+                }
                 if let ComptimeValue::Variant {
                     name: actual,
                     payload: actual_payload,
+                    ..
                 } = value
                 {
                     if actual != name {
@@ -811,6 +838,36 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                         .is_some_and(|value| Self::match_pattern(value, &field.pattern, bindings))
                 })
             }
+        }
+    }
+
+    fn contextualize_comptime_value(value: ComptimeValue, expected: &Type) -> ComptimeValue {
+        let Type::ErrorUnion { error, .. } = expected else {
+            return value;
+        };
+        if matches!(
+            value,
+            ComptimeValue::ErrorOk(_) | ComptimeValue::ErrorErr(_)
+        ) {
+            return value;
+        }
+        let is_error = match (error.as_ref(), &value) {
+            (
+                Type::Aggregate(aggregate),
+                ComptimeValue::Variant {
+                    type_name: Some(type_name),
+                    ..
+                },
+            ) => type_name
+                .rsplit('.')
+                .next()
+                .is_some_and(|name| name == aggregate.name.as_ref()),
+            _ => false,
+        };
+        if is_error {
+            ComptimeValue::ErrorErr(Box::new(value))
+        } else {
+            ComptimeValue::ErrorOk(Box::new(value))
         }
     }
 
@@ -916,6 +973,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         effects: &mut Vec<VmEffect>,
     ) -> Option<Type> {
         Some(Type::Proc {
+            c_variadic: false,
             params: params
                 .iter()
                 .map(|(name, ty)| {
@@ -1050,19 +1108,19 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
             ));
             return None;
         };
-        let generated_identity = CanonicalPath {
-            module: provenance.origin_module_key.clone(),
-            segments: canonical_path.segments.clone(),
-            instantiation: canonical_path.instantiation.clone(),
-        };
+        let generated_identity = generated_type_identity(&canonical_path, &provenance);
         let instantiation_key = InstantiationKey::new(display.clone());
-        if !self.seen_instantiations.contains(&instantiation_key) {
+        if !self
+            .seen_instantiations
+            .contains(&canonical_path.module, &instantiation_key)
+        {
             let decl_id = DeclId(*self.next_decl_id);
             *self.next_decl_id += 1;
             let container_id = ContainerId(*self.next_container_id);
             *self.next_container_id += 1;
             let mut decl_interner = SymbolInterner::new();
             self.seen_instantiations.insert(
+                canonical_path.module.clone(),
                 instantiation_key.clone(),
                 ComptimeInstantiation {
                     decl_id,
@@ -1110,7 +1168,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         }
         let Some(decl_id) = self
             .seen_instantiations
-            .get(&instantiation_key)
+            .get(&canonical_path.module, &instantiation_key)
             .map(|instantiation| instantiation.decl_id)
         else {
             self.diagnostics.push(Diagnostic::compile_error(
@@ -1243,7 +1301,9 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 syntax::ItemSyntax::Struct(_)
                 | syntax::ItemSyntax::Protocol(_)
                 | syntax::ItemSyntax::Tag(_)
-                | syntax::ItemSyntax::Error(_) => {
+                | syntax::ItemSyntax::Flags(_)
+                | syntax::ItemSyntax::Error(_)
+                | syntax::ItemSyntax::Opaque(_) => {
                     self.diagnostics
                         .push(Diagnostic::anonymous_struct_nested_item_unsupported(Some(
                             ctx.provenance.origin_span,
@@ -1398,5 +1458,16 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 None
             }
         }
+    }
+}
+
+fn generated_type_identity(
+    canonical_path: &CanonicalPath,
+    provenance: &Provenance,
+) -> CanonicalPath {
+    CanonicalPath {
+        module: provenance.origin_module_key.clone(),
+        segments: canonical_path.segments.clone(),
+        instantiation: canonical_path.instantiation.clone(),
     }
 }

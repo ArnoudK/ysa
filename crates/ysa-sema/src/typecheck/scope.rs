@@ -13,6 +13,7 @@ pub(crate) fn syntax_expr_span(expr: &syntax::ExprSyntax) -> Span {
         | syntax::ExprSyntax::ArrayValue(_, span)
         | syntax::ExprSyntax::StructType(_, span)
         | syntax::ExprSyntax::StructValue(_, _, span)
+        | syntax::ExprSyntax::FlagsValue(_, _, span)
         | syntax::ExprSyntax::AddressOf(_, span)
         | syntax::ExprSyntax::Deref(_, span)
         | syntax::ExprSyntax::TagValue(_, _, span)

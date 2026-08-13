@@ -509,7 +509,7 @@ pub(crate) fn merge_llvm_options(
         Some(value) => Some(value),
         None => match project_llvm.and_then(|config| config.relocation_model.as_deref()) {
             Some(value) => Some(
-                crate::build::parse_llvm_relocation_model_name(value).ok_or_else(|| {
+                crate::toolchain::parse_llvm_relocation_model_name(value).ok_or_else(|| {
                     NativeBuildError::Config(format!("unknown llvm.relocation_model `{value}`"))
                 })?,
             ),
@@ -519,9 +519,11 @@ pub(crate) fn merge_llvm_options(
     let code_model = match cli.code_model {
         Some(value) => Some(value),
         None => match project_llvm.and_then(|config| config.code_model.as_deref()) {
-            Some(value) => Some(crate::build::parse_llvm_code_model_name(value).ok_or_else(
-                || NativeBuildError::Config(format!("unknown llvm.code_model `{value}`")),
-            )?),
+            Some(value) => Some(
+                crate::toolchain::parse_llvm_code_model_name(value).ok_or_else(|| {
+                    NativeBuildError::Config(format!("unknown llvm.code_model `{value}`"))
+                })?,
+            ),
             None => None,
         },
     };

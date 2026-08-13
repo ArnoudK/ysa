@@ -31,10 +31,14 @@ pub enum ItemSyntax {
     Struct(StructSyntax),
     /// Represents tag syntax.
     Tag(TagSyntax),
+    /// Declares a nominal set of bit flags.
+    Flags(FlagsSyntax),
     /// Represents error syntax.
     Error(ErrorSyntax),
     /// Represents protocol syntax.
     Protocol(ProtocolSyntax),
+    /// Declares a module-owned opaque handle type.
+    Opaque(OpaqueSyntax),
     /// Represents const syntax.
     Const(ConstSyntax),
     /// Represents proc syntax.
@@ -113,6 +117,21 @@ pub struct TagSyntax {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// Nominal bit-flags declaration.
+pub struct FlagsSyntax {
+    /// Declared type name.
+    pub name: String,
+    /// Source span of the declared name.
+    pub name_span: Span,
+    /// Documentation attached to the declaration.
+    pub note: Option<Note>,
+    /// Explicit unsigned integer storage type.
+    pub backing: TypeSyntax,
+    /// Single-bit members in ascending bit order.
+    pub members: Vec<NameExprSyntax>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 /// error syntax syntax node.
 pub struct ErrorSyntax {
     /// The `name` component of this syntax node.
@@ -136,6 +155,17 @@ pub struct ProtocolSyntax {
     pub note: Option<Note>,
     /// The `methods` component of this syntax node.
     pub methods: Vec<ProcSyntax>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Module-owned opaque handle declaration.
+pub struct OpaqueSyntax {
+    /// Declared type name.
+    pub name: String,
+    /// Source span of the declared name.
+    pub name_span: Span,
+    /// Documentation note attached to the declaration.
+    pub note: Option<Note>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -463,6 +493,8 @@ pub enum ExprSyntax {
     StructType(Vec<StructMemberSyntax>, Span),
     /// Represents struct value syntax.
     StructValue(TypeSyntax, Vec<StructValueFieldSyntax>, Span),
+    /// Represents a typed flags-set literal.
+    FlagsValue(TypeSyntax, Vec<NameExprSyntax>, Span),
     /// Represents type syntax.
     Type(TypeSyntax),
     /// Represents name syntax.
@@ -613,6 +645,8 @@ pub enum BuiltinKind {
     GcAllocator,
     /// Represents gc collect syntax.
     GcCollect,
+    /// Spawns a native thread registered with this garbage collector.
+    GcSpawn,
     /// Represents create alloc syntax.
     CreateAlloc,
     /// Represents null syntax.
@@ -641,6 +675,18 @@ pub enum BuiltinKind {
     AllocatorFree,
     /// Represents extern syntax.
     Extern,
+    /// Declares a call-borrowed native callback parameter.
+    CallbackBorrowed,
+    /// Declares a retained native callback and optional userdata parameter.
+    CallbackRetained,
+    /// Declares an explicitly named native export.
+    Export,
+    /// Promotes and marks one argument for a C-variadic call.
+    CVarArg,
+    /// Constructs a callable from an environment-taking procedure and raw environment pointer.
+    Closure,
+    /// Constructs a dynamic protocol type or erases an object pointer to that type.
+    Protocol,
     /// Represents target syntax.
     Target,
     /// Represents system library syntax.
@@ -698,6 +744,7 @@ impl BuiltinKind {
             "createGC" => Self::CreateGc,
             "$gc.allocator" => Self::GcAllocator,
             "$gc.collect" => Self::GcCollect,
+            "$gc.spawn" => Self::GcSpawn,
             "createAlloc" => Self::CreateAlloc,
             "null" => Self::Null,
             "compileError" => Self::CompileError,
@@ -712,6 +759,12 @@ impl BuiltinKind {
             "$allocator.realloc" => Self::AllocatorRealloc,
             "$allocator.free" => Self::AllocatorFree,
             "extern" => Self::Extern,
+            "callbackBorrowed" => Self::CallbackBorrowed,
+            "callbackRetained" => Self::CallbackRetained,
+            "export" => Self::Export,
+            "cVarArg" => Self::CVarArg,
+            "closure" => Self::Closure,
+            "protocol" => Self::Protocol,
             "target" => Self::Target,
             "systemLibrary" => Self::SystemLibrary,
             "jsModule" => Self::JsModule,
@@ -746,6 +799,7 @@ impl BuiltinKind {
             Self::CreateGc => "createGC",
             Self::GcAllocator => "$gc.allocator",
             Self::GcCollect => "$gc.collect",
+            Self::GcSpawn => "$gc.spawn",
             Self::CreateAlloc => "createAlloc",
             Self::Null => "null",
             Self::CompileError => "compileError",
@@ -760,6 +814,12 @@ impl BuiltinKind {
             Self::AllocatorRealloc => "$allocator.realloc",
             Self::AllocatorFree => "$allocator.free",
             Self::Extern => "extern",
+            Self::CallbackBorrowed => "callbackBorrowed",
+            Self::CallbackRetained => "callbackRetained",
+            Self::Export => "export",
+            Self::CVarArg => "cVarArg",
+            Self::Closure => "closure",
+            Self::Protocol => "protocol",
             Self::Target => "target",
             Self::SystemLibrary => "systemLibrary",
             Self::JsModule => "jsModule",
@@ -989,6 +1049,8 @@ pub enum TypeSyntax {
         params: Vec<ParamSyntax>,
         /// The `params_trailing_comma` component of this syntax form.
         params_trailing_comma: bool,
+        /// Whether this C procedure type accepts explicitly converted variadic arguments.
+        c_variadic: bool,
         /// The `return_type` component of this syntax form.
         return_type: Option<Box<TypeSyntax>>,
     },

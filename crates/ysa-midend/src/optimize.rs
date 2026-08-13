@@ -230,10 +230,22 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
         | Rvalue::Cast { value: operand, .. }
         | Rvalue::Not { operand, .. }
         | Rvalue::GcAllocator { gc: operand, .. }
-        | Rvalue::Collect { gc: operand, .. } => collect_operand_uses(operand, locals),
+        | Rvalue::Collect { gc: operand, .. }
+        | Rvalue::Closure {
+            environment: operand,
+            ..
+        }
+        | Rvalue::ProtocolObject {
+            object: operand, ..
+        } => collect_operand_uses(operand, locals),
         Rvalue::Binary { lhs, rhs, .. } | Rvalue::Compare { lhs, rhs, .. } => {
             collect_operand_uses(lhs, locals);
             collect_operand_uses(rhs, locals);
+        }
+        Rvalue::GcSpawn { gc, arg, out, .. } => {
+            collect_operand_uses(gc, locals);
+            collect_operand_uses(arg, locals);
+            collect_operand_uses(out, locals);
         }
         Rvalue::AtomicStore { .. }
         | Rvalue::AtomicRmw { .. }
@@ -302,17 +314,20 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
                 collect_operand_uses(end, locals);
             }
         }
-        Rvalue::Call { args, .. } => {
-            for arg in args.iter() {
-                collect_operand_uses(arg, locals);
-            }
+        Rvalue::Call { args, .. } => collect_call_uses(None, args, locals),
+        Rvalue::CallPtr { callee, args, .. } => collect_call_uses(Some(callee), args, locals),
+        Rvalue::ProtocolCall { object, args, .. } => {
+            collect_call_uses(Some(object), args, locals);
         }
-        Rvalue::CallPtr { callee, args, .. } => {
-            collect_operand_uses(callee, locals);
-            for arg in args.iter() {
-                collect_operand_uses(arg, locals);
-            }
-        }
+    }
+}
+
+fn collect_call_uses(receiver: Option<&Operand>, args: &[Operand], locals: &mut [bool]) {
+    if let Some(receiver) = receiver {
+        collect_operand_uses(receiver, locals);
+    }
+    for arg in args {
+        collect_operand_uses(arg, locals);
     }
 }
 
@@ -378,6 +393,7 @@ fn rvalue_is_pure(value: &Rvalue) -> bool {
             | Rvalue::Collect { .. }
             | Rvalue::Realloc { .. }
             | Rvalue::Free { .. }
+            | Rvalue::GcSpawn { .. }
     )
 }
 
@@ -403,12 +419,16 @@ fn rvalue_span(value: &Rvalue) -> Span {
         | Rvalue::GcEnable { source }
         | Rvalue::InitGc { source }
         | Rvalue::GcAllocator { source, .. }
+        | Rvalue::GcSpawn { source, .. }
         | Rvalue::Alloc { source, .. }
         | Rvalue::Collect { source, .. }
         | Rvalue::Realloc { source, .. }
         | Rvalue::Free { source, .. }
         | Rvalue::Call { source, .. }
-        | Rvalue::CallPtr { source, .. } => source.span,
+        | Rvalue::CallPtr { source, .. }
+        | Rvalue::Closure { source, .. }
+        | Rvalue::ProtocolObject { source, .. }
+        | Rvalue::ProtocolCall { source, .. } => source.span,
     }
 }
 
@@ -519,10 +539,13 @@ fn remap_rvalue(
         | Rvalue::Variant { .. }
         | Rvalue::AddressOf { .. }
         | Rvalue::Cast { .. }
-        | Rvalue::Not { .. }) => remap_pure_rvalue(value, remap, function_name),
+        | Rvalue::Not { .. }
+        | Rvalue::Closure { .. }
+        | Rvalue::ProtocolObject { .. }) => remap_pure_rvalue(value, remap, function_name),
         value @ (Rvalue::GcEnable { .. }
         | Rvalue::InitGc { .. }
         | Rvalue::GcAllocator { .. }
+        | Rvalue::GcSpawn { .. }
         | Rvalue::Alloc { .. }
         | Rvalue::Collect { .. }
         | Rvalue::Realloc { .. }
@@ -536,7 +559,7 @@ fn remap_rvalue(
         | Rvalue::MemSet { .. }
         | Rvalue::SliceIndex { .. }
         | Rvalue::SliceRange { .. }) => remap_memory_rvalue(value, remap, function_name),
-        value @ (Rvalue::Call { .. } | Rvalue::CallPtr { .. }) => {
+        value @ (Rvalue::Call { .. } | Rvalue::CallPtr { .. } | Rvalue::ProtocolCall { .. }) => {
             remap_call_rvalue(value, remap, function_name)
         }
     }
@@ -584,27 +607,9 @@ fn remap_pure_rvalue(
             op,
             rhs: remap_operand(rhs, remap, function_name, span)?,
         },
-        Rvalue::AggregateStruct { source, ty, fields } => Rvalue::AggregateStruct {
-            source,
-            ty,
-            fields: fields
-                .into_iter()
-                .map(|field| remap_operand(field, remap, function_name, span))
-                .collect::<Result<Vec<_>, _>>()?,
-        },
-        Rvalue::Variant {
-            source,
-            ty,
-            variant_index,
-            payload,
-        } => Rvalue::Variant {
-            source,
-            ty,
-            variant_index,
-            payload: payload
-                .map(|payload| remap_operand(payload, remap, function_name, span))
-                .transpose()?,
-        },
+        value @ (Rvalue::AggregateStruct { .. } | Rvalue::Variant { .. }) => {
+            remap_constructed_rvalue(value, remap, function_name, span)?
+        }
         Rvalue::AddressOf { source, ty, place } => Rvalue::AddressOf {
             source,
             ty,
@@ -627,11 +632,71 @@ fn remap_pure_rvalue(
             source,
             operand: remap_operand(operand, remap, function_name, span)?,
         },
+        Rvalue::Closure {
+            source,
+            ty,
+            function,
+            environment,
+        } => Rvalue::Closure {
+            source,
+            ty,
+            function,
+            environment: remap_operand(environment, remap, function_name, span)?,
+        },
+        Rvalue::ProtocolObject {
+            source,
+            ty,
+            object,
+            methods,
+        } => Rvalue::ProtocolObject {
+            source,
+            ty,
+            object: remap_operand(object, remap, function_name, span)?,
+            methods,
+        },
         _ => {
             return Err(named_function_error(
                 function_name,
                 span,
                 "non-pure rvalue reached pure rvalue remapping",
+            ));
+        }
+    })
+}
+
+fn remap_constructed_rvalue(
+    value: Rvalue,
+    remap: &[Option<LocalId>],
+    function_name: &str,
+    span: Option<Span>,
+) -> Result<Rvalue, MirOptimizationError> {
+    Ok(match value {
+        Rvalue::AggregateStruct { source, ty, fields } => Rvalue::AggregateStruct {
+            source,
+            ty,
+            fields: fields
+                .into_iter()
+                .map(|field| remap_operand(field, remap, function_name, span))
+                .collect::<Result<Vec<_>, _>>()?,
+        },
+        Rvalue::Variant {
+            source,
+            ty,
+            variant_index,
+            payload,
+        } => Rvalue::Variant {
+            source,
+            ty,
+            variant_index,
+            payload: payload
+                .map(|payload| remap_operand(payload, remap, function_name, span))
+                .transpose()?,
+        },
+        _ => {
+            return Err(named_function_error(
+                function_name,
+                span,
+                "non-construction rvalue reached construction remapping",
             ));
         }
     })
@@ -649,6 +714,19 @@ fn remap_allocation_rvalue(
         Rvalue::GcAllocator { source, gc } => Rvalue::GcAllocator {
             source,
             gc: remap_operand(gc, remap, function_name, span)?,
+        },
+        Rvalue::GcSpawn {
+            source,
+            gc,
+            function,
+            arg,
+            out,
+        } => Rvalue::GcSpawn {
+            source,
+            gc: remap_operand(gc, remap, function_name, span)?,
+            function,
+            arg: remap_operand(arg, remap, function_name, span)?,
+            out: remap_operand(out, remap, function_name, span)?,
         },
         Rvalue::Alloc {
             source,
@@ -851,6 +929,8 @@ fn remap_call_rvalue(
             callee,
             abi,
             safepoint,
+            c_variadic,
+            fixed_param_count,
             args,
         } => Rvalue::Call {
             source,
@@ -858,6 +938,8 @@ fn remap_call_rvalue(
             callee,
             abi,
             safepoint,
+            c_variadic,
+            fixed_param_count,
             args: Box::new(
                 args.into_iter()
                     .map(|arg| remap_operand(arg, remap, function_name, span))
@@ -878,6 +960,26 @@ fn remap_call_rvalue(
             callee: remap_operand(callee, remap, function_name, span)?,
             params,
             return_type,
+            args: Box::new(
+                args.into_iter()
+                    .map(|arg| remap_operand(arg, remap, function_name, span))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into(),
+            ),
+        },
+        Rvalue::ProtocolCall {
+            source,
+            ty,
+            object,
+            method_index,
+            params,
+            args,
+        } => Rvalue::ProtocolCall {
+            source,
+            ty,
+            object: remap_operand(object, remap, function_name, span)?,
+            method_index,
+            params,
             args: Box::new(
                 args.into_iter()
                     .map(|arg| remap_operand(arg, remap, function_name, span))

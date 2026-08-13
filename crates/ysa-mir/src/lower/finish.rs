@@ -2,12 +2,12 @@ use ysa_diagnostics::Span;
 use ysa_sema::Type;
 
 use super::{
-    BasicBlock, BasicBlockId, FunctionLowerer, MirFunction, MirLowerError, Terminator, lower_error,
-    try_index_u32,
+    BasicBlock, BasicBlockId, FunctionLowerer, MirFunction, MirLowerError, RuntimeProc, Terminator,
+    lower_error, try_index_u32,
 };
 
 pub(super) fn finish_lowered_function(
-    proc: &ysa_sema::ProcDecl,
+    runtime_proc: RuntimeProc<'_>,
     source_path: Option<&str>,
     function: &str,
     function_span: Option<Span>,
@@ -15,6 +15,7 @@ pub(super) fn finish_lowered_function(
     mut lowerer: FunctionLowerer<'_, '_>,
     end_block: BasicBlockId,
 ) -> Result<MirFunction, MirLowerError> {
+    let RuntimeProc { proc, export, .. } = runtime_proc;
     if !lowerer.is_terminated(end_block) {
         if proc.return_type != Type::Unit {
             return Err(lower_error(
@@ -36,6 +37,11 @@ pub(super) fn finish_lowered_function(
     Ok(MirFunction {
         name: proc.name.to_string(),
         canonical_path: proc.canonical_path.clone(),
+        export: export.map(|export| crate::MirExport {
+            symbol: export.symbol.clone(),
+            abi: crate::CallAbi::NativeC,
+            span: export.span,
+        }),
         gc_enabled,
         param_count: proc.params.len(),
         locals: lowerer.locals,

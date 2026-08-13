@@ -17,6 +17,7 @@ pub(super) fn eval_cast(
     match kind {
         CastKind::Int => return eval_int_cast(module, span, target_ty, &value),
         CastKind::Truncate => return eval_truncate(module, span, target_ty, &value),
+        CastKind::CVarArg => return Ok(eval_c_var_arg(target_ty, value)),
         CastKind::Ptr => {}
     }
     match (target_ty, value_ty, value) {
@@ -32,6 +33,8 @@ pub(super) fn eval_cast(
             }))
         }
         (Type::Pointer { .. }, Type::Pointer { .. }, value)
+        | (Type::Pointer { .. }, Type::UnknownArray { .. }, value)
+        | (Type::UnknownArray { .. }, Type::Pointer { .. }, value)
         | (Type::Slice { .. }, Type::Slice { .. }, value)
         | (Type::UnknownArray { .. }, Type::UnknownArray { .. }, value) => Ok(value),
         (target, actual, _) => Err(RuntimeError::message(
@@ -43,6 +46,17 @@ pub(super) fn eval_cast(
             module.source_path.clone(),
             Some(span),
         )),
+    }
+}
+
+fn eval_c_var_arg(target_ty: &Type, value: RuntimeValue) -> RuntimeValue {
+    match (target_ty, value) {
+        (Type::I32, RuntimeValue::Bool(value)) => RuntimeValue::Int(i64::from(value)),
+        (Type::I32, RuntimeValue::Int(value)) => RuntimeValue::Int(value),
+        (Type::F64, RuntimeValue::F32(bits)) => {
+            RuntimeValue::F64(f64::from(f32::from_bits(bits)).to_bits())
+        }
+        (_, value) => value,
     }
 }
 

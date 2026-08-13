@@ -7,6 +7,10 @@ use crate::{
     types::{RuntimeError, RuntimeValue},
 };
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "runtime arithmetic dispatch keeps located errors consistent"
+)]
 pub(crate) fn eval_binary(
     module: &MirModule,
     span: Span,
@@ -71,6 +75,26 @@ pub(crate) fn eval_binary(
                         i64::try_from(value).map_err(|_| overflow_error(module, span, op))
                     })
                     .map(RuntimeValue::Int)
+            }
+            _ => Err(invalid_binary_operands(module, span, ty)),
+        },
+        Type::Flags { repr, .. } => match (lhs, rhs, op) {
+            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs), BinaryOp::BitAnd) => {
+                Ok(RuntimeValue::Int(lhs & rhs))
+            }
+            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs), BinaryOp::BitOr) => {
+                Ok(RuntimeValue::Int(lhs | rhs))
+            }
+            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs), BinaryOp::BitXor) => {
+                let value = lhs ^ rhs;
+                let masked = match repr.bit_width() {
+                    8 => value & 0xff,
+                    16 => value & 0xffff,
+                    32 => value & 0xffff_ffff,
+                    64 => value,
+                    _ => return Err(invalid_binary_operands(module, span, ty)),
+                };
+                Ok(RuntimeValue::Int(masked))
             }
             _ => Err(invalid_binary_operands(module, span, ty)),
         },

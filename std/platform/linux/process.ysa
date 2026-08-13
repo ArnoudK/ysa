@@ -1,0 +1,24 @@
+pub setenv :: @extern(.c, "setenv", proc(name: [*]u8, value: [*]u8, overwrite: i32) i32)
+pub unsetenv :: @extern(.c, "unsetenv", proc(name: [*]u8) i32)
+pub environment_get :: @extern(.c, "ysa_linux_environment_get", proc(name: [*]u8, name_len: u64, output: [*]mut u8, output_len: u64, required: ^mut u64) i32)
+
+pub getpid :: @extern(.c, "getpid", proc() i32)
+pub getppid :: @extern(.c, "getppid", proc() i32)
+pub system :: @extern(.c, "system", proc(command: [*]u8) i32)
+pub fork :: @extern(.c, "fork", proc() i32)
+pub ArgumentPointer :: struct {
+    value : [*]u8,
+}
+
+pub execv :: @extern(.c, "execv", proc(path: [*]u8, arguments: [*]mut ArgumentPointer) i32)
+pub waitpid :: @extern(.c, "waitpid", proc(pid: i32, status: ^mut i32, options: i32) i32)
+pub child_exit :: @extern(.c, "_exit", proc(status: i32) void)
+pub exit :: @extern(.c, "exit", proc(status: i32) void)
+pub abort :: @extern(.c, "abort", proc() void)
+
+errno_location :: @extern(.c, "__errno_location", proc() ^mut i32)
+
+pub errno :: proc() i32 {
+    location :: errno_location()
+    return location^
+}

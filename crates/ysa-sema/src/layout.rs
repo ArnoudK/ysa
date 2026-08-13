@@ -11,7 +11,15 @@ use ysa_diagnostics::Diagnostic;
 pub fn collect_struct_table_from_heads<'a>(
     heads: impl IntoIterator<Item = &'a DeclHead>,
 ) -> StructTable {
-    collect_struct_table_from_decls(&collect_struct_decls(heads))
+    collect_struct_table_from_decls(&collect_struct_decls(heads), &StructTable::default())
+}
+
+/// Collects local aggregate layouts while resolving nested imported aggregates.
+pub fn collect_struct_table_from_heads_with_imports<'a>(
+    heads: impl IntoIterator<Item = &'a DeclHead>,
+    imported: &StructTable,
+) -> StructTable {
+    collect_struct_table_from_decls(&collect_struct_decls(heads), imported)
 }
 
 /// Public source module struct table semantic operation.
@@ -23,7 +31,16 @@ pub fn source_module_struct_table(module: &SemanticModule) -> StructTable {
 /// Public struct table from decls semantic operation.
 pub fn struct_table_from_decls<'a>(decls: impl IntoIterator<Item = &'a Decl>) -> StructTable {
     let struct_decls = collect_struct_decls_from_decls(decls);
-    collect_struct_table_from_decls(&struct_decls)
+    collect_struct_table_from_decls(&struct_decls, &StructTable::default())
+}
+
+/// Collects declaration layouts while resolving nested imported aggregates.
+pub fn struct_table_from_decls_with_imports<'a>(
+    decls: impl IntoIterator<Item = &'a Decl>,
+    imported: &StructTable,
+) -> StructTable {
+    let struct_decls = collect_struct_decls_from_decls(decls);
+    collect_struct_table_from_decls(&struct_decls, imported)
 }
 
 /// Public extend struct table from decls semantic operation.
@@ -31,9 +48,8 @@ pub fn extend_struct_table_from_decls<'a>(
     table: &mut StructTable,
     decls: impl IntoIterator<Item = &'a Decl>,
 ) {
-    table.extend_from(&collect_struct_table_from_decls(
-        &collect_struct_decls_from_decls(decls),
-    ));
+    let additions = collect_struct_table_from_decls(&collect_struct_decls_from_decls(decls), table);
+    table.extend_from(&additions);
 }
 
 fn collect_struct_decls_from_decls<'a>(
@@ -46,6 +62,7 @@ fn collect_struct_decls_from_decls<'a>(
                 AggregateKey {
                     module: item.canonical_path.module.clone(),
                     decl_id: item.decl_id,
+                    generated_identity: item.generated_identity.clone(),
                 },
                 item.as_ref().clone(),
             )),
@@ -56,6 +73,7 @@ fn collect_struct_decls_from_decls<'a>(
 
 fn collect_struct_table_from_decls(
     struct_decls: &HashMap<AggregateKey, StructDecl>,
+    imported: &StructTable,
 ) -> StructTable {
     let mut layouts = HashMap::new();
     let mut visiting = Vec::new();
@@ -68,6 +86,7 @@ fn collect_struct_table_from_decls(
             &mut layouts,
             &mut visiting,
             default_target_layout(),
+            imported,
         ) else {
             continue;
         };
@@ -94,6 +113,14 @@ fn collect_struct_table_from_decls(
 pub fn validate_struct_layouts_from_heads<'a>(
     heads: impl IntoIterator<Item = &'a DeclHead>,
 ) -> Vec<Diagnostic> {
+    validate_struct_layouts_from_heads_with_imports(heads, &StructTable::default())
+}
+
+/// Validates local layouts with imported aggregate layouts available.
+pub fn validate_struct_layouts_from_heads_with_imports<'a>(
+    heads: impl IntoIterator<Item = &'a DeclHead>,
+    imported: &StructTable,
+) -> Vec<Diagnostic> {
     let struct_decls = collect_struct_decls(heads);
     let mut layouts = HashMap::new();
     let mut visiting = Vec::new();
@@ -106,6 +133,7 @@ pub fn validate_struct_layouts_from_heads<'a>(
             &mut layouts,
             &mut visiting,
             default_target_layout(),
+            imported,
         ) {
             diagnostics.push(error.into_diagnostic(decl));
         }
@@ -124,6 +152,7 @@ fn collect_struct_decls<'a>(
                 AggregateKey {
                     module: item.canonical_path.module.clone(),
                     decl_id: item.decl_id,
+                    generated_identity: item.generated_identity.clone(),
                 },
                 item.as_ref().clone(),
             )),
@@ -178,6 +207,7 @@ pub fn layout_of_type(
         Type::I16 | Type::U16 => Some(TypeLayout { size: 2, align: 2 }),
         Type::I32 | Type::U32 | Type::F32 => Some(TypeLayout { size: 4, align: 4 }),
         Type::I64 | Type::U64 | Type::F64 => Some(TypeLayout { size: 8, align: 8 }),
+        Type::Flags { repr, .. } => layout_of_type(&repr.storage_type(), structs, target),
         Type::Option(inner) => {
             let payload = layout_of_type(inner, structs, target)?;
             let tag = TypeLayout { size: 1, align: 1 };
@@ -200,8 +230,12 @@ pub fn layout_of_type(
             })
         }
         Type::Atomic(inner) => layout_of_type(inner, structs, target),
-        Type::Pointer { .. } | Type::Proc { .. } | Type::UnknownArray { .. } => Some(TypeLayout {
+        Type::Pointer { .. } | Type::UnknownArray { .. } => Some(TypeLayout {
             size: target.pointer_size,
+            align: target.pointer_align,
+        }),
+        Type::Proc { .. } | Type::DynamicProtocol(_) => Some(TypeLayout {
+            size: target.pointer_size.saturating_mul(2),
             align: target.pointer_align,
         }),
         Type::FixedArray { element, len } => {
@@ -215,19 +249,26 @@ pub fn layout_of_type(
             size: 16,
             align: target.pointer_align.max(8),
         }),
-        Type::Aggregate(aggregate) => structs.get_aggregate(aggregate).map(|item| TypeLayout {
-            size: item.layout.size,
-            align: item.layout.align,
+        Type::Aggregate(aggregate) => structs.get_aggregate(aggregate).and_then(|item| {
+            (!matches!(item.kind, AggregateKind::Opaque)).then_some(TypeLayout {
+                size: item.layout.size,
+                align: item.layout.align,
+            })
         }),
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "aggregate layout invariants are validated together"
+)]
 fn compute_struct_layout(
     key: &AggregateKey,
     decls: &HashMap<AggregateKey, StructDecl>,
     layouts: &mut HashMap<AggregateKey, StructLayout>,
     visiting: &mut Vec<AggregateKey>,
     target: TargetLayout,
+    imported: &StructTable,
 ) -> Result<StructLayout, LayoutError> {
     if let Some(layout) = layouts.get(key) {
         return Ok(layout.clone());
@@ -239,10 +280,43 @@ fn compute_struct_layout(
         return Err(LayoutError::Recursive { struct_name });
     }
     let Some(decl) = decls.get(key) else {
-        return Err(LayoutError::MissingDecl {
-            struct_name: display_layout_key(key),
-        });
+        return imported
+            .get_by_id(&key.module, key.decl_id)
+            .map(|info| info.layout.clone())
+            .ok_or_else(|| LayoutError::MissingDecl {
+                struct_name: display_layout_key(key),
+            });
     };
+    if matches!(decl.kind, AggregateKind::Opaque) {
+        let layout = StructLayout {
+            size: 0,
+            align: 1,
+            fields: Vec::new(),
+        };
+        layouts.insert(key.clone(), layout.clone());
+        return Ok(layout);
+    }
+    if let AggregateKind::Flags(repr) = decl.kind {
+        let storage = layout_of_type(&repr.storage_type(), imported, target)
+            .unwrap_or(TypeLayout { size: 0, align: 1 });
+        let layout = StructLayout {
+            size: storage.size,
+            align: storage.align,
+            fields: decl
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(bit, field)| FieldLayout {
+                    name: field.name.clone(),
+                    offset: bit as u64,
+                    size: 0,
+                    align: 1,
+                })
+                .collect(),
+        };
+        layouts.insert(key.clone(), layout.clone());
+        return Ok(layout);
+    }
     visiting.push(key.clone());
 
     let mut offset = 0u64;
@@ -262,21 +336,27 @@ fn compute_struct_layout(
     }
 
     for field in &decl.fields {
-        let field_layout =
-            match compute_type_layout_from_decls(&field.ty, decls, layouts, visiting, target)? {
-                Some(field_layout) => field_layout,
-                None if matches!(decl.kind, AggregateKind::Tag)
-                    && matches!(field.ty, Type::Unit) =>
+        let field_layout = match compute_type_layout_from_decls(
+            &field.ty, decls, layouts, visiting, target, imported,
+        )? {
+            Some(field_layout) => field_layout,
+            None if matches!(decl.kind, AggregateKind::Tag) && matches!(field.ty, Type::Unit) => {
+                TypeLayout { size: 0, align: 1 }
+            }
+            None => {
+                if let Some(opaque_name) = direct_opaque_name_from_decls(&field.ty, decls, imported)
                 {
-                    TypeLayout { size: 0, align: 1 }
-                }
-                None => {
-                    return Err(LayoutError::UnsupportedField {
-                        struct_name: decl.name.to_string(),
+                    return Err(LayoutError::OpaqueField {
+                        opaque_name,
                         field_name: field.name.clone(),
                     });
                 }
-            };
+                return Err(LayoutError::UnsupportedField {
+                    struct_name: decl.name.to_string(),
+                    field_name: field.name.clone(),
+                });
+            }
+        };
         offset = align_to(offset, field_layout.align);
         field_layouts.push(FieldLayout {
             name: field.name.clone(),
@@ -306,6 +386,7 @@ fn compute_type_layout_from_decls(
     layouts: &mut HashMap<AggregateKey, StructLayout>,
     visiting: &mut Vec<AggregateKey>,
     target: TargetLayout,
+    imported: &StructTable,
 ) -> Result<Option<TypeLayout>, LayoutError> {
     match ty {
         Type::Aggregate(aggregate) => {
@@ -317,15 +398,26 @@ fn compute_type_layout_from_decls(
             let key = AggregateKey {
                 module: module_key,
                 decl_id: aggregate.decl_id,
+                generated_identity: aggregate.generated_identity.clone(),
             };
-            let layout = compute_struct_layout(&key, decls, layouts, visiting, target)?;
+            if decls
+                .get(&key)
+                .is_some_and(|decl| matches!(decl.kind, AggregateKind::Opaque))
+                || imported
+                    .get_by_id(&key.module, key.decl_id)
+                    .is_some_and(|info| matches!(info.kind, AggregateKind::Opaque))
+            {
+                return Ok(None);
+            }
+            let layout = compute_struct_layout(&key, decls, layouts, visiting, target, imported)?;
             Ok(Some(TypeLayout {
                 size: layout.size,
                 align: layout.align,
             }))
         }
         Type::Option(inner) => {
-            let payload = compute_type_layout_from_decls(inner, decls, layouts, visiting, target)?;
+            let payload =
+                compute_type_layout_from_decls(inner, decls, layouts, visiting, target, imported)?;
             let Some(payload) = payload else {
                 return Ok(None);
             };
@@ -337,9 +429,11 @@ fn compute_type_layout_from_decls(
             }))
         }
         Type::ErrorUnion { error, payload } => {
-            let error = compute_type_layout_from_decls(error, decls, layouts, visiting, target)?;
-            let payload =
-                compute_type_layout_from_decls(payload, decls, layouts, visiting, target)?;
+            let error =
+                compute_type_layout_from_decls(error, decls, layouts, visiting, target, imported)?;
+            let payload = compute_type_layout_from_decls(
+                payload, decls, layouts, visiting, target, imported,
+            )?;
             let (Some(error), Some(payload)) = (error, payload) else {
                 return Ok(None);
             };
@@ -353,6 +447,39 @@ fn compute_type_layout_from_decls(
             }))
         }
         other => Ok(layout_of_type(other, &StructTable::default(), target)),
+    }
+}
+
+fn direct_opaque_name_from_decls(
+    ty: &Type,
+    decls: &HashMap<AggregateKey, StructDecl>,
+    imported: &StructTable,
+) -> Option<String> {
+    match ty {
+        Type::Aggregate(aggregate) => {
+            let module = aggregate.module_key.as_ref()?;
+            let key = AggregateKey {
+                module: module.clone(),
+                decl_id: aggregate.decl_id,
+                generated_identity: aggregate.generated_identity.clone(),
+            };
+            if let Some(decl) = decls.get(&key) {
+                return matches!(decl.kind, AggregateKind::Opaque).then(|| decl.name.to_string());
+            }
+            imported
+                .get_by_id(&key.module, key.decl_id)
+                .and_then(|info| {
+                    matches!(info.kind, AggregateKind::Opaque).then(|| info.name.clone())
+                })
+        }
+        Type::Option(inner) | Type::Atomic(inner) | Type::FixedArray { element: inner, .. } => {
+            direct_opaque_name_from_decls(inner, decls, imported)
+        }
+        Type::ErrorUnion { error, payload } => {
+            direct_opaque_name_from_decls(error, decls, imported)
+                .or_else(|| direct_opaque_name_from_decls(payload, decls, imported))
+        }
+        _ => None,
     }
 }
 
@@ -380,6 +507,10 @@ enum LayoutError {
         struct_name: String,
         field_name: String,
     },
+    OpaqueField {
+        opaque_name: String,
+        field_name: String,
+    },
 }
 
 impl LayoutError {
@@ -397,6 +528,18 @@ impl LayoutError {
             } => Diagnostic::unsupported_c_layout_field(
                 struct_name,
                 field_name.clone(),
+                decl.fields
+                    .iter()
+                    .find(|field| field.name == field_name)
+                    .map(|field| field.definition_span)
+                    .or(Some(decl.source_name.span)),
+            ),
+            LayoutError::OpaqueField {
+                opaque_name,
+                field_name,
+            } => Diagnostic::opaque_operation(
+                opaque_name,
+                "use as a by-value aggregate field",
                 decl.fields
                     .iter()
                     .find(|field| field.name == field_name)

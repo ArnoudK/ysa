@@ -5,7 +5,6 @@
 
 //! Native allocation and exact-GC runtime used by generated YSA programs.
 
-use std::alloc::{Layout, dealloc};
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use std::arch::global_asm;
 use std::cell::Cell;
@@ -15,8 +14,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
+mod allocation;
 mod ffi;
+mod platform;
 mod stack_maps;
+mod thread_spawn;
+use allocation::{AllocationAddressIndex, AllocationRecord, deallocate, deallocate_all};
 pub use ffi::*;
 #[cfg(test)]
 use stack_maps::{align_up, parse_stack_map_section};
@@ -70,13 +73,14 @@ impl Default for GcRuntime {
     }
 }
 
-#[derive(Clone)]
-struct AllocationRecord {
-    base: usize,
-    size: usize,
-    align: usize,
-    trace: Option<TraceFn>,
-    element_count: usize,
+impl Drop for GcRuntime {
+    fn drop(&mut self) {
+        let allocations = match self.allocations.get_mut() {
+            Ok(allocations) => allocations,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        deallocate_all(allocations);
+    }
 }
 
 type TraceFn = unsafe extern "C" fn(*mut c_void, usize, *mut c_void);
@@ -102,48 +106,6 @@ impl CollectorMarkState {
             marked: Mutex::new(HashSet::new()),
             worklist: Mutex::new(Vec::new()),
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct AllocationAddressRange {
-    base: usize,
-    end: usize,
-    allocation_id: usize,
-}
-
-struct AllocationAddressIndex {
-    ranges: Box<[AllocationAddressRange]>,
-}
-
-impl AllocationAddressIndex {
-    fn new(allocations: &HashMap<usize, AllocationRecord>) -> Self {
-        let mut ranges = allocations
-            .iter()
-            .map(|(allocation_id, allocation)| AllocationAddressRange {
-                base: allocation.base,
-                end: allocation.base.saturating_add(allocation.size.max(1)),
-                allocation_id: *allocation_id,
-            })
-            .collect::<Vec<_>>();
-        ranges.sort_unstable_by_key(|range| range.base);
-        for adjacent in ranges.windows(2) {
-            assert!(
-                adjacent[0].end <= adjacent[1].base,
-                "GC allocation address ranges overlap"
-            );
-        }
-        Self {
-            ranges: ranges.into_boxed_slice(),
-        }
-    }
-
-    fn allocation_containing(&self, address: usize) -> Option<usize> {
-        let insertion = self.ranges.partition_point(|range| range.base <= address);
-        let candidate = insertion
-            .checked_sub(1)
-            .and_then(|index| self.ranges.get(index))?;
-        (address < candidate.end).then_some(candidate.allocation_id)
     }
 }
 
@@ -754,6 +716,12 @@ fn request_safepoint(runtime: &GcRuntime) -> usize {
     let mut newly_parked = 0usize;
     with_threads_mut(runtime, |threads| {
         for record in threads.values_mut() {
+            assert!(
+                !record.parked || record.local_epoch == epoch,
+                "GC thread remained parked at epoch {} after safepoint {}",
+                record.local_epoch,
+                epoch.saturating_sub(1),
+            );
             if record.exited && !record.parked {
                 assert!(
                     record.context.is_some(),
@@ -840,20 +808,20 @@ fn await_all_threads_parked_by_background(runtime: &GcRuntime) -> bool {
 }
 
 fn release_safepoint(runtime: &GcRuntime, epoch: usize) {
-    with_threads_mut(runtime, |threads| {
-        for record in threads.values_mut() {
-            if record.local_epoch == epoch {
-                record.parked = false;
-                if !record.exited {
-                    record.context = None;
-                }
-            }
-        }
-    });
     let mut state = match runtime.safepoint.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
+    with_threads_mut(runtime, |threads| {
+        for record in threads.values_mut() {
+            if record.local_epoch == epoch {
+                record.parked = false;
+                // A native-boundary poll may rendezvous with this collection before its
+                // immediately following managed-exit hook runs. Retain that exact captured
+                // context so the exit can publish it after the collector releases the thread.
+            }
+        }
+    });
     state.parked_threads = 0;
     state.collector_active = false;
     runtime.safepoint_cv.notify_all();
@@ -1048,17 +1016,7 @@ fn sweep_cycle_snapshot(
                 true
             } else {
                 reclaimed += 1;
-                let layout = Layout::from_size_align(allocation.size.max(1), allocation.align)
-                    .unwrap_or_else(|_| {
-                        panic!(
-                            "invalid allocation layout during sweep: size={} align={}",
-                            allocation.size, allocation.align
-                        )
-                    });
-                // SAFETY: every tracked allocation was created by `alloc_zeroed` with the same
-                // validated layout, and we remove the record before the memory becomes reachable
-                // again.
-                unsafe { dealloc(allocation.base as *mut u8, layout) };
+                deallocate(allocation);
                 false
             }
         });

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Component, Path},
     sync::Arc,
 };
@@ -15,7 +15,7 @@ use crate::syntax_visit::SyntaxVisitor;
 use crate::typecheck::{lower_type, syntax_expr_span};
 use crate::{
     AggregateKind, AggregateType, AllocatorKind, Binding, CanonicalPath, ConstHead, Container,
-    ContainerId, ContainerKind, DeclHead, DeclId, DeclTable, DeclaredModule, FieldDecl,
+    ContainerId, ContainerKind, DeclHead, DeclId, DeclInfo, DeclTable, DeclaredModule, FieldDecl,
     InstantiationKey, LinkCollectionResult, LinkDirective, LinkDirectiveKind, ModuleKey, ParamMode,
     ProcHead, ProcParam, ProcParams, ProcTypeParam, ProtocolConstraints, Provenance,
     RegistrationRequest, RequestCollectionResult, StructDecl, SymbolInterner, Type, Value,
@@ -148,10 +148,10 @@ fn collect_comptime_call(
         return;
     };
     let display = comptime_instantiation_display(target.proc_head, &arg_displays);
-    if ctx
-        .seen_instantiations
-        .contains(&InstantiationKey::new(display.clone()))
-    {
+    if ctx.seen_instantiations.contains(
+        &ctx.current_declared.module_key,
+        &InstantiationKey::new(display.clone()),
+    ) {
         return;
     }
     ctx.requests.extend(vm_effects_to_requests(arg_effects));
@@ -207,12 +207,7 @@ fn evaluate_comptime_call(
 ) -> Option<ComptimeVmResult> {
     let display = comptime_instantiation_display(call.proc_head, &call.arg_displays);
     let instantiation_key = InstantiationKey::new(display.clone());
-    let canonical_instantiation = InstantiationKey::from_arg_displays(&call.arg_displays);
-    let public_canonical_path = CanonicalPath {
-        module: call.caller_module_key.clone(),
-        segments: call.proc_head.canonical_path.segments.clone(),
-        instantiation: Some(canonical_instantiation.as_str().into()),
-    };
+    let public_canonical_path = public_comptime_type_path(call);
     let mut vm = ComptimeVm::new(
         module_envs,
         call.target,
@@ -228,21 +223,7 @@ fn evaluate_comptime_call(
         span,
     } = result.value.clone()
     {
-        let frame = ComptimeFrame {
-            proc_head: call.proc_head.clone(),
-            scope_module: call.caller_module_key.clone(),
-            scope_container_id: call.proc_head.container_id,
-            locals: call
-                .proc_head
-                .params
-                .iter()
-                .zip(call.args.iter())
-                .map(|(param, arg)| (param.binding.name.clone(), arg.clone()))
-                .collect(),
-            local_type_syntaxes: HashMap::new(),
-            arg_displays: call.arg_displays.clone(),
-            call_span: call.call_span,
-        };
+        let frame = comptime_result_frame(call);
         result.value = vm.instantiate_struct_literal(
             GeneratedStructLiteral {
                 display,
@@ -256,7 +237,8 @@ fn evaluate_comptime_call(
             &mut result.effects,
         )?;
     } else if let ComptimeValue::Type(Type::Aggregate(aggregate)) = result.value.clone()
-        && aggregate.name.as_ref() != display
+        && (aggregate.name.as_ref() != display
+            || aggregate.module_key.as_ref() != Some(&public_canonical_path.module))
     {
         rewrite_exported_local_struct(
             &mut result.effects,
@@ -265,7 +247,10 @@ fn evaluate_comptime_call(
             &display,
             &public_canonical_path,
         );
-        if let Some(instantiation) = vm.seen_instantiations.get(&instantiation_key) {
+        if let Some(instantiation) = vm
+            .seen_instantiations
+            .get(&public_canonical_path.module, &instantiation_key)
+        {
             result.value = ComptimeValue::Type(Type::Aggregate(AggregateType {
                 decl_id: instantiation.decl_id,
                 module_key: Some(public_canonical_path.module.clone()),
@@ -295,6 +280,7 @@ fn evaluate_comptime_call(
                 provenance: call_provenance(call),
             }));
         vm.seen_instantiations.insert(
+            public_canonical_path.module.clone(),
             instantiation_key,
             ComptimeInstantiation {
                 decl_id,
@@ -303,6 +289,33 @@ fn evaluate_comptime_call(
         );
     }
     Some(result)
+}
+
+fn public_comptime_type_path(call: &ComptimeCall<'_>) -> CanonicalPath {
+    let instantiation = InstantiationKey::from_arg_displays(&call.arg_displays);
+    CanonicalPath {
+        module: call.caller_module_key.clone(),
+        segments: call.proc_head.canonical_path.segments.clone(),
+        instantiation: Some(instantiation.as_str().into()),
+    }
+}
+
+fn comptime_result_frame(call: &ComptimeCall<'_>) -> ComptimeFrame {
+    ComptimeFrame {
+        proc_head: call.proc_head.clone(),
+        scope_module: call.caller_module_key.clone(),
+        scope_container_id: call.proc_head.container_id,
+        locals: call
+            .proc_head
+            .params
+            .iter()
+            .zip(call.args.iter())
+            .map(|(param, arg)| (param.binding.name.clone(), arg.clone()))
+            .collect(),
+        local_type_syntaxes: HashMap::new(),
+        arg_displays: call.arg_displays.clone(),
+        call_span: call.call_span,
+    }
 }
 
 fn module_alias_const_syntax(
@@ -398,7 +411,13 @@ fn rewrite_exported_local_struct(
     public_name: &str,
     public_canonical_path: &CanonicalPath,
 ) {
-    let Some(instantiation) = vm.seen_instantiations.find_by_decl_id(aggregate.decl_id) else {
+    let Some(module_key) = aggregate.module_key.as_ref() else {
+        return;
+    };
+    let Some(instantiation) = vm
+        .seen_instantiations
+        .find_by_identity(module_key, aggregate.decl_id)
+    else {
         return;
     };
     let decl_id = instantiation.decl_id;
@@ -452,6 +471,7 @@ fn rewrite_exported_local_struct(
         }
     }
     vm.seen_instantiations.insert(
+        public_canonical_path.module.clone(),
         InstantiationKey::new(public_name.to_string()),
         ComptimeInstantiation {
             decl_id,
@@ -691,24 +711,29 @@ fn build_comptime_module_env<'a>(
 
 struct ComptimeConstValueCollector<'a, 'b> {
     input: ComptimeModuleInput<'a>,
-    heads: std::slice::Iter<'a, DeclHead>,
+    heads: &'a [DeclHead],
+    matched: HashSet<DeclId>,
     decl_table: &'b mut DeclTable,
     diagnostics: &'b mut Vec<Diagnostic>,
 }
 
 impl<'a> ComptimeConstValueCollector<'a, '_> {
-    fn next_const_head(&mut self) -> Option<&'a ConstHead> {
-        for head in self.heads.by_ref() {
-            if let DeclHead::Const(head) = head {
-                return Some(head);
+    fn const_head_for_syntax(&self, item: &syntax::ConstSyntax) -> Option<&'a ConstHead> {
+        self.heads.iter().find_map(|head| match head {
+            DeclHead::Const(head)
+                if head.name == item.name && head.source_name.span == item.name_span =>
+            {
+                Some(head.as_ref())
             }
-        }
-        None
+            _ => None,
+        })
     }
 
-    fn finish(mut self) {
-        for head in self.heads.by_ref() {
-            if let DeclHead::Const(head) = head {
+    fn finish(self) {
+        for head in self.heads {
+            if let DeclHead::Const(head) = head
+                && !self.matched.contains(&head.decl_id)
+            {
                 self.diagnostics.push(Diagnostic::compile_error(
                     format!(
                         "compiler could not associate declaration `{}` with its source syntax",
@@ -723,7 +748,7 @@ impl<'a> ComptimeConstValueCollector<'a, '_> {
 
 impl<'a> SyntaxVisitor<'a> for ComptimeConstValueCollector<'a, '_> {
     fn visit_const(&mut self, item: &'a syntax::ConstSyntax) {
-        let Some(const_head) = self.next_const_head() else {
+        let Some(const_head) = self.const_head_for_syntax(item) else {
             self.diagnostics.push(Diagnostic::compile_error(
                 format!(
                     "compiler could not associate constant `{}` with its declaration",
@@ -733,6 +758,7 @@ impl<'a> SyntaxVisitor<'a> for ComptimeConstValueCollector<'a, '_> {
             ));
             return;
         };
+        self.matched.insert(const_head.decl_id);
         if let Some(value) = comptime_decl_const_value(
             &item.value,
             const_head,
@@ -756,7 +782,8 @@ fn collect_comptime_const_values(
 ) {
     let mut collector = ComptimeConstValueCollector {
         input,
-        heads: input.declared.source_heads.iter(),
+        heads: &input.declared.source_heads,
+        matched: HashSet::new(),
         decl_table,
         diagnostics,
     };
@@ -766,24 +793,29 @@ fn collect_comptime_const_values(
 
 struct ComptimeProcDefCollector<'a, 'b> {
     input: ComptimeModuleInput<'a>,
-    heads: std::slice::Iter<'a, DeclHead>,
+    heads: &'a [DeclHead],
+    matched: HashSet<DeclId>,
     proc_defs: &'b mut model::ComptimeProcDefsById<'a>,
     diagnostics: &'b mut Vec<Diagnostic>,
 }
 
 impl<'a> ComptimeProcDefCollector<'a, '_> {
-    fn next_proc_head(&mut self) -> Option<&'a ProcHead> {
-        for head in self.heads.by_ref() {
-            if let DeclHead::Proc(head) = head {
-                return Some(head);
+    fn proc_head_for_syntax(&self, item: &syntax::ProcSyntax) -> Option<&'a ProcHead> {
+        self.heads.iter().find_map(|head| match head {
+            DeclHead::Proc(head)
+                if head.name == item.name && head.source_name.span == item.name_span =>
+            {
+                Some(head.as_ref())
             }
-        }
-        None
+            _ => None,
+        })
     }
 
-    fn finish(mut self) {
-        for head in self.heads.by_ref() {
-            if let DeclHead::Proc(head) = head {
+    fn finish(self) {
+        for head in self.heads {
+            if let DeclHead::Proc(head) = head
+                && !self.matched.contains(&head.decl_id)
+            {
                 self.diagnostics.push(Diagnostic::compile_error(
                     format!(
                         "compiler could not associate procedure `{}` with its source syntax",
@@ -798,7 +830,7 @@ impl<'a> ComptimeProcDefCollector<'a, '_> {
 
 impl<'a> SyntaxVisitor<'a> for ComptimeProcDefCollector<'a, '_> {
     fn visit_proc(&mut self, item: &'a syntax::ProcSyntax) {
-        let Some(proc_head) = self.next_proc_head() else {
+        let Some(proc_head) = self.proc_head_for_syntax(item) else {
             self.diagnostics.push(Diagnostic::compile_error(
                 format!(
                     "compiler could not associate procedure `{}` with its declaration",
@@ -808,6 +840,7 @@ impl<'a> SyntaxVisitor<'a> for ComptimeProcDefCollector<'a, '_> {
             ));
             return;
         };
+        self.matched.insert(proc_head.decl_id);
         if proc_head.comptime {
             self.proc_defs.insert(
                 proc_head.decl_id,
@@ -828,7 +861,8 @@ fn collect_comptime_proc_defs<'a>(
 ) {
     let mut collector = ComptimeProcDefCollector {
         input,
-        heads: input.declared.source_heads.iter(),
+        heads: &input.declared.source_heads,
+        matched: HashSet::new(),
         proc_defs,
         diagnostics,
     };
@@ -905,7 +939,7 @@ fn resolve_comptime_proc<'a>(
         .decl_table
         .resolve_in_scope(container_id, first)?;
     if callee.len() == 1 {
-        return current_env.proc_defs.get(member_decl.decl_id);
+        return resolve_comptime_proc_decl(module_envs, current_env, member_decl);
     }
 
     let mut current_ty = member_decl
@@ -942,10 +976,26 @@ fn resolve_comptime_proc<'a>(
             .unwrap_or_else(|| member_decl.ty.clone());
     }
 
-    module_envs
-        .get(&current_module_key)?
-        .proc_defs
-        .get(member_decl.decl_id)
+    let owner = module_envs.get(&current_module_key)?;
+    resolve_comptime_proc_decl(module_envs, owner, member_decl)
+}
+
+fn resolve_comptime_proc_decl<'a>(
+    module_envs: &'a ComptimeModuleEnvs<'a>,
+    owner: &'a ComptimeModuleEnv<'a>,
+    decl: &DeclInfo,
+) -> Option<ComptimeProcDef<'a>> {
+    match decl.const_value.as_ref() {
+        Some(Value::ProcRef {
+            canonical_path,
+            decl_id,
+            ..
+        }) => module_envs
+            .get(&canonical_path.module)?
+            .proc_defs
+            .get(*decl_id),
+        _ => owner.proc_defs.get(decl.decl_id),
+    }
 }
 
 fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
@@ -1008,6 +1058,7 @@ fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
         }),
         Type::Proc {
             params,
+            c_variadic,
             return_type,
         } => Some(syntax::TypeSyntax::Proc {
             span,
@@ -1026,6 +1077,7 @@ fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
                 })
                 .collect(),
             params_trailing_comma: false,
+            c_variadic: *c_variadic,
             return_type: Some(Box::new(type_syntax_from_semantic_type(return_type)?)),
         }),
         Type::Aggregate(aggregate) => Some(type_syntax_from_aggregate_name(&aggregate.name, span)),
@@ -1079,7 +1131,9 @@ fn builtin_type_kind(ty: &Type) -> Option<syntax::BuiltinTypeSyntax> {
         | Type::ErrorUnion { .. }
         | Type::Pointer { .. }
         | Type::Proc { .. }
+        | Type::DynamicProtocol(_)
         | Type::Aggregate(_)
+        | Type::Flags { .. }
         | Type::Module(_)
         | Type::ConstInt
         | Type::ConstFloat

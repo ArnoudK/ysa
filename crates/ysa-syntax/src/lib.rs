@@ -107,6 +107,16 @@ impl<'a> Parser<'a> {
         } else {
             false
         };
+        if self.at_flags_keyword() {
+            if comptime {
+                self.error_here("`comptime` is only allowed before `proc`");
+                return None;
+            }
+            return Some(with_visibility(
+                ItemSyntax::Flags(self.parse_flags(name, name_span)),
+                public_span,
+            ));
+        }
         let item = match self.current_kind() {
             TokenKind::Struct if !comptime => {
                 Some(ItemSyntax::Struct(self.parse_struct(name, name_span)))
@@ -118,7 +128,19 @@ impl<'a> Parser<'a> {
             TokenKind::Protocol if !comptime => {
                 Some(ItemSyntax::Protocol(self.parse_protocol(name, name_span)))
             }
-            TokenKind::Struct | TokenKind::Tag | TokenKind::Error | TokenKind::Protocol => {
+            TokenKind::Opaque if !comptime => {
+                self.bump();
+                Some(ItemSyntax::Opaque(OpaqueSyntax {
+                    name,
+                    name_span,
+                    note: None,
+                }))
+            }
+            TokenKind::Struct
+            | TokenKind::Tag
+            | TokenKind::Error
+            | TokenKind::Protocol
+            | TokenKind::Opaque => {
                 self.error_here("`comptime` is only allowed before `proc`");
                 None
             }
@@ -126,7 +148,7 @@ impl<'a> Parser<'a> {
             _ if !comptime => Some(ItemSyntax::Const(self.parse_const(name, name_span)?)),
             _ => {
                 self.error_here(
-                    "expected `struct`, `tag`, `error`, `protocol`, `proc`, or a comptime value after `::`",
+                    "expected `struct`, `tag`, `flags`, `error`, `protocol`, `opaque`, `proc`, or a comptime value after `::`",
                 );
                 None
             }
@@ -231,6 +253,19 @@ impl<'a> Parser<'a> {
                     } else {
                         false
                     };
+                    if self.at_flags_keyword() {
+                        if comptime {
+                            self.error_here("`comptime` is only allowed before `proc`");
+                            self.synchronize_brace();
+                            break;
+                        }
+                        members.push(StructMemberSyntax::Item(with_visibility(
+                            ItemSyntax::Flags(self.parse_flags(member_name, member_name_span)),
+                            public_span,
+                        )));
+                        self.skip_newlines();
+                        continue;
+                    }
                     match self.current_kind() {
                         TokenKind::Struct if !comptime => {
                             members.push(StructMemberSyntax::Item(with_visibility(
@@ -260,10 +295,22 @@ impl<'a> Parser<'a> {
                                 public_span,
                             )));
                         }
+                        TokenKind::Opaque if !comptime => {
+                            self.bump();
+                            members.push(StructMemberSyntax::Item(with_visibility(
+                                ItemSyntax::Opaque(OpaqueSyntax {
+                                    name: member_name,
+                                    name_span: member_name_span,
+                                    note: None,
+                                }),
+                                public_span,
+                            )));
+                        }
                         TokenKind::Struct
                         | TokenKind::Tag
                         | TokenKind::Error
-                        | TokenKind::Protocol => {
+                        | TokenKind::Protocol
+                        | TokenKind::Opaque => {
                             self.error_here("`comptime` is only allowed before `proc`");
                             self.synchronize_brace();
                             break;
@@ -301,7 +348,7 @@ impl<'a> Parser<'a> {
                         }
                         _ => {
                             self.error_here(
-                                "expected `struct`, `tag`, `error`, `protocol`, `proc`, or a comptime value after `::`",
+                                "expected `struct`, `tag`, `flags`, `error`, `protocol`, `proc`, or a comptime value after `::`",
                             );
                             self.synchronize_brace();
                             break;
@@ -359,6 +406,37 @@ impl<'a> Parser<'a> {
             name_span,
             note: None,
             variants,
+        }
+    }
+
+    fn parse_flags(&mut self, name: String, name_span: Span) -> FlagsSyntax {
+        self.bump();
+        self.expect(TokenKind::LParen, "expected `(` after `flags`");
+        let backing = self.parse_type();
+        self.expect(TokenKind::RParen, "expected `)` after flags backing type");
+        self.expect(TokenKind::LBrace, "expected `{` after flags backing type");
+        self.skip_newlines();
+
+        let mut members = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let Some((member, span)) = self.expect_ident_with_span("expected flag member name")
+            else {
+                self.synchronize_brace();
+                break;
+            };
+            members.push(NameExprSyntax { name: member, span });
+            if self.at(&TokenKind::Comma) {
+                self.bump();
+            }
+            self.skip_newlines();
+        }
+        self.expect(TokenKind::RBrace, "expected `}` after flags body");
+        FlagsSyntax {
+            name,
+            name_span,
+            note: None,
+            backing,
+            members,
         }
     }
 
@@ -451,6 +529,15 @@ impl<'a> Parser<'a> {
         let mut params_trailing_comma = false;
         self.skip_newlines();
         while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
+            if self.at(&TokenKind::DotDot) {
+                let variadic_span = self.current_span();
+                self.bump();
+                self.diagnostics.push(Diagnostic::parse_error(
+                    "YSA procedure definitions cannot be C-variadic",
+                    Some(variadic_span),
+                ));
+                break;
+            }
             let Some((param_name, param_name_span)) =
                 self.expect_ident_with_span("expected parameter name")
             else {
@@ -1157,6 +1244,18 @@ impl<'a> Parser<'a> {
                             } else {
                                 false
                             };
+                            if self.at_flags_keyword() {
+                                if comptime {
+                                    self.error_here("`comptime` is only allowed before `proc`");
+                                    self.synchronize_brace();
+                                    break;
+                                }
+                                members.push(StructMemberSyntax::Item(ItemSyntax::Flags(
+                                    self.parse_flags(member_name, member_name_span),
+                                )));
+                                self.skip_newlines();
+                                continue;
+                            }
                             match self.current_kind() {
                                 TokenKind::Struct if !comptime => {
                                     members.push(StructMemberSyntax::Item(ItemSyntax::Struct(
@@ -1178,10 +1277,21 @@ impl<'a> Parser<'a> {
                                         self.parse_protocol(member_name, member_name_span),
                                     )));
                                 }
+                                TokenKind::Opaque if !comptime => {
+                                    self.bump();
+                                    members.push(StructMemberSyntax::Item(ItemSyntax::Opaque(
+                                        OpaqueSyntax {
+                                            name: member_name,
+                                            name_span: member_name_span,
+                                            note: None,
+                                        },
+                                    )));
+                                }
                                 TokenKind::Struct
                                 | TokenKind::Tag
                                 | TokenKind::Error
                                 | TokenKind::Protocol
+                                | TokenKind::Opaque
                                     if comptime =>
                                 {
                                     self.error_here("`comptime` is only allowed before `proc`");
@@ -1215,7 +1325,7 @@ impl<'a> Parser<'a> {
                                 }
                                 _ => {
                                     self.error_here(
-                                        "expected `struct`, `tag`, `error`, `protocol`, `proc`, or a comptime value after `::`",
+                                        "expected `struct`, `tag`, `flags`, `error`, `protocol`, `proc`, or a comptime value after `::`",
                                     );
                                     self.synchronize_brace();
                                     break;
@@ -1408,21 +1518,39 @@ impl<'a> Parser<'a> {
         );
         self.skip_newlines();
         let mut fields = Vec::new();
+        let mut members = Vec::new();
+        let mut is_flags = false;
         while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
             let Some((name, name_span)) =
-                self.expect_ident_with_span("expected field name in struct value literal")
+                self.expect_ident_with_span("expected member name in typed value literal")
             else {
                 break;
             };
-            self.expect(TokenKind::Colon, "expected `:` after field name");
-            let Some(value) = self.parse_expr() else {
-                break;
-            };
-            fields.push(StructValueFieldSyntax {
-                name,
-                name_span,
-                value,
-            });
+            if self.at(&TokenKind::Colon) {
+                if is_flags || !members.is_empty() {
+                    self.error_here("cannot mix flag members and struct fields in one literal");
+                    break;
+                }
+                self.bump();
+                let Some(value) = self.parse_expr() else {
+                    break;
+                };
+                fields.push(StructValueFieldSyntax {
+                    name,
+                    name_span,
+                    value,
+                });
+            } else {
+                if !fields.is_empty() {
+                    self.error_here("cannot mix struct fields and flag members in one literal");
+                    break;
+                }
+                is_flags = true;
+                members.push(NameExprSyntax {
+                    name,
+                    span: name_span,
+                });
+            }
             if self.at(&TokenKind::Comma) {
                 self.bump();
                 self.skip_newlines();
@@ -1431,12 +1559,20 @@ impl<'a> Parser<'a> {
             }
         }
         let end = self.current_span().end;
-        self.expect(TokenKind::RBrace, "expected `}` after struct value fields");
-        Some(ExprSyntax::StructValue(
-            ty,
-            fields,
-            Span::new(literal_start, end),
-        ))
+        self.expect(TokenKind::RBrace, "expected `}` after typed value literal");
+        if is_flags {
+            Some(ExprSyntax::FlagsValue(
+                ty,
+                members,
+                Span::new(literal_start, end),
+            ))
+        } else {
+            Some(ExprSyntax::StructValue(
+                ty,
+                fields,
+                Span::new(literal_start, end),
+            ))
+        }
     }
 
     fn current_binary_op(&self, precedence: BinaryPrecedence) -> Option<BinaryOpSyntax> {
@@ -1610,8 +1746,10 @@ impl<'a> Parser<'a> {
             let mut args = Vec::new();
             self.skip_newlines();
             while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-                if matches!(builtin.kind, BuiltinKind::Conforms | BuiltinKind::Atomic)
-                    && self.at_type_start()
+                if matches!(
+                    builtin.kind,
+                    BuiltinKind::Conforms | BuiltinKind::Atomic | BuiltinKind::Protocol
+                ) && self.at_type_start()
                 {
                     args.push(ExprSyntax::Type(self.parse_type()));
                 } else if let Some(arg) = self.parse_expr() {
@@ -1719,8 +1857,21 @@ impl<'a> Parser<'a> {
 
         let mut params = Vec::new();
         let mut params_trailing_comma = false;
+        let mut c_variadic = false;
         self.skip_newlines();
         while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
+            if self.at(&TokenKind::DotDot) {
+                let variadic_span = self.current_span();
+                self.bump();
+                c_variadic = true;
+                if params.is_empty() {
+                    self.diagnostics.push(Diagnostic::parse_error(
+                        "C-variadic proc types require at least one fixed parameter",
+                        Some(variadic_span),
+                    ));
+                }
+                break;
+            }
             let Some((param_name, param_name_span)) =
                 self.expect_ident_with_span("expected parameter name")
             else {
@@ -1763,6 +1914,7 @@ impl<'a> Parser<'a> {
             span: Span::new(start, end),
             params,
             params_trailing_comma,
+            c_variadic,
             return_type,
         }
     }
@@ -1972,6 +2124,12 @@ impl<'a> Parser<'a> {
         self.current_text().to_owned()
     }
 
+    fn at_flags_keyword(&self) -> bool {
+        self.at(&TokenKind::Ident)
+            && self.current_text() == "flags"
+            && self.peek_kind_n(1) == Some(&TokenKind::LParen)
+    }
+
     fn token_text(&self, index: usize) -> &str {
         let span = self.tokens[index].span;
         &self.source[span.start..span.end]
@@ -2045,6 +2203,7 @@ fn annotate_item_notes(source: &str, item: &mut ItemSyntax) {
             annotate_struct_member_notes(source, &mut item.members);
         }
         ItemSyntax::Tag(item) => item.note = extract_note_before(source, item.name_span),
+        ItemSyntax::Flags(item) => item.note = extract_note_before(source, item.name_span),
         ItemSyntax::Error(item) => item.note = extract_note_before(source, item.name_span),
         ItemSyntax::Protocol(item) => {
             item.note = extract_note_before(source, item.name_span);
@@ -2052,6 +2211,7 @@ fn annotate_item_notes(source: &str, item: &mut ItemSyntax) {
                 method.note = extract_note_before(source, method.name_span);
             }
         }
+        ItemSyntax::Opaque(item) => item.note = extract_note_before(source, item.name_span),
         ItemSyntax::Const(item) => item.note = extract_note_before(source, item.name_span),
         ItemSyntax::Proc(item) => {
             item.note = extract_note_before(source, item.name_span);
@@ -2128,6 +2288,7 @@ fn syntax_expr_span(expr: &ExprSyntax) -> Span {
         | ExprSyntax::ArrayValue(_, span)
         | ExprSyntax::StructType(_, span)
         | ExprSyntax::StructValue(_, _, span)
+        | ExprSyntax::FlagsValue(_, _, span)
         | ExprSyntax::AddressOf(_, span)
         | ExprSyntax::Deref(_, span)
         | ExprSyntax::TagValue(_, _, span)

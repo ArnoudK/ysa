@@ -337,6 +337,7 @@ fn resolve_extern_proc_call(
     let Type::Proc {
         params,
         return_type,
+        c_variadic,
     } = ty
     else {
         diagnostics.push(Diagnostic::compile_error(
@@ -350,7 +351,7 @@ fn resolve_extern_proc_call(
             specialization_use: None,
         };
     };
-    if params.len() == args.len() {
+    if params.len() == args.len() || (*c_variadic && args.len() >= params.len()) {
         for (arg, param) in args.iter().zip(params.iter()) {
             if arg.ty != Type::Unknown
                 && !types_compatible_with_value(&param.ty, &arg.ty, arg.const_value.as_ref())
@@ -362,6 +363,17 @@ fn resolve_extern_proc_call(
                     type_mismatch_guidance(&param.ty, &arg.ty),
                     Some(arg.span),
                 ));
+            }
+        }
+        if *c_variadic {
+            for arg in &args[params.len()..] {
+                if !is_explicit_c_var_arg(arg) {
+                    diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+                        "C-variadic call",
+                        "every variadic argument wrapped in `@cVarArg(...)`",
+                        Some(arg.span),
+                    ));
+                }
             }
         }
     } else {
@@ -379,6 +391,14 @@ fn resolve_extern_proc_call(
         resolved_to: None,
         specialization_use: None,
     }
+}
+
+fn is_explicit_c_var_arg(expr: &Expr) -> bool {
+    matches!(
+        &expr.kind,
+        crate::ExprKind::Call(callee, _)
+            if matches!(callee.kind, crate::ExprKind::Builtin(ysa_syntax::BuiltinKind::CVarArg))
+    )
 }
 
 fn resolve_generic_proc_ref_call(
@@ -410,6 +430,7 @@ fn resolve_generic_proc_ref_call(
         Arc::new(resolved)
     });
     let proc_ty = Type::Proc {
+        c_variadic: false,
         params: proc
             .params
             .iter()
@@ -497,7 +518,11 @@ fn find_protocol_for_constraint<'a>(
     current_module: &ModuleKey,
 ) -> Option<&'a ProtocolDecl> {
     let protocol_decl_id = constraint.protocol_decl_id?;
-    if proc_module == current_module {
+    let protocol_module = constraint
+        .protocol_module_key
+        .as_ref()
+        .unwrap_or(proc_module);
+    if protocol_module == current_module {
         return heads.iter().find_map(|head| match head {
             DeclHead::Protocol(protocol) if protocol.decl_id == protocol_decl_id => {
                 Some(protocol.as_ref())
@@ -506,7 +531,7 @@ fn find_protocol_for_constraint<'a>(
         });
     }
     module_registry
-        .get_by_module_key(proc_module)
+        .get_by_module_key(protocol_module)
         .and_then(|module| module.protocol_heads.get(protocol_decl_id))
 }
 
@@ -545,7 +570,7 @@ fn validate_protocol_conformance(
     }
 }
 
-fn find_method_for_type<'a>(
+pub(crate) fn find_method_for_type<'a>(
     actual_ty: &Type,
     method_name: &str,
     decl_table: &'a DeclTable,
@@ -573,7 +598,7 @@ fn find_method_for_type<'a>(
     module.proc_heads.get(member_decl.decl_id)
 }
 
-fn protocol_method_signature_matches(
+pub(crate) fn protocol_method_signature_matches(
     actual_ty: &Type,
     required: &ProcHead,
     actual: &ProcHead,
@@ -591,7 +616,25 @@ fn protocol_method_signature_matches(
     types_compatible_with_value(&expected_return, &actual.return_type, None)
 }
 
-fn substitute_protocol_self(ty: &Type, actual_ty: &Type) -> Type {
+pub(crate) fn find_protocol_by_identity<'a>(
+    protocol: &AggregateType,
+    heads: &'a [DeclHead],
+    module_registry: &'a ModuleRegistry,
+    current_module: &ModuleKey,
+) -> Option<&'a ProtocolDecl> {
+    let module_key = protocol.module_key.as_ref()?;
+    if module_key == current_module {
+        return heads.iter().find_map(|head| match head {
+            DeclHead::Protocol(item) if item.decl_id == protocol.decl_id => Some(item.as_ref()),
+            _ => None,
+        });
+    }
+    module_registry
+        .get_by_module_key(module_key)
+        .and_then(|module| module.protocol_heads.get(protocol.decl_id))
+}
+
+pub(crate) fn substitute_protocol_self(ty: &Type, actual_ty: &Type) -> Type {
     match ty {
         Type::Aggregate(aggregate) if aggregate.name.as_ref() == "Self" => actual_ty.clone(),
         Type::Slice {
@@ -642,8 +685,10 @@ fn substitute_protocol_self(ty: &Type, actual_ty: &Type) -> Type {
         },
         Type::Proc {
             params,
+            c_variadic,
             return_type,
         } => Type::Proc {
+            c_variadic: *c_variadic,
             params: params
                 .iter()
                 .map(|param| ProcTypeParam {

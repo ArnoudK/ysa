@@ -111,6 +111,7 @@ where
     let Type::Proc {
         params,
         return_type,
+        ..
     } = ty
     else {
         return Err("extern proc value must carry proc type".to_string());
@@ -130,6 +131,7 @@ where
     let Type::Proc {
         params,
         return_type,
+        ..
     } = ty
     else {
         return false;
@@ -201,6 +203,7 @@ where
         | Type::U16
         | Type::U32
         | Type::U64
+        | Type::Flags { .. }
         | Type::F32
         | Type::F64
         | Type::Pointer { .. }

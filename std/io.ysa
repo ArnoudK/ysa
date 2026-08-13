@@ -1,1572 +1,258 @@
-pub time_platform :: @import("./platform/time.ysa")
-pub thread_platform :: @import("./platform/thread.ysa")
-pub event_platform :: @import("./platform/event.ysa")
+pub context :: @import("./io/context.ysa")
+pub limits :: @import("./io/limit.ysa")
+pub times :: @import("./io/time.ysa")
+pub protocols :: @import("./io/protocol.ysa")
+pub buffers :: @import("./io/buffer.ysa")
+pub transfers :: @import("./io/transfer.ysa")
+thread_platform :: @import("./platform/thread.ysa")
+io_errors :: @import("./io/error.ysa")
 
-pub Event :: event_platform.Event
-
-pub Error :: error {
-    unsupported,
-    interrupted,
-    canceled,
-    timeout,
-    would_block,
-    closed,
-    broken_pipe,
-    out_of_memory,
-    unexpected,
-}
-
-pub Mode :: tag {
-    sync : void,
-    threaded : void,
-    evented : void,
-}
-
-pub Limit :: tag {
-    unlimited : void,
-    limited : u64,
-}
-
-pub limit_unlimited :: proc() Limit {
-    return Limit.unlimited{}
-}
-
-pub limit_limited :: proc(n: u64) Limit {
-    return Limit.limited{n}
-}
-
-pub limit_min :: proc(a: Limit, b: Limit) Limit {
-    match a {
-        .unlimited => {
-            return b
-        }
-        .limited |a_value| => {
-            match b {
-                .unlimited => {
-                    return a
-                }
-                .limited |b_value| => {
-                    match a_value < b_value {
-                        true => {
-                            return a
-                        }
-                        false => {
-                            return b
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-pub limit_min_int :: proc(limit: Limit, n: u64) u64 {
-    match limit {
-        .unlimited => {
-            return n
-        }
-        .limited |value| => {
-            match value < n {
-                true => {
-                    return value
-                }
-                false => {
-                    return n
-                }
-            }
-        }
-    }
-}
-
-pub limit_to_int :: proc(limit: Limit) ?u64 {
-    match limit {
-        .unlimited => {
-            return None
-        }
-        .limited |value| => {
-            return Some(value)
-        }
-    }
-}
-
-pub limit_subtract :: proc(limit: Limit, amount: u64) ?Limit {
-    match limit {
-        .unlimited => {
-            return Some(Limit.unlimited{})
-        }
-        .limited |value| => {
-            match value < amount {
-                true => {
-                    return None
-                }
-                false => {
-                    return Some(Limit.limited{value - amount})
-                }
-            }
-        }
-    }
-}
-
-pub limit_slice :: proc(limit: Limit, bytes: []u8) []u8 {
-    end :: limit_min_int(limit, bytes.len)
-    return bytes[0..end]
-}
-
-pub limit_slice_mut :: proc(limit: Limit, bytes: []mut u8) []mut u8 {
-    end :: limit_min_int(limit, bytes.len)
-    return bytes[0..end]
-}
-
-pub Clock :: tag {
-    real : void,
-    awake : void,
-    boot : void,
-    cpu_process : void,
-    cpu_thread : void,
-}
-
-pub Duration :: struct {
-    nanoseconds : i64,
-}
-
-pub Timestamp :: struct {
-    nanoseconds : i64,
-}
-
-pub Timeout :: tag {
-    none : void,
-    duration : Duration,
-    deadline : Timestamp,
-}
-
-pub Group :: struct {
-    canceled : bool,
-    completed : u64,
-    failed : bool,
-    first_error : ?Error,
-    head : ?^mut FutureState,
-    tail : ?^mut FutureState,
-}
-
-pub FutureState :: struct {
-    done : bool,
-    canceled : bool,
-    failed : bool,
-    failure : ?Error,
-    joined : bool,
-    threaded : bool,
-    handle : u64,
-    next : ?^mut FutureState,
-}
-
-pub ThreadTask :: struct {
-    task : proc() Error!void,
-    state : ^mut FutureState,
-}
-
-pub EventTask :: struct {
-    run : proc(arg: ^mut u8) void,
-    arg : ^mut u8,
-    next : ?^mut EventTask,
-}
-
-pub EventVoidTask :: struct {
-    task : proc() Error!void,
-    state : ^mut FutureState,
-}
-
-pub ThreadValueTask :: comptime proc(T: type) type {
-    return struct {
-        task : proc() Error!T,
-        state : ^mut FutureState,
-        out : ^mut FutureValue(T),
-        alloc : Allocator,
-    }
-}
-
-pub EventValueTask :: comptime proc(T: type) type {
-    return struct {
-        task : proc() Error!T,
-        state : ^mut FutureState,
-        out : ^mut FutureValue(T),
-        alloc : Allocator,
-    }
-}
-
-pub EventLoop :: struct {
-    head : ?^mut EventTask,
-    tail : ?^mut EventTask,
-    events : []mut Event,
-}
-
-pub Future :: struct {
-    done : bool,
-    canceled : bool,
-    failed : bool,
-    failure : ?Error,
-    state : ?^mut FutureState,
-}
-
-pub FutureValue :: comptime proc(T: type) type {
+pub Error :: context.Error
+pub Mode :: context.Mode
+pub Limit :: limits.Limit
+pub Clock :: context.Clock
+pub Duration :: context.Duration
+pub Timestamp :: context.Timestamp
+pub Timeout :: context.Timeout
+pub Group :: context.Group
+pub Future :: comptime proc(T: type) type {
     return struct {
         done : bool,
         canceled : bool,
         failed : bool,
-        failure : ?^mut Error,
-        value : ?^mut T,
+        failure_code : ?u8,
+        value : ?T,
+        state : ?^mut context.FutureState,
     }
 }
-
-pub BufferReader :: struct {
-    bytes : []u8,
-    cursor : u64,
-
-    read :: proc(self: ^mut BufferReader, io: Io, out: []mut u8) Error!u64 {
-        match io.cancel_requested() {
-            true => {
-                return Error.canceled
-            }
-            false => {}
-        }
-
-        remaining :: self^.bytes[self^.cursor..]
-        copied : u64 = remaining.len
-        match out.len < copied {
-            true => {
-                copied = out.len
-            }
-            false => {}
-        }
-        @memCopyN(out, remaining, copied)
-        self^.cursor = self^.cursor + copied
-        return copied
-    }
-}
-
-pub BufferWriter :: struct {
-    bytes : []mut u8,
-    cursor : u64,
-
-    write :: proc(self: ^mut BufferWriter, io: Io, bytes: []u8) Error!u64 {
-        match io.cancel_requested() {
-            true => {
-                return Error.canceled
-            }
-            false => {}
-        }
-
-        remaining :: self^.bytes[self^.cursor..]
-        copied : u64 = bytes.len
-        match remaining.len < copied {
-            true => {
-                copied = remaining.len
-            }
-            false => {}
-        }
-        @memCopyN(remaining, bytes, copied)
-        self^.cursor = self^.cursor + copied
-        return copied
-    }
-
-    flush :: proc(self: ^mut BufferWriter, io: Io) Error!void {
-        match io.cancel_requested() {
-            true => {
-                return Error.canceled
-            }
-            false => {
-                return
-            }
-        }
-    }
-}
-
-pub BufferedReader :: comptime proc(R: @conforms(Reader)) type {
-    return struct {
-        reader : ^mut R,
-        buffer : []mut u8,
-        cursor : u64,
-        end : u64,
-
-        read :: proc(self: ^mut @This(), io: Io, out: []mut u8) Error!u64 {
-            try check_canceled(io)
-            out_len : u64 = out.len
-            match out_len == 0 {
-                true => {
-                    return 0
-                }
-                false => {}
-            }
-
-            match self^.cursor == self^.end {
-                true => {
-                    count : u64 = try read_some(R, io, self^.reader, self^.buffer)
-                    self^.cursor = 0
-                    self^.end = count
-                }
-                false => {}
-            }
-
-            available : u64 = self^.end - self^.cursor
-            copied : u64 = available
-            match out_len < copied {
-                true => {
-                    copied = out_len
-                }
-                false => {}
-            }
-            @memCopyN(out, self^.buffer[self^.cursor..self^.cursor + copied], copied)
-            self^.cursor = self^.cursor + copied
-            return copied
-        }
-    }
-}
-
-pub read_some :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, out: []mut u8) Error!u64 {
-    return try reader^.read(io, out)
-}
-
-pub BufferedWriter :: comptime proc(W: @conforms(Writer)) type {
-    return struct {
-        writer : ^mut W,
-        buffer : []mut u8,
-        cursor : u64,
-
-        write :: proc(self: ^mut @This(), io: Io, bytes: []u8) Error!u64 {
-            try check_canceled(io)
-            bytes_len : u64 = bytes.len
-            written : u64 = 0
-            keep_going : bool = true
-            match written == bytes_len {
-                true => {
-                    keep_going = false
-                }
-                false => {}
-            }
-            while keep_going {
-                match self^.cursor == self^.buffer.len {
-                    true => {
-                        flushed : u64 = try write_some(W, io, self^.writer, self^.buffer[0..self^.cursor])
-                        match flushed == 0 {
-                            true => {
-                                return Error.broken_pipe
-                            }
-                            false => {}
-                        }
-                        self^.cursor = 0
-                    }
-                    false => {}
-                }
-                available : u64 = self^.buffer.len - self^.cursor
-                copied : u64 = bytes_len - written
-                match available < copied {
-                    true => {
-                        copied = available
-                    }
-                    false => {}
-                }
-                @memCopyN(self^.buffer[self^.cursor..], bytes[written..], copied)
-                self^.cursor = self^.cursor + copied
-                written = written + copied
-                match written == bytes_len {
-                    true => {
-                        keep_going = false
-                    }
-                    false => {}
-                }
-            }
-            return written
-        }
-
-        flush :: proc(self: ^mut @This(), io: Io) Error!void {
-            try check_canceled(io)
-            match self^.cursor == 0 {
-                true => {
-                    return
-                }
-                false => {}
-            }
-            written : u64 = try write_some(W, io, self^.writer, self^.buffer[0..self^.cursor])
-            match written == 0 {
-                true => {
-                    return Error.broken_pipe
-                }
-                false => {}
-            }
-            self^.cursor = 0
-            return
-        }
-    }
-}
-
-pub write_some :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!u64 {
-    return try writer^.write(io, bytes)
-}
-
-pub Io :: struct {
-    mode : Mode,
-    canceled : bool,
-    alloc : Allocator,
-    event_loop : ?^mut EventLoop,
-
-    cancel_requested :: proc(self: Io) bool {
-        return self.canceled
-    }
-
-    now :: proc(self: Io, clock: Clock) Error!Timestamp {
-        match self.canceled {
-            true => {
-                return Error.canceled
-            }
-            false => {}
-        }
-
-        raw : mut time_platform.Timespec = empty_timespec()
-        result :: time_platform.clock_gettime(clock_id(clock), ^raw)
-        zero : i32 : 0
-        match result < zero {
-            true => {
-                return last_error()
-            }
-            false => {
-                return Timestamp.{
-                    nanoseconds: raw.seconds * 1000000000 + raw.nanoseconds,
-                }
-            }
-        }
-    }
-
-    sleep :: proc(self: Io, timeout: Timeout) Error!void {
-        match self.canceled {
-            true => {
-                return Error.canceled
-            }
-            false => {}
-        }
-
-        match timeout {
-            .none => {
-                return
-            }
-            .duration |duration| => {
-                match duration.nanoseconds <= 0 {
-                    true => {
-                        return
-                    }
-                    false => {
-                        request :: timespec_from_nanoseconds(duration.nanoseconds)
-                        remaining : mut time_platform.Timespec = empty_timespec()
-                        result :: time_platform.nanosleep(^request, ^remaining)
-                        zero : i32 : 0
-                        match result < zero {
-                            true => {
-                                return last_error()
-                            }
-                            false => {
-                                return
-                            }
-                        }
-                    }
-                }
-            }
-            .deadline |deadline| => {
-                current := try self.now(Clock.real{})
-                remaining_ns :: deadline.nanoseconds - current.nanoseconds
-                match remaining_ns <= 0 {
-                    true => {
-                        return
-                    }
-                    false => {
-                        try self.sleep(Timeout.duration{Duration.{
-                            nanoseconds: remaining_ns,
-                        }})
-                        return
-                    }
-                }
-            }
-        }
-    }
-
-    async :: proc(self: Io, task: proc() Error!void) Error!Future {
-        match self.canceled {
-            true => {
-                return Error.canceled
-            }
-            false => {}
-        }
-
-        match self.mode {
-            .sync => {
-                task() catch |err| {
-                    return Future.{
-                        done: true,
-                        canceled: false,
-                        failed: true,
-                        failure: Some(err),
-                        state: None,
-                    }
-                }
-                return Future.{
-                    done: true,
-                    canceled: false,
-                    failed: false,
-                    failure: None,
-                    state: None,
-                }
-            }
-            .threaded => {
-                state : mut ^mut FutureState = try self.spawn_thread_task(task)
-                return state_future(state)
-            }
-            .evented => {
-                state : mut ^mut FutureState = try self.spawn_event_task(task)
-                return state_future(state)
-            }
-        }
-    }
-
-    async_value :: proc(self: Io, T: type, task: proc() Error!T, out_ref: ^mut FutureValue(T)) Error!Future {
-        out : mut ^mut FutureValue(T) = out_ref
-        out^.done = false
-        out^.canceled = false
-        out^.failed = false
-        out^.failure = None
-        out^.value = None
-
-        match self.canceled {
-            true => {
-                out^.done = true
-                out^.canceled = true
-                out^.failed = true
-                err : mut ^mut Error = self.alloc.create(Error)
-                err^ = Error.canceled
-                out^.failure = Some(err)
-                return Error.canceled
-            }
-            false => {}
-        }
-
-        match self.mode {
-            .sync => {
-                value :: task() catch |err| {
-                    out^.done = true
-                    out^.failed = true
-                    failure : mut ^mut Error = self.alloc.create(Error)
-                    failure^ = err
-                    out^.failure = Some(failure)
-                    return Future.{
-                        done: true,
-                        canceled: false,
-                        failed: true,
-                        failure: Some(err),
-                        state: None,
-                    }
-                }
-                value_ptr : mut ^mut T = self.alloc.create(T)
-                value_ptr^ = value
-                out^.value = Some(value_ptr)
-                out^.done = true
-                out^.failed = false
-                out^.failure = None
-                return Future.{
-                    done: true,
-                    canceled: false,
-                    failed: false,
-                    failure: None,
-                    state: None,
-                }
-            }
-            .threaded => {
-                state : mut ^mut FutureState = try self.spawn_thread_value_task(T, task, out)
-                return state_future(state)
-            }
-            .evented => {
-                state : mut ^mut FutureState = try self.spawn_event_value_task(T, task, out)
-                return state_future(state)
-            }
-        }
-    }
-
-    await :: proc(self: Io, future: ^mut Future) Error!void {
-        match self.canceled {
-            true => {
-                return Error.canceled
-            }
-            false => {}
-        }
-
-        match future^.canceled {
-            true => {
-                return Error.canceled
-            }
-            false => {}
-        }
-
-        match future^.state {
-            Some(state) => {
-                match self.mode {
-                    .evented => {
-                        try self.run_event_loop_until(state)
-                    }
-                    _ => {}
-                }
-                match state^.joined {
-                    true => {}
-                    false => {
-                        match state^.threaded {
-                            true => {
-                                join_result :: thread_platform.join(thread_platform.ThreadHandle.{id: state^.handle})
-                                match join_result == 0 {
-                                    true => {}
-                                    false => {
-                                        return error_from_code(join_result)
-                                    }
-                                }
-                                state^.joined = true
-                            }
-                            false => {
-                                return Error.unsupported
-                            }
-                        }
-                    }
-                }
-                future^.done = state^.done
-                future^.canceled = state^.canceled
-                future^.failed = state^.failed
-                future^.failure = state^.failure
-            }
-            None => {}
-        }
-
-        match future^.done {
-            true => {
-                match future^.failed {
-                    true => {
-                        match future^.failure {
-                            Some(err) => {
-                                return err
-                            }
-                            None => {
-                                return Error.unexpected
-                            }
-                        }
-                    }
-                    false => {
-                        return
-                    }
-                }
-            }
-            false => {
-                return Error.unsupported
-            }
-        }
-    }
-
-    await_value :: proc(self: Io, T: type, future: ^mut Future, out_ref: ^mut FutureValue(T)) Error!void {
-        out : mut ^mut FutureValue(T) = out_ref
-        self.await(future) catch |err| {
-            match err {
-                .canceled => {
-                    out^.canceled = true
-                    out^.done = true
-                }
-                _ => {}
-            }
-            return err
-        }
-
-        match out^.canceled {
-            true => {
-                return Error.canceled
-            }
-            false => {}
-        }
-        match out^.failed {
-            true => {
-                match out^.failure {
-                    Some(err) => {
-                        return err^
-                    }
-                    None => {
-                        return Error.unexpected
-                    }
-                }
-            }
-            false => {}
-        }
-        match out^.done {
-            true => {
-                return
-            }
-            false => {
-                return Error.unexpected
-            }
-        }
-    }
-
-    cancel :: proc(self: Io, future: ^mut Future) void {
-        future^.canceled = true
-        match future^.state {
-            Some(state) => {
-                state^.canceled = true
-            }
-            None => {}
-        }
-    }
-
-    group_async :: proc(self: Io, group: ^mut Group, task: proc() Error!void) Error!void {
-        match self.canceled {
-            true => {
-                return Error.canceled
-            }
-            false => {}
-        }
-
-        match group^.canceled {
-            true => {
-                return Error.canceled
-            }
-            false => {}
-        }
-
-        match self.mode {
-            .sync => {
-                task() catch |err| {
-                    group^.failed = true
-                    match group^.first_error {
-                        None => {
-                            group^.first_error = Some(err)
-                        }
-                        Some(_) => {}
-                    }
-                    group^.completed = group^.completed + 1
-                    return
-                }
-                group^.completed = group^.completed + 1
-                return
-            }
-            .threaded => {
-                state : mut ^mut FutureState = try self.spawn_thread_task(task)
-                match group^.head {
-                    Some(_) => {}
-                    None => {
-                        group^.head = Some(state)
-                    }
-                }
-                match group^.tail {
-                    Some(tail) => {
-                        tail^.next = Some(state)
-                    }
-                    None => {}
-                }
-                group^.tail = Some(state)
-                return
-            }
-            .evented => {
-                state : mut ^mut FutureState = try self.spawn_event_task(task)
-                match group^.head {
-                    Some(_) => {}
-                    None => {
-                        group^.head = Some(state)
-                    }
-                }
-                match group^.tail {
-                    Some(tail) => {
-                        tail^.next = Some(state)
-                    }
-                    None => {}
-                }
-                group^.tail = Some(state)
-                return
-            }
-        }
-    }
-
-    group_wait :: proc(self: Io, group: ^mut Group) Error!void {
-        match self.canceled {
-            true => {
-                return Error.canceled
-            }
-            false => {}
-        }
-
-        current : mut ?^mut FutureState = group^.head
-        keep_going : bool = true
-        while keep_going {
-            match current {
-                Some(state) => {
-                    match self.mode {
-                        .evented => {
-                            try self.run_event_loop_until(state)
-                        }
-                        _ => {}
-                    }
-                    match state^.joined {
-                        true => {}
-                        false => {
-                            match state^.threaded {
-                                true => {
-                                    join_result :: thread_platform.join(thread_platform.ThreadHandle.{id: state^.handle})
-                                    match join_result == 0 {
-                                        true => {}
-                                        false => {
-                                            return error_from_code(join_result)
-                                        }
-                                    }
-                                    state^.joined = true
-                                }
-                                false => {
-                                    return Error.unsupported
-                                }
-                            }
-                        }
-                    }
-                    match state^.canceled {
-                        true => {
-                            group^.canceled = true
-                        }
-                        false => {}
-                    }
-                    match state^.failed {
-                        true => {
-                            group^.failed = true
-                            match group^.first_error {
-                                None => {
-                                    group^.first_error = state^.failure
-                                }
-                                Some(_) => {}
-                            }
-                        }
-                        false => {}
-                    }
-                    group^.completed = group^.completed + 1
-                    current = state^.next
-                }
-                None => {
-                    keep_going = false
-                }
-            }
-        }
-
-        group^.head = None
-        group^.tail = None
-
-        match group^.canceled {
-            true => {
-                return Error.canceled
-            }
-            false => {}
-        }
-
-        match group^.failed {
-            true => {
-                match group^.first_error {
-                    Some(err) => {
-                        return err
-                    }
-                    None => {
-                        return Error.unexpected
-                    }
-                }
-            }
-            false => {}
-        }
-
-        return
-    }
-
-    group_cancel :: proc(self: Io, group: ^mut Group) void {
-        group^.canceled = true
-        current : mut ?^mut FutureState = group^.head
-        keep_going : bool = true
-        while keep_going {
-            match current {
-                Some(state) => {
-                    state^.canceled = true
-                    current = state^.next
-                }
-                None => {
-                    keep_going = false
-                }
-            }
-        }
-    }
-
-    spawn_thread_task :: proc(self: Io, task: proc() Error!void) Error!^mut FutureState {
-        state : mut ^mut FutureState = self.alloc.create(FutureState)
-        state^.done = false
-        state^.canceled = false
-        state^.failed = false
-        state^.failure = None
-        state^.joined = false
-        state^.threaded = true
-        state^.handle = 0
-        state^.next = None
-
-        thread_task : mut ^mut ThreadTask = self.alloc.create(ThreadTask)
-        thread_task^.task = task
-        thread_task^.state = state
-
-        result :: thread_platform.spawn(thread_start, @ptrCast(^mut u8, thread_task), ^state^.handle)
-        match result == 0 {
-            true => {}
-            false => {
-                state^.done = true
-                state^.failed = true
-                state^.joined = true
-                state^.failure = Some(error_from_code(result))
-            }
-        }
-        return state
-    }
-
-    spawn_event_task :: proc(self: Io, task: proc() Error!void) Error!^mut FutureState {
-        state : mut ^mut FutureState = self.alloc.create(FutureState)
-        state^.done = false
-        state^.canceled = false
-        state^.failed = false
-        state^.failure = None
-        state^.joined = false
-        state^.threaded = false
-        state^.handle = 0
-        state^.next = None
-
-        event_task : mut ^mut EventTask = self.alloc.create(EventTask)
-        void_task : mut ^mut EventVoidTask = self.alloc.create(EventVoidTask)
-        void_task^.task = task
-        void_task^.state = state
-        event_task^.run = event_void_runner
-        event_task^.arg = @ptrCast(^mut u8, void_task)
-        event_task^.next = None
-
-        match self.event_loop {
-            Some(loop) => {
-                enqueue_event_task(loop, event_task)
-                return state
-            }
-            None => {
-                return Error.unsupported
-            }
-        }
-    }
-
-    spawn_thread_value_task :: proc(self: Io, T: type, task: proc() Error!T, out_ref: ^mut FutureValue(T)) Error!^mut FutureState {
-        out : mut ^mut FutureValue(T) = out_ref
-        state : mut ^mut FutureState = self.alloc.create(FutureState)
-        state^.done = false
-        state^.canceled = false
-        state^.failed = false
-        state^.failure = None
-        state^.joined = false
-        state^.threaded = true
-        state^.handle = 0
-        state^.next = None
-
-        value_task : mut ^mut ThreadValueTask(T) = self.alloc.create(ThreadValueTask(T))
-        value_task^.task = task
-        value_task^.state = state
-        value_task^.out = out
-        value_task^.alloc = self.alloc
-
-        result :: thread_platform.spawn(thread_value_start(T), @ptrCast(^mut u8, value_task), ^state^.handle)
-        match result == 0 {
-            true => {}
-            false => {
-                state^.done = true
-                state^.failed = true
-                state^.joined = true
-                state^.failure = Some(error_from_code(result))
-                out^.done = true
-                out^.failed = true
-                failure : mut ^mut Error = self.alloc.create(Error)
-                failure^ = error_from_code(result)
-                out^.failure = Some(failure)
-            }
-        }
-        return state
-    }
-
-    spawn_event_value_task :: proc(self: Io, T: type, task: proc() Error!T, out_ref: ^mut FutureValue(T)) Error!^mut FutureState {
-        out : mut ^mut FutureValue(T) = out_ref
-        state : mut ^mut FutureState = self.alloc.create(FutureState)
-        state^.done = false
-        state^.canceled = false
-        state^.failed = false
-        state^.failure = None
-        state^.joined = false
-        state^.threaded = false
-        state^.handle = 0
-        state^.next = None
-
-        event_task : mut ^mut EventTask = self.alloc.create(EventTask)
-        value_task : mut ^mut EventValueTask(T) = self.alloc.create(EventValueTask(T))
-        value_task^.task = task
-        value_task^.state = state
-        value_task^.out = out
-        value_task^.alloc = self.alloc
-        event_task^.run = event_value_runner(T)
-        event_task^.arg = @ptrCast(^mut u8, value_task)
-        event_task^.next = None
-
-        match self.event_loop {
-            Some(loop) => {
-                enqueue_event_task(loop, event_task)
-                return state
-            }
-            None => {
-                return Error.unsupported
-            }
-        }
-    }
-
-    run_event_loop_until :: proc(self: Io, target: ^mut FutureState) Error!void {
-        keep_going : bool = true
-        while keep_going {
-            match target^.done {
-                true => {
-                    keep_going = false
-                }
-                false => {
-                    try self.run_event_loop_once()
-                }
-            }
-        }
-        return
-    }
-
-    run_event_loop_once :: proc(self: Io) Error!void {
-        match self.event_loop {
-            Some(loop) => {
-                poll_result :: event_platform.poll(loop^.events[0..0], 0)
-                match poll_result < 0 {
-                    true => {
-                        return last_error()
-                    }
-                    false => {}
-                }
-
-                match loop^.head {
-                    Some(task) => {
-                        loop^.head = task^.next
-                        match loop^.head {
-                            Some(_) => {}
-                            None => {
-                                loop^.tail = None
-                            }
-                        }
-                        task^.run(task^.arg)
-                        return
-                    }
-                    None => {
-                        return Error.unsupported
-                    }
-                }
-            }
-            None => {
-                return Error.unsupported
-            }
-        }
-    }
-
-}
-
-pub Reader :: protocol {
-    read :: proc(self: ^mut Self, io: Io, out: []mut u8) Error!u64
-}
-
-pub Writer :: protocol {
-    write :: proc(self: ^mut Self, io: Io, bytes: []u8) Error!u64
-}
-
-pub Flusher :: protocol {
-    flush :: proc(self: ^mut Self, io: Io) Error!void
-}
-
-pub Seekable :: protocol {
-    seek_to :: proc(self: ^mut Self, io: Io, offset: u64) Error!void
-    seek_by :: proc(self: ^mut Self, io: Io, offset: i64) Error!void
-}
-
-pub Closable :: protocol {
-    close :: proc(self: ^mut Self, io: Io) Error!void
-}
+pub TaskFuture :: context.TaskFuture
+pub Io :: context.Io
+
+pub Reader :: protocols.Reader
+pub Writer :: protocols.Writer
+pub Flusher :: protocols.Flusher
+pub Seekable :: protocols.Seekable
+pub Closable :: protocols.Closable
 
 pub sync :: proc() Io {
-    return Io.{
-        mode: Mode.sync{},
-        canceled: false,
-        alloc: @createAlloc(.c_alloc),
-        event_loop: None,
-    }
+    return context.sync()
 }
 
 pub threaded :: proc(alloc: Allocator) Io {
-    return Io.{
-        mode: Mode.threaded{},
+    return context.threaded(alloc)
+}
+
+pub group :: proc() Group {
+    return context.group()
+}
+
+pub async_value :: proc(io: Io, T: type, task: proc(io: Io) Error!T) Error!Future(T) {
+    try check_canceled(io)
+    future : mut Future(T) = Future(T).{
+        done: false,
         canceled: false,
-        alloc: alloc,
-        event_loop: None,
+        failed: false,
+        failure_code: None,
+        value: None,
+        state: None,
+    }
+    match io.mode {
+        .sync => {
+            value :: task(io) catch |err| {
+                return Future(T).{
+                    done: true,
+                    canceled: false,
+                    failed: true,
+                    failure_code: Some(future_error_code(err)),
+                    value: None,
+                    state: None,
+                }
+            }
+            future = Future(T).{
+                done: true,
+                canceled: false,
+                failed: false,
+                failure_code: None,
+                value: Some(value),
+                state: None,
+            }
+        }
+        .threaded => {
+            state :: try io.spawn_thread_value_task(T, task)
+            future = pending_future(T, state)
+        }
+    }
+    return future
+}
+
+pub concurrent_value :: proc(io: Io, T: type, task: proc(io: Io) Error!T) Error!Future(T) {
+    try check_canceled(io)
+    match io.mode {
+        .sync => { return Error.concurrency_unavailable }
+        .threaded => {
+            state :: try io.spawn_thread_value_task(T, task)
+            return pending_future(T, state)
+        }
     }
 }
 
-pub evented :: proc(alloc: Allocator) Io {
-    loop : mut ^mut EventLoop = alloc.create(EventLoop)
-    loop^.head = None
-    loop^.tail = None
-    loop^.events = alloc.alloc(Event, 1)
-    return Io.{
-        mode: Mode.evented{},
-        canceled: false,
-        alloc: alloc,
-        event_loop: Some(loop),
+pub await_value :: proc(io: Io, T: type, future: ^mut Future(T)) Error!T {
+    match io.cancel_requested() {
+        true => { future^.canceled = true }
+        false => {}
+    }
+    match future^.state {
+        Some(state) => {
+            match future^.canceled {
+                true => { @atomicStore(^state^.canceled, true, .release) }
+                false => {}
+            }
+            match state^.joined {
+                true => {}
+                false => {
+                    match state^.threaded {
+                        true => {
+                            result :: thread_platform.join(thread_platform.ThreadHandle.{id: state^.handle})
+                            match result == 0 {
+                                true => { state^.joined = true }
+                                false => { return io_errors.from_code(result) }
+                            }
+                        }
+                        false => { return Error.unsupported }
+                    }
+                }
+            }
+            future^.done = state^.done
+            future^.canceled = @atomicLoad(^state^.canceled, .acquire)
+            future^.failed = state^.failed
+            match state^.failure {
+                Some(err) => { future^.failure_code = Some(future_error_code(err)) }
+                None => { future^.failure_code = None }
+            }
+            future^.state = None
+            value :: io.complete_value(T, state) catch |err| {
+                future^.failed = true
+                future^.failure_code = Some(future_error_code(err))
+                return err
+            }
+            future^.value = Some(value)
+        }
+        None => {}
+    }
+    match future^.canceled {
+        true => { return Error.canceled }
+        false => {}
+    }
+    match future^.failed {
+        true => {
+            match future^.failure_code {
+                Some(code) => { return future_error_from_code(code) }
+                None => { return Error.unexpected }
+            }
+        }
+        false => {}
+    }
+    match future^.value {
+        Some(value) => { return value }
+        None => { return Error.unexpected }
     }
 }
 
-pub clock_id :: proc(clock: Clock) i32 {
-    match clock {
-        .real => {
-            return time_platform.CLOCK_REALTIME
+pub cancel_value :: proc(io: Io, T: type, future: ^mut Future(T)) Error!T {
+    match future^.state {
+        Some(state) => {
+            future^.canceled = true
+            @atomicStore(^state^.canceled, true, .release)
         }
-        .awake => {
-            return time_platform.CLOCK_MONOTONIC
-        }
-        .boot => {
-            return time_platform.CLOCK_BOOTTIME
-        }
-        .cpu_process => {
-            return time_platform.CLOCK_PROCESS_CPUTIME_ID
-        }
-        .cpu_thread => {
-            return time_platform.CLOCK_THREAD_CPUTIME_ID
-        }
+        None => { return await_value(io, T, future) }
     }
+    return await_value(io, T, future)
 }
 
-pub empty_timespec :: proc() time_platform.Timespec {
-    return time_platform.Timespec.{
-        seconds: 0,
-        nanoseconds: 0,
-    }
-}
-
-pub timespec_from_nanoseconds :: proc(nanoseconds: i64) time_platform.Timespec {
-    billion : i64 = 1000000000
-    return time_platform.Timespec.{
-        seconds: nanoseconds / billion,
-        nanoseconds: nanoseconds % billion,
-    }
-}
-
-pub last_error :: proc() Error {
-    err :: time_platform.errno()
-    match err == 4 {
-        true => {
-            return Error.interrupted
-        }
-        false => {}
-    }
-    match err == 11 {
-        true => {
-            return Error.would_block
-        }
-        false => {}
-    }
-    match err == 12 {
-        true => {
-            return Error.out_of_memory
-        }
-        false => {}
-    }
-    match err == 110 {
-        true => {
-            return Error.timeout
-        }
-        false => {}
-    }
-    match err == 125 {
-        true => {
-            return Error.canceled
-        }
-        false => {}
-    }
-    return Error.unexpected
-}
-
-pub error_from_code :: proc(code: i32) Error {
-    match code == 4 {
-        true => {
-            return Error.interrupted
-        }
-        false => {}
-    }
-    match code == 11 {
-        true => {
-            return Error.would_block
-        }
-        false => {}
-    }
-    match code == 12 {
-        true => {
-            return Error.out_of_memory
-        }
-        false => {}
-    }
-    match code == 110 {
-        true => {
-            return Error.timeout
-        }
-        false => {}
-    }
-    match code == 125 {
-        true => {
-            return Error.canceled
-        }
-        false => {}
-    }
-    return Error.unexpected
-}
-
-pub state_future :: proc(state: ^mut FutureState) Future {
-    return Future.{
+pending_future :: proc(T: type, state: ^mut context.FutureState) Future(T) {
+    return Future(T).{
         done: state^.done,
-        canceled: state^.canceled,
+        canceled: @atomicLoad(^state^.canceled, .acquire),
         failed: state^.failed,
-        failure: state^.failure,
+        failure_code: None,
+        value: None,
         state: Some(state),
     }
 }
 
-pub enqueue_event_task :: proc(loop: ^mut EventLoop, task: ^mut EventTask) void {
-    match loop^.head {
-        Some(_) => {}
-        None => {
-            loop^.head = Some(task)
-        }
-    }
-    match loop^.tail {
-        Some(tail) => {
-            tail^.next = Some(task)
-        }
-        None => {}
-    }
-    loop^.tail = Some(task)
-}
-
-pub thread_start :: proc(arg: ^mut u8) ^mut u8 {
-    thread_task : mut ^mut ThreadTask = @ptrCast(^mut ThreadTask, arg)
-    state : mut ^mut FutureState = thread_task^.state
-    match state^.canceled {
-        true => {
-            state^.done = true
-            state^.failed = true
-            state^.failure = Some(Error.canceled)
-            return arg
-        }
-        false => {}
-    }
-    thread_task^.task() catch |err| {
-        state^.failed = true
-        state^.failure = Some(err)
-        state^.done = true
-        return arg
-    }
-    state^.failed = false
-    state^.failure = None
-    state^.done = true
-    return arg
-}
-
-pub event_void_runner :: proc(arg: ^mut u8) void {
-    event_task : mut ^mut EventVoidTask = @ptrCast(^mut EventVoidTask, arg)
-    state : mut ^mut FutureState = event_task^.state
-    match state^.canceled {
-        true => {
-            state^.failed = true
-            state^.failure = Some(Error.canceled)
-            state^.done = true
-            state^.joined = true
-            return
-        }
-        false => {}
-    }
-    event_task^.task() catch |err| {
-        state^.failed = true
-        state^.failure = Some(err)
-        state^.done = true
-        state^.joined = true
-        return
-    }
-    state^.failed = false
-    state^.failure = None
-    state^.done = true
-    state^.joined = true
-    return
-}
-
-pub thread_value_start :: proc(T: type, arg: ^mut u8) ^mut u8 {
-    value_task : mut ^mut ThreadValueTask(T) = @ptrCast(^mut ThreadValueTask(T), arg)
-    state : mut ^mut FutureState = value_task^.state
-    out : mut ^mut FutureValue(T) = value_task^.out
-    match state^.canceled {
-        true => {
-            state^.done = true
-            state^.failed = true
-            state^.failure = Some(Error.canceled)
-            out^.done = true
-            out^.canceled = true
-            out^.failed = true
-            failure : mut ^mut Error = value_task^.alloc.create(Error)
-            failure^ = Error.canceled
-            out^.failure = Some(failure)
-            return arg
-        }
-        false => {}
-    }
-    value :: value_task^.task() catch |err| {
-        state^.failed = true
-        state^.failure = Some(err)
-        state^.done = true
-        out^.done = true
-        out^.failed = true
-        failure : mut ^mut Error = value_task^.alloc.create(Error)
-        failure^ = err
-        out^.failure = Some(failure)
-        return arg
-    }
-    value_ptr : mut ^mut T = value_task^.alloc.create(T)
-    value_ptr^ = value
-    out^.value = Some(value_ptr)
-    out^.done = true
-    out^.failed = false
-    out^.failure = None
-    state^.failed = false
-    state^.failure = None
-    state^.done = true
-    return arg
-}
-
-pub event_value_runner :: proc(T: type, arg: ^mut u8) void {
-    value_task : mut ^mut EventValueTask(T) = @ptrCast(^mut EventValueTask(T), arg)
-    state : mut ^mut FutureState = value_task^.state
-    out : mut ^mut FutureValue(T) = value_task^.out
-    match state^.canceled {
-        true => {
-            state^.failed = true
-            state^.failure = Some(Error.canceled)
-            state^.done = true
-            state^.joined = true
-            out^.done = true
-            out^.canceled = true
-            out^.failed = true
-            failure : mut ^mut Error = value_task^.alloc.create(Error)
-            failure^ = Error.canceled
-            out^.failure = Some(failure)
-            return
-        }
-        false => {}
-    }
-    value :: value_task^.task() catch |err| {
-        state^.failed = true
-        state^.failure = Some(err)
-        state^.done = true
-        state^.joined = true
-        out^.done = true
-        out^.failed = true
-        failure : mut ^mut Error = value_task^.alloc.create(Error)
-        failure^ = err
-        out^.failure = Some(failure)
-        return
-    }
-    value_ptr : mut ^mut T = value_task^.alloc.create(T)
-    value_ptr^ = value
-    out^.value = Some(value_ptr)
-    out^.done = true
-    out^.failed = false
-    out^.failure = None
-    state^.failed = false
-    state^.failure = None
-    state^.done = true
-    state^.joined = true
-    return
-}
-
-pub group :: proc() Group {
-    return Group.{
-        canceled: false,
-        completed: 0,
-        failed: false,
-        first_error: None,
-        head: None,
-        tail: None,
+future_error_code :: proc(err: Error) u8 {
+    match err {
+        .unsupported => { return 0 }
+        .concurrency_unavailable => { return 1 }
+        .interrupted => { return 2 }
+        .canceled => { return 3 }
+        .timeout => { return 4 }
+        .would_block => { return 5 }
+        .closed => { return 6 }
+        .broken_pipe => { return 7 }
+        .invalid_argument => { return 8 }
+        .out_of_memory => { return 9 }
+        .unexpected => { return 10 }
     }
 }
 
-pub buffer_reader :: proc(bytes: []u8) BufferReader {
-    return BufferReader.{
-        bytes: bytes,
-        cursor: 0,
+future_error_from_code :: proc(code: u8) Error {
+    match code {
+        0 => { return Error.unsupported }
+        1 => { return Error.concurrency_unavailable }
+        2 => { return Error.interrupted }
+        3 => { return Error.canceled }
+        4 => { return Error.timeout }
+        5 => { return Error.would_block }
+        6 => { return Error.closed }
+        7 => { return Error.broken_pipe }
+        8 => { return Error.invalid_argument }
+        9 => { return Error.out_of_memory }
+        10 => { return Error.unexpected }
+        _ => { return Error.unexpected }
     }
 }
 
-pub buffer_writer :: proc(bytes: []mut u8) BufferWriter {
-    return BufferWriter.{
-        bytes: bytes,
-        cursor: 0,
-    }
+pub buffer_reader :: proc(bytes: []u8) buffers.BufferReader {
+    return buffers.reader(bytes)
 }
 
-pub read_exact :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, out: []mut u8) Error!void {
-    copied : u64 = 0
-    keep_going : bool = true
-    match copied == out.len {
-        true => {
-            keep_going = false
-        }
-        false => {}
-    }
-    while keep_going {
-        try check_canceled(io)
-        count : u64 = try reader^.read(io, out[copied..])
-        match count == 0 {
-            true => {
-                return Error.broken_pipe
-            }
-            false => {}
-        }
-        copied = copied + count
-        match copied == out.len {
-            true => {
-                keep_going = false
-            }
-            false => {}
-        }
-    }
-    return
+pub buffer_writer :: proc(bytes: []mut u8) buffers.BufferWriter {
+    return buffers.writer(bytes)
 }
 
-pub write_exact :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!void {
-    try write_all(W, io, writer, bytes)
-    return
+pub limit_unlimited :: proc() Limit {
+    return limits.unlimited()
 }
 
-pub write_all :: proc(W: @conforms(Writer), io: Io, writer: ^mut W, bytes: []u8) Error!void {
-    copied : u64 = 0
-    keep_going : bool = true
-    match copied == bytes.len {
-        true => {
-            keep_going = false
-        }
-        false => {}
-    }
-    while keep_going {
-        try check_canceled(io)
-        count : u64 = try writer^.write(io, bytes[copied..])
-        match count == 0 {
-            true => {
-                return Error.broken_pipe
-            }
-            false => {}
-        }
-        copied = copied + count
-        match copied == bytes.len {
-            true => {
-                keep_going = false
-            }
-            false => {}
-        }
-    }
-    return
+pub limit_limited :: proc(n: u64) Limit {
+    return limits.limited(n)
 }
 
-pub read_all_alloc :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, alloc: Allocator, limit: Limit) Error![]mut u8 {
-    items : []mut u8 = alloc.alloc(u8, 1)
-    used : u64 = 0
-    keep_going : bool = true
-    while keep_going {
-        try check_canceled(io)
-        match limit {
-            .limited |max| => {
-                match used == max {
-                    true => {
-                        return items[0..used]
-                    }
-                    false => {}
-                }
-            }
-            .unlimited => {}
-        }
-
-        match used == items.len {
-            true => {
-                new_len : u64 = limit_min_int(limit, items.len * 2)
-                items = alloc.realloc(items, new_len)
-            }
-            false => {}
-        }
-
-        read_end : u64 = limit_min_int(limit, items.len)
-
-        count := try reader^.read(io, items[used..read_end])
-        match count == 0 {
-            true => {
-                return items[0..used]
-            }
-            false => {}
-        }
-        used = used + count
-    }
-    return items[0..used]
+pub limit_min :: proc(a: Limit, b: Limit) Limit {
+    return limits.min(a, b)
 }
 
-pub copy :: proc(R: @conforms(Reader), W: @conforms(Writer), io: Io, reader: ^mut R, writer: ^mut W, scratch: []mut u8) Error!u64 {
-    total : u64 = 0
-    keep_going : bool = true
-    while keep_going {
-        try check_canceled(io)
-        count := try reader^.read(io, scratch)
-        match count == 0 {
-            true => {
-                keep_going = false
-            }
-            false => {
-                try write_all(W, io, writer, scratch[0..count])
-                total = total + count
-            }
-        }
-    }
-    return total
+pub limit_min_int :: proc(limit: Limit, n: u64) u64 {
+    return limits.min_int(limit, n)
 }
 
-pub discard :: proc(R: @conforms(Reader), io: Io, reader: ^mut R, scratch: []mut u8) Error!u64 {
-    total : u64 = 0
-    keep_going : bool = true
-    while keep_going {
-        try check_canceled(io)
-        count := try reader^.read(io, scratch)
-        match count == 0 {
-            true => {
-                keep_going = false
-            }
-            false => {
-                total = total + count
-            }
-        }
-    }
-    return total
+pub limit_to_int :: proc(limit: Limit) ?u64 {
+    return limits.to_int(limit)
 }
 
-pub flush :: proc(W: @conforms(Flusher), io: Io, writer: ^mut W) Error!void {
-    try check_canceled(io)
-    try writer^.flush(io)
-    return
+pub limit_subtract :: proc(limit: Limit, amount: u64) ?Limit {
+    return limits.subtract(limit, amount)
+}
+
+pub limit_slice :: proc(limit: Limit, bytes: []u8) []u8 {
+    return limits.slice(limit, bytes)
+}
+
+pub limit_slice_mut :: proc(limit: Limit, bytes: []mut u8) []mut u8 {
+    return limits.slice_mut(limit, bytes)
 }
 
 pub check_canceled :: proc(io: Io) Error!void {
-    match io.cancel_requested() {
-        true => {
-            return Error.canceled
-        }
-        false => {
-            return
-        }
-    }
+    return context.check_canceled(io)
 }

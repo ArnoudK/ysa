@@ -1,69 +1,27 @@
 std :: @import("std")
 
 IndexEntry :: struct {
-    name : [](.c_alloc)mut u8,
+    name : []mut u8,
 }
 
 name_less :: proc(left: []u8, right: []u8) bool {
-    shared : u64 = left.len
-    match right.len < shared {
-        true => {
-            shared = right.len
-        }
-        false => {}
-    }
-    index : u64 = 0
-    while index < shared {
-        match left.ptr[index] < right.ptr[index] {
-            true => {
-                return true
-            }
-            false => {}
-        }
-        match left.ptr[index] > right.ptr[index] {
-            true => {
-                return false
-            }
-            false => {}
-        }
-        index = index + 1
-    }
-    return left.len < right.len
+    return std.bytes.less(left, right)
 }
 
-sort_entries :: proc(entries: ^mut std.alloc.ArrayList(IndexEntry)) void {
-    outer : u64 = 1
-    while outer < entries^.size {
-        inner : u64 = outer
-        while inner > 0 {
-            left_index :: inner - 1
-            left :: entries^.items[left_index]
-            right :: entries^.items[inner]
-            match name_less(right.name, left.name) {
-                true => {
-                    entries^.items[left_index] = right
-                    entries^.items[inner] = left
-                    inner = inner - 1
-                }
-                false => {
-                    inner = 0
-                }
-            }
-        }
-        outer = outer + 1
-    }
+entry_less :: proc(left: IndexEntry, right: IndexEntry) bool {
+    return name_less(left.name, right.name)
 }
 
 write_index :: proc(
     io_value: std.io.Io,
     output: ^mut std.file.File,
-    entries: std.alloc.ArrayList(IndexEntry),
+    entries: std.vec.Vec(IndexEntry),
     newline: []u8,
 ) std.io.Error!void {
     index : u64 = 0
-    while index < entries.size {
-        try std.io.write_all(std.file.File, io_value, output, entries.items[index].name)
-        try std.io.write_all(std.file.File, io_value, output, newline)
+    while index < entries.len {
+        try std.io.transfers.write_all(std.file.File, io_value, output, entries.storage[index].name)
+        try std.io.transfers.write_all(std.file.File, io_value, output, newline)
         index = index + 1
     }
     return
@@ -90,7 +48,7 @@ main :: proc(args: []string) u8 {
     newline :: raw.alloc(u8, 1)
     newline[0] = 10
     iterator : mut std.file.DirIterator = dir.iterate(directory_buffer)
-    entries : mut std.alloc.ArrayList(IndexEntry) = std.alloc.ArrayList(IndexEntry).init(alloc)
+    entries : mut std.vec.Vec(IndexEntry) = std.vec.Vec(IndexEntry).init(alloc)
     reading : bool = true
     while reading {
         entry :: iterator.next(io_value, scratch) catch |err| {
@@ -104,13 +62,8 @@ main :: proc(args: []string) u8 {
                 reading = false
             }
             false => {
-                name :: raw.alloc(u8, entry.name.len)
-                byte_index : u64 = 0
-                while byte_index < entry.name.len {
-                    name[byte_index] = entry.name[byte_index]
-                    byte_index = byte_index + 1
-                }
-                entries.append(alloc, IndexEntry.{name: name})
+                name :: std.bytes.clone(alloc, entry.name)
+                entries.append(IndexEntry.{name: name})
             }
         }
     }
@@ -118,17 +71,17 @@ main :: proc(args: []string) u8 {
         return 3
     }
 
-    sort_entries(^entries)
+    std.sort.insertion(IndexEntry, entries.items_mut(), entry_less)
     streams : mut std.file.Process = std.file.process()
     write_index(io_value, ^streams.stdout, entries, newline) catch |err| {
         return 4
     }
     index : u64 = 0
-    while index < entries.size {
-        raw.free(entries.items[index].name)
+    while index < entries.len {
+        raw.free(entries.storage[index].name)
         index = index + 1
     }
-    raw.free(entries.items)
+    entries.deinit()
     raw.free(newline)
     raw.free(scratch)
     raw.free(directory_buffer)

@@ -1,0 +1,37 @@
+pub clear_occupied :: proc(occupied: []mut bool) void {
+    index : u64 = 0
+    while index < occupied.len {
+        occupied[index] = false
+        index = index + 1
+    }
+}
+
+pub allocate_occupied :: proc(alloc: Allocator, capacity: u64) []mut bool {
+    occupied :: alloc.alloc(bool, capacity)
+    clear_occupied(occupied)
+    return occupied
+}
+
+pub find_slot :: proc(T: type, occupied: []bool, values: []T, hash: proc(value: T) u64, equal: proc(left: T, right: T) bool, value: T) u64 {
+    index : u64 = hash(value) % occupied.len
+    scanned : u64 = 0
+    while scanned < occupied.len {
+        match occupied[index] {
+            false => {
+                return index
+            }
+            true => {
+                match equal(values[index], value) {
+                    true => {
+                        return index
+                    }
+                    false => {}
+                }
+            }
+        }
+        next_index :: index + 1
+        index = next_index % occupied.len
+        scanned = scanned + 1
+    }
+    return index
+}

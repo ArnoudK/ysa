@@ -78,7 +78,7 @@ fn rvalue_uses_gc(value: &Rvalue) -> bool {
         Rvalue::AddressOf { ty, .. } => ty.uses_gc_managed_refs(),
         Rvalue::Cast { ty, value, .. } => ty.uses_gc_managed_refs() || operand_uses_gc(value),
         Rvalue::Not { operand, .. } => operand_uses_gc(operand),
-        Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => true,
+        Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } | Rvalue::GcSpawn { .. } => true,
         Rvalue::GcAllocator { gc, .. } | Rvalue::Collect { gc, .. } => operand_uses_gc(gc),
         Rvalue::Alloc {
             allocator_value,
@@ -124,6 +124,15 @@ fn rvalue_uses_gc(value: &Rvalue) -> bool {
             ty, callee, args, ..
         } => {
             ty.uses_gc_managed_refs() || operand_uses_gc(callee) || args.iter().any(operand_uses_gc)
+        }
+        Rvalue::Closure {
+            ty, environment, ..
+        } => ty.uses_gc_managed_refs() || operand_uses_gc(environment),
+        Rvalue::ProtocolObject { object, .. } => operand_uses_gc(object),
+        Rvalue::ProtocolCall {
+            ty, object, args, ..
+        } => {
+            ty.uses_gc_managed_refs() || operand_uses_gc(object) || args.iter().any(operand_uses_gc)
         }
         Rvalue::SliceIndex {
             element_ty,
@@ -211,6 +220,7 @@ pub(super) fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
         | Type::U16
         | Type::U32
         | Type::U64
+        | Type::Flags { .. }
         | Type::F32
         | Type::F64
         | Type::String
@@ -228,6 +238,7 @@ pub(super) fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
         | Type::LinkSet
         | Type::MemoryOrder
         | Type::Proc { .. }
+        | Type::DynamicProtocol(_)
         | Type::Module(_)
         | Type::Unknown => false,
         Type::Atomic(inner) | Type::Option(inner) => type_contains_gc_trace_edges(inner, mir),

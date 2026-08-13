@@ -276,8 +276,8 @@ specialization. The generated declaration has:
 
 Generated types referenced by the substituted signature must be reified before
 the specialized body is typechecked. This matters for signatures such as
-`^mut FutureValue(u8)`: the caller must see the concrete generated type, not
-the unspecialized `FutureValue(T)` placeholder.
+`^mut Future(u8)`: the caller must see the concrete generated type, not the
+unspecialized `Future(T)` placeholder.
 
 After elaboration freezes, final typechecking resolves calls directly to these
 generated procedure declarations. MIR receives only concrete runtime procedure

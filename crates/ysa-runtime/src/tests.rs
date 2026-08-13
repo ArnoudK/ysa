@@ -598,6 +598,7 @@ fn struct_projection_test_module() -> MirModule {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("vec2.ysa::main"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![
@@ -824,6 +825,7 @@ fn run_main_reports_allocator_kind_mismatch_for_runtime_allocator_value() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("allocator-mismatch.ysa::main"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![],
@@ -870,6 +872,71 @@ fn run_main_reports_allocator_kind_mismatch_for_runtime_allocator_value() {
 }
 
 #[test]
+fn executes_an_explicit_environment_callable() {
+    let parsed = parse(
+        r"
+            Environment :: struct { offset: i32 }
+            add_offset :: proc(environment: ^mut Environment, value: i32) i32 {
+                return environment^.offset + value
+            }
+            main :: proc() i32 {
+                alloc :: @createAlloc(.c_alloc)
+                environment : mut ^mut Environment = alloc.create(Environment)
+                environment^.offset = 40
+                callback : proc(value: i32) i32 = @closure(add_offset, environment)
+                result :: callback(2)
+                alloc.free(environment)
+                return result
+            }
+        ",
+    );
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(42)));
+}
+
+#[test]
+fn executes_an_explicit_dynamic_protocol_object() {
+    let parsed = parse(
+        r"
+            Adder :: protocol {
+                add :: proc(self: ^mut Self, amount: i32) i32
+            }
+            AnyAdder :: @protocol(Adder)
+            Counter :: struct {
+                value : mut i32,
+                add :: proc(self: ^mut Counter, amount: i32) i32 {
+                    self^.value = self^.value + amount
+                    return self^.value
+                }
+            }
+            main :: proc() i32 {
+                alloc :: @createAlloc(.c_alloc)
+                counter :: alloc.create(Counter)
+                counter^.value = 40
+                adder : AnyAdder = @protocol(Adder, counter)
+                result :: adder.add(2)
+                alloc.free(counter)
+                return result
+            }
+        ",
+    );
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(42)));
+}
+
+#[test]
 fn run_main_errors_on_extern_call() {
     let module = MirModule {
         source_path: Some("extern-call.ysa".to_string()),
@@ -878,6 +945,7 @@ fn run_main_errors_on_extern_call() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("extern-call.ysa::main"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -897,6 +965,8 @@ fn run_main_errors_on_extern_call() {
                         projections: ysa_mir::PlaceProjections::new(),
                     },
                     value: Rvalue::Call {
+                        c_variadic: false,
+                        fixed_param_count: 0,
                         source: SourceInfo {
                             span: Span::new(0, 0),
                         },

@@ -9,8 +9,8 @@ use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax as syntax;
 
 use crate::{
-    AggregateType, Decl, DeclInfo, DeclTable, ModuleId, ModuleInfo, ModuleKey, ModuleRegistry,
-    ProcTypeParam, SemanticModule, Type, Value, build_declared_module,
+    AggregateKind, AggregateType, Decl, DeclInfo, DeclTable, ModuleId, ModuleInfo, ModuleKey,
+    ModuleRegistry, ProcTypeParam, SemanticModule, StructTable, Type, Value, build_declared_module,
     collect_registration_requests, elaborate_declared_module_with_requests,
     syntax_visit::SyntaxVisitor, typecheck_elaborated_module,
 };
@@ -61,6 +61,9 @@ pub fn package_source_path(name: &str) -> String {
 /// Public standard library source path semantic operation.
 #[must_use]
 pub fn standard_library_source_path() -> String {
+    if let Some(root) = std::env::var_os("YSA_STD_ROOT") {
+        return normalize_path(&PathBuf::from(root).join("std.ysa"));
+    }
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir
         .parent()
@@ -225,12 +228,19 @@ fn insert_decl_info(table: &mut DeclTable, decl: &Decl, module_id: ModuleId) {
     match decl {
         Decl::Struct(item) => {
             table.register_container_parent(item.container_id, Some(item.parent_container_id));
-            let aggregate = Type::Aggregate(AggregateType {
+            let identity = AggregateType {
                 decl_id: item.decl_id,
                 module_key: Some(item.canonical_path.module.clone()),
                 generated_identity: item.generated_identity.clone(),
                 name: item.name.clone().into(),
-            });
+            };
+            let aggregate = match item.kind {
+                AggregateKind::Flags(repr) => Type::Flags {
+                    aggregate: identity,
+                    repr,
+                },
+                _ => Type::Aggregate(identity),
+            };
             table.insert(DeclInfo {
                 decl_id: item.decl_id,
                 module_id,
@@ -275,6 +285,7 @@ fn insert_decl_info(table: &mut DeclTable, decl: &Decl, module_id: ModuleId) {
         }
         Decl::Proc(item) => {
             let ty = Type::Proc {
+                c_variadic: false,
                 params: item
                     .params
                     .iter()
@@ -309,11 +320,20 @@ fn insert_decl_info(table: &mut DeclTable, decl: &Decl, module_id: ModuleId) {
 /// Public source module info semantic operation.
 #[must_use]
 pub fn source_module_info(module: &SemanticModule) -> ModuleInfo {
+    source_module_info_with_imports(module, &StructTable::default())
+}
+
+/// Builds source-module metadata while resolving layouts that contain imported aggregates.
+#[must_use]
+pub fn source_module_info_with_imports(
+    module: &SemanticModule,
+    imported_structs: &StructTable,
+) -> ModuleInfo {
     ModuleInfo {
         module_id: module.module_id,
         module_key: module.module_key.clone(),
         decls: source_module_decl_table(module),
-        structs: crate::source_module_struct_table(module),
+        structs: crate::struct_table_from_decls_with_imports(module.decls.iter(), imported_structs),
         proc_heads: module.proc_heads(),
         protocol_heads: module.protocol_heads(),
     }

@@ -1,0 +1,163 @@
+pub context :: @import("./context.ysa")
+pub limits :: @import("./limit.ysa")
+pub protocols :: @import("./protocol.ysa")
+
+pub Error :: context.Error
+pub Io :: context.Io
+pub Limit :: limits.Limit
+pub Reader :: protocols.Reader
+pub Writer :: protocols.Writer
+pub Flusher :: protocols.Flusher
+
+pub read_exact :: proc(R: @conforms(protocols.Reader), io: Io, reader: ^mut R, out: []mut u8) Error!void {
+    copied : u64 = 0
+    keep_going : bool = true
+    match copied == out.len {
+        true => { keep_going = false }
+        false => {}
+    }
+    while keep_going {
+        try context.check_canceled(io)
+        count : u64 = try reader^.read(io, out[copied..])
+        match count <= out.len - copied {
+            true => {}
+            false => { return Error.unexpected }
+        }
+        match count == 0 {
+            true => { return Error.broken_pipe }
+            false => {}
+        }
+        copied = copied + count
+        match copied == out.len {
+            true => { keep_going = false }
+            false => {}
+        }
+    }
+    return
+}
+
+pub write_all :: proc(W: @conforms(protocols.Writer), io: Io, writer: ^mut W, bytes: []u8) Error!void {
+    copied : u64 = 0
+    keep_going : bool = true
+    match copied == bytes.len {
+        true => { keep_going = false }
+        false => {}
+    }
+    while keep_going {
+        try context.check_canceled(io)
+        count : u64 = try writer^.write(io, bytes[copied..])
+        match count <= bytes.len - copied {
+            true => {}
+            false => { return Error.unexpected }
+        }
+        match count == 0 {
+            true => { return Error.broken_pipe }
+            false => {}
+        }
+        copied = copied + count
+        match copied == bytes.len {
+            true => { keep_going = false }
+            false => {}
+        }
+    }
+    return
+}
+
+pub read_all_alloc :: proc(R: @conforms(protocols.Reader), io: Io, reader: ^mut R, alloc: Allocator, limit: Limit) Error![]mut u8 {
+    items : []mut u8 = alloc.alloc(u8, 1)
+    used : u64 = 0
+    keep_going : bool = true
+    while keep_going {
+        try context.check_canceled(io)
+        match limit {
+            .limited |max| if used == max => { return items[0..used] }
+            .limited |_| => {}
+            .unlimited => {}
+        }
+        match used == items.len {
+            true => { items = alloc.realloc(items, limits.min_int(limit, items.len * 2)) }
+            false => {}
+        }
+        read_end : u64 = limits.min_int(limit, items.len)
+        count : u64 = try reader^.read(io, items[used..read_end])
+        match count <= read_end - used {
+            true => {}
+            false => { return Error.unexpected }
+        }
+        match count == 0 {
+            true => { return items[0..used] }
+            false => {}
+        }
+        used = used + count
+    }
+    return items[0..used]
+}
+
+pub copy :: proc(R: @conforms(protocols.Reader), W: @conforms(protocols.Writer), io: Io, reader: ^mut R, writer: ^mut W, scratch: []mut u8) Error!u64 {
+    match scratch.len == 0 {
+        true => { return Error.invalid_argument }
+        false => {}
+    }
+    total : u64 = 0
+    keep_going : bool = true
+    while keep_going {
+        try context.check_canceled(io)
+        count : u64 = try reader^.read(io, scratch)
+        match count <= scratch.len {
+            true => {}
+            false => { return Error.unexpected }
+        }
+        match count == 0 {
+            true => { keep_going = false }
+            false => {
+                written : u64 = 0
+                writing : bool = true
+                while writing {
+                    part : u64 = try writer^.write(io, scratch[written..count])
+                    match part <= count - written {
+                        true => {}
+                        false => { return Error.unexpected }
+                    }
+                    match part == 0 {
+                        true => { return Error.broken_pipe }
+                        false => {}
+                    }
+                    written = written + part
+                    match written == count {
+                        true => { writing = false }
+                        false => {}
+                    }
+                }
+                total = total + count
+            }
+        }
+    }
+    return total
+}
+
+pub discard :: proc(R: @conforms(protocols.Reader), io: Io, reader: ^mut R, scratch: []mut u8) Error!u64 {
+    match scratch.len == 0 {
+        true => { return Error.invalid_argument }
+        false => {}
+    }
+    total : u64 = 0
+    keep_going : bool = true
+    while keep_going {
+        try context.check_canceled(io)
+        count : u64 = try reader^.read(io, scratch)
+        match count <= scratch.len {
+            true => {}
+            false => { return Error.unexpected }
+        }
+        match count == 0 {
+            true => { keep_going = false }
+            false => { total = total + count }
+        }
+    }
+    return total
+}
+
+pub flush :: proc(W: @conforms(protocols.Flusher), io: Io, writer: ^mut W) Error!void {
+    try context.check_canceled(io)
+    return writer^.flush(io)
+}

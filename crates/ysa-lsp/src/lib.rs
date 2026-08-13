@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use ysa_db::{DefinitionLocation, LineColumn, LocatedDiagnostic, LspWorkspace};
+use ysa_db::{DefinitionLocation, LineColumn, LocatedDiagnostic, LspWorkspace, SemanticTokenKind};
 use ysa_diagnostics::Severity;
 
 /// Runs the built-in YSA language server over standard input and output.
@@ -99,6 +99,23 @@ impl<W: Write> LspServer<W> {
                 }
                 "textDocument/completion" => {
                     let result = completion_result(&self.workspace, &message);
+                    self.respond(id, &result)?;
+                }
+                "textDocument/signatureHelp" => {
+                    let result =
+                        signature_help_result(&self.workspace, &message).unwrap_or(Value::Null);
+                    self.respond(id, &result)?;
+                }
+                "textDocument/semanticTokens/full" => {
+                    let result = semantic_tokens_result(&self.workspace, &message);
+                    self.respond(id, &result)?;
+                }
+                "textDocument/inlayHint" => {
+                    let result = inlay_hints_result(&self.workspace, &message);
+                    self.respond(id, &result)?;
+                }
+                "textDocument/codeAction" => {
+                    let result = code_actions_result(&self.workspace, &message);
                     self.respond(id, &result)?;
                 }
                 _ => {
@@ -227,6 +244,18 @@ fn initialize_result() -> Value {
             "completionProvider": {
                 "triggerCharacters": ["."]
             },
+            "signatureHelpProvider": {
+                "triggerCharacters": ["(", ","]
+            },
+            "semanticTokensProvider": {
+                "legend": {
+                    "tokenTypes": ["type", "interface", "function", "variable"],
+                    "tokenModifiers": []
+                },
+                "full": true
+            },
+            "inlayHintProvider": true,
+            "codeActionProvider": true,
         },
         "serverInfo": {
             "name": "ysa",
@@ -378,6 +407,130 @@ fn completion_result(workspace: &LspWorkspace, message: &Value) -> Value {
         })
         .collect::<Vec<_>>();
     json!(items)
+}
+
+fn signature_help_result(workspace: &LspWorkspace, message: &Value) -> Option<Value> {
+    let (path, offset) = path_and_offset(workspace, message)?;
+    let help = workspace.signature_help_at(&path, offset)?;
+    Some(json!({
+        "signatures": [{
+            "label": help.label,
+            "parameters": help.parameters.into_iter().map(|label| json!({ "label": label })).collect::<Vec<_>>(),
+        }],
+        "activeSignature": 0,
+        "activeParameter": help.active_parameter,
+    }))
+}
+
+fn semantic_tokens_result(workspace: &LspWorkspace, message: &Value) -> Value {
+    let Some(path) = text_document_path(message) else {
+        return json!({ "data": [] });
+    };
+    let Some(source_id) = workspace.source_id_for_path(&path) else {
+        return json!({ "data": [] });
+    };
+    let source = workspace.database().source(source_id);
+    let mut previous_line = 0usize;
+    let mut previous_column = 0usize;
+    let mut data = Vec::<usize>::new();
+    for token in workspace.semantic_tokens(&path) {
+        let start = line_column_for_offset(&source.text, token.span.start);
+        let zero_line = start.line.saturating_sub(1);
+        let zero_column = start.column.saturating_sub(1);
+        let delta_line = zero_line.saturating_sub(previous_line);
+        let delta_column = if delta_line == 0 {
+            zero_column.saturating_sub(previous_column)
+        } else {
+            zero_column
+        };
+        data.extend([
+            delta_line,
+            delta_column,
+            token.span.end.saturating_sub(token.span.start),
+            match token.kind {
+                SemanticTokenKind::Type => 0,
+                SemanticTokenKind::Interface => 1,
+                SemanticTokenKind::Function => 2,
+                SemanticTokenKind::Variable => 3,
+            },
+            0,
+        ]);
+        previous_line = zero_line;
+        previous_column = zero_column;
+    }
+    json!({ "data": data })
+}
+
+fn inlay_hints_result(workspace: &LspWorkspace, message: &Value) -> Value {
+    let Some(path) = text_document_path(message) else {
+        return json!([]);
+    };
+    let Some(source_id) = workspace.source_id_for_path(&path) else {
+        return json!([]);
+    };
+    let source = workspace.database().source(source_id);
+    json!(
+        workspace
+            .inlay_hints(&path)
+            .into_iter()
+            .map(|hint| {
+                let position = line_column_for_offset(&source.text, hint.position);
+                json!({
+                    "position": {
+                        "line": position.line.saturating_sub(1),
+                        "character": position.column.saturating_sub(1),
+                    },
+                    "label": hint.label,
+                    "kind": 1,
+                    "paddingLeft": true,
+                })
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+fn code_actions_result(workspace: &LspWorkspace, message: &Value) -> Value {
+    let Some(path) = text_document_path(message) else {
+        return json!([]);
+    };
+    let Some(source_id) = workspace.source_id_for_path(&path) else {
+        return json!([]);
+    };
+    let source = workspace.database().source(source_id);
+    let Some(range) = message.get("params").and_then(|params| params.get("range")) else {
+        return json!([]);
+    };
+    let Some(start) = lsp_position_offset(&source.text, range.get("start")) else {
+        return json!([]);
+    };
+    let Some(end) = lsp_position_offset(&source.text, range.get("end")) else {
+        return json!([]);
+    };
+    json!(
+        workspace
+            .code_actions(&path, ysa_diagnostics::Span::new(start, end))
+            .into_iter()
+            .map(|action| json!({
+                "title": action.title,
+                "kind": "quickfix",
+                "edit": {
+                    "changes": {
+                        path_to_uri(&path): [{
+                            "range": lsp_range_from_span(&source.text, action.span),
+                            "newText": action.new_text,
+                        }]
+                    }
+                }
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+fn lsp_position_offset(text: &str, position: Option<&Value>) -> Option<usize> {
+    let position = position?;
+    let line = usize::try_from(position.get("line")?.as_u64()?).ok()?;
+    let character = usize::try_from(position.get("character")?.as_u64()?).ok()?;
+    Some(offset_for_lsp_position(text, line, character))
 }
 
 fn path_and_offset(workspace: &LspWorkspace, message: &Value) -> Option<(String, usize)> {
@@ -587,6 +740,10 @@ mod tests {
         assert!(response.contains("\"renameProvider\":true"));
         assert!(response.contains("\"documentFormattingProvider\":true"));
         assert!(response.contains("\"completionProvider\""));
+        assert!(response.contains("\"signatureHelpProvider\""));
+        assert!(response.contains("\"semanticTokensProvider\""));
+        assert!(response.contains("\"inlayHintProvider\":true"));
+        assert!(response.contains("\"codeActionProvider\":true"));
     }
 
     #[test]
@@ -1153,6 +1310,122 @@ mod tests {
         let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":11"));
         assert!(response.contains("\"label\":\"@target\""));
+    }
+
+    #[test]
+    fn signature_help_reports_resolved_parameters_and_active_argument() {
+        let source = "choose :: proc(left: i32, right: i64) bool {\n    return true\n}\nmain :: proc() bool {\n    return choose(1, 2)\n}\n";
+        let input = framed_messages([
+            did_open_message("src/main.ysa", source),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "textDocument/signatureHelp",
+                "params": {
+                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "position": { "line": 4, "character": 21 },
+                },
+            })
+            .to_string(),
+        ]);
+        let mut output = Vec::new();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
+
+        let response = String::from_utf8(output).required();
+        assert!(response.contains("\"id\":12"));
+        assert!(response.contains("proc(left: i32, right: i64) bool"));
+        assert!(response.contains("\"activeParameter\":1"));
+    }
+
+    #[test]
+    fn semantic_tokens_response_uses_declared_legend_indices() {
+        let source = "Count :: struct {}\nmain :: proc() Count { return Count.{} }\n";
+        let input = framed_messages([
+            did_open_message("src/main.ysa", source),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "textDocument/semanticTokens/full",
+                "params": {
+                    "textDocument": { "uri": "file://src/main.ysa" },
+                },
+            })
+            .to_string(),
+        ]);
+        let mut output = Vec::new();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
+
+        let response = String::from_utf8(output).required();
+        assert!(response.contains("\"id\":13"));
+        assert!(response.contains("\"data\":["));
+    }
+
+    #[test]
+    fn inlay_hint_response_reports_inferred_binding_type() {
+        let source = "main :: proc(input: i32) i32 {\n    copy :: input\n    return copy\n}\n";
+        let input = framed_messages([
+            did_open_message("src/main.ysa", source),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "textDocument/inlayHint",
+                "params": {
+                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 3, "character": 0 }
+                    }
+                },
+            })
+            .to_string(),
+        ]);
+        let mut output = Vec::new();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
+
+        let response = String::from_utf8(output).required();
+        assert!(response.contains("\"id\":14"));
+        assert!(response.contains("\"label\":\": i32\""));
+    }
+
+    #[test]
+    fn code_action_response_offers_try_for_error_union_guidance() {
+        let source = "Failure :: error { bad, }\nparse :: proc() Failure!i32 { return Failure.bad }\nmain :: proc() Failure!i32 {\n    value : i32 = parse()\n    return value\n}\n";
+        let input = framed_messages([
+            did_open_message("src/main.ysa", source),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 15,
+                "method": "textDocument/codeAction",
+                "params": {
+                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 5, "character": 1 }
+                    },
+                    "context": { "diagnostics": [] }
+                },
+            })
+            .to_string(),
+        ]);
+        let mut output = Vec::new();
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
+
+        let response = String::from_utf8(output).required();
+        assert!(response.contains("\"id\":15"));
+        assert!(response.contains("Propagate the error union with `try`"));
+        assert!(response.contains("\"newText\":\"try \""));
     }
 
     fn did_open_message(path: &str, source: &str) -> String {

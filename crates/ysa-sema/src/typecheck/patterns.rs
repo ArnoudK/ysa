@@ -16,13 +16,17 @@ pub(crate) fn lookup_field_decl<'a>(
                 .get_aggregate(aggregate)
                 .and_then(|info| match info.kind {
                     AggregateKind::Struct => info.fields.get(field),
-                    AggregateKind::Tag => None,
+                    AggregateKind::Tag | AggregateKind::Flags(_) | AggregateKind::Opaque => None,
                 })
         }
         _ => None,
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "all aggregate field diagnostics stay consistent"
+)]
 pub(crate) fn lookup_field_type(
     ty: &Type,
     field: &str,
@@ -49,6 +53,21 @@ pub(crate) fn lookup_field_type(
                     diagnostics.push(Diagnostic::missing_tag_value_field(
                         aggregate.name.as_ref(),
                         field,
+                        Some(field_span),
+                    ));
+                    None
+                }
+                AggregateKind::Flags(_) => {
+                    diagnostics.push(Diagnostic::invalid_struct_literal_target(
+                        aggregate.name.to_string(),
+                        Some(field_span),
+                    ));
+                    None
+                }
+                AggregateKind::Opaque => {
+                    diagnostics.push(Diagnostic::opaque_operation(
+                        aggregate.name.as_ref(),
+                        "field access",
                         Some(field_span),
                     ));
                     None

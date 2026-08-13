@@ -88,6 +88,26 @@ remainder has the sign of the dividend. YSA does not use C integer promotion.
 Wrapping and saturating arithmetic are **planned explicit builtins**; ordinary
 operators never silently select those behaviors.
 
+## Flags
+
+A flags type is a nominal bit set with an explicit unsigned representation:
+
+```ysa
+Access :: flags(u8) {
+    read,
+    write,
+}
+```
+
+Members receive bits in declaration order, beginning at bit zero. `Access.read`
+is a single-member value, `Access.{ read, write }` is a set literal, and
+`Access.{}` is empty. `bAnd`, `bOr`, and `bXor` require two values of the same
+flags type; flags do not implicitly convert to integers or to another flags
+type. The intrinsic methods `has_all`, `has_any`, and `without` also require the
+same nominal type. Flags are scalar values and use their backing integer in the
+C ABI. A flags value is not a closed variant, so matching it is not exhaustive
+over the declared members.
+
 ## Control flow and cleanup
 
 `match`, `while`, and range `for` are statement-level control flow. `break` and
@@ -111,6 +131,13 @@ runs active deferred blocks. YSA has no exceptions and no implicit unwinding.
 All paths that consume an option or error union must handle or propagate the
 failure case. The compiler reports an unhandled value at its source use.
 
+Public standard-library operations translate platform return codes and
+thread-local error state immediately into typed error unions. Ambient helpers
+such as `last_error`, `clear_error`, and raw integer error conversion are not
+part of the supported facade. The explicit `std.platform` layer owns raw C ABI
+bindings; higher layers must capture an operation's error before performing
+cleanup that could overwrite platform state.
+
 ## Matching
 
 Patterns are tested in source order and the first matching arm executes. `_` is
@@ -122,8 +149,11 @@ Matches over closed domains must be exhaustive. Duplicate or subsumed arms are
 unreachable and must be diagnosed. Exhaustiveness is implemented for booleans,
 options, tags, errors, and target selectors; integer ranges still require `_`
 because the integer domain is not inferred from a finite list of arms.
-Nested struct/payload and guarded patterns are **planned**; unsupported pattern
-forms are rejected rather than assigned approximate semantics.
+Patterns recurse through option payloads, tag and error-union payload slots, and
+named struct fields. A guard follows the complete pattern with `if`; bindings
+from every nested pattern are visible to that guard and its arm. Exhaustiveness
+and unreachable-arm analysis use the same ordered recursive pattern tree as
+compile-time execution, MIR, and native lowering.
 
 ## Memory, pointers, and aliasing
 
@@ -165,13 +195,49 @@ Procedures have statically checked parameter and result types. Arguments are
 passed by value unless their type is a pointer or view. Evaluation order remains
 left to right regardless of the native ABI.
 
-Noncapturing procedure references exist where supported. Capturing function
-values and their single closure representation are **planned**.
+Every procedure value has one runtime representation: a code pointer and an
+environment pointer. Named noncapturing procedures carry a null environment.
+Captures are explicit; YSA has no implicit lexical capture or implicit closure
+allocation. `@closure(code, environment)` accepts a named environment-taking
+procedure, removes its first parameter from the resulting callable type, and
+stores the supplied non-GC environment pointer:
 
-Protocol constraints use static dispatch by default. Explicit dynamic protocol
-objects through `@protocol(P)` are **planned** and will consist of an object
-pointer plus method table. The compiler must not introduce dynamic dispatch
-implicitly.
+```ysa
+Environment :: struct { offset: i32 }
+
+add_offset :: proc(environment: ^mut Environment, value: i32) i32 {
+    return environment^.offset + value
+}
+
+alloc :: @createAlloc(.c_alloc)
+environment : mut ^mut Environment = alloc.create(Environment)
+environment^.offset = 40
+callback : proc(value: i32) i32 = @closure(add_offset, environment)
+result :: callback(2)
+alloc.free(environment)
+```
+
+The caller chooses and owns environment storage and must keep it alive through
+the callable's final use. Stack and GC-managed environment pointers are
+rejected. Indirect calls, threaded task values, and callback arguments
+use the same two-pointer value. A C callback receives only the code pointer, so
+a capturing callable is rejected at that boundary; stateful C callbacks use an
+explicit userdata parameter plus a named noncapturing trampoline.
+
+Protocol constraints use static dispatch by default. `@protocol(P)` constructs
+the explicit dynamic type, and `@protocol(P, object_pointer)` erases a
+conforming object behind that type. The runtime value is exactly two pointers:
+the object and a compiler-generated immutable method table. Calls on the
+dynamic value dispatch through declaration-order table slots; no static call is
+silently converted to dynamic dispatch.
+
+The object pointer remains caller-owned and must outlive every use of the
+dynamic value. The compiler rejects stack and GC-managed objects because the
+two-pointer value neither extends a stack lifetime nor owns a GC retention
+root. Dynamic protocol methods require `Self` only in their first receiver
+parameter; exposing the erased concrete type through another parameter or the
+result is rejected. Dynamic implementations that use the GC are rejected at
+MIR validation until the dynamic call ABI can carry the owning GC runtime.
 
 ## Compile time
 
@@ -221,9 +287,41 @@ conflicting non-atomic accesses, or mixing ordinary and atomic access to the
 same storage, is an invalid program. Initialization before the value is shared
 is not an atomic access.
 
-Thread lifecycle and higher-level `std.sync` primitives remain active milestone
-work. Until those APIs are complete, platform thread wrappers must register
-threads with the GC before executing managed YSA code.
+`std.sync` exposes allocator-owned opaque `Mutex` and `Condition` handles. Their
+lifecycle is explicit: `mutex_create(alloc, ^out)` / `mutex_destroy(alloc,
+mutex)` and `condition_create(alloc, ^out)` / `condition_destroy(alloc,
+condition)`. Mutex lock/unlock and condition wait/signal/broadcast receive an
+`Io` value and return `std.io.Error!void`. A successful condition wait atomically releases
+the supplied mutex while blocked and reacquires it before returning; callers
+must test their predicate in a loop because wakeups can be spurious. Native
+storage is private to the Linux platform module, so initialized pthread objects
+cannot be copied as YSA values.
+
+GC-aware native threads are started directly from their owning collector:
+
+```ysa
+worker :: proc(arg: ^mut u8) ^mut u8 {
+    gc :: @createGC()
+    _ = gc.collect()
+    return arg
+}
+
+gc :: @createGC()
+handle : mut u64 = 0
+status :: gc.spawn(worker, @null(^mut u8), ^handle)
+std.thread.join(io, std.thread.Handle.{ id: handle }) catch |err| {
+    return err
+}
+```
+
+`gc.spawn` accepts only a named `proc(arg: ^mut u8) ^mut u8` entry that uses
+the owning GC. It waits until the new native thread is registered before it
+returns. The trampoline enters managed execution before calling user code,
+publishes an empty final root state after the entry returns, waits out any
+active collection, and unregisters before `join` completes. The owner must join
+every spawned handle before its `GC` value leaves scope. Ordinary native calls
+made by registered threads publish exact roots and leave managed execution even
+when the immediate wrapper itself does not allocate through the GC.
 
 ## Foreign function interface
 
@@ -241,23 +339,65 @@ Native dependency inputs are declared only through source-level `@link` values.
 target-specific selection uses ordinary compile-time `@target()` matching.
 
 Noncapturing procedures with C-compatible parameter and result types can be
-passed explicitly as callbacks in an extern C signature. Callback signatures
-are validated recursively at the source declaration. A callback that needs
-state receives an explicit userdata pointer; its noncapturing trampoline casts
-that pointer back to the wrapper-owned state. Native code may retain neither
-userdata nor GC-managed references beyond the lifetime promised by that
-wrapper.
+passed explicitly as callbacks in an extern C signature. Every callback
+parameter has one named lifetime binding. A synchronous callback declaration
+uses `@callbackBorrowed("callback", "userdata")`; native code may invoke that
+callback and borrow its optional userdata only during the dynamic call. An API
+that stores both values uses `@callbackRetained("callback", "userdata")`.
+Bindings name actual procedure-typed and pointer-typed parameters, so misspelled,
+duplicate, missing, and mismatched policies are located declaration errors.
 
-Capturing closures are never converted to C callbacks implicitly. Opaque typed
-handles, explicit exported symbols, and C-variadic calls remain active milestone
-work. YSA cannot declare a C-variadic procedure body, and YSA names and layouts
+At a call, the callback must be a statically known named noncapturing procedure.
+Retained userdata cannot be GC-managed storage or a direct address into the
+current stack frame. Its owner must keep explicitly allocated storage alive
+through the native API's final callback use and release it afterward. `.gc_unsafe`
+continues to mean a dynamic call-only GC borrow; it never permits retention.
+Ownership does not transfer implicitly, and YSA currently provides no native
+ownership-transfer annotation.
+
+Capturing closures are never converted to C callbacks implicitly. A module can
+declare a representation-hidden handle with `pub Handle :: opaque`. Other
+modules may use `^Handle` in typed pointer and C FFI signatures, but cannot
+construct `Handle`, access fields, use it by value, or cast its pointers. The
+defining module may cast its pointers to implement a native wrapper.
+
+C-variadic imports are written as an extern procedure type whose final marker
+is `..`, for example `proc(format: [*]u8, ..) i32`. Every argument after the
+fixed parameters must be wrapped in `@cVarArg(value)`. That conversion applies
+the C default argument promotions (small integers and booleans to `i32`, and
+`f32` to `f64`) explicitly in MIR and native lowering. YSA procedure
+definitions cannot be variadic.
+
+Native C exports are explicit top-level directives:
+
+```ysa
+@export(.c, "ysa_add", add)
+
+add :: proc(left: i32, right: i32) i32 {
+    return left + right
+}
+```
+
+The third argument resolves to an ordinary local procedure by declaration
+identity; it is not a string-based lookup. Export symbols and exported
+procedures must be unique across the package. Export references participate in
+definition, reference, rename, and semantic-token queries, and an exported
+library procedure remains reachable without a `main` procedure.
+
+An exported definition must be non-comptime, non-variadic, and use only the C
+ABI types implemented for definitions on the selected target: `void`, booleans,
+fixed-width integers, floats, raw pointers, unknown-length pointer arrays, and
+noncapturing C-compatible procedure values. By-value aggregates are rejected
+until definition-side aggregate ABI lowering is implemented. Exported bodies
+cannot enable or expose the YSA garbage collector. Every rejected export is
+reported at its source directive; YSA declaration names and unexported layouts
 are not a stable C ABI.
 
 ## Diagnostics and invalid programs
 
 Invalid source must never crash the compiler. Every user-facing error or warning
-has a source path and span when it originates in source, explains the violated
-rule, and should suggest a valid correction when one is unambiguous.
+has a source path and span when it originates in source. It explains the
+violated rule. It can suggest a valid correction when one is unambiguous.
 
 Malformed internal MIR is rejected by validation before interpretation or code
 generation. Internal invariant failures are compiler bugs, not language

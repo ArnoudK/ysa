@@ -1,0 +1,227 @@
+pub builders :: @import("./text/builder.ysa")
+
+pub Error :: error {
+    invalid_utf8,
+}
+
+pub Text :: struct {
+    bytes : []u8,
+}
+
+pub Scalars :: struct {
+    text : Text,
+    cursor : u64,
+
+    next :: proc(self: ^mut Scalars) ?u32 {
+        match self^.cursor == self^.text.bytes.len {
+            true => {
+                return None
+            }
+            false => {}
+        }
+        first :: self^.text.bytes[self^.cursor]
+        width :: scalar_width(first)
+        value : u32 = 0
+        match width == 1 {
+            true => {
+                value = @intCast(u32, first)
+            }
+            false => {
+                prefix_mask : u8 = 127
+                match width == 2 {
+                    true => {
+                        prefix_mask = 31
+                    }
+                    false => {
+                        match width == 3 {
+                            true => {
+                                prefix_mask = 15
+                            }
+                            false => {
+                                prefix_mask = 7
+                            }
+                        }
+                    }
+                }
+                value = @intCast(u32, first bAnd prefix_mask)
+                offset : u64 = 1
+                while offset < width {
+                    continuation :: self^.text.bytes[self^.cursor + offset]
+                    value = value * 64 + @intCast(u32, continuation bAnd 63)
+                    offset = offset + 1
+                }
+            }
+        }
+        self^.cursor = self^.cursor + width
+        return Some(value)
+    }
+}
+
+pub validate :: proc(bytes: []u8) Error!Text {
+    cursor : u64 = 0
+    while cursor < bytes.len {
+        first :: bytes[cursor]
+        width :: scalar_width(first)
+        match width == 0 {
+            true => {
+                return Error.invalid_utf8
+            }
+            false => {}
+        }
+        match cursor + width > bytes.len {
+            true => {
+                return Error.invalid_utf8
+            }
+            false => {}
+        }
+        offset : u64 = 1
+        while offset < width {
+            continuation :: bytes[cursor + offset]
+            match continuation bAnd 192 == 128 {
+                true => {}
+                false => {
+                    return Error.invalid_utf8
+                }
+            }
+            offset = offset + 1
+        }
+        scalar :: decode_scalar(bytes[cursor..cursor + width], width)
+        match scalar_is_canonical(scalar, width) {
+            true => {}
+            false => {
+                return Error.invalid_utf8
+            }
+        }
+        cursor = cursor + width
+    }
+    return Text.{bytes: bytes}
+}
+
+pub scalars :: proc(text: Text) Scalars {
+    return Scalars.{
+        text: text,
+        cursor: 0,
+    }
+}
+
+pub builder :: proc(alloc: Allocator) builders.Builder {
+    return builders.init(alloc)
+}
+
+pub append_text :: proc(out: ^mut builders.Builder, text: Text) void {
+    out^.append_validated_bytes(text.bytes)
+}
+
+pub built_text :: proc(out: builders.Builder) Text {
+    return Text.{ bytes: out.bytes() }
+}
+
+scalar_width :: proc(first: u8) u64 {
+    match first < 128 {
+        true => {
+            return 1
+        }
+        false => {}
+    }
+    match first bAnd 224 == 192 {
+        true => {
+            return 2
+        }
+        false => {}
+    }
+    match first bAnd 240 == 224 {
+        true => {
+            return 3
+        }
+        false => {}
+    }
+    match first bAnd 248 == 240 {
+        true => {
+            return 4
+        }
+        false => {
+            return 0
+        }
+    }
+}
+
+decode_scalar :: proc(bytes: []u8, width: u64) u32 {
+    first :: bytes[0]
+    match width == 1 {
+        true => {
+            return @intCast(u32, first)
+        }
+        false => {}
+    }
+    mask : u8 = 7
+    match width == 2 {
+        true => {
+            mask = 31
+        }
+        false => {
+            match width == 3 {
+                true => {
+                    mask = 15
+                }
+                false => {}
+            }
+        }
+    }
+    value : u32 = @intCast(u32, first bAnd mask)
+    offset : u64 = 1
+    while offset < width {
+        value = value * 64 + @intCast(u32, bytes[offset] bAnd 63)
+        offset = offset + 1
+    }
+    return value
+}
+
+scalar_is_canonical :: proc(value: u32, width: u64) bool {
+    match width == 2 {
+        true => {
+            match value < 128 {
+                true => {
+                    return false
+                }
+                false => {}
+            }
+        }
+        false => {}
+    }
+    match width == 3 {
+        true => {
+            match value < 2048 {
+                true => {
+                    return false
+                }
+                false => {}
+            }
+        }
+        false => {}
+    }
+    match width == 4 {
+        true => {
+            match value < 65536 {
+                true => {
+                    return false
+                }
+                false => {}
+            }
+        }
+        false => {}
+    }
+    match value > 1114111 {
+        true => {
+            return false
+        }
+        false => {}
+    }
+    match value < 55296 {
+        true => {
+            return true
+        }
+        false => {
+            return value > 57343
+        }
+    }
+}

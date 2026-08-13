@@ -1,7 +1,13 @@
 pub linux_file :: @import("./linux/file.ysa")
 pub linux_time :: @import("./linux/time.ysa")
 pub linux_thread :: @import("./linux/thread.ysa")
+pub linux_sync :: @import("./linux/sync.ysa")
 pub linux_event :: @import("./linux/event.ysa")
+pub linux_process :: @import("./linux/process.ysa")
+pub linux_net :: @import("./linux/net.ysa")
+pub linux_dns :: @import("./linux/dns.ysa")
+pub linux_signal :: @import("./linux/signal.ysa")
+pub linux_terminal :: @import("./linux/terminal.ysa")
 
 pub file_for_target :: comptime proc() type {
     match @target().os {
@@ -36,6 +42,17 @@ pub thread_for_target :: comptime proc() type {
     }
 }
 
+pub sync_for_target :: comptime proc() type {
+    match @target().os {
+        .linux => {
+            return linux_sync
+        }
+        _ => {
+            @compileError("std.platform.sync is not implemented for this target")
+        }
+    }
+}
+
 pub event_for_target :: comptime proc() type {
     match @target().os {
         .linux => {
@@ -47,7 +64,68 @@ pub event_for_target :: comptime proc() type {
     }
 }
 
+pub process_for_target :: comptime proc() type {
+    match @target().os {
+        .linux => {
+            return linux_process
+        }
+        _ => {
+            @compileError("std.platform.process is not implemented for this target")
+        }
+    }
+}
+
+pub net_for_target :: comptime proc() type {
+    match @target().os {
+        .linux => {
+            return linux_net
+        }
+        _ => {
+            @compileError("std.platform.net is not implemented for this target")
+        }
+    }
+}
+
+pub dns_for_target :: comptime proc() type {
+    match @target().os {
+        .linux => {
+            return linux_dns
+        }
+        _ => {
+            @compileError("std.platform.dns is not implemented for this target")
+        }
+    }
+}
+
+pub signal_for_target :: comptime proc() type {
+    match @target().os {
+        .linux => {
+            return linux_signal
+        }
+        _ => {
+            @compileError("std.platform.signal is not implemented for this target")
+        }
+    }
+}
+
+pub terminal_for_target :: comptime proc() type {
+    match @target().os {
+        .linux => {
+            return linux_terminal
+        }
+        _ => {
+            @compileError("std.platform.terminal is not implemented for this target")
+        }
+    }
+}
+
 pub file :: file_for_target()
 pub time :: time_for_target()
 pub thread :: thread_for_target()
+pub sync :: sync_for_target()
 pub event :: event_for_target()
+pub process :: process_for_target()
+pub net :: net_for_target()
+pub dns :: dns_for_target()
+pub signal :: signal_for_target()
+pub terminal :: terminal_for_target()

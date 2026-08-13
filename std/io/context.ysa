@@ -1,0 +1,645 @@
+time_platform :: @import("../platform/time.ysa")
+thread_platform :: @import("../platform/thread.ysa")
+times :: @import("./time.ysa")
+errors :: @import("./error.ysa")
+
+pub model :: @import("./model.ysa")
+tasks :: @import("./task.ysa")
+
+pub Error :: model.Error
+pub Mode :: model.Mode
+pub Group :: model.Group
+pub TaskFuture :: model.TaskFuture
+
+pub FutureState :: model.FutureState
+
+ThreadTask :: struct {
+    task : proc(io: Io) Error!void,
+    io : Io,
+    state : ^mut FutureState,
+    alloc : Allocator,
+}
+
+ThreadValueTask :: comptime proc(T: type) type {
+    return struct {
+        task : proc(io: Io) Error!T,
+        io : Io,
+        state : ^mut FutureState,
+        alloc : Allocator,
+    }
+}
+
+thread_start :: proc(arg: [*]mut u8) [*]mut u8 {
+    thread_task : mut ^mut ThreadTask = @ptrCast(^mut ThreadTask, arg)
+    state : mut ^mut FutureState = thread_task^.state
+    thread_task^.task(thread_task^.io) catch |err| {
+        state^.failed = true
+        state^.failure = Some(err)
+        state^.done = true
+        thread_task^.alloc.free(thread_task)
+        return arg
+    }
+    state^.failed = false
+    state^.failure = None
+    state^.done = true
+    thread_task^.alloc.free(thread_task)
+    return arg
+}
+
+thread_value_start :: proc(T: type, arg: [*]mut u8) [*]mut u8 {
+    value_task : mut ^mut ThreadValueTask(T) = @ptrCast(^mut ThreadValueTask(T), arg)
+    state : mut ^mut FutureState = value_task^.state
+    value :: value_task^.task(value_task^.io) catch |err| {
+        state^.failed = true
+        state^.failure = Some(err)
+        state^.done = true
+        value_task^.alloc.free(value_task)
+        return arg
+    }
+    value_ptr : mut ^mut T = value_task^.alloc.create(T)
+    value_ptr^ = value
+    state^.value = Some(@ptrCast([*]mut u8, value_ptr))
+    state^.failed = false
+    state^.failure = None
+    state^.done = true
+    value_task^.alloc.free(value_task)
+    return arg
+}
+
+pub group :: proc() Group {
+    return Group.{
+        canceled: false,
+        completed: 0,
+        failed: false,
+        first_error: None,
+        head: None,
+        tail: None,
+    }
+}
+
+pub Clock :: times.Clock
+pub Duration :: times.Duration
+pub Timestamp :: times.Timestamp
+pub Timeout :: times.Timeout
+
+
+pub Io :: struct {
+    mode : Mode,
+    canceled : bool,
+    alloc : Allocator,
+    cancel_state : ?^mut @atomic(bool),
+
+    cancel_requested :: proc(self: Io) bool {
+        match self.canceled {
+            true => { return true }
+            false => {}
+        }
+        match self.cancel_state {
+            Some(state) => { return @atomicLoad(state, .acquire) }
+            None => { return false }
+        }
+    }
+
+
+    now :: proc(self: Io, clock: Clock) model.Error!Timestamp {
+            match self.canceled {
+                true => {
+                    return Error.canceled
+                }
+                false => {}
+            }
+    
+            raw : mut time_platform.Timespec = empty_timespec()
+            result :: time_platform.clock_gettime(clock_id(clock), ^raw)
+            zero : i32 : 0
+            match result < zero {
+                true => {
+                    return errors.from_errno()
+                }
+                false => {
+                    return Timestamp.{
+                        nanoseconds: raw.seconds * 1000000000 + raw.nanoseconds,
+                    }
+                }
+            }
+        }
+
+    sleep :: proc(self: Io, timeout: Timeout) model.Error!void {
+            match self.canceled {
+                true => {
+                    return Error.canceled
+                }
+                false => {}
+            }
+    
+            match timeout {
+                .none => {
+                    return
+                }
+                .duration |duration| => {
+                    match duration.nanoseconds <= 0 {
+                        true => {
+                            return
+                        }
+                        false => {
+                            request : mut time_platform.Timespec = timespec_from_nanoseconds(duration.nanoseconds)
+                            remaining : mut time_platform.Timespec = empty_timespec()
+                            sleeping : bool = true
+                            while sleeping {
+                                result :: time_platform.nanosleep(^request, ^remaining)
+                                zero : i32 : 0
+                                match result < zero {
+                                    true => {
+                                        err :: errors.from_errno()
+                                        match err {
+                                            .interrupted => {
+                                                try check_canceled(self)
+                                                request = remaining
+                                            }
+                                            _ => { return err }
+                                        }
+                                    }
+                                    false => {
+                                        sleeping = false
+                                    }
+                                }
+                            }
+                            return
+                        }
+                    }
+                }
+                .deadline |deadline| => {
+                    current := try self.now(Clock.real{})
+                    remaining_ns :: deadline.nanoseconds - current.nanoseconds
+                    match remaining_ns <= 0 {
+                        true => {
+                            return
+                        }
+                        false => {
+                            try self.sleep(Timeout.duration{Duration.{
+                                nanoseconds: remaining_ns,
+                            }})
+                            return
+                        }
+                    }
+                }
+            }
+        }
+
+    async :: proc(self: Io, task: proc(io: Io) model.Error!void) model.Error!TaskFuture {
+            match self.canceled {
+                true => {
+                    return Error.canceled
+                }
+                false => {}
+            }
+    
+            match self.mode {
+                .sync => {
+                    task(self) catch |err| {
+                        return TaskFuture.{
+                            done: true,
+                            canceled: false,
+                            failed: true,
+                            failure: Some(err),
+                            state: None,
+                        }
+                    }
+                    return TaskFuture.{
+                        done: true,
+                        canceled: false,
+                        failed: false,
+                        failure: None,
+                        state: None,
+                    }
+                }
+                .threaded => {
+                    state : mut ^mut FutureState = try self.spawn_thread_task(task)
+                    return tasks.state_future(state)
+                }
+            }
+        }
+
+    concurrent :: proc(self: Io, task: proc(io: Io) model.Error!void) model.Error!TaskFuture {
+            try check_canceled(self)
+            match self.mode {
+                .sync => { return Error.concurrency_unavailable }
+                .threaded => {
+                    state :: try self.spawn_thread_task(task)
+                    return tasks.state_future(state)
+                }
+            }
+        }
+
+    await :: proc(self: Io, future: ^mut TaskFuture) model.Error!void {
+            match self.canceled {
+                true => {
+                    future^.canceled = true
+                }
+                false => {}
+            }
+
+            match future^.state {
+                Some(state) => {
+                    match future^.canceled {
+                        true => { @atomicStore(^state^.canceled, true, .release) }
+                        false => {}
+                    }
+                    match state^.joined {
+                        true => {}
+                        false => {
+                            match state^.threaded {
+                                true => {
+                                    join_result :: thread_platform.join(thread_platform.ThreadHandle.{id: state^.handle})
+                                    match join_result == 0 {
+                                        true => {}
+                                        false => {
+                                            return errors.from_code(join_result)
+                                        }
+                                    }
+                                    state^.joined = true
+                                }
+                                false => {
+                                    return Error.unsupported
+                                }
+                            }
+                        }
+                    }
+                    future^.done = state^.done
+                    future^.canceled = @atomicLoad(^state^.canceled, .acquire)
+                    future^.failed = state^.failed
+                    future^.failure = state^.failure
+                    self.alloc.free(state)
+                    future^.state = None
+                }
+                None => {}
+            }
+
+            match future^.canceled {
+                true => { return Error.canceled }
+                false => {}
+            }
+
+            match future^.done {
+                true => {
+                    match future^.failed {
+                        true => {
+                            match future^.failure {
+                                Some(err) => {
+                                    return err
+                                }
+                                None => {
+                                    return Error.unexpected
+                                }
+                            }
+                        }
+                        false => {
+                            return
+                        }
+                    }
+                }
+                false => {
+                    return Error.unsupported
+                }
+            }
+        }
+
+    cancel :: proc(self: Io, future: ^mut TaskFuture) model.Error!void {
+            match future^.state {
+                Some(state) => {
+                    future^.canceled = true
+                    @atomicStore(^state^.canceled, true, .release)
+                }
+                None => { return self.await(future) }
+            }
+            return self.await(future)
+        }
+
+    group_async :: proc(self: Io, group: ^mut Group, task: proc(io: Io) model.Error!void) model.Error!void {
+            match self.canceled {
+                true => {
+                    return Error.canceled
+                }
+                false => {}
+            }
+    
+            match group^.canceled {
+                true => {
+                    return Error.canceled
+                }
+                false => {}
+            }
+    
+            match self.mode {
+                .sync => {
+                    task(self) catch |err| {
+                        group^.failed = true
+                        match group^.first_error {
+                            None => {
+                                group^.first_error = Some(err)
+                            }
+                            Some(_) => {}
+                        }
+                        group^.completed = group^.completed + 1
+                        return
+                    }
+                    group^.completed = group^.completed + 1
+                    return
+                }
+                .threaded => {
+                    state : mut ^mut FutureState = try self.spawn_thread_task(task)
+                    match group^.head {
+                        Some(_) => {}
+                        None => {
+                            group^.head = Some(state)
+                        }
+                    }
+                    match group^.tail {
+                        Some(tail) => {
+                            tail^.next = Some(state)
+                        }
+                        None => {}
+                    }
+                    group^.tail = Some(state)
+                    return
+                }
+            }
+        }
+
+    group_wait :: proc(self: Io, group: ^mut Group) model.Error!void {
+            match self.canceled {
+                true => {
+                    self.request_group_cancel(group)
+                }
+                false => {}
+            }
+    
+            current : mut ?^mut FutureState = group^.head
+            keep_going : bool = true
+            while keep_going {
+                match current {
+                    Some(state) => {
+                        next :: state^.next
+                        match state^.joined {
+                            true => {}
+                            false => {
+                                match state^.threaded {
+                                    true => {
+                                        join_result :: thread_platform.join(thread_platform.ThreadHandle.{id: state^.handle})
+                                        match join_result == 0 {
+                                            true => {}
+                                            false => {
+                                                return errors.from_code(join_result)
+                                            }
+                                        }
+                                        state^.joined = true
+                                    }
+                                    false => {
+                                        return Error.unsupported
+                                    }
+                                }
+                            }
+                        }
+                        match @atomicLoad(^state^.canceled, .acquire) {
+                            true => {
+                                group^.canceled = true
+                            }
+                            false => {}
+                        }
+                        match state^.failed {
+                            true => {
+                                group^.failed = true
+                                match group^.first_error {
+                                    None => {
+                                        group^.first_error = state^.failure
+                                    }
+                                    Some(_) => {}
+                                }
+                            }
+                            false => {}
+                        }
+                        group^.completed = group^.completed + 1
+                        self.alloc.free(state)
+                        current = next
+                        group^.head = current
+                    }
+                    None => {
+                        keep_going = false
+                    }
+                }
+            }
+    
+            group^.head = None
+            group^.tail = None
+    
+            match group^.canceled {
+                true => {
+                    return Error.canceled
+                }
+                false => {}
+            }
+    
+            match group^.failed {
+                true => {
+                    match group^.first_error {
+                        Some(err) => {
+                            return err
+                        }
+                        None => {
+                            return Error.unexpected
+                        }
+                    }
+                }
+                false => {}
+            }
+    
+            return
+        }
+
+    group_cancel :: proc(self: Io, group: ^mut Group) void {
+            self.request_group_cancel(group)
+            self.group_wait(group) catch |err| { return }
+            return
+        }
+
+    request_group_cancel :: proc(self: Io, group: ^mut Group) void {
+            group^.canceled = true
+            current : mut ?^mut FutureState = group^.head
+            keep_going : bool = true
+            while keep_going {
+                match current {
+                    Some(state) => {
+                        @atomicStore(^state^.canceled, true, .release)
+                        current = state^.next
+                    }
+                    None => {
+                        keep_going = false
+                    }
+                }
+            }
+            return
+        }
+
+    spawn_thread_task :: proc(self: Io, task: proc(io: Io) model.Error!void) model.Error!^mut FutureState {
+            state : mut ^mut FutureState = self.alloc.create(FutureState)
+            state^.done = false
+            state^.canceled = @atomicInit(bool, false)
+            state^.failed = false
+            state^.failure = None
+            state^.value = None
+            state^.joined = false
+            state^.threaded = true
+            state^.handle = 0
+            state^.next = None
+    
+            thread_task : mut ^mut ThreadTask = self.alloc.create(ThreadTask)
+            thread_task^.task = task
+            thread_task^.io = self.child_io(state)
+            thread_task^.state = state
+            thread_task^.alloc = self.alloc
+    
+            result :: thread_platform.backend.pthread_create(^state^.handle, @null(^thread_platform.backend.ThreadAttributes), thread_start, @ptrCast([*]mut u8, thread_task))
+            match result == 0 {
+                true => {}
+                false => {
+                    self.alloc.free(thread_task)
+                    state^.done = true
+                    state^.failed = true
+                    state^.joined = true
+                    state^.failure = Some(errors.from_code(result))
+                }
+            }
+            return state
+        }
+
+    spawn_thread_value_task :: proc(self: Io, T: type, task: proc(io: Io) model.Error!T) model.Error!^mut FutureState {
+            state : mut ^mut FutureState = self.alloc.create(FutureState)
+            state^.done = false
+            state^.canceled = @atomicInit(bool, false)
+            state^.failed = false
+            state^.failure = None
+            state^.value = None
+            state^.joined = false
+            state^.threaded = true
+            state^.handle = 0
+            state^.next = None
+    
+            value_task : mut ^mut ThreadValueTask(T) = self.alloc.create(ThreadValueTask(T))
+            value_task^.task = task
+            value_task^.io = self.child_io(state)
+            value_task^.state = state
+            value_task^.alloc = self.alloc
+    
+            result :: thread_platform.backend.pthread_create(^state^.handle, @null(^thread_platform.backend.ThreadAttributes), thread_value_start(T), @ptrCast([*]mut u8, value_task))
+            match result == 0 {
+                true => {}
+                false => {
+                    self.alloc.free(value_task)
+                    state^.done = true
+                    state^.failed = true
+                    state^.joined = true
+                    state^.failure = Some(errors.from_code(result))
+                }
+            }
+            return state
+        }
+
+    child_io :: proc(self: Io, state: ^mut FutureState) Io {
+            return Io.{
+                mode: self.mode,
+                canceled: false,
+                alloc: self.alloc,
+                cancel_state: Some(^state^.canceled),
+            }
+        }
+
+    complete_value :: proc(self: Io, T: type, state: ^mut FutureState) model.Error!T {
+            match @atomicLoad(^state^.canceled, .acquire) {
+                true => {
+                    self.release_value(T, state)
+                    return Error.canceled
+                }
+                false => {}
+            }
+            match state^.failed {
+                true => {
+                    failure : model.Error = Error.unexpected
+                    match state^.failure {
+                        Some(err) => { failure = err }
+                        None => {}
+                    }
+                    self.release_value(T, state)
+                    return failure
+                }
+                false => {}
+            }
+            match state^.value {
+                Some(raw) => {
+                    value_ptr :: @ptrCast(^mut T, raw)
+                    value :: value_ptr^
+                    self.alloc.free(value_ptr)
+                    self.alloc.free(state)
+                    return value
+                }
+                None => {
+                    self.alloc.free(state)
+                    return Error.unexpected
+                }
+            }
+        }
+
+    release_value :: proc(self: Io, T: type, state: ^mut FutureState) void {
+            match state^.value {
+                Some(raw) => {
+                    value_ptr :: @ptrCast(^mut T, raw)
+                    self.alloc.free(value_ptr)
+                }
+                None => {}
+            }
+            self.alloc.free(state)
+            return
+        }
+
+}
+
+
+pub sync :: proc() Io {
+    return Io.{
+        mode: Mode.sync{},
+        canceled: false,
+        alloc: @createAlloc(.c_alloc),
+        cancel_state: None,
+    }
+}
+
+pub threaded :: proc(alloc: Allocator) Io {
+    return Io.{
+        mode: Mode.threaded{},
+        canceled: false,
+        alloc: alloc,
+        cancel_state: None,
+    }
+}
+
+pub clock_id :: proc(clock: Clock) i32 {
+    return times.clock_id(clock)
+}
+
+pub empty_timespec :: proc() time_platform.Timespec {
+    return times.empty_timespec()
+}
+
+pub timespec_from_nanoseconds :: proc(nanoseconds: i64) time_platform.Timespec {
+    return times.timespec_from_nanoseconds(nanoseconds)
+}
+
+pub check_canceled :: proc(io: Io) model.Error!void {
+    match io.cancel_requested() {
+        true => {
+            return Error.canceled
+        }
+        false => {
+            return
+        }
+    }
+}

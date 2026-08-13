@@ -340,6 +340,19 @@ pub enum Rvalue {
         /// The `gc` operand.
         gc: Operand,
     },
+    /// Starts a native thread whose entry is registered with the owning GC runtime.
+    GcSpawn {
+        /// Source location of the spawn operation.
+        source: SourceInfo,
+        /// GC value whose runtime owns the spawned thread.
+        gc: Operand,
+        /// Named managed entry procedure.
+        function: FunctionId,
+        /// Opaque userdata passed to the entry procedure.
+        arg: Operand,
+        /// Pointer receiving the native thread handle.
+        out: Operand,
+    },
     /// The `Alloc` alternative.
     Alloc {
         /// The `source` operand.
@@ -394,6 +407,10 @@ pub enum Rvalue {
         abi: CallAbi,
         /// The `safepoint` operand.
         safepoint: bool,
+        /// Whether the native callee accepts C variadic arguments.
+        c_variadic: bool,
+        /// Number of fixed parameters before C variadic arguments.
+        fixed_param_count: usize,
         /// The `args` operand.
         args: Box<CallOperands>,
     },
@@ -410,6 +427,43 @@ pub enum Rvalue {
         /// The `return_type` operand.
         return_type: Type,
         /// The `args` operand.
+        args: Box<CallOperands>,
+    },
+    /// Constructs a callable with an explicitly allocated environment.
+    Closure {
+        /// Source location.
+        source: SourceInfo,
+        /// Resulting callable type, excluding the environment parameter.
+        ty: Type,
+        /// Environment-taking code procedure.
+        function: FunctionId,
+        /// Explicit raw environment pointer.
+        environment: Operand,
+    },
+    /// Erases an object pointer behind an immutable protocol method table.
+    ProtocolObject {
+        /// Source location.
+        source: SourceInfo,
+        /// Dynamic protocol result type.
+        ty: Type,
+        /// Concrete object pointer.
+        object: Operand,
+        /// Concrete method functions in protocol declaration order.
+        methods: Box<[FunctionId]>,
+    },
+    /// Calls a method through a dynamic protocol table.
+    ProtocolCall {
+        /// Source location.
+        source: SourceInfo,
+        /// Call result type.
+        ty: Type,
+        /// Dynamic protocol object.
+        object: Operand,
+        /// Zero-based immutable table slot.
+        method_index: u32,
+        /// Runtime parameters after the erased receiver.
+        params: ysa_sema::ProcTypeParams,
+        /// User-supplied arguments.
         args: Box<CallOperands>,
     },
 }
@@ -439,12 +493,16 @@ impl Rvalue {
             | Self::GcEnable { source }
             | Self::InitGc { source }
             | Self::GcAllocator { source, .. }
+            | Self::GcSpawn { source, .. }
             | Self::Alloc { source, .. }
             | Self::Collect { source, .. }
             | Self::Realloc { source, .. }
             | Self::Free { source, .. }
             | Self::Call { source, .. }
-            | Self::CallPtr { source, .. } => source,
+            | Self::CallPtr { source, .. }
+            | Self::Closure { source, .. }
+            | Self::ProtocolObject { source, .. }
+            | Self::ProtocolCall { source, .. } => source,
         }
     }
 
@@ -466,7 +524,10 @@ impl Rvalue {
             | Self::Alloc { ty, .. }
             | Self::Realloc { ty, .. }
             | Self::Call { ty, .. }
-            | Self::CallPtr { ty, .. } => ty.clone(),
+            | Self::CallPtr { ty, .. }
+            | Self::Closure { ty, .. }
+            | Self::ProtocolObject { ty, .. }
+            | Self::ProtocolCall { ty, .. } => ty.clone(),
             Self::Compare { .. } | Self::Not { .. } => Type::Bool,
             Self::SliceIndex { element_ty, .. } => element_ty.clone(),
             Self::MemCopy { .. }
@@ -477,6 +538,7 @@ impl Rvalue {
             Self::InitGc { .. } => Type::Gc,
             Self::GcAllocator { .. } => Type::Allocator,
             Self::Collect { .. } => Type::U64,
+            Self::GcSpawn { .. } => Type::I32,
         }
     }
 }
@@ -534,6 +596,8 @@ pub enum CastKind {
     Truncate,
     /// The `Ptr` alternative.
     Ptr,
+    /// Applies the C default argument promotions selected by `@cVarArg`.
+    CVarArg,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

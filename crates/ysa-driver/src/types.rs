@@ -153,7 +153,9 @@ pub struct NativeBuildOptions {
 impl Default for NativeBuildOptions {
     fn default() -> Self {
         Self {
-            target: crate::build::host_target().unwrap_or(Target::LINUX_X86_64),
+            target: crate::toolchain::host_target().unwrap_or_else(|error| {
+                panic!("default native build options require a supported host: {error}")
+            }),
             output_path: None,
             backend: BackendKind::Llvm,
             profile: BuildProfile::Dev,

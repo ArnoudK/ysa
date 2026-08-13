@@ -516,6 +516,7 @@ fn emits_gc_trace_helpers_for_nested_gc_fields() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("test.ysa::main"),
+            export: None,
             gc_enabled: true,
             param_count: 0,
             locals: vec![Local {
@@ -586,6 +587,7 @@ fn emits_llvm_ir_with_function_signature_debug_types() {
         functions: vec![MirFunction {
             name: "flag".to_string(),
             canonical_path: function_path("sig.ysa::flag"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![],
@@ -615,6 +617,7 @@ fn emits_llvm_ir_with_lexical_block_for_local_scope() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("scope.ysa::main"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -648,6 +651,7 @@ fn source_less_blocks_do_not_inherit_another_functions_debug_scope() {
     let first = MirFunction {
         name: "first".to_string(),
         canonical_path: function_path("debug.ysa::first"),
+        export: None,
         gc_enabled: false,
         param_count: 0,
         locals: vec![Local {
@@ -683,6 +687,7 @@ fn source_less_blocks_do_not_inherit_another_functions_debug_scope() {
     let second = MirFunction {
         name: "second".to_string(),
         canonical_path: function_path("debug.ysa::second"),
+        export: None,
         gc_enabled: false,
         param_count: 0,
         locals: vec![],
@@ -759,6 +764,7 @@ fn demo_module() -> MirModule {
             MirFunction {
                 name: "add_one".to_string(),
                 canonical_path: function_path("demo.ysa::add_one"),
+                export: None,
                 gc_enabled: false,
                 param_count: 1,
                 locals: demo_add_locals(),
@@ -798,6 +804,7 @@ fn demo_module() -> MirModule {
             MirFunction {
                 name: "main".to_string(),
                 canonical_path: function_path("demo.ysa::main"),
+                export: None,
                 gc_enabled: false,
                 param_count: 0,
                 locals: vec![Local {
@@ -817,6 +824,8 @@ fn demo_module() -> MirModule {
                             projections: PlaceProjections::new(),
                         },
                         value: Rvalue::Call {
+                            c_variadic: false,
+                            fixed_param_count: 0,
                             source: SourceInfo {
                                 span: ysa_diagnostics::Span::new(0, 0),
                             },
@@ -866,6 +875,7 @@ fn string_match_module() -> MirModule {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("demo.ysa::main"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -935,6 +945,7 @@ fn switch_module() -> MirModule {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("switch.ysa::main"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -1016,6 +1027,7 @@ fn emits_llvm_ir_for_structs() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("vec2.ysa::main"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![
@@ -1115,6 +1127,7 @@ fn emits_llvm_ir_with_tag_debug_field_metadata() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("tag.ysa::main"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -1156,6 +1169,7 @@ fn emits_llvm_ir_with_option_debug_field_metadata() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("option.ysa::main"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -1201,6 +1215,7 @@ fn emits_llvm_ir_with_error_union_debug_field_metadata() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("result.ysa::main"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -1246,6 +1261,7 @@ fn emits_llvm_ir_with_string_debug_field_metadata() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("string.ysa::main"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {
@@ -1280,6 +1296,7 @@ fn emits_llvm_ir_with_slice_debug_field_metadata() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("slice.ysa::main"),
+            export: None,
             gc_enabled: false,
             param_count: 0,
             locals: vec![Local {

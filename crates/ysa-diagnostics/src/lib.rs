@@ -62,6 +62,16 @@ pub enum DiagnosticKind {
         /// Structural validation failure.
         message: String,
     },
+    /// Reports an invalid explicit native export declaration.
+    InvalidExport {
+        /// Export contract violation.
+        message: String,
+    },
+    /// Reports an invalid flags declaration or operation.
+    InvalidFlags {
+        /// Precise contract violation.
+        message: String,
+    },
     /// Reports parse error.
     ParseError {
         /// message information used to render this diagnostic.
@@ -401,10 +411,6 @@ pub enum DiagnosticKind {
     },
     /// Reports comptime equality type mismatch.
     ComptimeEqualityTypeMismatch,
-    /// Reports comptime match payload capture unsupported.
-    ComptimeMatchPayloadCaptureUnsupported,
-    /// Reports comptime match pattern unsupported.
-    ComptimeMatchPatternUnsupported,
     /// Reports anonymous struct nested item unsupported.
     AnonymousStructNestedItemUnsupported,
     /// Reports unknown builtin type constructor.
@@ -590,6 +596,13 @@ pub enum DiagnosticKind {
     },
     /// Reports tag struct literal construction.
     TagStructLiteralConstruction,
+    /// Reports an operation that requires an opaque handle's hidden representation.
+    OpaqueOperation {
+        /// Opaque type name.
+        name: String,
+        /// Rejected operation.
+        operation: String,
+    },
     /// Reports invalid struct literal target.
     InvalidStructLiteralTarget {
         /// actual information used to render this diagnostic.
@@ -1078,7 +1091,10 @@ impl DiagnosticKind {
     )]
     pub fn render(&self) -> String {
         match self {
-            Self::InvalidMir { message } | Self::ParseError { message } => message.clone(),
+            Self::InvalidMir { message }
+            | Self::InvalidExport { message }
+            | Self::InvalidFlags { message }
+            | Self::ParseError { message } => message.clone(),
             Self::ReturnTypeMismatch {
                 expected,
                 actual,
@@ -1355,8 +1371,7 @@ impl DiagnosticKind {
                 format!("@target() has no field `{field}`; expected `kind`, `arch`, `os`, or `triple`")
             }
             Self::ComptimeFieldAccessUnsupported => {
-                "comptime field access is only supported on `@target()` or module values"
-                    .to_string()
+                "comptime field access requires a target, module, or struct value".to_string()
             }
             Self::UnknownModule { module } => format!("unknown module `{module}`"),
             Self::ModuleMemberMissing { module, member } => {
@@ -1364,12 +1379,6 @@ impl DiagnosticKind {
             }
             Self::ComptimeEqualityTypeMismatch => {
                 "comptime equality comparisons require matching comptime values".to_string()
-            }
-            Self::ComptimeMatchPayloadCaptureUnsupported => {
-                "comptime matches do not support payload captures".to_string()
-            }
-            Self::ComptimeMatchPatternUnsupported => {
-                "comptime matches currently support only `_`, integers, booleans, strings, and enum-like `.<name>` patterns".to_string()
             }
             Self::AnonymousStructNestedItemUnsupported => {
                 "generated anonymous structs currently only support nested `proc` and `const` items".to_string()
@@ -1504,6 +1513,9 @@ impl DiagnosticKind {
             Self::TagStructLiteralConstruction => {
                 "tag value construction requires `Type.variant{value}`, not a struct literal"
                     .to_string()
+            }
+            Self::OpaqueOperation { name, operation } => {
+                format!("opaque type `{name}` does not permit {operation}")
             }
             Self::InvalidStructLiteralTarget { actual } => {
                 format!("struct value literals require a struct type, got `{actual}`")
@@ -2231,7 +2243,7 @@ mod tests {
         );
         assert_eq!(
             Diagnostic::comptime_field_access_unsupported(None).message,
-            "comptime field access is only supported on `@target()` or module values"
+            "comptime field access requires a target, module, or struct value"
         );
         assert_eq!(
             Diagnostic::unknown_module("missing.ysa", None).message,
@@ -2244,14 +2256,6 @@ mod tests {
         assert_eq!(
             Diagnostic::comptime_equality_type_mismatch(None).message,
             "comptime equality comparisons require matching comptime values"
-        );
-        assert_eq!(
-            Diagnostic::comptime_match_payload_capture_unsupported(None).message,
-            "comptime matches do not support payload captures"
-        );
-        assert_eq!(
-            Diagnostic::comptime_match_pattern_unsupported(None).message,
-            "comptime matches currently support only `_`, integers, booleans, strings, and enum-like `.<name>` patterns"
         );
         assert_eq!(
             Diagnostic::anonymous_struct_nested_item_unsupported(None).message,

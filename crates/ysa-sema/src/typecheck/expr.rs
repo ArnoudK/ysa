@@ -1,7 +1,7 @@
 use super::{
-    AggregateKind, Analyzer, Arc, Binding, BodyAnalysisCtx, Diagnostic, Expr, ExprAnalysisCtx,
-    ExprKind, FieldDecl, FieldValueExpr, HashSet, LoweredBinarySyntax, ParamMode, ProcHead,
-    ResolvedKind, ResolvedName, ScopeStack, SliceRangeBound, Span, Type, Value,
+    AggregateKind, AllocatorKind, Analyzer, Arc, Binding, BodyAnalysisCtx, Diagnostic, Expr,
+    ExprAnalysisCtx, ExprKind, FieldDecl, FieldValueExpr, HashSet, LoweredBinarySyntax, ParamMode,
+    ProcHead, ResolvedKind, ResolvedName, ScopeStack, SliceRangeBound, Span, Type, Value,
     abi_kind_for_member, allocator_kind_for_member, analyze_binary_expr, analyze_compare_expr,
     block_guarantees_give_or_return, can_resolve_container_member, current_proc_error_type,
     evaluate_builtin_call, expr_is_place, expr_place_is_mutable, find_called_proc_head,
@@ -14,6 +14,10 @@ use super::{
 use crate::{ExternGcMode, StructInfo};
 
 impl Analyzer {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive expression dispatch stays centralized"
+    )]
     pub(super) fn analyze_expr(
         &mut self,
         expr: &syntax::ExprSyntax,
@@ -33,6 +37,9 @@ impl Analyzer {
             }
             syntax::ExprSyntax::StructValue(ty, fields, span) => {
                 self.analyze_struct_value_expr(expr_id, ty, fields, *span, ctx, env)
+            }
+            syntax::ExprSyntax::FlagsValue(ty, members, span) => {
+                self.analyze_flags_value_expr(expr_id, ty, members, *span, ctx, env)
             }
             syntax::ExprSyntax::Neg(expr, span) => {
                 self.analyze_neg_expr(expr_id, expr, span, ctx, env)
@@ -278,7 +285,7 @@ impl Analyzer {
             && env.get("None").is_none()
             && ctx
                 .decl_table
-                .resolve_in_scope(ctx.current_container_id, "None")
+                .resolve_in_scope(ctx.lexical_container_id, "None")
                 .is_none()
         {
             return self.finish_expr(Expr {
@@ -293,7 +300,7 @@ impl Analyzer {
         let (ty, const_value, resolved_to) = env.get(&name.name).map_or_else(
             || {
                 ctx.decl_table
-                    .resolve_in_scope(ctx.current_container_id, &name.name)
+                    .resolve_in_scope(ctx.lexical_container_id, &name.name)
                     .map_or_else(
                         || {
                             self.diagnostics.push(Diagnostic::unknown_binding(
@@ -456,6 +463,7 @@ impl Analyzer {
             };
         }
         let mutable = expr_place_is_mutable(&inner, ctx.struct_table, env);
+        let allocator = address_of_place_allocator(&inner);
         Expr {
             expr_id,
             span: *span,
@@ -463,8 +471,8 @@ impl Analyzer {
             ty: Type::Pointer {
                 pointee: Arc::new(inner.ty.clone()),
                 mutable,
-                gc_managed: false,
-                allocator: None,
+                gc_managed: matches!(allocator, Some(AllocatorKind::Gc)),
+                allocator,
             },
             const_value: None,
             resolved_to: None,
@@ -508,6 +516,11 @@ impl Analyzer {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        clippy::cast_possible_truncation,
+        reason = "field resolution bounds a flags bit index to at most 63 before casting"
+    )]
     fn analyze_field_expr(
         &mut self,
         expr_id: super::ExprId,
@@ -517,6 +530,61 @@ impl Analyzer {
         env: &ScopeStack,
     ) -> Expr {
         let base = self.analyze_expr(base, ctx, env);
+        if let Some(Value::Type(Type::Flags { aggregate, repr })) = base.const_value.as_ref() {
+            let Some(info) = ctx.struct_table.get_aggregate(aggregate) else {
+                self.diagnostics.push(Diagnostic::invalid_flags(
+                    format!("unknown flags type `{}`", aggregate.name),
+                    Some(field.span),
+                ));
+                return unknown_expr(expr_id, field.span);
+            };
+            if *repr == crate::FlagsRepr::Invalid {
+                self.diagnostics.push(Diagnostic::invalid_flags(
+                    format!(
+                        "flags `{}` requires an unsigned backing type: u8, u16, u32, or u64",
+                        aggregate.name
+                    ),
+                    Some(field.span),
+                ));
+                return unknown_expr(expr_id, field.span);
+            }
+            let Some(bit) = info
+                .layout
+                .fields
+                .iter()
+                .position(|candidate| candidate.name == field.name)
+            else {
+                self.diagnostics.push(Diagnostic::invalid_flags(
+                    format!("flags `{}` has no member `{}`", aggregate.name, field.name),
+                    Some(field.span),
+                ));
+                return unknown_expr(expr_id, field.span);
+            };
+            if bit >= repr.bit_width() as usize {
+                self.diagnostics.push(Diagnostic::invalid_flags(
+                    format!(
+                        "flags `{}` declares more than {} members supported by `{}`",
+                        aggregate.name,
+                        repr.bit_width(),
+                        repr.storage_type().display()
+                    ),
+                    Some(field.span),
+                ));
+                return unknown_expr(expr_id, field.span);
+            }
+            let value = 1_i64.wrapping_shl(bit as u32);
+            return Expr {
+                expr_id,
+                span: field.span,
+                kind: ExprKind::Int(value),
+                ty: Type::Flags {
+                    aggregate: aggregate.clone(),
+                    repr: *repr,
+                },
+                const_value: Some(Value::Int(value)),
+                resolved_to: None,
+            };
+        }
         if let Type::Aggregate(tag) = &base.ty
             && let Some(tag_info) = ctx.struct_table.get_aggregate(tag)
             && matches!(tag_info.kind, AggregateKind::Tag)
@@ -971,6 +1039,7 @@ impl Analyzer {
                 local_module: ctx.local_module,
                 local_module_id: ctx.local_module_id,
                 module_registry: ctx.module_registry,
+                lexical_container_id: ctx.lexical_container_id,
                 return_type: ctx.return_type,
                 give_type: Some(&payload_ty),
                 loop_depth: 0,
@@ -1098,7 +1167,7 @@ impl Analyzer {
             || env.get("Some").is_some()
             || ctx
                 .decl_table
-                .resolve_in_scope(ctx.current_container_id, "Some")
+                .resolve_in_scope(ctx.lexical_container_id, "Some")
                 .is_some()
         {
             return None;
@@ -1215,6 +1284,21 @@ impl Analyzer {
                 *arg = self.contextualize_expr_type(expr, &param.binding.ty);
             }
         } else if let Some(Type::Proc { params, .. }) = proc_value_type(callee) {
+            if let Some(Value::ExternProc {
+                gc_mode,
+                callback_bindings,
+                ..
+            }) = callee.const_value.as_ref()
+            {
+                self.diagnose_capturing_c_callbacks(args, params);
+                super::ffi_boundaries::diagnose_callback_call(
+                    args,
+                    params,
+                    callback_bindings,
+                    *gc_mode,
+                    &mut self.diagnostics,
+                );
+            }
             for (arg, param) in args.iter_mut().zip(params.iter()) {
                 let expr = std::mem::replace(arg, unknown_expr(expr_id, arg.span));
                 *arg = self.contextualize_expr_type(expr, &param.ty);
@@ -1229,6 +1313,12 @@ impl Analyzer {
         args: Vec<Expr>,
         ctx: &ExprAnalysisCtx<'_>,
     ) -> Expr {
+        if matches!(
+            callee.kind,
+            ExprKind::Builtin(syntax::BuiltinKind::Protocol)
+        ) {
+            return self.finish_protocol_object(expr_id, callee, args, ctx);
+        }
         let (ty, const_value, resolved_to) =
             evaluate_builtin_call(&callee, &args, ctx, &mut self.diagnostics);
         if ty == Type::Unknown && const_value.is_none() {
@@ -1323,6 +1413,9 @@ impl Analyzer {
             ctx.local_module,
             ctx.module_registry,
         );
+        if matches!(struct_ty, Type::Flags { .. }) && fields.is_empty() {
+            return self.analyze_flags_value_expr(expr_id, ty, &[], span, ctx, env);
+        }
         let display = struct_ty.display();
         let info = self.resolve_struct_literal_info(&struct_ty, span, ctx);
         let (analyzed_fields, seen_fields) =
@@ -1359,6 +1452,104 @@ impl Analyzer {
         }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "flags literal validation bounds every member bit to at most 63"
+    )]
+    fn analyze_flags_value_expr(
+        &mut self,
+        expr_id: super::ExprId,
+        ty: &syntax::TypeSyntax,
+        members: &[syntax::NameExprSyntax],
+        span: super::Span,
+        ctx: &ExprAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> Expr {
+        let flags_ty = lower_type_in_scope_with_module(
+            ty,
+            ctx.current_container_id,
+            ctx.heads,
+            ctx.decl_table,
+            ctx.local_module,
+            ctx.module_registry,
+        );
+        let Type::Flags { aggregate, repr } = &flags_ty else {
+            if members.is_empty() {
+                return self.analyze_struct_value_expr(expr_id, ty, &[], span, ctx, env);
+            }
+            self.diagnostics.push(Diagnostic::invalid_flags(
+                format!(
+                    "flags literal requires a flags type, found `{}`",
+                    flags_ty.display()
+                ),
+                Some(span),
+            ));
+            return unknown_expr(expr_id, span);
+        };
+        let Some(info) = ctx.struct_table.get_aggregate(aggregate) else {
+            self.diagnostics.push(Diagnostic::invalid_flags(
+                format!("unknown flags type `{}`", aggregate.name),
+                Some(span),
+            ));
+            return unknown_expr(expr_id, span);
+        };
+        if *repr == crate::FlagsRepr::Invalid {
+            self.diagnostics.push(Diagnostic::invalid_flags(
+                format!(
+                    "flags `{}` requires an unsigned backing type: u8, u16, u32, or u64",
+                    aggregate.name
+                ),
+                Some(span),
+            ));
+            return unknown_expr(expr_id, span);
+        }
+        if info.layout.fields.len() > repr.bit_width() as usize {
+            self.diagnostics.push(Diagnostic::invalid_flags(
+                format!(
+                    "flags `{}` declares {} members but `{}` supports at most {}",
+                    aggregate.name,
+                    info.layout.fields.len(),
+                    repr.storage_type().display(),
+                    repr.bit_width()
+                ),
+                Some(span),
+            ));
+            return unknown_expr(expr_id, span);
+        }
+        let mut bits = 0_i64;
+        let mut seen = HashSet::new();
+        for member in members {
+            if !seen.insert(member.name.as_str()) {
+                self.diagnostics.push(Diagnostic::invalid_flags(
+                    format!("duplicate flag member `{}`", member.name),
+                    Some(member.span),
+                ));
+                continue;
+            }
+            let Some(bit) = info
+                .layout
+                .fields
+                .iter()
+                .position(|candidate| candidate.name == member.name)
+            else {
+                self.diagnostics.push(Diagnostic::invalid_flags(
+                    format!("flags `{}` has no member `{}`", aggregate.name, member.name),
+                    Some(member.span),
+                ));
+                continue;
+            };
+            bits |= 1_i64.wrapping_shl(bit as u32);
+        }
+        Expr {
+            expr_id,
+            span,
+            kind: ExprKind::Int(bits),
+            ty: flags_ty,
+            const_value: Some(Value::Int(bits)),
+            resolved_to: None,
+        }
+    }
+
     fn resolve_struct_literal_info(
         &mut self,
         ty: &Type,
@@ -1391,6 +1582,16 @@ impl Analyzer {
         ) {
             self.diagnostics
                 .push(Diagnostic::tag_struct_literal_construction(Some(span)));
+        }
+        if matches!(
+            info.as_ref().map(|info| info.kind),
+            Some(AggregateKind::Opaque)
+        ) {
+            self.diagnostics.push(Diagnostic::opaque_operation(
+                ty.display(),
+                "construction",
+                Some(span),
+            ));
         }
         info
     }
@@ -1459,6 +1660,15 @@ impl Analyzer {
             )),
             _ => {}
         }
+    }
+}
+
+fn address_of_place_allocator(expr: &Expr) -> Option<AllocatorKind> {
+    match &expr.kind {
+        ExprKind::Deref(pointer) => pointer.ty.allocator_kind(),
+        ExprKind::Field(base, _) => address_of_place_allocator(base),
+        ExprKind::SliceIndex(base, _) => base.ty.allocator_kind(),
+        _ => None,
     }
 }
 

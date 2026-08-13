@@ -181,6 +181,10 @@ fn render_api_declaration(page: &mut String, decl: &ysa_sema::Decl) {
         ysa_sema::Decl::Struct(item) => {
             let _ = write!(page, "\n## `{}`\n", item.name);
             render_note(page, item.note.as_ref());
+            if matches!(item.kind, ysa_sema::AggregateKind::Opaque) {
+                let _ = write!(page, "\n```ysa\npub {} :: opaque\n```\n", item.name);
+                return;
+            }
             for field in &item.fields {
                 let _ = write!(page, "\n- `{}`: `{}`", field.name, field.ty.display());
             }

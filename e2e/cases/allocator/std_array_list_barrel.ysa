@@ -1,9 +1,0 @@
-pub std :: @import("std")
-
-pub main :: proc() i32 {
-    list : mut std.alloc.ArrayList(i32) = std.alloc.ArrayList(i32).init(std.mem.c_allocator)
-    list.append(std.mem.c_allocator, 20)
-    list.append(std.mem.c_allocator, 22)
-    value :: list.at(1)
-    return value
-}

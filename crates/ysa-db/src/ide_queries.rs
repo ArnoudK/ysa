@@ -1,18 +1,173 @@
 //! Database-facing definition, completion, and hover queries.
-use ysa_diagnostics::Span;
-use ysa_sema::{Decl, DeclHead, ModuleKey, Type, Visibility};
+use ysa_diagnostics::{DiagnosticKind, Span, TypeMismatchGuidance};
+use ysa_sema::sema_visit::{SemaVisitor, walk_stmt};
+use ysa_sema::{AggregateKind, Decl, DeclHead, ModuleKey, Type, Visibility};
 
 use super::{
-    CompletionItem, Database, DefinitionLocation, HoverInfo, SourceId, SourceProgram,
-    builtin_completions, builtin_prefix_at, collect_local_completions_from_block,
-    completion_struct_table, display_type, display_value, elaborated_module_query,
-    expected_type_for_inferred_member, final_typed_module_query, find_definition_note,
-    full_typed_module_query, identifier_prefix_at, imported_module_registry_query,
-    inferred_member_prefix_at, is_member_name_at, member_completion_context, proc_expr_facts_query,
-    resolved_expr_at, tag_variant_completions, type_references_query, typed_module_query,
+    CodeAction, CompletionItem, Database, DefinitionLocation, HoverInfo, InlayHint, SemanticToken,
+    SemanticTokenKind, SignatureHelp, SourceId, SourceProgram, builtin_completions,
+    builtin_prefix_at, collect_local_completions_from_block, completion_struct_table, display_type,
+    display_value, elaborated_module_query, expected_type_for_inferred_member,
+    final_typed_module_query, find_definition_note, full_typed_module_query, identifier_prefix_at,
+    imported_module_registry_query, inferred_member_prefix_at, is_member_name_at,
+    member_completion_context, proc_expr_facts_query, resolved_expr_at, tag_variant_completions,
+    type_references_query, typed_module_query,
 };
 
 impl Database {
+    /// Returns conservative source edits derived from structured diagnostics.
+    #[must_use]
+    pub fn code_actions(&self, source_id: SourceId, range: Span) -> Vec<CodeAction> {
+        self.full_diagnostics(source_id)
+            .into_iter()
+            .filter_map(|diagnostic| {
+                let span = diagnostic.span?;
+                if span.end < range.start || range.end < span.start {
+                    return None;
+                }
+                let guidance = match diagnostic.kind {
+                    DiagnosticKind::ReturnTypeMismatch { guidance, .. }
+                    | DiagnosticKind::BindingTypeMismatch { guidance, .. }
+                    | DiagnosticKind::AssignmentTypeMismatch { guidance, .. }
+                    | DiagnosticKind::OrElseFallbackTypeMismatch { guidance, .. }
+                    | DiagnosticKind::GiveTypeMismatch { guidance, .. } => guidance,
+                    _ => None,
+                }?;
+                match guidance {
+                    TypeMismatchGuidance::HandleErrorUnion => Some(CodeAction {
+                        title: "Propagate the error union with `try`".to_string(),
+                        span: Span::new(span.start, span.start),
+                        new_text: "try ".to_string(),
+                    }),
+                    TypeMismatchGuidance::MatchNullable => None,
+                }
+            })
+            .collect()
+    }
+
+    /// Returns inferred binding type hints from analyzed procedure bodies.
+    #[must_use]
+    pub fn inlay_hints(&self, source_id: SourceId) -> Vec<InlayHint> {
+        let source = self.lookup_source(source_id);
+        let source_text = source.text(self);
+        let typed = full_typed_module_query(self, source);
+        let mut collector = InlayHintCollector {
+            source: &source_text,
+            hints: Vec::new(),
+        };
+        for decl in &typed.module.decls {
+            if let Decl::Proc(proc) = decl {
+                SemaVisitor::visit_block(&mut collector, &proc.body);
+            }
+        }
+        collector.hints.sort_by_key(|hint| hint.position);
+        collector.hints
+    }
+
+    /// Returns declaration and reference tokens classified by resolved semantic type.
+    #[must_use]
+    pub fn semantic_tokens(&self, source_id: SourceId) -> Vec<SemanticToken> {
+        let source = self.lookup_source(source_id);
+        let typed = typed_module_query(self, source);
+        let mut tokens = Vec::new();
+        for (index, decl) in typed.module.decls.iter().enumerate() {
+            let (span, kind) = match decl {
+                Decl::Struct(item) => (item.source_name.span, SemanticTokenKind::Type),
+                Decl::Protocol(item) => (item.source_name.span, SemanticTokenKind::Interface),
+                Decl::Const(item) => (item.source_name.span, SemanticTokenKind::Variable),
+                Decl::Proc(item) => (item.source_name.span, SemanticTokenKind::Function),
+            };
+            tokens.push(SemanticToken { span, kind });
+            if matches!(decl, Decl::Proc(_)) {
+                tokens.extend(
+                    proc_expr_facts_query(
+                        self,
+                        source,
+                        crate::query_index(index, "semantic token procedure declaration"),
+                    )
+                    .iter()
+                    .filter(|fact| fact.resolved_to.is_some())
+                    .map(|fact| SemanticToken {
+                        span: fact.span,
+                        kind: semantic_kind_for_fact(fact),
+                    }),
+                );
+            }
+        }
+        tokens.extend(
+            type_references_query(self, source)
+                .iter()
+                .map(|reference| SemanticToken {
+                    span: reference.span,
+                    kind: SemanticTokenKind::Type,
+                }),
+        );
+        tokens.extend(typed.module.exports.iter().map(|export| SemanticToken {
+            span: export.reference_span,
+            kind: SemanticTokenKind::Function,
+        }));
+        tokens.sort_by_key(|token| (token.span.start, token.span.end));
+        tokens.dedup_by_key(|token| (token.span.start, token.span.end));
+        tokens
+    }
+
+    /// Returns signature help using the resolved type of the innermost call's callee.
+    #[must_use]
+    pub fn signature_help_at(
+        &self,
+        source_id: SourceId,
+        byte_offset: usize,
+    ) -> Option<SignatureHelp> {
+        let source = self.lookup_source(source_id);
+        let (open_offset, active_parameter) = call_context_at(&source.text(self), byte_offset)?;
+        let callee_offset = source.text(self)[..open_offset]
+            .char_indices()
+            .rev()
+            .find(|(_, character)| !character.is_whitespace())?
+            .0;
+        let typed = typed_module_query(self, source);
+        let fact = typed
+            .module
+            .decls
+            .iter()
+            .enumerate()
+            .filter(|(_, decl)| matches!(decl, Decl::Proc(_)))
+            .flat_map(|(index, _)| {
+                proc_expr_facts_query(
+                    self,
+                    source,
+                    crate::query_index(index, "signature help procedure declaration"),
+                )
+                .as_ref()
+                .clone()
+                .into_iter()
+            })
+            .filter(|fact| fact.span.start <= callee_offset && callee_offset < fact.span.end)
+            .min_by_key(|fact| fact.span.end.saturating_sub(fact.span.start))?;
+        let Type::Proc {
+            params,
+            return_type,
+            c_variadic,
+        } = &fact.ty
+        else {
+            return None;
+        };
+        let parameters = params
+            .iter()
+            .map(|param| format!("{}: {}", param.name, display_type(&param.ty)))
+            .collect::<Vec<_>>();
+        let mut parameter_display = parameters.join(", ");
+        if *c_variadic {
+            parameter_display.push_str(", ..");
+        }
+        let label = format!("proc({}) {}", parameter_display, display_type(return_type));
+        Some(SignatureHelp {
+            label,
+            active_parameter: active_parameter.min(parameters.len().saturating_sub(1)),
+            parameters,
+        })
+    }
+
     /// Finds every loaded source occurrence resolved to the declaration at `byte_offset`.
     #[must_use]
     pub fn references_at(
@@ -37,6 +192,18 @@ impl Database {
                 }
             }
             let typed = typed_module_query(self, candidate);
+            for export in &typed.module.exports {
+                if export.canonical_path.module == target.module_key
+                    && typed.module.decls.iter().any(|decl| {
+                        matches!(decl, Decl::Proc(proc)
+                            if proc.decl_id == export.decl_id
+                                && proc.source_name.span == target.span)
+                    })
+                {
+                    locations
+                        .push(self.definition_location(module_key.clone(), export.reference_span));
+                }
+            }
             for (index, decl) in typed.module.decls.iter().enumerate() {
                 if !matches!(decl, Decl::Proc(_)) {
                     continue;
@@ -77,6 +244,18 @@ impl Database {
         let source = self.lookup_source(source_id);
         let current_module = ModuleKey::SourcePath(source.path(self).into());
         let typed = typed_module_query(self, source);
+        if let Some(export) = typed.module.exports.iter().find(|export| {
+            export.reference_span.start <= byte_offset && byte_offset < export.reference_span.end
+        }) && let Some(Decl::Proc(proc)) = typed
+            .module
+            .decls
+            .iter()
+            .find(|decl| matches!(decl, Decl::Proc(proc) if proc.decl_id == export.decl_id))
+        {
+            return Some(
+                self.definition_location(proc.canonical_path.module.clone(), proc.source_name.span),
+            );
+        }
         for decl in &typed.module.decls {
             match decl {
                 Decl::Struct(item)
@@ -288,7 +467,11 @@ impl Database {
                         && byte_offset < item.source_name.span.end =>
                 {
                     return Some(HoverInfo {
-                        ty: "type".to_string(),
+                        ty: if matches!(item.kind, AggregateKind::Opaque) {
+                            "opaque type".to_string()
+                        } else {
+                            "type".to_string()
+                        },
                         value: None,
                         note: item.note.as_ref().map(|note| note.join("\n")),
                         definition: Some(self.definition_location(
@@ -429,4 +612,98 @@ impl Database {
         let typed = full_typed_module_query(self, self.lookup_source(source_id));
         find_definition_note(&typed.module, definition.span)
     }
+}
+
+struct InlayHintCollector<'a> {
+    source: &'a str,
+    hints: Vec<InlayHint>,
+}
+
+impl<'a> SemaVisitor<'a> for InlayHintCollector<'a> {
+    fn visit_stmt(&mut self, statement: &'a ysa_sema::Stmt) {
+        if let ysa_sema::Stmt::Bind { binding, value, .. } = statement {
+            let declaration = self
+                .source
+                .get(binding.definition_span.end..value.span.start)
+                .unwrap_or_default();
+            if (declaration.contains("::") || declaration.contains(":="))
+                && !matches!(binding.ty, Type::Unknown)
+            {
+                self.hints.push(InlayHint {
+                    position: binding.definition_span.end,
+                    label: format!(": {}", display_type(&binding.ty)),
+                });
+            }
+        }
+        walk_stmt(self, statement);
+    }
+}
+
+fn semantic_kind_for_fact(fact: &ysa_sema::ExprFact) -> SemanticTokenKind {
+    match (&fact.ty, &fact.const_value) {
+        (_, Some(ysa_sema::Value::Type(_))) => SemanticTokenKind::Type,
+        (Type::Proc { .. }, _) => SemanticTokenKind::Function,
+        _ => SemanticTokenKind::Variable,
+    }
+}
+
+fn call_context_at(source: &str, byte_offset: usize) -> Option<(usize, usize)> {
+    let limit = byte_offset.min(source.len());
+    let mut calls = Vec::<(usize, usize)>::new();
+    let mut delimiters = Vec::<char>::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut in_comment = false;
+    for (offset, character) in source[..limit].char_indices() {
+        if in_comment {
+            if character == '\n' {
+                in_comment = false;
+            }
+            continue;
+        }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match character {
+            ';' => in_comment = true,
+            '"' => in_string = true,
+            '(' => {
+                delimiters.push(character);
+                calls.push((offset, 0));
+            }
+            '[' | '{' => delimiters.push(character),
+            ')' => {
+                while let Some(delimiter) = delimiters.pop() {
+                    if delimiter == '(' {
+                        calls.pop();
+                        break;
+                    }
+                }
+            }
+            ']' => {
+                if matches!(delimiters.last(), Some('[')) {
+                    delimiters.pop();
+                }
+            }
+            '}' => {
+                if matches!(delimiters.last(), Some('{')) {
+                    delimiters.pop();
+                }
+            }
+            ',' if matches!(delimiters.last(), Some('(')) => {
+                if let Some((_, active)) = calls.last_mut() {
+                    *active += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    calls.last().copied()
 }

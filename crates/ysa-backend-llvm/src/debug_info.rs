@@ -16,7 +16,7 @@ use llvm_sys::debuginfo::LLVMDIBuilderInsertDeclareRecordBefore;
 
 use super::{
     Arc, BackendError, Context, DILexicalBlock, DISubprogram, HashMap, MirFunction, MirModule,
-    ModuleDebugInfo, ModuleLowerer, RefCell, Statement, Terminator, Type, aggregate_key,
+    ModuleDebugInfo, ModuleLowerer, RefCell, Statement, Terminator, Type,
 };
 
 const DW_ATE_ADDRESS: u32 = 1;
@@ -115,9 +115,6 @@ pub(super) fn debug_type_for<'ctx>(
     module: &ModuleLowerer<'ctx, '_, '_>,
     ty: &Type,
 ) -> Result<DIType<'ctx>, BackendError> {
-    let debug = module.debug.as_ref().ok_or_else(|| {
-        BackendError::Unsupported("debug type requested without debug info enabled".to_string())
-    })?;
     match ty {
         Type::Bool => debug_basic_type(module, "bool", 8, DW_ATE_BOOLEAN),
         Type::I8 => debug_basic_type(module, "i8", 8, DW_ATE_SIGNED),
@@ -128,6 +125,12 @@ pub(super) fn debug_type_for<'ctx>(
         Type::U32 => debug_basic_type(module, "u32", 32, DW_ATE_UNSIGNED),
         Type::I64 => debug_basic_type(module, "i64", 64, DW_ATE_SIGNED),
         Type::U64 | Type::ConstInt => debug_basic_type(module, "u64", 64, DW_ATE_UNSIGNED),
+        Type::Flags { aggregate, repr } => debug_basic_type(
+            module,
+            aggregate.name.as_ref(),
+            u64::from(repr.bit_width()),
+            DW_ATE_UNSIGNED,
+        ),
         Type::ConstFloat => Err(BackendError::InvalidMir(
             "untyped float reached LLVM debug type lowering".to_string(),
         )),
@@ -145,7 +148,9 @@ pub(super) fn debug_type_for<'ctx>(
         | Type::String
         | Type::Slice { .. }
         | Type::Allocator
-        | Type::Gc => debug_builtin_composite_type(module, ty),
+        | Type::Gc
+        | Type::Proc { .. }
+        | Type::DynamicProtocol(_) => debug_builtin_composite_type(module, ty),
         Type::Unit => debug_basic_type(module, "void", 0, DW_ATE_ADDRESS),
         Type::Type
         | Type::Abi
@@ -160,14 +165,6 @@ pub(super) fn debug_type_for<'ctx>(
         | Type::Unknown => Err(BackendError::Unsupported(format!(
             "debug info for type `{ty:?}` is not supported"
         ))),
-        Type::Proc { .. } => {
-            let pointee_ty = debug_basic_type(module, "u8", 8, DW_ATE_UNSIGNED)?;
-            let pointer_bits = debug_pointer_bits(module)?;
-            Ok(debug
-                .builder
-                .create_pointer_type("proc", pointee_ty, pointer_bits, 0, AddressSpace::default())
-                .as_type())
-        }
     }
 }
 
@@ -308,6 +305,32 @@ fn debug_builtin_composite_type<'ctx>(
                 },
             ],
         ),
+        Type::Proc { .. } => {
+            let raw_pointer = Type::Pointer {
+                pointee: Arc::new(Type::U8),
+                mutable: false,
+                gc_managed: false,
+                allocator: None,
+            };
+            (
+                debug_type_name(ty),
+                vec![String::from("code"), String::from("environment")],
+                vec![raw_pointer.clone(), raw_pointer],
+            )
+        }
+        Type::DynamicProtocol(_) => {
+            let raw_pointer = Type::Pointer {
+                pointee: Arc::new(Type::U8),
+                mutable: false,
+                gc_managed: false,
+                allocator: None,
+            };
+            (
+                debug_type_name(ty),
+                vec![String::from("object"), String::from("methods")],
+                vec![raw_pointer.clone(), raw_pointer],
+            )
+        }
         _ => {
             return Err(BackendError::InvalidMir(format!(
                 "type `{ty:?}` is not a built-in debug composite"
@@ -426,16 +449,20 @@ pub(super) fn debug_aggregate_type<'ctx>(
     module: &ModuleLowerer<'ctx, '_, '_>,
     aggregate: &ysa_sema::AggregateType,
 ) -> Result<DIType<'ctx>, BackendError> {
-    let shape_key = aggregate_key(aggregate).ok_or_else(|| {
-        BackendError::InvalidMir(format!(
-            "aggregate `{}` has unresolved semantic identity",
-            aggregate.name
-        ))
-    })?;
+    let shape_key = module
+        .mir
+        .structs
+        .key_for_aggregate(aggregate)
+        .ok_or_else(|| {
+            BackendError::InvalidMir(format!(
+                "aggregate `{}` has unresolved semantic identity",
+                aggregate.name
+            ))
+        })?;
     if let Some(cached) = module
         .debug_aggregate_types
         .borrow()
-        .get(&shape_key)
+        .get(shape_key)
         .copied()
     {
         return Ok(cached.as_type());
@@ -455,16 +482,12 @@ pub(super) fn debug_aggregate_type<'ctx>(
         .borrow_mut()
         .insert(shape_key.clone(), placeholder);
 
-    let shape = module.mir.structs.get_key(&shape_key).ok_or_else(|| {
+    let shape = module.mir.structs.get_key(shape_key).ok_or_else(|| {
         BackendError::InvalidMir(format!("missing MIR shape for `{}`", aggregate.name))
     })?;
-    let llvm_struct = module
-        .struct_types
-        .get(&shape_key)
-        .copied()
-        .ok_or_else(|| {
-            BackendError::InvalidMir(format!("missing LLVM struct type for `{}`", aggregate.name))
-        })?;
+    let llvm_struct = module.struct_types.get(shape_key).copied().ok_or_else(|| {
+        BackendError::InvalidMir(format!("missing LLVM struct type for `{}`", aggregate.name))
+    })?;
 
     let composite = build_debug_composite_type(
         module,
@@ -491,7 +514,7 @@ pub(super) fn debug_aggregate_type<'ctx>(
     module
         .debug_aggregate_types
         .borrow_mut()
-        .insert(shape_key, typedef);
+        .insert(shape_key.clone(), typedef);
     Ok(typedef.as_type())
 }
 
@@ -532,7 +555,7 @@ pub(super) fn debug_type_name(ty: &Type) -> String {
                 format!("^{}", debug_type_name(pointee))
             }
         }
-        Type::Aggregate(aggregate) => aggregate.name.to_string(),
+        Type::Aggregate(aggregate) | Type::Flags { aggregate, .. } => aggregate.name.to_string(),
         Type::ErrorUnion { error, payload } => {
             format!("{}!{}", debug_type_name(error), debug_type_name(payload))
         }
@@ -549,6 +572,7 @@ pub(super) fn debug_type_name(ty: &Type) -> String {
         Type::LinkSet => "LinkSet".to_string(),
         Type::MemoryOrder => "MemoryOrder".to_string(),
         Type::Proc { .. } => "proc".to_string(),
+        Type::DynamicProtocol(protocol) => format!("@protocol({})", protocol.name),
         Type::Module(name) => format!("module({name:?})"),
         Type::Unknown => "unknown".to_string(),
     }

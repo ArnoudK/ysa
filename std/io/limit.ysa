@@ -1,0 +1,94 @@
+pub Limit :: tag {
+    unlimited : void,
+    limited : u64,
+}
+
+pub unlimited :: proc() Limit {
+    return Limit.unlimited{}
+}
+
+pub limited :: proc(n: u64) Limit {
+    return Limit.limited{n}
+}
+
+pub min :: proc(a: Limit, b: Limit) Limit {
+    match a {
+        .unlimited => {
+            return b
+        }
+        .limited |a_value| => {
+            match b {
+                .unlimited => {
+                    return a
+                }
+                .limited |b_value| => {
+                    match a_value < b_value {
+                        true => {
+                            return a
+                        }
+                        false => {
+                            return b
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub min_int :: proc(limit: Limit, n: u64) u64 {
+    match limit {
+        .unlimited => {
+            return n
+        }
+        .limited |value| => {
+            match value < n {
+                true => {
+                    return value
+                }
+                false => {
+                    return n
+                }
+            }
+        }
+    }
+}
+
+pub to_int :: proc(limit: Limit) ?u64 {
+    match limit {
+        .unlimited => {
+            return None
+        }
+        .limited |value| => {
+            return Some(value)
+        }
+    }
+}
+
+pub subtract :: proc(limit: Limit, amount: u64) ?Limit {
+    match limit {
+        .unlimited => {
+            return Some(Limit.unlimited{})
+        }
+        .limited |value| => {
+            match value < amount {
+                true => {
+                    return None
+                }
+                false => {
+                    return Some(Limit.limited{value - amount})
+                }
+            }
+        }
+    }
+}
+
+pub slice :: proc(limit: Limit, bytes: []u8) []u8 {
+    end :: min_int(limit, bytes.len)
+    return bytes[0..end]
+}
+
+pub slice_mut :: proc(limit: Limit, bytes: []mut u8) []mut u8 {
+    end :: min_int(limit, bytes.len)
+    return bytes[0..end]
+}

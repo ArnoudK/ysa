@@ -2,7 +2,8 @@ use super::{
     AggregateKey, AggregateKind, AggregateType, AllocatorKind, Arc, Block, CompareOp, Constant,
     Expr, ExprKind, ForSource, FunctionIds, HashMap, LocalId, LocalIds, MirAggregateKind,
     MirStruct, MirStructTable, Operand, ParamMode, Place, PlaceProjections, Projection,
-    RuntimeProc, Rvalue, SemaCompareOp, SemanticModule, Span, Stmt, StructLoweringInfo, Type,
+    RuntimeProc, Rvalue, SemaCompareOp, SemanticModule, Span, Stmt, StructLoweringInfo,
+    StructLoweringTable, Type,
 };
 
 pub(super) fn local_id_for_name(local_ids: &LocalIds, name: &str) -> Result<LocalId, String> {
@@ -13,14 +14,8 @@ pub(super) fn local_id_for_name(local_ids: &LocalIds, name: &str) -> Result<Loca
 
 pub(super) fn collect_mir_lowering_inputs<'a>(
     modules: impl IntoIterator<Item = &'a SemanticModule>,
-) -> Result<
-    (
-        HashMap<AggregateKey, StructLoweringInfo>,
-        Vec<RuntimeProc<'a>>,
-    ),
-    super::MirLowerError,
-> {
-    let mut struct_info = HashMap::new();
+) -> Result<(StructLoweringTable, Vec<RuntimeProc<'a>>), super::MirLowerError> {
+    let mut struct_info = StructLoweringTable::default();
     let mut procs = Vec::new();
     for module in modules {
         for decl in &module.decls {
@@ -51,7 +46,9 @@ pub(super) fn collect_mir_lowering_inputs<'a>(
                         AggregateKey {
                             module: item.canonical_path.module.clone(),
                             decl_id: item.decl_id,
+                            generated_identity: item.generated_identity.clone(),
                         },
+                        item.generated_identity.clone(),
                         StructLoweringInfo {
                             name: item.name.to_string(),
                             kind: item.kind,
@@ -65,6 +62,10 @@ pub(super) fn collect_mir_lowering_inputs<'a>(
                     procs.push(RuntimeProc {
                         module_id: module.module_id,
                         proc: proc.as_ref(),
+                        export: module
+                            .exports
+                            .iter()
+                            .find(|export| export.decl_id == proc.decl_id),
                     });
                 }
                 ysa_sema::Decl::Protocol(_)
@@ -259,6 +260,9 @@ pub(super) fn expr_uses_gc_directly(expr: &Expr) -> bool {
         ExprKind::TagValueLiteral { value, .. } => value
             .as_ref()
             .is_some_and(|value| expr_uses_gc_directly(value)),
+        ExprKind::ProtocolObject { object, .. } | ExprKind::ProtocolMethod { object, .. } => {
+            expr_uses_gc_directly(object)
+        }
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
@@ -332,6 +336,9 @@ pub(super) fn expr_calls_gc_enabled(
         ExprKind::TagValueLiteral { value, .. } => value
             .as_ref()
             .is_some_and(|value| expr_calls_gc_enabled(value, function_ids, gc_enabled)),
+        ExprKind::ProtocolObject { object, .. } | ExprKind::ProtocolMethod { object, .. } => {
+            expr_calls_gc_enabled(object, function_ids, gc_enabled)
+        }
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
@@ -352,7 +359,8 @@ pub(super) fn builtin_call_uses_gc_directly(callee: &Expr, args: &[Expr]) -> boo
         ysa_syntax::BuiltinKind::WithGc
         | ysa_syntax::BuiltinKind::CreateGc
         | ysa_syntax::BuiltinKind::GcAllocator
-        | ysa_syntax::BuiltinKind::GcCollect => true,
+        | ysa_syntax::BuiltinKind::GcCollect
+        | ysa_syntax::BuiltinKind::GcSpawn => true,
         ysa_syntax::BuiltinKind::AllocatorCreate
         | ysa_syntax::BuiltinKind::AllocatorAlloc
         | ysa_syntax::BuiltinKind::AllocatorRealloc => args
@@ -381,6 +389,7 @@ pub(super) fn value_source_span(value: &Rvalue) -> Span {
         | Rvalue::GcEnable { source }
         | Rvalue::InitGc { source }
         | Rvalue::GcAllocator { source, .. }
+        | Rvalue::GcSpawn { source, .. }
         | Rvalue::Alloc { source, .. }
         | Rvalue::Collect { source, .. }
         | Rvalue::Realloc { source, .. }
@@ -390,7 +399,10 @@ pub(super) fn value_source_span(value: &Rvalue) -> Span {
         | Rvalue::MemCopy { source, .. }
         | Rvalue::MemSet { source, .. }
         | Rvalue::Call { source, .. }
-        | Rvalue::CallPtr { source, .. } => source.span,
+        | Rvalue::CallPtr { source, .. }
+        | Rvalue::Closure { source, .. }
+        | Rvalue::ProtocolObject { source, .. }
+        | Rvalue::ProtocolCall { source, .. } => source.span,
     }
 }
 
@@ -427,7 +439,7 @@ pub(super) fn expr_can_lower_to_operand(expr: &Expr) -> bool {
 pub(super) fn lower_simple_operand_with_hint(
     expr: &Expr,
     expected_ty: Option<&Type>,
-    struct_info: &HashMap<AggregateKey, StructLoweringInfo>,
+    struct_info: &StructLoweringTable,
     local_ids: &LocalIds,
 ) -> Result<Operand, String> {
     if let Some(constant) = constant_from_expr_with_hint(expr, expected_ty) {
@@ -453,6 +465,9 @@ pub(super) fn lower_simple_operand_with_hint(
         }
         ExprKind::StructValueLiteral(_) | ExprKind::ArrayValueLiteral(_) => {
             return Err("aggregate expression reached simple operand lowering".to_string());
+        }
+        ExprKind::ProtocolObject { .. } | ExprKind::ProtocolMethod { .. } => {
+            return Err("dynamic protocol expression reached simple operand lowering".to_string());
         }
         ExprKind::TagValueLiteral { .. }
         | ExprKind::OptionNone
@@ -599,13 +614,14 @@ pub(super) fn constant_from_sema_value(value: &ysa_sema::Value) -> Option<Consta
         | ysa_sema::Value::Builtin(_)
         | ysa_sema::Value::Type(_)
         | ysa_sema::Value::ExternProc { .. }
-        | ysa_sema::Value::ExternGcMode(_) => None,
+        | ysa_sema::Value::ExternGcMode(_)
+        | ysa_sema::Value::ExternCallbackBinding(_) => None,
     }
 }
 
 pub(super) fn lower_expr_place(
     expr: &Expr,
-    struct_info: &HashMap<AggregateKey, StructLoweringInfo>,
+    struct_info: &StructLoweringTable,
     local_ids: &LocalIds,
 ) -> Result<Place, String> {
     Ok(match &expr.kind {
@@ -637,7 +653,7 @@ pub(super) fn lower_expr_place(
 pub(super) fn current_field_type(
     ty: &Type,
     field: &str,
-    struct_info: &HashMap<AggregateKey, StructLoweringInfo>,
+    struct_info: &StructLoweringTable,
 ) -> Result<Type, String> {
     match ty {
         Type::Aggregate(aggregate) => aggregate_info_by_type(aggregate, struct_info)
@@ -689,21 +705,17 @@ pub(super) fn current_field_type(
     }
 }
 
-pub(super) fn aggregate_key(aggregate: &AggregateType) -> Option<AggregateKey> {
-    aggregate.resolved_key()
-}
-
 fn aggregate_info_by_type<'a>(
     aggregate: &AggregateType,
-    struct_info: &'a HashMap<AggregateKey, StructLoweringInfo>,
+    struct_info: &'a StructLoweringTable,
 ) -> Option<&'a StructLoweringInfo> {
-    struct_info.get(&aggregate_key(aggregate)?)
+    struct_info.get(aggregate)
 }
 
 pub(super) fn field_projection_index(
     ty: &Type,
     field: &str,
-    struct_info: &HashMap<AggregateKey, StructLoweringInfo>,
+    struct_info: &StructLoweringTable,
 ) -> Result<u32, String> {
     match ty {
         Type::Aggregate(aggregate) => aggregate_info_by_type(aggregate, struct_info)
@@ -777,10 +789,9 @@ pub(super) fn for_stmt_is_mir_lowerable(statement: &ysa_sema::ForStmt) -> bool {
     }
 }
 
-pub(super) fn build_struct_shapes(
-    struct_info: HashMap<AggregateKey, StructLoweringInfo>,
-) -> MirStructTable {
+pub(super) fn build_struct_shapes(struct_info: StructLoweringTable) -> MirStructTable {
     struct_info
+        .into_entries()
         .into_iter()
         .map(|(decl_id, info)| {
             let (field_names, field_types, kind) = match info.kind {
@@ -796,6 +807,12 @@ pub(super) fn build_struct_shapes(
                     field_types.extend(info.field_types);
                     (field_names, field_types, MirAggregateKind::Tag)
                 }
+                AggregateKind::Flags(repr) => (
+                    vec!["$bits".to_string()],
+                    vec![repr.storage_type()],
+                    MirAggregateKind::Flags,
+                ),
+                AggregateKind::Opaque => (Vec::new(), Vec::new(), MirAggregateKind::Opaque),
             };
             (
                 decl_id,
@@ -823,7 +840,7 @@ pub(super) fn tag_discriminant_type(variant_count: usize) -> Type {
 }
 
 pub(super) fn struct_field_order<'a>(
-    struct_info: &'a HashMap<AggregateKey, StructLoweringInfo>,
+    struct_info: &'a StructLoweringTable,
     aggregate: &AggregateType,
 ) -> Result<&'a [String], String> {
     let Some(fields) = aggregate_info_by_type(aggregate, struct_info) else {
@@ -838,7 +855,7 @@ pub(super) fn struct_field_order<'a>(
 pub(super) fn tag_variant_index_from_type(
     ty: &Type,
     variant_name: &str,
-    struct_info: &HashMap<AggregateKey, StructLoweringInfo>,
+    struct_info: &StructLoweringTable,
 ) -> Result<u32, String> {
     if let Type::ErrorUnion { .. } = ty {
         return match variant_name {
@@ -870,7 +887,7 @@ pub(super) fn tag_variant_index_from_type(
 pub(super) fn tag_variant_payload_index(
     ty: &Type,
     variant_name: &str,
-    struct_info: &HashMap<AggregateKey, StructLoweringInfo>,
+    struct_info: &StructLoweringTable,
 ) -> Result<u32, String> {
     if let Type::ErrorUnion { .. } = ty {
         return match variant_name {

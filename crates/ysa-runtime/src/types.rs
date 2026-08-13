@@ -122,6 +122,20 @@ pub enum RuntimeValue {
     Null,
     /// The `ProcRef` alternative.
     ProcRef(ysa_mir::FunctionId),
+    /// A procedure paired with its explicitly allocated raw environment.
+    Closure {
+        /// Environment-taking procedure identity.
+        function: ysa_mir::FunctionId,
+        /// Raw environment pointer.
+        environment: RuntimePointer,
+    },
+    /// Object pointer paired with an immutable protocol method table.
+    ProtocolObject {
+        /// Concrete object pointer.
+        object: RuntimePointer,
+        /// Concrete method identities in protocol declaration order.
+        methods: Vec<ysa_mir::FunctionId>,
+    },
     /// The `Gc` alternative.
     Gc,
     /// The `Struct` alternative.
@@ -165,6 +179,13 @@ pub struct RuntimeSlice {
 pub enum RuntimePointer {
     /// The `Dangling` alternative.
     Dangling,
+    /// Immutable pointer into the owned bytes of an interpreted string value.
+    String {
+        /// Owned bytes keep the pointed-to storage alive independently of a frame.
+        bytes: String,
+        /// Current byte offset.
+        byte_index: usize,
+    },
     /// Pointer into a live interpreter call frame.
     Frame {
         /// Stable owning frame.

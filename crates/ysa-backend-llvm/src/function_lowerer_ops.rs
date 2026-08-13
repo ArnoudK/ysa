@@ -350,6 +350,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         match kind {
             CastKind::Int => return self.lower_int_cast(target_ty, actual_ty, value),
             CastKind::Truncate => return self.lower_truncate(target_ty, actual_ty, value),
+            CastKind::CVarArg => return self.lower_c_var_arg(target_ty, actual_ty, value),
             CastKind::Ptr => {}
         }
         match (target_ty, actual_ty) {
@@ -387,6 +388,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                     .map_err(|error| BackendError::Llvm(error.to_string()))?)
             }
             (Type::Pointer { .. }, Type::Pointer { .. })
+            | (Type::Pointer { .. }, Type::UnknownArray { .. })
+            | (Type::UnknownArray { .. }, Type::Pointer { .. })
             | (Type::Slice { .. }, Type::Slice { .. })
             | (Type::UnknownArray { .. }, Type::UnknownArray { .. }) => {
                 self.lower_operand_with_type(value, Some(actual_ty))
@@ -397,6 +400,33 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 display_type(target_ty)
             ))),
         }
+    }
+
+    fn lower_c_var_arg(
+        &mut self,
+        target_ty: &Type,
+        actual_ty: &Type,
+        value: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        if matches!(target_ty, Type::I32)
+            && matches!(
+                actual_ty,
+                Type::Bool | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::ConstInt
+            )
+        {
+            return self.lower_int_cast(target_ty, actual_ty, value);
+        }
+        if matches!(target_ty, Type::F64) && matches!(actual_ty, Type::F32 | Type::ConstFloat) {
+            let value = self
+                .lower_operand_with_type(value, Some(actual_ty))?
+                .into_float_value();
+            return self
+                .builder
+                .build_float_ext(value, self.context().f64_type(), "c_var_arg_fpext")
+                .map(Into::into)
+                .map_err(|error| BackendError::Llvm(error.to_string()));
+        }
+        self.lower_operand_with_type(value, Some(actual_ty))
     }
 
     fn lower_int_cast(

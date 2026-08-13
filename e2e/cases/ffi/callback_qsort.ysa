@@ -1,4 +1,4 @@
-pub qsort :: @extern(.c, "qsort", proc(base: ^mut u8, count: u64, size: u64, compare: proc(lhs: ^u8, rhs: ^u8) i32) void)
+pub qsort :: @extern(.c, "qsort", proc(base: ^mut u8, count: u64, size: u64, compare: proc(lhs: ^u8, rhs: ^u8) i32) void, @callbackBorrowed("compare"))
 
 compare_i32 :: proc(lhs: ^u8, rhs: ^u8) i32 {
     lhs_value : ^i32 = @ptrCast(^i32, lhs)

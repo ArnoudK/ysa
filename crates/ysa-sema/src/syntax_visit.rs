@@ -65,8 +65,10 @@ where
         syntax::ItemSyntax::Proc(proc) => visitor.visit_proc(proc),
         syntax::ItemSyntax::Directive(item) => visitor.visit_expr(&item.expr),
         syntax::ItemSyntax::Tag(_)
+        | syntax::ItemSyntax::Flags(_)
         | syntax::ItemSyntax::Error(_)
-        | syntax::ItemSyntax::Protocol(_) => {}
+        | syntax::ItemSyntax::Protocol(_)
+        | syntax::ItemSyntax::Opaque(_) => {}
     }
 }
 
@@ -229,6 +231,7 @@ where
         | syntax::ExprSyntax::Type(_)
         | syntax::ExprSyntax::Name(_)
         | syntax::ExprSyntax::InferredMember(_)
-        | syntax::ExprSyntax::Builtin(_) => {}
+        | syntax::ExprSyntax::Builtin(_)
+        | syntax::ExprSyntax::FlagsValue(_, _, _) => {}
     }
 }

@@ -1,0 +1,170 @@
+pub context :: @import("./context.ysa")
+pub protocols :: @import("./protocol.ysa")
+transfers :: @import("./transfer.ysa")
+
+pub Error :: context.Error
+pub Io :: context.Io
+pub Reader :: protocols.Reader
+pub Writer :: protocols.Writer
+
+pub BufferReader :: struct {
+    bytes : []u8,
+    cursor : u64,
+
+    pub read :: proc(self: ^mut BufferReader, io: Io, out: []mut u8) Error!u64 {
+        try context.check_canceled(io)
+        remaining :: self^.bytes[self^.cursor..]
+        copied : u64 = remaining.len
+        match out.len < copied {
+            true => { copied = out.len }
+            false => {}
+        }
+        @memCopyN(out, remaining, copied)
+        self^.cursor = self^.cursor + copied
+        return copied
+    }
+}
+
+pub BufferWriter :: struct {
+    bytes : []mut u8,
+    cursor : u64,
+
+    pub write :: proc(self: ^mut BufferWriter, io: Io, bytes: []u8) Error!u64 {
+        try context.check_canceled(io)
+        remaining :: self^.bytes[self^.cursor..]
+        copied : u64 = bytes.len
+        match remaining.len < copied {
+            true => { copied = remaining.len }
+            false => {}
+        }
+        @memCopyN(remaining, bytes, copied)
+        self^.cursor = self^.cursor + copied
+        return copied
+    }
+
+    pub flush :: proc(self: ^mut BufferWriter, io: Io) Error!void {
+        return context.check_canceled(io)
+    }
+}
+
+pub BufferedReader :: comptime proc(R: @conforms(protocols.Reader)) type {
+    return struct {
+        reader : ^mut R,
+        buffer : []mut u8,
+        cursor : u64,
+        end : u64,
+
+        read :: proc(self: ^mut @This(), io: Io, out: []mut u8) Error!u64 {
+            try context.check_canceled(io)
+            match out.len == 0 {
+                true => { return 0 }
+                false => {}
+            }
+            match self^.buffer.len == 0 {
+                true => { return Error.invalid_argument }
+                false => {}
+            }
+            match self^.cursor == self^.end {
+                true => {
+                    self^.end = try read_some(R, io, self^.reader, self^.buffer)
+                    self^.cursor = 0
+                }
+                false => {}
+            }
+            available : u64 = self^.end - self^.cursor
+            copied : u64 = available
+            match out.len < copied {
+                true => { copied = out.len }
+                false => {}
+            }
+            @memCopyN(out, self^.buffer[self^.cursor..self^.cursor + copied], copied)
+            self^.cursor = self^.cursor + copied
+            return copied
+        }
+    }
+}
+
+pub BufferedWriter :: comptime proc(W: @conforms(protocols.Writer)) type {
+    return struct {
+        writer : ^mut W,
+        buffer : []mut u8,
+        cursor : u64,
+
+        write :: proc(self: ^mut @This(), io: Io, bytes: []u8) Error!u64 {
+            try context.check_canceled(io)
+            match self^.buffer.len == 0 {
+                true => {
+                    match bytes.len == 0 {
+                        true => { return 0 }
+                        false => { return Error.invalid_argument }
+                    }
+                }
+                false => {}
+            }
+            written : u64 = 0
+            keep_going : bool = true
+            match written == bytes.len {
+                true => { keep_going = false }
+                false => {}
+            }
+            while keep_going {
+                match self^.cursor == self^.buffer.len {
+                    true => {
+                        try transfers.write_all(W, io, self^.writer, self^.buffer[0..self^.cursor])
+                        self^.cursor = 0
+                    }
+                    false => {}
+                }
+                available : u64 = self^.buffer.len - self^.cursor
+                copied : u64 = bytes.len - written
+                match available < copied {
+                    true => { copied = available }
+                    false => {}
+                }
+                @memCopyN(self^.buffer[self^.cursor..], bytes[written..], copied)
+                self^.cursor = self^.cursor + copied
+                written = written + copied
+                match written == bytes.len {
+                    true => { keep_going = false }
+                    false => {}
+                }
+            }
+            return written
+        }
+
+        flush :: proc(self: ^mut @This(), io: Io) Error!void {
+            try context.check_canceled(io)
+            match self^.cursor == 0 {
+                true => { return }
+                false => {}
+            }
+            try transfers.write_all(W, io, self^.writer, self^.buffer[0..self^.cursor])
+            self^.cursor = 0
+            return
+        }
+    }
+}
+
+pub read_some :: proc(R: @conforms(protocols.Reader), io: Io, reader: ^mut R, out: []mut u8) Error!u64 {
+    count : u64 = try reader^.read(io, out)
+    match count <= out.len {
+        true => { return count }
+        false => { return Error.unexpected }
+    }
+}
+
+pub write_some :: proc(W: @conforms(protocols.Writer), io: Io, writer: ^mut W, bytes: []u8) Error!u64 {
+    count : u64 = try writer^.write(io, bytes)
+    match count <= bytes.len {
+        true => { return count }
+        false => { return Error.unexpected }
+    }
+}
+
+pub reader :: proc(bytes: []u8) BufferReader {
+    return BufferReader.{ bytes: bytes, cursor: 0 }
+}
+
+pub writer :: proc(bytes: []mut u8) BufferWriter {
+    return BufferWriter.{ bytes: bytes, cursor: 0 }
+}

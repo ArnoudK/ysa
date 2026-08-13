@@ -1,0 +1,17 @@
+pub TCSANOW :: 0
+
+pub Termios :: struct {
+    input_flags : u32,
+    output_flags : u32,
+    control_flags : u32,
+    local_flags : u32,
+    line : u8,
+    control_chars : [32]u8,
+    input_speed : u32,
+    output_speed : u32,
+}
+
+pub isatty :: @extern(.c, "isatty", proc(fd: i32) i32)
+pub tcgetattr :: @extern(.c, "tcgetattr", proc(fd: i32, settings: ^mut Termios) i32)
+pub tcsetattr :: @extern(.c, "tcsetattr", proc(fd: i32, action: i32, settings: ^Termios) i32)
+pub cfmakeraw :: @extern(.c, "cfmakeraw", proc(settings: ^mut Termios) void)

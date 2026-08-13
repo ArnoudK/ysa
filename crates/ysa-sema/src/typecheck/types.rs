@@ -135,7 +135,7 @@ pub(crate) fn analyze_binary_expr(
     }
 
     let const_value = match (&lhs.const_value, &rhs.const_value, &common_ty) {
-        (Some(Value::Int(left)), Some(Value::Int(right)), Type::ConstInt) => {
+        (Some(Value::Int(left)), Some(Value::Int(right)), Type::ConstInt | Type::Flags { .. }) => {
             eval_const_int_binary(*left, op, *right, diagnostics, span).map(Value::Int)
         }
         _ => None,
@@ -160,7 +160,9 @@ pub(crate) fn analyze_compare_expr(
     };
 
     let const_value = match (&lhs.const_value, &rhs.const_value, &common_ty) {
-        (Some(Value::Int(left)), Some(Value::Int(right)), ty) if is_integer_like(ty) => {
+        (Some(Value::Int(left)), Some(Value::Int(right)), ty)
+            if is_integer_like(ty) || matches!(ty, Type::Flags { .. }) =>
+        {
             Some(Value::Bool(match op {
                 CompareOp::Lt => left < right,
                 CompareOp::Le => left <= right,
@@ -216,6 +218,27 @@ pub(crate) fn resolve_binary_type(
     diagnostics: &mut Vec<Diagnostic>,
     span: Span,
 ) -> Option<Type> {
+    if matches!(lhs.ty, Type::Flags { .. }) || matches!(rhs.ty, Type::Flags { .. }) {
+        if lhs.ty != rhs.ty {
+            diagnostics.push(Diagnostic::operator_operands_incompatible(
+                lhs.ty.display(),
+                rhs.ty.display(),
+                Some(span),
+            ));
+            return None;
+        }
+        if matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor) {
+            return Some(lhs.ty.clone());
+        }
+        diagnostics.push(Diagnostic::invalid_flags(
+            format!(
+                "flags `{}` supports only bAnd, bOr, and bXor",
+                lhs.ty.display()
+            ),
+            Some(span),
+        ));
+        return None;
+    }
     if lhs.ty == Type::ConstInt && rhs.ty == Type::ConstInt && !is_float_op(op) {
         return Some(Type::ConstInt);
     }
@@ -278,6 +301,24 @@ pub(crate) fn resolve_compare_type(
     diagnostics: &mut Vec<Diagnostic>,
     span: Span,
 ) -> Option<Type> {
+    if matches!(lhs.ty, Type::Flags { .. }) || matches!(rhs.ty, Type::Flags { .. }) {
+        if lhs.ty != rhs.ty {
+            diagnostics.push(Diagnostic::comparison_operands_incompatible(
+                lhs.ty.display(),
+                rhs.ty.display(),
+                Some(span),
+            ));
+            return None;
+        }
+        if op == CompareOp::Eq {
+            return Some(lhs.ty.clone());
+        }
+        diagnostics.push(Diagnostic::invalid_flags(
+            "flags support equality comparison only",
+            Some(span),
+        ));
+        return None;
+    }
     let float_compare = is_float_compare_op(op);
     let result_ty = if lhs.ty == Type::ConstInt && rhs.ty == Type::ConstInt && !float_compare {
         Type::ConstInt
@@ -467,19 +508,22 @@ pub(crate) fn types_compatible_with_value(
         Type::Proc {
             params: expected_params,
             return_type: expected_return,
+            c_variadic: expected_variadic,
         },
         Type::Proc {
             params: actual_params,
             return_type: actual_return,
+            c_variadic: actual_variadic,
         },
     ) = (expected, actual)
     {
-        return proc_types_compatible(
-            expected_params,
-            expected_return,
-            actual_params,
-            actual_return,
-        );
+        return expected_variadic == actual_variadic
+            && proc_types_compatible(
+                expected_params,
+                expected_return,
+                actual_params,
+                actual_return,
+            );
     }
     if let Some(compatible) = fixed_array_compatibility(expected, actual, const_value) {
         return compatible;
@@ -891,9 +935,11 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
         },
         syntax::TypeSyntax::Proc {
             params,
+            c_variadic,
             return_type,
             ..
         } => Type::Proc {
+            c_variadic: *c_variadic,
             params: params
                 .iter()
                 .map(|param| ProcTypeParam {
@@ -1041,15 +1087,22 @@ pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
         } => format_pointer_type(pointee, allocator.as_deref(), *mutable),
         syntax::TypeSyntax::Proc {
             params,
+            c_variadic,
             return_type,
             ..
         } => format!(
             "proc({}) {}",
-            params
-                .iter()
-                .map(|param| format!("{}: {}", param.name, format_type_syntax(&param.ty)))
-                .collect::<Vec<_>>()
-                .join(", "),
+            {
+                let mut params = params
+                    .iter()
+                    .map(|param| format!("{}: {}", param.name, format_type_syntax(&param.ty)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if *c_variadic {
+                    params.push_str(", ..");
+                }
+                params
+            },
             return_type
                 .as_ref()
                 .map_or_else(|| "void".to_string(), |ty| format_type_syntax(ty))

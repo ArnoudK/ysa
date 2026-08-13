@@ -301,11 +301,13 @@ pub(super) fn instantiate_type_syntax(
             span,
             params,
             params_trailing_comma,
+            c_variadic,
             return_type,
         } => instantiate_proc_type(
             *span,
             params,
             *params_trailing_comma,
+            *c_variadic,
             return_type.as_deref(),
             frame,
         ),
@@ -391,6 +393,7 @@ fn instantiate_proc_type(
     span: Span,
     params: &[syntax::ParamSyntax],
     params_trailing_comma: bool,
+    c_variadic: bool,
     return_type: Option<&syntax::TypeSyntax>,
     frame: &ComptimeFrame,
 ) -> syntax::TypeSyntax {
@@ -406,10 +409,15 @@ fn instantiate_proc_type(
             })
             .collect(),
         params_trailing_comma,
+        c_variadic,
         return_type: return_type.map(|ty| Box::new(instantiate_type_syntax(ty, frame))),
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive syntax reconstruction stays centralized"
+)]
 pub(super) fn instantiate_expr_syntax(
     expr: &syntax::ExprSyntax,
     frame: &ComptimeFrame,
@@ -432,6 +440,11 @@ pub(super) fn instantiate_expr_syntax(
         syntax::ExprSyntax::StructValue(ty, fields, span) => {
             instantiate_struct_value_expr(ty, fields, *span, frame)
         }
+        syntax::ExprSyntax::FlagsValue(ty, members, span) => syntax::ExprSyntax::FlagsValue(
+            instantiate_type_syntax(ty, frame),
+            members.clone(),
+            *span,
+        ),
         syntax::ExprSyntax::ArrayValue(values, span) => {
             instantiate_array_expr(values, *span, frame)
         }
@@ -628,9 +641,13 @@ pub(super) fn comptime_value_to_expr_syntax(value: &ComptimeValue) -> Option<syn
             })),
             vec![comptime_value_to_expr_syntax(value)?],
         )),
+        ComptimeValue::ErrorOk(value) | ComptimeValue::ErrorErr(value) => {
+            comptime_value_to_expr_syntax(value)
+        }
         ComptimeValue::Variant {
             name,
             payload: None,
+            ..
         } => Some(syntax::ExprSyntax::InferredMember(syntax::NameExprSyntax {
             name: name.clone(),
             span: Span::new(0, 0),

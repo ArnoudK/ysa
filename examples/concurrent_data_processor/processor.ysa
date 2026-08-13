@@ -1,0 +1,77 @@
+std :: @import("std")
+
+Work :: struct {
+    values : []mut u64,
+    start : u64,
+    end : u64,
+    sum : u64,
+}
+
+sum_range :: proc(raw: ^mut u8) ^mut u8 {
+    gc :: @createGC()
+    _ = gc.collect()
+    work : ^mut Work = @ptrCast(^mut Work, raw)
+    index : u64 = work^.start
+    total : u64 = 0
+    while index < work^.end {
+        total = total + work^.values[index]
+        index = index + 1
+    }
+    work^.sum = total
+    return raw
+}
+
+pub run :: proc(io: std.io.Io, alloc: Allocator) i32 {
+    values :: alloc.alloc(u64, 100)
+    index : u64 = 0
+    while index < values.len {
+        values[index] = index + 1
+        index = index + 1
+    }
+
+    work :: alloc.alloc(Work, 2)
+    work[0] = Work.{values: values, start: 0, end: 50, sum: 0}
+    work[1] = Work.{values: values, start: 50, end: 100, sum: 0}
+    handles :: alloc.alloc(u64, 2)
+    gc :: @createGC()
+    first_status :: gc.spawn(sum_range, @ptrCast(^mut u8, ^work[0]), ^handles[0])
+    match first_status == 0 {
+        true => {}
+        false => {
+            alloc.free(handles)
+            alloc.free(work)
+            alloc.free(values)
+            return 1
+        }
+    }
+    second_status :: gc.spawn(sum_range, @ptrCast(^mut u8, ^work[1]), ^handles[1])
+    match second_status == 0 {
+        true => {}
+        false => {
+            std.thread.join(io, std.thread.Handle.{id: handles[0]}) catch |err| {
+                alloc.free(handles)
+                alloc.free(work)
+                alloc.free(values)
+                return 3
+            }
+            alloc.free(handles)
+            alloc.free(work)
+            alloc.free(values)
+            return 2
+        }
+    }
+    std.thread.join(io, std.thread.Handle.{id: handles[0]}) catch |err| { return 3 }
+    std.thread.join(io, std.thread.Handle.{id: handles[1]}) catch |err| { return 4 }
+    total :: work[0].sum + work[1].sum
+    alloc.free(handles)
+    alloc.free(work)
+    alloc.free(values)
+    match total == 5050 {
+        true => {
+            return 42
+        }
+        false => {
+            return 3
+        }
+    }
+}

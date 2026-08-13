@@ -1,0 +1,13 @@
+pub find :: proc(T: type, items: []T, value: T, equal: proc(left: T, right: T) bool) ?u64 {
+    index : u64 = 0
+    while index < items.len {
+        match equal(items[index], value) {
+            true => {
+                return Some(index)
+            }
+            false => {}
+        }
+        index = index + 1
+    }
+    return None
+}

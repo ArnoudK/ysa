@@ -1,8 +1,8 @@
 use super::{
-    AbiKind, AggregateType, AllocatorKind, Arc, CanonicalPath, ContainerId, DeclHead, Diagnostic,
-    Expr, ExprAnalysisCtx, ExprKind, MemoryOrder, ResolvedKind, ResolvedName, Span,
-    TargetArchValue, TargetKindValue, TargetOsValue, Type, Value, resolve_import_target, syntax,
-    types_compatible_with_value,
+    AbiKind, AggregateKind, AggregateType, AllocatorKind, Arc, CanonicalPath, ContainerId,
+    DeclHead, Diagnostic, Expr, ExprAnalysisCtx, ExprKind, MemoryOrder, ResolvedKind, ResolvedName,
+    Span, TargetArchValue, TargetKindValue, TargetOsValue, Type, Value, resolve_import_target,
+    syntax, types_compatible_with_value,
 };
 use crate::ExternGcMode;
 use syntax::BuiltinKind;
@@ -39,7 +39,7 @@ pub(crate) fn evaluate_builtin_call(
         }
         ExprKind::Builtin(
             kind @ (BuiltinKind::IntCast | BuiltinKind::Truncate | BuiltinKind::PtrCast),
-        ) => evaluate_cast_builtin(kind, callee.span, args, diagnostics),
+        ) => evaluate_cast_builtin(kind, callee.span, args, ctx, diagnostics),
         ExprKind::Builtin(kind @ (BuiltinKind::MemCopy | BuiltinKind::MemCopyN)) => {
             evaluate_mem_copy_builtin(kind, callee.span, args, diagnostics)
         }
@@ -60,14 +60,23 @@ pub(crate) fn evaluate_builtin_call(
             args,
             diagnostics,
         ),
+        ExprKind::Builtin(BuiltinKind::GcSpawn) => {
+            super::gc_threads::evaluate_gc_spawn(callee.span, args, diagnostics)
+        }
         ExprKind::Builtin(BuiltinKind::AllocatorRealloc) => {
             evaluate_allocator_realloc(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::AllocatorFree) => {
             evaluate_allocator_free(callee.span, args, diagnostics)
         }
-        ExprKind::Builtin(BuiltinKind::Extern) => {
-            evaluate_extern_builtin(callee.span, args, diagnostics)
+        ExprKind::Builtin(
+            kind @ (BuiltinKind::Extern
+            | BuiltinKind::CVarArg
+            | BuiltinKind::CallbackBorrowed
+            | BuiltinKind::CallbackRetained),
+        ) => evaluate_ffi_builtin(kind, callee.span, args, diagnostics),
+        ExprKind::Builtin(BuiltinKind::Closure) => {
+            evaluate_closure_builtin(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::Target) => {
             evaluate_no_arg_builtin("@target", Type::Target, callee.span, args, diagnostics)
@@ -78,19 +87,7 @@ pub(crate) fn evaluate_builtin_call(
             | BuiltinKind::ObjectFile
             | BuiltinKind::LibraryFile),
         ) => evaluate_link_builtin(&format!("@{}", kind.name()), callee.span, args, diagnostics),
-        ExprKind::Builtin(BuiltinKind::LinkSet) => {
-            for arg in args {
-                if !matches!(arg.ty, Type::Link | Type::LinkSet | Type::Unknown) {
-                    diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
-                        "@linkSet",
-                        format!("`Link` or `LinkSet` arguments, got `{}`", arg.ty.display()),
-                        Some(arg.span),
-                    ));
-                    return (Type::Unknown, None, None);
-                }
-            }
-            (Type::LinkSet, None, None)
-        }
+        ExprKind::Builtin(BuiltinKind::LinkSet) => evaluate_link_set_builtin(args, diagnostics),
         ExprKind::Builtin(BuiltinKind::This) => {
             evaluate_this_builtin(callee.span, args, ctx, diagnostics)
         }
@@ -111,6 +108,162 @@ pub(crate) fn evaluate_builtin_call(
         ) => evaluate_atomic_builtin(kind, callee.span, args, diagnostics),
         _ => (Type::Unknown, None, None),
     }
+}
+
+fn evaluate_link_set_builtin(
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    for arg in args {
+        if !matches!(arg.ty, Type::Link | Type::LinkSet | Type::Unknown) {
+            diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+                "@linkSet",
+                format!("`Link` or `LinkSet` arguments, got `{}`", arg.ty.display()),
+                Some(arg.span),
+            ));
+            return (Type::Unknown, None, None);
+        }
+    }
+    (Type::LinkSet, None, None)
+}
+
+fn evaluate_closure_builtin(
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if args.len() != 2 {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@closure",
+            "an environment-taking procedure and its environment pointer",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let Type::Proc {
+        params,
+        c_variadic: false,
+        return_type,
+    } = &args[0].ty
+    else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@closure",
+            "a non-variadic procedure as its first argument",
+            Some(args[0].span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    let Some(environment_param) = params.first() else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@closure",
+            "a procedure whose first parameter is the explicit environment pointer",
+            Some(args[0].span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    let Type::Pointer {
+        gc_managed: false,
+        allocator,
+        ..
+    } = &args[1].ty
+    else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@closure",
+            "a non-GC environment pointer as its second argument",
+            Some(args[1].span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    if matches!(allocator, Some(AllocatorKind::Stack))
+        || (allocator.is_none() && matches!(args[1].kind, ExprKind::AddressOf(_)))
+    {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@closure",
+            "an explicitly allocated non-stack environment pointer",
+            Some(args[1].span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    if !types_compatible_with_value(&environment_param.ty, &args[1].ty, None) {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@closure",
+            format!(
+                "an environment pointer compatible with `{}`",
+                environment_param.ty.display()
+            ),
+            Some(args[1].span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    if !matches!(args[0].const_value, Some(Value::ProcRef { .. })) {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@closure",
+            "a named procedure as its first argument",
+            Some(args[0].span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    (
+        Type::Proc {
+            params: params[1..].to_vec().into(),
+            c_variadic: false,
+            return_type: Arc::clone(return_type),
+        },
+        None,
+        None,
+    )
+}
+
+fn evaluate_ffi_builtin(
+    kind: &BuiltinKind,
+    span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    match kind {
+        BuiltinKind::Extern => evaluate_extern_builtin(span, args, diagnostics),
+        BuiltinKind::CVarArg => evaluate_c_var_arg_builtin(span, args, diagnostics),
+        BuiltinKind::CallbackBorrowed | BuiltinKind::CallbackRetained => {
+            super::ffi_boundaries::evaluate_callback_binding(kind, span, args, diagnostics)
+        }
+        _ => unreachable!("non-FFI builtin routed to FFI builtin evaluation"),
+    }
+}
+
+fn evaluate_c_var_arg_builtin(
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if args.len() != 1 {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@cVarArg",
+            "one argument",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let ty = match args[0].ty {
+        Type::Bool | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::ConstInt => Type::I32,
+        Type::F32 | Type::ConstFloat => Type::F64,
+        Type::I32
+        | Type::U32
+        | Type::I64
+        | Type::U64
+        | Type::F64
+        | Type::Pointer { .. }
+        | Type::UnknownArray { .. } => args[0].ty.clone(),
+        Type::Unknown => Type::Unknown,
+        _ => {
+            diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+                "@cVarArg",
+                "a C-promotable integer, float, or pointer value",
+                Some(args[0].span),
+            ));
+            Type::Unknown
+        }
+    };
+    (ty, None, None)
 }
 
 fn evaluate_atomic_builtin(
@@ -602,10 +755,10 @@ fn evaluate_extern_builtin(
     args: &[Expr],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
-    if !matches!(args.len(), 3 | 4) {
+    if args.len() < 3 {
         diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
             "@extern",
-            "3 arguments, or 4 with `.gc_unsafe`",
+            "3 arguments plus explicit GC and callback-lifetime policies when applicable",
             Some(callee_span),
         ));
         return (Type::Unknown, None, None);
@@ -634,24 +787,10 @@ fn evaluate_extern_builtin(
         ));
         return (Type::Unknown, None, None);
     };
-    let gc_mode = match args.get(3) {
-        None => ExternGcMode::Safe,
-        Some(arg)
-            if matches!(
-                arg.const_value,
-                Some(Value::ExternGcMode(ExternGcMode::UnsafeBorrow))
-            ) =>
-        {
-            ExternGcMode::UnsafeBorrow
-        }
-        Some(arg) => {
-            diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
-                "@extern",
-                "`.gc_unsafe` as its optional fourth argument",
-                Some(arg.span),
-            ));
-            return (Type::Unknown, None, None);
-        }
+    let Some((gc_mode, callback_bindings)) =
+        evaluate_extern_boundary_modes(&args[3..], diagnostics)
+    else {
+        return (Type::Unknown, None, None);
     };
     if gc_mode == ExternGcMode::Safe && ty.uses_gc_managed_refs() {
         diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
@@ -674,16 +813,54 @@ fn evaluate_extern_builtin(
         ));
         return (Type::Unknown, None, None);
     }
+    if !super::ffi_boundaries::validate_callback_bindings(
+        ty,
+        &callback_bindings,
+        args[2].span,
+        diagnostics,
+    ) {
+        return (Type::Unknown, None, None);
+    }
     (
         ty.clone(),
         Some(Value::ExternProc {
             abi: *abi,
             gc_mode,
+            callback_bindings: callback_bindings.into(),
             symbol: symbol.clone(),
             ty: ty.clone(),
         }),
         None,
     )
+}
+
+fn evaluate_extern_boundary_modes(
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<(ExternGcMode, Vec<crate::ExternCallbackBinding>)> {
+    let mut gc_mode = ExternGcMode::Safe;
+    let mut callback_bindings = Vec::new();
+    for arg in args {
+        match arg.const_value {
+            Some(Value::ExternGcMode(ExternGcMode::UnsafeBorrow))
+                if gc_mode == ExternGcMode::Safe =>
+            {
+                gc_mode = ExternGcMode::UnsafeBorrow;
+            }
+            Some(Value::ExternCallbackBinding(ref binding)) => {
+                callback_bindings.push(binding.clone());
+            }
+            _ => {
+                diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+                    "@extern",
+                    "`.gc_unsafe` at most once and callback policies from `@callbackBorrowed` or `@callbackRetained`",
+                    Some(arg.span),
+                ));
+                return None;
+            }
+        }
+    }
+    Some((gc_mode, callback_bindings))
 }
 
 fn c_callback_signature_uses_only_abi_types(ty: &Type) -> bool {
@@ -698,6 +875,7 @@ fn c_callback_signature_uses_only_abi_types(ty: &Type) -> bool {
         | Type::U16
         | Type::U32
         | Type::U64
+        | Type::Flags { .. }
         | Type::F32
         | Type::F64
         | Type::Pointer { .. }
@@ -707,10 +885,12 @@ fn c_callback_signature_uses_only_abi_types(ty: &Type) -> bool {
         Type::Proc {
             params,
             return_type,
+            c_variadic,
         } => {
-            params
-                .iter()
-                .all(|param| c_callback_signature_uses_only_abi_types(&param.ty))
+            !*c_variadic
+                && params
+                    .iter()
+                    .all(|param| c_callback_signature_uses_only_abi_types(&param.ty))
                 && c_callback_signature_uses_only_abi_types(return_type)
         }
         _ => false,
@@ -721,6 +901,7 @@ fn evaluate_cast_builtin(
     kind: &BuiltinKind,
     callee_span: Span,
     args: &[Expr],
+    ctx: &ExprAnalysisCtx<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
     let name = kind.name();
@@ -741,6 +922,16 @@ fn evaluate_cast_builtin(
         return (Type::Unknown, None, None);
     };
     let value = &args[1];
+    if matches!(kind, BuiltinKind::PtrCast)
+        && let Some(name) = opaque_cast_outside_owner(target_ty, &value.ty, ctx)
+    {
+        diagnostics.push(Diagnostic::opaque_operation(
+            name,
+            "pointer casts outside its defining module",
+            Some(value.span),
+        ));
+        return (Type::Unknown, None, None);
+    }
     let valid = match kind {
         BuiltinKind::IntCast => int_cast_allowed(target_ty, &value.ty, value.const_value.as_ref()),
         BuiltinKind::Truncate => truncate_allowed(target_ty, &value.ty),
@@ -763,6 +954,31 @@ fn evaluate_cast_builtin(
         return (Type::Unknown, None, None);
     }
     (target_ty.clone(), None, None)
+}
+
+fn opaque_cast_outside_owner(
+    target: &Type,
+    actual: &Type,
+    ctx: &ExprAnalysisCtx<'_>,
+) -> Option<String> {
+    [target, actual]
+        .into_iter()
+        .filter_map(|ty| match ty {
+            Type::Pointer { pointee, .. }
+            | Type::UnknownArray {
+                element: pointee, ..
+            } => match pointee.as_ref() {
+                Type::Aggregate(aggregate) => Some(aggregate),
+                _ => None,
+            },
+            _ => None,
+        })
+        .find_map(|aggregate| {
+            let info = ctx.struct_table.get_aggregate(aggregate)?;
+            (matches!(info.kind, AggregateKind::Opaque)
+                && aggregate.module_key.as_ref() != Some(ctx.local_module))
+            .then(|| aggregate.name.to_string())
+        })
 }
 
 fn evaluate_mem_set_builtin(
@@ -1241,6 +1457,43 @@ fn ptr_cast_allowed(target: &Type, actual: &Type) -> bool {
         (
             Type::UnknownArray {
                 element: expected_element,
+                zero_terminated: false,
+                mutable: expected_mutable,
+                gc_managed: expected_gc_managed,
+                allocator: expected_allocator,
+            },
+            Type::Pointer {
+                pointee: actual_element,
+                mutable: actual_mutable,
+                gc_managed: actual_gc_managed,
+                allocator: actual_allocator,
+            },
+        )
+        | (
+            Type::Pointer {
+                pointee: expected_element,
+                mutable: expected_mutable,
+                gc_managed: expected_gc_managed,
+                allocator: expected_allocator,
+            },
+            Type::UnknownArray {
+                element: actual_element,
+                zero_terminated: false,
+                mutable: actual_mutable,
+                gc_managed: actual_gc_managed,
+                allocator: actual_allocator,
+            },
+        ) => {
+            (!*expected_mutable || *actual_mutable)
+                && expected_gc_managed == actual_gc_managed
+                && allocator_precision_can_erase(*expected_allocator, *actual_allocator)
+                && (types_compatible_with_value(expected_element, actual_element, None)
+                    || matches!(expected_element.as_ref(), Type::U8)
+                    || matches!(actual_element.as_ref(), Type::U8))
+        }
+        (
+            Type::UnknownArray {
+                element: expected_element,
                 zero_terminated: expected_zero_terminated,
                 mutable: expected_mutable,
                 gc_managed: expected_gc_managed,
@@ -1443,6 +1696,7 @@ pub(crate) fn builtin_method_name_for_receiver(
         (Type::Allocator, "free") => Some(syntax::BuiltinKind::AllocatorFree),
         (Type::Gc, "allocator") => Some(syntax::BuiltinKind::GcAllocator),
         (Type::Gc, "collect") => Some(syntax::BuiltinKind::GcCollect),
+        (Type::Gc, "spawn") => Some(syntax::BuiltinKind::GcSpawn),
         _ => None,
     }
 }

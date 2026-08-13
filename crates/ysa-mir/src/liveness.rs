@@ -130,10 +130,22 @@ fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
         | Rvalue::Cast { value: operand, .. }
         | Rvalue::Not { operand, .. }
         | Rvalue::GcAllocator { gc: operand, .. }
-        | Rvalue::Collect { gc: operand, .. } => mark_operand(operand, live),
+        | Rvalue::Collect { gc: operand, .. }
+        | Rvalue::Closure {
+            environment: operand,
+            ..
+        }
+        | Rvalue::ProtocolObject {
+            object: operand, ..
+        } => mark_operand(operand, live),
         Rvalue::Binary { lhs, rhs, .. } | Rvalue::Compare { lhs, rhs, .. } => {
             mark_operand(lhs, live);
             mark_operand(rhs, live);
+        }
+        Rvalue::GcSpawn { gc, arg, out, .. } => {
+            mark_operand(gc, live);
+            mark_operand(arg, live);
+            mark_operand(out, live);
         }
         Rvalue::AtomicStore { .. }
         | Rvalue::AtomicRmw { .. }
@@ -202,17 +214,20 @@ fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
                 mark_operand(end, live);
             }
         }
-        Rvalue::Call { args, .. } => {
-            for argument in args.iter() {
-                mark_operand(argument, live);
-            }
+        Rvalue::Call { args, .. } => mark_call_operands(None, args, live),
+        Rvalue::CallPtr { callee, args, .. } => mark_call_operands(Some(callee), args, live),
+        Rvalue::ProtocolCall { object, args, .. } => {
+            mark_call_operands(Some(object), args, live);
         }
-        Rvalue::CallPtr { callee, args, .. } => {
-            mark_operand(callee, live);
-            for argument in args.iter() {
-                mark_operand(argument, live);
-            }
-        }
+    }
+}
+
+fn mark_call_operands(receiver: Option<&Operand>, args: &[Operand], live: &mut [bool]) {
+    if let Some(receiver) = receiver {
+        mark_operand(receiver, live);
+    }
+    for argument in args {
+        mark_operand(argument, live);
     }
 }
 

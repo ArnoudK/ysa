@@ -1,2 +1,6 @@
+[build]
+jobs = 12
+
 [env]
 LLVM_SYS_211_PREFIX = "/usr/lib/llvm21"
+RUST_TEST_THREADS = "12"

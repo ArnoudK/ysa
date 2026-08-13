@@ -1,0 +1,40 @@
+pub buffer :: @import("../buffer.ysa")
+pub format :: @import("../format.ysa")
+
+pub Error :: error {
+    invalid_status,
+}
+
+pub append :: proc(out: ^mut buffer.Buffer, status: u16, reason: []u8, content_type: []u8, body: []u8) Error!void {
+    match status < 100 {
+        true => {
+            return Error.invalid_status
+        }
+        false => {}
+    }
+    match status > 999 {
+        true => {
+            return Error.invalid_status
+        }
+        false => {}
+    }
+    append_literal(out, "HTTP/1.1 ")
+    format.append_u64(out, @intCast(u64, status))
+    out^.append_byte(32)
+    out^.append(reason)
+    append_literal(out, "\r\nContent-Length: ")
+    format.append_u64(out, body.len)
+    append_literal(out, "\r\nContent-Type: ")
+    out^.append(content_type)
+    append_literal(out, "\r\nConnection: close\r\n\r\n")
+    out^.append(body)
+    return
+}
+
+append_literal :: proc(out: ^mut buffer.Buffer, literal: string) void {
+    index : u64 = 0
+    while index < literal.len {
+        out^.append_byte(literal.ptr[index])
+        index = index + 1
+    }
+}

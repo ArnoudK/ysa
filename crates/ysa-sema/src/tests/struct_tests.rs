@@ -1,0 +1,826 @@
+use super::helpers::*;
+use crate::*;
+
+#[test]
+fn unresolved_aggregate_has_no_stable_identity() {
+    let aggregate = AggregateType::unresolved("Node");
+
+    assert_eq!(aggregate.resolved_key(), None);
+}
+#[test]
+fn marks_mutable_parameters_and_const_values() {
+    let source = r"
+            Vec2 :: struct {
+                x : i64,
+                y : i64,
+            }
+
+            main :: proc (input: mut Vec2,) i64 {
+                value :: 1
+                return value
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    match &analyzed.module.decls[1] {
+        Decl::Proc(proc) => {
+            assert_eq!(
+                proc.source_name.span.start,
+                source.find("main :: proc").required()
+            );
+            assert!(proc.params[0].binding.mutable);
+            assert_eq!(
+                proc.params[0].name.span,
+                proc.params[0].binding.definition_span
+            );
+            assert_eq!(proc.params[0].mode, ParamMode::Runtime);
+            match &proc.body.statements[0] {
+                Stmt::Bind { value, .. } => {
+                    assert_eq!(value.const_value, Some(Value::Int(1)));
+                }
+                _ => panic!("expected binding"),
+            }
+        }
+        _ => panic!("expected proc"),
+    }
+    assert_eq!(analyzed.module.root_container, ContainerId(0));
+    assert_eq!(
+        analyzed.module.canonical_path,
+        CanonicalPath::new(ModuleKey::SourcePath("src/main.ysa".to_string().into()))
+    );
+    assert_eq!(
+        match &analyzed.module.decls[0] {
+            Decl::Struct(item) => {
+                assert_eq!(
+                    item.source_name.span.start,
+                    source.find("Vec2 :: struct").required()
+                );
+                item.canonical_path.mangle()
+            }
+            _ => unreachable!(),
+        },
+        "src/main.ysa::Vec2"
+    );
+    assert_eq!(analyzed.module.containers[0].kind, ContainerKind::Module);
+    assert_eq!(analyzed.module.containers[1].kind, ContainerKind::Struct);
+}
+#[test]
+fn local_resolved_names_keep_binding_definition_spans() {
+    let source = r"
+            main :: proc() i64 {
+                value :: 1
+                return value
+            }
+        ";
+
+    let analyzed = analyze(&parse(source).module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Proc(proc) = &analyzed.module.decls[0] else {
+        panic!("expected proc");
+    };
+    let Stmt::Return {
+        value: Some(value), ..
+    } = &proc.body.statements[1]
+    else {
+        panic!("expected return value");
+    };
+    let resolved = value
+        .resolved_to
+        .as_ref()
+        .required_with("local name must resolve");
+    assert_eq!(resolved.name, "value");
+    assert_eq!(
+        resolved.definition_span.start,
+        source.find("value :: 1").required()
+    );
+}
+#[test]
+fn resolves_this_inside_struct_containers_only() {
+    let source = r"
+            Vec2 :: struct {
+                size_of_self :: proc() type {
+                    return @This()
+                }
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Proc(proc) = &analyzed.module.decls[1] else {
+        panic!("expected proc");
+    };
+    let Stmt::Return {
+        value: Some(expr), ..
+    } = &proc.body.statements[0]
+    else {
+        panic!("expected return");
+    };
+    assert_eq!(expr.ty, Type::Type);
+    assert_eq!(expr.const_value, Some(Value::Type(aggregate("Vec2"))));
+}
+#[test]
+fn resolves_this_inside_module_containers() {
+    let source = r"
+            main :: proc() {
+                self_ty :: @This()
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+#[test]
+fn resolves_container_const_values() {
+    let source = r"
+            Bar :: struct {
+                Foo :: 42
+            }
+
+            main :: proc() i32 {
+                return Bar.Foo
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Const(item) = &analyzed.module.decls[1] else {
+        panic!("expected const decl");
+    };
+    assert_eq!(item.ty, Type::ConstInt);
+    assert_eq!(item.value.const_value, Some(Value::Int(42)));
+
+    let Decl::Proc(proc) = &analyzed.module.decls[2] else {
+        panic!("expected proc");
+    };
+    let Stmt::Return {
+        value: Some(expr), ..
+    } = &proc.body.statements[0]
+    else {
+        panic!("expected return");
+    };
+    assert_eq!(expr.const_value, Some(Value::Int(42)));
+}
+#[test]
+fn collects_protocol_declarations() {
+    let source = r"
+        Writer :: protocol {
+            write :: proc(bytes: []u8) u64
+            flush :: proc() void
+        }
+
+        copy :: proc(T: @conforms(Writer)) void {
+        }
+        ";
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let Decl::Protocol(protocol) = &analyzed.module.decls[0] else {
+        panic!("expected protocol declaration");
+    };
+    assert_eq!(protocol.name, "Writer");
+    assert_eq!(protocol.methods.len(), 2);
+    assert_eq!(protocol.methods[0].name, "write");
+    assert_eq!(protocol.methods[0].params[0].binding.ty.display(), "[]u8");
+    assert_eq!(protocol.methods[0].return_type, Type::U64);
+    assert_eq!(analyzed.module.containers[1].kind, ContainerKind::Protocol);
+    assert_eq!(analyzed.module.containers[1].members.len(), 2);
+    let Decl::Proc(proc) = &analyzed.module.decls[1] else {
+        panic!("expected proc declaration");
+    };
+    assert_eq!(proc.params[0].constraints.len(), 1);
+    assert_eq!(proc.params[0].constraints[0].protocol_name, "Writer");
+    assert_eq!(
+        proc.params[0].constraints[0].name.span.start,
+        source.find("Writer))").required()
+    );
+    assert_eq!(
+        proc.params[0].constraints[0].protocol_decl_id,
+        Some(protocol.decl_id)
+    );
+}
+
+#[test]
+fn dynamic_protocol_erasure_rejects_stack_objects_and_missing_methods() {
+    let source = r"
+        Writer :: protocol { write :: proc(self: ^mut Self, value: i32) i32 }
+        AnyWriter :: @protocol(Writer)
+        Empty :: struct {}
+
+        main :: proc() void {
+            empty : mut Empty = Empty.{}
+            first : AnyWriter = @protocol(Writer, ^empty)
+            alloc :: @createAlloc(.c_alloc)
+            heap_empty :: alloc.create(Empty)
+            second : AnyWriter = @protocol(Writer, heap_empty)
+        }
+    ";
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(analyzed.diagnostics.iter().any(|diagnostic| {
+        diagnostic.message.contains("non-stack object pointer") && diagnostic.span.is_some()
+    }));
+    assert!(analyzed.diagnostics.iter().any(|diagnostic| matches!(
+        &diagnostic.kind,
+        DiagnosticKind::ProtocolMissingMethod { protocol, method, .. }
+            if protocol == "Writer" && method == "write" && diagnostic.span.is_some()
+    )));
+}
+#[test]
+fn invalid_container_and_protocol_diagnostics_are_structured() {
+    let source = r"
+        Writer :: protocol {
+            write :: proc(bytes: []u8) u64
+        }
+
+        Empty :: struct {
+        }
+
+        BadWriter :: struct {
+            write :: proc(self: BadWriter) void {
+            }
+        }
+
+        use_writer :: proc(T: @conforms(Writer), value: T) void {
+        }
+
+        main :: proc() void {
+            number :: 1
+            bad_member :: number.value()
+            empty : Empty = Empty.{}
+            bad : BadWriter = BadWriter.{}
+            use_writer(Empty, empty)
+            use_writer(BadWriter, bad)
+        }
+        ";
+
+    let analyzed = analyze(&parse(source).module);
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::UnknownContainer { name } if name == "number" && diagnostic.span.is_some()
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::ProtocolMissingMethod {
+                ty,
+                protocol,
+                method,
+            } if ty == "Empty" && protocol == "Writer" && method == "write" && diagnostic.span.is_some()
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::ProtocolMethodSignatureMismatch {
+                ty,
+                protocol,
+                method,
+            } if ty == "BadWriter" && protocol == "Writer" && method == "write" && diagnostic.span.is_some()
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+#[test]
+fn resolves_top_level_this_alias() {
+    let source = r"
+            Name :: @This()
+
+            get_name :: proc() type {
+                return Name
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Const(item) = &analyzed.module.decls[0] else {
+        panic!("expected const decl");
+    };
+    assert_eq!(
+        item.value.const_value,
+        Some(Value::Type(Type::Module(CanonicalPath::new(
+            ModuleKey::SourcePath("src/main.ysa".to_string().into(),)
+        ))))
+    );
+}
+#[test]
+fn collects_type_references_to_struct_containers() {
+    let source = r"
+            Vec2 :: struct {
+                x : i64,
+                y : i64,
+            }
+
+            main :: proc(
+                input: mut Vec2,
+            ) Vec2 {
+                point : Vec2 : input
+                return point
+            }
+        ";
+
+    let parsed = parse(source);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/test.ysa".to_string().into()),
+    );
+    let struct_table = collect_struct_table_from_heads(heads.iter());
+    let refs = collect_type_references_with_heads(&parsed.module, &struct_table, heads.iter());
+    assert_eq!(refs.len(), 3);
+    assert!(refs.iter().all(|reference| reference.name == "Vec2"));
+    assert!(refs.iter().all(
+        |reference| reference.definition_span.start == source.find("Vec2 :: struct").required()
+    ));
+}
+#[test]
+fn local_struct_aliases_can_be_reused_in_later_local_type_fields() {
+    let source = r"
+            Wrap :: comptime proc(T: type) type {
+                Inner :: struct {
+                    value: T,
+                }
+                Outer :: struct {
+                    inner: Inner,
+                }
+                return Outer
+            }
+
+            main :: proc(item: Wrap(i32)) u64 {
+                return 0
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/generated.ysa".to_string().into()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let Decl::Struct(wrap) = analyzed
+        .module
+        .decls
+        .iter()
+        .find(|decl| matches!(decl, Decl::Struct(item) if item.name == "Wrap(i32)"))
+        .required_with("generated Wrap(i32) struct")
+    else {
+        unreachable!();
+    };
+    assert!(
+        matches!(wrap.fields[0].ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == "Wrap(i32)::Inner")
+    );
+}
+#[test]
+fn structs_use_c_style_field_order_and_padding_by_default() {
+    let source = r"
+            Demo :: struct {
+                a : u8,
+                b : u64,
+                c : u16,
+            }
+        ";
+
+    let parsed = parse(source);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/layout.ysa".to_string().into()),
+    );
+    let table = collect_struct_table_from_heads(heads.iter());
+    let layout = &table.get("Demo").required().layout;
+    assert_eq!(layout.align, 8);
+    assert_eq!(layout.size, 24);
+    assert_eq!(layout.fields[0].name, "a");
+    assert_eq!(layout.fields[0].offset, 0);
+    assert_eq!(layout.fields[1].name, "b");
+    assert_eq!(layout.fields[1].offset, 8);
+    assert_eq!(layout.fields[2].name, "c");
+    assert_eq!(layout.fields[2].offset, 16);
+}
+#[test]
+fn nested_structs_and_builtin_views_have_layouts() {
+    let source = r"
+            Vec2 :: struct {
+                x : i32,
+                y : i32,
+            }
+        ";
+
+    let parsed = parse(source);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/layout.ysa".to_string().into()),
+    );
+    let table = collect_struct_table_from_heads(heads.iter());
+    let vec2_ty = Type::Aggregate(
+        table
+            .aggregate_type("Vec2")
+            .required_with("Vec2 aggregate type"),
+    );
+    let vec2 =
+        layout_of_type(&vec2_ty, &table, default_target_layout()).required_with("Vec2 layout");
+    let slice = layout_of_type(
+        &Type::Slice {
+            element: Arc::new(Type::I32),
+            zero_terminated: false,
+            mutable: false,
+            gc_managed: false,
+            allocator: None,
+        },
+        &table,
+        default_target_layout(),
+    )
+    .required_with("slice layout");
+    let string = layout_of_type(&Type::String, &table, default_target_layout())
+        .required_with("string layout");
+
+    assert_eq!(vec2.size, 8);
+    assert_eq!(vec2.align, 4);
+    assert_eq!(slice.size, 16);
+    assert_eq!(slice.align, 8);
+    assert_eq!(string.size, 16);
+    assert_eq!(string.align, 8);
+}
+#[test]
+fn structs_are_c_abi_compatible_by_default_for_plain_fields() {
+    let source = r"
+            Color :: struct {
+                r : u8,
+                g : u8,
+                b : u8,
+                a : u8,
+            }
+        ";
+
+    let parsed = parse(source);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/layout.ysa".to_string().into()),
+    );
+    let table = collect_struct_table_from_heads(heads.iter());
+    let color_ty = Type::Aggregate(
+        table
+            .aggregate_type("Color")
+            .required_with("Color aggregate type"),
+    );
+    let color =
+        layout_of_type(&color_ty, &table, default_target_layout()).required_with("Color layout");
+    let info = table
+        .get_aggregate(match &color_ty {
+            Type::Aggregate(aggregate) => aggregate,
+            _ => panic!("expected aggregate type"),
+        })
+        .required_with("Color info");
+
+    assert_eq!(color.size, 4);
+    assert_eq!(color.align, 1);
+    assert_eq!(info.layout.fields.len(), 4);
+    assert_eq!(info.layout.fields[0].name, "r");
+    assert_eq!(info.layout.fields[0].offset, 0);
+    assert_eq!(info.layout.fields[1].name, "g");
+    assert_eq!(info.layout.fields[1].offset, 1);
+    assert_eq!(info.layout.fields[2].name, "b");
+    assert_eq!(info.layout.fields[2].offset, 2);
+    assert_eq!(info.layout.fields[3].name, "a");
+    assert_eq!(info.layout.fields[3].offset, 3);
+}
+#[test]
+fn reports_recursive_struct_layouts_as_diagnostics() {
+    let source = r"
+            Node :: struct {
+                next : Node,
+            }
+        ";
+
+    let parsed = parse(source);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/main.ysa".to_string().into()),
+    );
+    let diagnostics = validate_struct_layouts_from_heads(heads.iter());
+
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        &diagnostic.kind,
+        DiagnosticKind::RecursiveStructLayout { struct_name }
+            if struct_name == "Node" && diagnostic.span.is_some()
+    )));
+}
+#[test]
+fn unsupported_struct_fields_do_not_panic_while_collecting_layouts() {
+    let source = r"
+            Metadata :: struct {
+                value : type,
+            }
+        ";
+
+    let parsed = parse(source);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/main.ysa".to_string().into()),
+    );
+    let diagnostics = validate_struct_layouts_from_heads(heads.iter());
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        &diagnostic.kind,
+        DiagnosticKind::UnsupportedCLayoutField { struct_name, field_name }
+            if struct_name == "Metadata" && field_name == "value" && diagnostic.span.is_some()
+    )));
+
+    let table = collect_struct_table_from_heads(heads.iter());
+    assert!(table.aggregate_type("Metadata").is_none());
+}
+#[test]
+fn allows_recursive_structs_through_pointer_fields() {
+    let source = r"
+            Node :: struct {
+                value : i32,
+                next : ^Node,
+            }
+        ";
+
+    let parsed = parse(source);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/main.ysa".to_string().into()),
+    );
+    let diagnostics = validate_struct_layouts_from_heads(heads.iter());
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let table = collect_struct_table_from_heads(heads.iter());
+    let node_ty = Type::Aggregate(
+        table
+            .aggregate_type("Node")
+            .required_with("Node aggregate type"),
+    );
+    let node =
+        layout_of_type(&node_ty, &table, default_target_layout()).required_with("Node layout");
+    assert_eq!(node.align, 8);
+    assert_eq!(node.size, 16);
+}
+#[test]
+fn allows_mut_pointer_values_for_immutable_pointer_fields() {
+    let source = r"
+            Tail :: struct {
+                value : i32,
+            }
+
+            Node :: struct {
+                next : ^Tail,
+            }
+
+            main :: proc() i32 {
+                tail : Tail = Tail.{
+                    value: 1,
+                }
+                node : Node = Node.{
+                    next: ^tail,
+                }
+                return node.next^.value
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+#[test]
+fn rejects_immutable_pointer_values_for_mut_pointer_fields() {
+    let source = r"
+            Tail :: struct {
+                value : i32,
+            }
+
+            Node :: struct {
+                next : ^mut Tail,
+            }
+
+            main :: proc() i32 {
+                tail : Tail = Tail.{
+                    value: 1,
+                }
+                ptr : ^Tail : ^tail
+                node : Node = Node.{
+                    next: ptr,
+                }
+                return 0
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.iter().any(|diag| diag
+            .message
+            .contains("field `next` expects `^mut Tail` but got `^Tail`")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+#[test]
+fn invalid_struct_literal_diagnostics_are_structured() {
+    let source = r"
+            Pair :: struct {
+                left : i32,
+                right : bool,
+            }
+
+            main :: proc() i32 {
+                bad_pair :: Pair.{
+                    left: true,
+                    left: 1,
+                    extra: 2,
+                }
+                not_struct :: i32.{
+                    value: 1,
+                }
+                return 0
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::StructFieldTypeMismatch {
+                field,
+                expected,
+                actual
+            } if field == "left" && expected == "i32" && actual == "bool"
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::DuplicateStructField { field } if field == "left"
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::UnknownStructField { structure, field }
+                if structure == "Pair" && field == "extra"
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::MissingStructField { structure, field }
+                if structure == "Pair" && field == "right"
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::InvalidStructLiteralTarget { actual } if actual == "i32"
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+#[test]
+fn classifies_supported_native_c_aggregate_shapes() {
+    assert_eq!(
+        classify_native_c_aggregate_fields_pass_mode(
+            "Color",
+            &[Type::U8, Type::U8, Type::U8, Type::U8],
+            Target::LINUX_X86_64
+        )
+        .required(),
+        NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Integer { size: 4 })
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_pass_mode(
+            "Pair",
+            &[
+                Type::Pointer {
+                    pointee: Arc::new(Type::U8),
+                    mutable: false,
+                    gc_managed: false,
+                    allocator: None,
+                },
+                Type::U64,
+            ],
+            Target::LINUX_X86_64
+        )
+        .required(),
+        NativeCAggregatePassMode::Split(vec![
+            NativeCAbiRegisterKind::Integer { size: 8 },
+            NativeCAbiRegisterKind::Integer { size: 8 },
+        ])
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_pass_mode(
+            "Vector2",
+            &[Type::F32, Type::F32],
+            Target::LINUX_X86_64
+        )
+        .required(),
+        NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Vector2F32)
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_pass_mode(
+            "Rectangle",
+            &[Type::F32, Type::F32, Type::F32, Type::F32],
+            Target::LINUX_X86_64
+        )
+        .required(),
+        NativeCAggregatePassMode::Split(vec![
+            NativeCAbiRegisterKind::Vector2F32,
+            NativeCAbiRegisterKind::Vector2F32,
+        ])
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_pass_mode(
+            "Flags",
+            &[Type::Bool, Type::I32],
+            Target::LINUX_X86_64
+        )
+        .required(),
+        NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Integer { size: 8 })
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_pass_mode(
+            "Mixed",
+            &[Type::F32, Type::I32],
+            Target::LINUX_X86_64
+        )
+        .required(),
+        NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Integer { size: 8 })
+    );
+}

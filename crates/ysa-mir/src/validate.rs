@@ -8,6 +8,8 @@ use crate::{
     Operand, Place, PlaceIndex, Rvalue, Statement, Terminator,
 };
 
+mod gc_threads;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// MIR representation of `MirValidationError`.
 pub struct MirValidationError {
@@ -228,23 +230,9 @@ fn validate_rvalue(
             validate_operand_has_type(module, function, block, lhs, ty, span)?;
             validate_operand_has_type(module, function, block, rhs, ty, span)?;
         }
-        Rvalue::AggregateStruct { ty, fields, .. } => {
-            validate_aggregate(module, function, block, ty, fields, span)?;
+        Rvalue::AggregateStruct { .. } | Rvalue::Variant { .. } => {
+            validate_constructed_value(module, function, block, value, span)?;
         }
-        Rvalue::Variant {
-            ty,
-            variant_index,
-            payload,
-            ..
-        } => validate_variant(
-            module,
-            function,
-            block,
-            ty,
-            *variant_index,
-            payload.as_ref(),
-            span,
-        )?,
         Rvalue::AddressOf {
             source, ty, place, ..
         } => validate_address_of(module, function, block, place, ty, source.span)?,
@@ -266,8 +254,25 @@ fn validate_rvalue(
             validate_memory_rvalue(module, function, block, value, span)?;
         }
         Rvalue::Call {
-            ty, callee, args, ..
-        } => validate_direct_call(module, function, block, callee, args, ty, span)?,
+            ty,
+            callee,
+            args,
+            abi,
+            c_variadic,
+            fixed_param_count,
+            ..
+        } => validate_direct_call_rvalue(
+            module,
+            function,
+            block,
+            callee,
+            args,
+            ty,
+            *abi,
+            *c_variadic,
+            *fixed_param_count,
+            span,
+        )?,
         Rvalue::CallPtr {
             ty,
             callee,
@@ -286,9 +291,396 @@ fn validate_rvalue(
             ty,
             span,
         )?,
+        Rvalue::Closure {
+            ty,
+            function: target,
+            environment,
+            ..
+        } => validate_closure(module, function, block, *target, environment, ty, span)?,
+        Rvalue::ProtocolObject { .. } | Rvalue::ProtocolCall { .. } => {
+            validate_protocol_rvalue(module, function, block, value, span)?;
+        }
+        Rvalue::GcSpawn { .. } => {
+            gc_threads::validate_gc_spawn(module, function, block, value, span)?;
+        }
         Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
     }
     Ok(())
+}
+
+fn validate_constructed_value(
+    module: &MirModule,
+    function: &MirFunction,
+    block: BasicBlockId,
+    value: &Rvalue,
+    span: Option<Span>,
+) -> Result<(), MirValidationError> {
+    match value {
+        Rvalue::AggregateStruct { ty, fields, .. } => {
+            validate_aggregate(module, function, block, ty, fields, span)
+        }
+        Rvalue::Variant {
+            ty,
+            variant_index,
+            payload,
+            ..
+        } => validate_variant(
+            module,
+            function,
+            block,
+            ty,
+            *variant_index,
+            payload.as_ref(),
+            span,
+        ),
+        _ => Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "non-construction rvalue reached value-construction validation",
+        )),
+    }
+}
+
+fn validate_protocol_rvalue(
+    module: &MirModule,
+    function: &MirFunction,
+    block: BasicBlockId,
+    value: &Rvalue,
+    span: Option<Span>,
+) -> Result<(), MirValidationError> {
+    match value {
+        Rvalue::ProtocolObject {
+            ty,
+            object,
+            methods,
+            ..
+        } => validate_protocol_object(module, function, block, ty, object, methods, span),
+        Rvalue::ProtocolCall { .. } => validate_protocol_call(module, function, block, value, span),
+        _ => Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "non-protocol rvalue reached protocol validation",
+        )),
+    }
+}
+
+fn validate_protocol_object(
+    module: &MirModule,
+    function: &MirFunction,
+    block: BasicBlockId,
+    ty: &Type,
+    object: &Operand,
+    methods: &[crate::FunctionId],
+    span: Option<Span>,
+) -> Result<(), MirValidationError> {
+    if !matches!(ty, Type::DynamicProtocol(_)) {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            format!(
+                "protocol object has non-protocol result type `{}`",
+                ty.display()
+            ),
+        ));
+    }
+    validate_operand(module, function, block, object, span)?;
+    let object_ty = module
+        .operand_type(function, object)
+        .map_err(|error| block_error(module, function, block, span, error.message))?;
+    if !matches!(
+        object_ty,
+        Type::Pointer {
+            gc_managed: false,
+            ..
+        }
+    ) {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            format!(
+                "protocol object requires a non-GC pointer, found `{}`",
+                object_ty.display()
+            ),
+        ));
+    }
+    for target in methods {
+        let target_function = module.function(*target).ok_or_else(|| {
+            block_error(
+                module,
+                function,
+                block,
+                span,
+                format!("protocol method function `{target:?}` does not exist"),
+            )
+        })?;
+        if target_function.gc_enabled {
+            return Err(block_error(
+                module,
+                function,
+                block,
+                span,
+                format!(
+                    "dynamic protocol method `{}` cannot use the garbage collector",
+                    target_function.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_protocol_call(
+    module: &MirModule,
+    function: &MirFunction,
+    block: BasicBlockId,
+    value: &Rvalue,
+    span: Option<Span>,
+) -> Result<(), MirValidationError> {
+    let Rvalue::ProtocolCall {
+        ty: result_ty,
+        object,
+        params,
+        args,
+        ..
+    } = value
+    else {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "non-call rvalue reached protocol call validation",
+        ));
+    };
+    validate_operand(module, function, block, object, span)?;
+    let object_ty = module
+        .operand_type(function, object)
+        .map_err(|error| block_error(module, function, block, span, error.message))?;
+    if !matches!(object_ty, Type::DynamicProtocol(_)) {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            format!("protocol call receiver has type `{}`", object_ty.display()),
+        ));
+    }
+    if params.len() != args.len() {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            format!(
+                "protocol call has {} arguments for {} parameters",
+                args.len(),
+                params.len()
+            ),
+        ));
+    }
+    for (arg, param) in args.iter().zip(params.iter()) {
+        validate_operand(module, function, block, arg, span)?;
+        validate_operand_has_type(module, function, block, arg, &param.ty, span)?;
+    }
+    if matches!(result_ty, Type::Type | Type::Unknown) {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "protocol call has a compile-time-only result type",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_closure(
+    module: &MirModule,
+    function: &MirFunction,
+    block: BasicBlockId,
+    target: crate::FunctionId,
+    environment: &Operand,
+    callable_ty: &Type,
+    span: Option<Span>,
+) -> Result<(), MirValidationError> {
+    validate_operand(module, function, block, environment, span)?;
+    let environment_ty = module
+        .operand_type(function, environment)
+        .map_err(|error| block_error(module, function, block, span, error.message))?;
+    if !matches!(
+        environment_ty,
+        Type::Pointer {
+            gc_managed: false,
+            ..
+        }
+    ) {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "closure environment must be a non-GC pointer".to_string(),
+        ));
+    }
+    let target_function = module.function(target).ok_or_else(|| {
+        block_error(
+            module,
+            function,
+            block,
+            span,
+            format!("closure references unknown function {}", target.0),
+        )
+    })?;
+    if target_function.gc_enabled {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "closure code cannot use the garbage collector".to_string(),
+        ));
+    }
+    validate_closure_signature(
+        module,
+        function,
+        block,
+        target_function,
+        &environment_ty,
+        callable_ty,
+        span,
+    )
+}
+
+fn validate_closure_signature(
+    module: &MirModule,
+    function: &MirFunction,
+    block: BasicBlockId,
+    target_function: &MirFunction,
+    environment_ty: &Type,
+    callable_ty: &Type,
+    span: Option<Span>,
+) -> Result<(), MirValidationError> {
+    let Type::Proc {
+        params,
+        c_variadic: false,
+        return_type,
+    } = callable_ty
+    else {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "closure rvalue must produce a non-variadic procedure type".to_string(),
+        ));
+    };
+    if target_function.param_count != params.len() + 1 {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            format!(
+                "closure code expects {} parameters, but environment plus callable arguments provide {}",
+                target_function.param_count,
+                params.len() + 1
+            ),
+        ));
+    }
+    let Some(target_environment) = target_function.locals.first() else {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "closure code is missing its environment parameter".to_string(),
+        ));
+    };
+    if !mir_types_compatible(&target_environment.ty, environment_ty) {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "closure environment type disagrees with its code parameter".to_string(),
+        ));
+    }
+    for (target_param, callable_param) in target_function
+        .locals
+        .iter()
+        .skip(1)
+        .take(target_function.param_count.saturating_sub(1))
+        .zip(params.iter())
+    {
+        if !mir_types_compatible(&target_param.ty, &callable_param.ty)
+            || !mir_types_compatible(&callable_param.ty, &target_param.ty)
+        {
+            return Err(block_error(
+                module,
+                function,
+                block,
+                span,
+                "closure callable parameter type disagrees with its code procedure".to_string(),
+            ));
+        }
+    }
+    if !mir_types_compatible(&target_function.return_type, return_type)
+        || !mir_types_compatible(return_type, &target_function.return_type)
+    {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "closure callable return type disagrees with its code procedure".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "direct-call validation consumes the explicit MIR call contract"
+)]
+fn validate_direct_call_rvalue(
+    module: &MirModule,
+    function: &MirFunction,
+    block: BasicBlockId,
+    callee: &CallTarget,
+    args: &[Operand],
+    ty: &Type,
+    abi: crate::CallAbi,
+    c_variadic: bool,
+    fixed_param_count: usize,
+    span: Option<Span>,
+) -> Result<(), MirValidationError> {
+    if fixed_param_count > args.len() {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "call fixed parameter count exceeds its argument count".to_string(),
+        ));
+    }
+    if c_variadic && matches!(abi, crate::CallAbi::Ysa) {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "C-variadic call uses the YSA calling convention".to_string(),
+        ));
+    }
+    validate_direct_call(module, function, block, callee, args, ty, span)
 }
 
 fn validate_aggregate(
@@ -1155,6 +1547,7 @@ fn validate_indirect_call(
         validate_operand(module, function, block, argument, span)?;
     }
     let callee_ty = Type::Proc {
+        c_variadic: false,
         params: std::sync::Arc::clone(params),
         return_type: std::sync::Arc::new(return_type.clone()),
     };
@@ -1270,7 +1663,10 @@ fn is_integer_type(ty: &Type) -> bool {
 }
 
 fn mir_types_compatible(expected: &Type, actual: &Type) -> bool {
-    if expected == actual || (*actual == Type::ConstInt && is_integer_type(expected)) {
+    if expected == actual
+        || (*actual == Type::ConstInt
+            && (is_integer_type(expected) || matches!(expected, Type::Flags { .. })))
+    {
         return true;
     }
     match (expected, actual) {
@@ -1325,6 +1721,30 @@ fn mir_types_compatible(expected: &Type, actual: &Type) -> bool {
             },
             Type::String,
         ) => element.as_ref() == &Type::U8,
+        (
+            Type::Proc {
+                params: expected_params,
+                c_variadic: expected_variadic,
+                return_type: expected_return,
+            },
+            Type::Proc {
+                params: actual_params,
+                c_variadic: actual_variadic,
+                return_type: actual_return,
+            },
+        ) => {
+            expected_variadic == actual_variadic
+                && expected_params.len() == actual_params.len()
+                && expected_params
+                    .iter()
+                    .zip(actual_params.iter())
+                    .all(|(expected, actual)| {
+                        mir_types_compatible(&expected.ty, &actual.ty)
+                            && mir_types_compatible(&actual.ty, &expected.ty)
+                    })
+                && mir_types_compatible(expected_return, actual_return)
+                && mir_types_compatible(actual_return, expected_return)
+        }
         _ => false,
     }
 }
@@ -1535,6 +1955,7 @@ mod tests {
                 name: "main".to_string(),
                 canonical_path: CanonicalPath::new(ModuleKey::SourcePath("test.ysa".into()))
                     .child("main"),
+                export: None,
                 gc_enabled: false,
                 param_count: 0,
                 locals: vec![],
@@ -1569,6 +1990,123 @@ mod tests {
             panic!("expected invalid-target validation error");
         };
         assert!(error.message.contains("target block 4 does not exist"));
+    }
+
+    #[test]
+    fn rejects_c_variadic_call_with_ysa_abi() {
+        let span = Span::new(4, 12);
+        let mut module = module_with_terminator(Terminator::Return {
+            source: Some(SourceInfo { span }),
+            value: Some(Operand::Const(Constant::Int(0))),
+        });
+        module.functions[0].blocks[0]
+            .statements
+            .push(Statement::Eval {
+                source: SourceInfo { span },
+                value: Rvalue::Call {
+                    source: SourceInfo { span },
+                    ty: Type::I32,
+                    callee: CallTarget::Extern("invalid".to_string()),
+                    abi: crate::CallAbi::Ysa,
+                    safepoint: false,
+                    c_variadic: true,
+                    fixed_param_count: 0,
+                    args: Box::default(),
+                },
+            });
+        let Err(error) = validate_mir(&module) else {
+            panic!("expected C-variadic ABI validation error");
+        };
+        assert!(
+            error
+                .message
+                .contains("C-variadic call uses the YSA calling convention")
+        );
+        assert_eq!(error.span, Some(span));
+    }
+
+    #[test]
+    fn rejects_closure_with_unknown_code_identity_at_source_location() {
+        let span = Span::new(12, 31);
+        let mut module = module_with_terminator(Terminator::Return {
+            source: Some(SourceInfo { span }),
+            value: Some(Operand::Const(Constant::Int(0))),
+        });
+        module.functions[0].locals.push(Local {
+            name: "environment".to_string(),
+            definition_span: Some(span),
+            ty: Type::Pointer {
+                pointee: Arc::new(Type::U8),
+                mutable: true,
+                gc_managed: false,
+                allocator: None,
+            },
+            mutable: false,
+        });
+        module.functions[0].blocks[0]
+            .statements
+            .push(Statement::Eval {
+                source: SourceInfo { span },
+                value: Rvalue::Closure {
+                    source: SourceInfo { span },
+                    ty: Type::Proc {
+                        params: Arc::from([]),
+                        c_variadic: false,
+                        return_type: Arc::new(Type::I32),
+                    },
+                    function: crate::FunctionId(9),
+                    environment: Operand::Copy(Place {
+                        local: LocalId(0),
+                        projections: PlaceProjections::new(),
+                    }),
+                },
+            });
+
+        let Err(error) = validate_mir(&module) else {
+            panic!("closure with unknown code must be rejected");
+        };
+        assert_eq!(error.span, Some(span));
+        assert!(error.message.contains("unknown function 9"));
+    }
+
+    #[test]
+    fn rejects_protocol_table_with_unknown_method_identity_at_source_location() {
+        let span = Span::new(18, 44);
+        let mut module = module_with_terminator(Terminator::Return {
+            source: Some(SourceInfo { span }),
+            value: Some(Operand::Const(Constant::Int(0))),
+        });
+        module.functions[0].locals.push(Local {
+            name: "object".to_string(),
+            definition_span: Some(span),
+            ty: Type::Pointer {
+                pointee: Arc::new(Type::U8),
+                mutable: true,
+                gc_managed: false,
+                allocator: None,
+            },
+            mutable: false,
+        });
+        module.functions[0].blocks[0]
+            .statements
+            .push(Statement::Eval {
+                source: SourceInfo { span },
+                value: Rvalue::ProtocolObject {
+                    source: SourceInfo { span },
+                    ty: Type::DynamicProtocol(ysa_sema::AggregateType::unresolved("Writer")),
+                    object: Operand::Copy(Place {
+                        local: LocalId(0),
+                        projections: PlaceProjections::new(),
+                    }),
+                    methods: vec![crate::FunctionId(9)].into_boxed_slice(),
+                },
+            });
+
+        let Err(error) = validate_mir(&module) else {
+            panic!("protocol table with unknown method must be rejected");
+        };
+        assert_eq!(error.span, Some(span));
+        assert!(error.message.contains("does not exist"));
     }
 
     #[test]

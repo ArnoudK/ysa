@@ -2,6 +2,7 @@ pub current :: @import("./current.ysa")
 pub backend :: current.file
 
 pub AT_FDCWD :: -100
+pub AT_REMOVEDIR :: 512
 pub STDIN_FILENO :: 0
 pub STDOUT_FILENO :: 1
 pub STDERR_FILENO :: 2
@@ -71,6 +72,14 @@ pub fstatat :: proc(dirfd: i32, path: [*]u8, buf: ^mut StatBuffer, flags: i32) i
 
 pub mkdirat :: proc(dirfd: i32, path: [*]u8, mode: i32) i32 {
     return backend.mkdirat(dirfd, path, mode)
+}
+
+pub unlinkat :: proc(dirfd: i32, path: [*]u8, flags: i32) i32 {
+    return backend.unlinkat(dirfd, path, flags)
+}
+
+pub renameat :: proc(old_dirfd: i32, old_path: [*]u8, new_dirfd: i32, new_path: [*]u8) i32 {
+    return backend.renameat(old_dirfd, old_path, new_dirfd, new_path)
 }
 
 pub getdents64 :: proc(fd: i32, buf: [*]mut u8, count: u64) i64 {

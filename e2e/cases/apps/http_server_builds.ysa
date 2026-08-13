@@ -1,0 +1,5 @@
+server :: @import("../../../examples/http_server/server.ysa")
+
+pub main :: proc() i32 {
+    return 42
+}

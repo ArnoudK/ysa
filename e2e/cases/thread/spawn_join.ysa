@@ -1,27 +1,27 @@
 std :: @import("std")
 
 worker :: proc(arg: ^mut u8) ^mut u8 {
+    gc :: @createGC()
+    _ = gc.collect()
     value : mut ^mut i32 = @ptrCast(^mut i32, arg)
     value^ = value^ + 1
     return @null(^mut u8)
 }
 
 pub main :: proc() i32 {
+    gc :: @createGC()
+    io :: std.io.sync()
     value : mut i32 = 41
-    handle : mut std.thread.Handle = std.thread.Handle.{id: 0}
-    spawn_status :: std.thread.spawn(worker, @ptrCast(^mut u8, ^value), ^handle)
+    handle_id : mut u64 = 0
+    spawn_status :: gc.spawn(worker, @ptrCast(^mut u8, ^value), ^handle_id)
     match spawn_status {
         0 => {}
         _ => {
             return 1
         }
     }
-    join_status :: std.thread.join(handle)
-    match join_status {
-        0 => {}
-        _ => {
-            return 2
-        }
+    std.thread.join(io, std.thread.Handle.{id: handle_id}) catch |err| {
+        return 2
     }
     return value
 }

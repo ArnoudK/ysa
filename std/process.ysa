@@ -1,0 +1,117 @@
+pub platform :: @import("./platform/process.ysa")
+io :: @import("./io.ysa")
+
+pub Error :: error {
+    canceled,
+    launch_failed,
+}
+
+check_canceled :: proc(io_value: io.Io) Error!void {
+    io.check_canceled(io_value) catch |err| { return Error.canceled }
+    return
+}
+
+pub Exit :: struct {
+    raw_status : i32,
+
+    pub exited :: proc(self: Exit) bool {
+        return self.raw_status bAnd 127 == 0
+    }
+
+    pub code :: proc(self: Exit) ?u8 {
+        match self.exited() {
+            true => {
+                shifted :: self.raw_status bShr 8
+                return Some(@truncate(u8, shifted))
+            }
+            false => {
+                return None
+            }
+        }
+    }
+}
+
+pub Command :: struct {
+    executable : string,
+    arguments : []mut string,
+
+    pub run :: proc(self: Command, io_value: io.Io, alloc: Allocator) Error!Exit {
+        try check_canceled(io_value)
+        argument_pointers : mut []mut platform.backend.ArgumentPointer = alloc.alloc(platform.backend.ArgumentPointer, self.arguments.len + 2)
+        argument_pointers[0] = platform.backend.ArgumentPointer.{value: self.executable.ptr}
+        index : u64 = 0
+        while index < self.arguments.len {
+            argument_pointers[index + 1] = platform.backend.ArgumentPointer.{value: self.arguments[index].ptr}
+            index = index + 1
+        }
+        argument_pointers[self.arguments.len + 1] = platform.backend.ArgumentPointer.{value: @null([*]u8)}
+
+        child :: platform.backend.fork()
+        match child < 0 {
+            true => {
+                alloc.free(argument_pointers)
+                return Error.launch_failed
+            }
+            false => {}
+        }
+        match child == 0 {
+            true => {
+                _ = platform.backend.execv(self.executable.ptr, argument_pointers.ptr)
+                platform.backend.child_exit(127)
+            }
+            false => {}
+        }
+
+        status : mut i32 = 0
+        waited : i32 = platform.backend.waitpid(child, ^status, 0)
+        while waited < 0 {
+            match platform.backend.errno() == 4 {
+                true => {
+                    try check_canceled(io_value)
+                    waited = platform.backend.waitpid(child, ^status, 0)
+                }
+                false => {
+                    alloc.free(argument_pointers)
+                    return Error.launch_failed
+                }
+            }
+        }
+        alloc.free(argument_pointers)
+        return Exit.{raw_status: status}
+    }
+}
+
+pub command :: proc(executable: string, arguments: []mut string) Command {
+    return Command.{executable: executable, arguments: arguments}
+}
+
+pub id :: proc(io_value: io.Io) Error!i32 {
+    try check_canceled(io_value)
+    return platform.backend.getpid()
+}
+
+pub parent_id :: proc(io_value: io.Io) Error!i32 {
+    try check_canceled(io_value)
+    return platform.backend.getppid()
+}
+
+pub run_shell :: proc(io_value: io.Io, command: string) Error!Exit {
+    try check_canceled(io_value)
+    status :: platform.backend.system(command.ptr)
+    match status == -1 {
+        true => {
+            return Error.launch_failed
+        }
+        false => {
+            return Exit.{raw_status: status}
+        }
+    }
+}
+
+pub exit :: proc(status: u8) void {
+    platform.backend.exit(@intCast(i32, status))
+}
+
+pub abort :: proc() void {
+    platform.backend.abort()
+}

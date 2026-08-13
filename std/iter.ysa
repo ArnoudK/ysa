@@ -1,0 +1,26 @@
+pub Iterator :: comptime proc(T: type) type {
+    return struct {
+        items : []T,
+        cursor : u64,
+
+        init :: proc(items: []T) @This() {
+            return @This().{
+                items: items,
+                cursor: 0,
+            }
+        }
+
+        next :: proc(self: ^mut Iterator(T)) ?T {
+            match self^.cursor < self^.items.len {
+                true => {
+                    value :: self^.items[self^.cursor]
+                    self^.cursor = self^.cursor + 1
+                    return Some(value)
+                }
+                false => {
+                    return None
+                }
+            }
+        }
+    }
+}

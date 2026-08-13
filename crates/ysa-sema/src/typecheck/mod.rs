@@ -23,7 +23,8 @@ use crate::{
     display_path_segments,
     elaboration::elaborated_containers,
     layout::{
-        collect_struct_table_from_heads, elaborated_heads, validate_struct_layouts_from_heads,
+        collect_struct_table_from_heads_with_imports, elaborated_heads,
+        validate_struct_layouts_from_heads_with_imports,
     },
     substitute_type_args,
     typecheck::normalize::{normalize_proc_body_types, normalize_proc_body_types_with_context},
@@ -37,6 +38,8 @@ pub use syntax_maps::ProcBodyAnalysisContext;
 
 use crate::type_contains_allocator as module_type_contains_allocator;
 
+mod ffi_boundaries;
+mod gc_threads;
 mod normalize;
 mod syntax_maps;
 
@@ -73,6 +76,7 @@ struct BodyAnalysisCtx<'a> {
     return_type: &'a Type,
     give_type: Option<&'a Type>,
     loop_depth: usize,
+    lexical_container_id: ContainerId,
     current_container_id: ContainerId,
     current_proc: Option<&'a ProcHead>,
     runtime_lowerable: bool,
@@ -87,6 +91,7 @@ struct ExprAnalysisCtx<'a> {
     local_module: &'a ModuleKey,
     local_module_id: ModuleId,
     module_registry: &'a ModuleRegistry,
+    lexical_container_id: ContainerId,
     current_container_id: ContainerId,
     current_proc: Option<&'a ProcHead>,
     return_type: &'a Type,
@@ -103,6 +108,7 @@ impl<'a> BodyAnalysisCtx<'a> {
             local_module: self.local_module,
             local_module_id: self.local_module_id,
             module_registry: self.module_registry,
+            lexical_container_id: self.lexical_container_id,
             current_container_id: self.current_container_id,
             current_proc: self.current_proc,
             return_type: self.return_type,
@@ -139,8 +145,9 @@ use self::{
     patterns::{PatternCoverage, lookup_field_decl, lookup_field_type},
     resolution::{
         can_resolve_container_member, current_module_key, find_called_proc_head,
-        find_method_proc_head, resolve_container_member, resolve_current_module_member,
-        resolve_direct_call,
+        find_method_for_type, find_method_proc_head, find_protocol_by_identity,
+        protocol_method_signature_matches, resolve_container_member, resolve_current_module_member,
+        resolve_direct_call, substitute_protocol_self,
     },
     scope::{expr_is_place, expr_place_is_mutable},
     types::{
@@ -323,9 +330,11 @@ impl TypeScopeLowerer<'_> {
             } => self.lower_pointer(pointee, allocator.as_deref(), *mutable),
             syntax::TypeSyntax::Proc {
                 params,
+                c_variadic,
                 return_type,
                 ..
             } => Type::Proc {
+                c_variadic: *c_variadic,
                 params: params
                     .iter()
                     .map(|param| ProcTypeParam {
@@ -624,6 +633,13 @@ fn display_type_path_segments<S: TypePathSegment>(segments: &[S]) -> String {
 fn lower_builtin_type_syntax(kind: &syntax::BuiltinKind, args: &[syntax::ExprSyntax]) -> Type {
     match kind {
         syntax::BuiltinKind::Conforms => Type::Type,
+        syntax::BuiltinKind::Protocol if args.len() == 1 => {
+            let name = expr_type_path_segments(&args[0]).map_or_else(
+                || "_".to_string(),
+                |segments| display_name_segments(&segments),
+            );
+            Type::DynamicProtocol(AggregateType::unresolved(name))
+        }
         syntax::BuiltinKind::Atomic => args
             .first()
             .and_then(|arg| match arg {
@@ -647,6 +663,14 @@ fn lower_builtin_type_in_scope(
 ) -> Type {
     match kind {
         syntax::BuiltinKind::Conforms => Type::Type,
+        syntax::BuiltinKind::Protocol if args.len() == 1 => resolve_protocol_type_argument(
+            &args[0],
+            container_id,
+            heads,
+            decl_table,
+            module_registry,
+        )
+        .map_or(Type::Unknown, Type::DynamicProtocol),
         syntax::BuiltinKind::Atomic if args.len() == 1 => lower_type_expr_argument_with_module(
             &args[0],
             container_id,
@@ -675,6 +699,49 @@ fn lower_builtin_type_in_scope(
             .unwrap_or(Type::Unknown),
         _ => Type::Unknown,
     }
+}
+
+fn resolve_protocol_type_argument(
+    arg: &syntax::ExprSyntax,
+    container_id: ContainerId,
+    heads: &[DeclHead],
+    decl_table: &DeclTable,
+    module_registry: &ModuleRegistry,
+) -> Option<AggregateType> {
+    let segments = expr_type_path_segments(arg)?;
+    let local_module = current_module_key(heads);
+    let path = resolve_proc_canonical_path_from_segments(
+        &segments,
+        container_id,
+        decl_table,
+        &local_module,
+        module_registry,
+    )?;
+    if path.module == local_module {
+        return heads.iter().find_map(|head| match head {
+            DeclHead::Protocol(protocol) if protocol.canonical_path == path => {
+                Some(AggregateType {
+                    decl_id: protocol.decl_id,
+                    module_key: Some(protocol.canonical_path.module.clone()),
+                    generated_identity: None,
+                    name: protocol.name.clone().into(),
+                })
+            }
+            _ => None,
+        });
+    }
+    let module = module_registry.get_by_module_key(&path.module)?;
+    let decl = module
+        .decls
+        .iter()
+        .find(|decl| decl.canonical_path == path)?;
+    let protocol = module.protocol_heads.get(decl.decl_id)?;
+    Some(AggregateType {
+        decl_id: protocol.decl_id,
+        module_key: Some(protocol.canonical_path.module.clone()),
+        generated_identity: None,
+        name: protocol.name.clone().into(),
+    })
 }
 
 fn allocator_kind_from_type_expr(expr: Option<&syntax::ExprSyntax>) -> Option<AllocatorKind> {
@@ -720,7 +787,7 @@ fn resolve_proc_canonical_path_from_segments<S: TypePathSegment>(
     let first = segments.first()?;
     let mut member_decl = decl_table.resolve_in_scope(container_id, first.name())?;
     if segments.len() == 1 {
-        return Some(member_decl.canonical_path.clone());
+        return Some(proc_canonical_path(member_decl));
     }
 
     let mut current_ty = member_decl
@@ -764,7 +831,14 @@ fn resolve_proc_canonical_path_from_segments<S: TypePathSegment>(
             .unwrap_or_else(|| member_decl.ty.clone());
     }
 
-    Some(member_decl.canonical_path.clone())
+    Some(proc_canonical_path(member_decl))
+}
+
+fn proc_canonical_path(decl: &DeclInfo) -> CanonicalPath {
+    match decl.const_value.as_ref() {
+        Some(Value::ProcRef { canonical_path, .. }) => canonical_path.clone(),
+        _ => decl.canonical_path.clone(),
+    }
 }
 
 fn lower_qualified_type_path<S: TypePathSegment>(
@@ -873,6 +947,40 @@ fn resolve_type_aliases(
                 visiting,
             );
         }
+        Type::Atomic(inner) => {
+            resolve_type_aliases(
+                Arc::make_mut(inner),
+                container_id,
+                decl_table,
+                local_module,
+                module_registry,
+                visiting,
+            );
+        }
+        Type::Proc {
+            params,
+            return_type,
+            ..
+        } => {
+            for param in Arc::make_mut(params) {
+                resolve_type_aliases(
+                    &mut param.ty,
+                    container_id,
+                    decl_table,
+                    local_module,
+                    module_registry,
+                    visiting,
+                );
+            }
+            resolve_type_aliases(
+                Arc::make_mut(return_type),
+                container_id,
+                decl_table,
+                local_module,
+                module_registry,
+                visiting,
+            );
+        }
         Type::Aggregate(aggregate) if !aggregate.is_resolved() => {
             resolve_aggregate_alias(
                 ty,
@@ -895,6 +1003,7 @@ fn resolve_aggregate_alias(
     module_registry: &ModuleRegistry,
     visiting: &mut HashSet<DeclId>,
 ) {
+    let original = ty.clone();
     let Type::Aggregate(aggregate) = ty else {
         return;
     };
@@ -906,6 +1015,9 @@ fn resolve_aggregate_alias(
             local_module,
             module_registry,
         );
+        if replacement == original {
+            return;
+        }
         resolve_type_aliases(
             &mut replacement,
             container_id,
@@ -939,6 +1051,9 @@ fn resolve_aggregate_alias(
             local_module,
             module_registry,
         );
+        if replacement == original {
+            return;
+        }
         resolve_type_aliases(
             &mut replacement,
             container_id,
@@ -1100,6 +1215,14 @@ fn resolve_proc_head_types_with_module(
 ) -> ProcHead {
     let mut resolved = head.clone();
     for param in &mut resolved.params {
+        resolve_protocol_constraints(
+            &mut param.constraints,
+            current_container_id,
+            heads,
+            decl_table,
+            local_module,
+            module_registry,
+        );
         resolve_type_in_scope_with_module(
             &mut param.binding.ty,
             current_container_id,
@@ -1119,6 +1242,82 @@ fn resolve_proc_head_types_with_module(
         module_registry,
     );
     resolved
+}
+
+fn resolve_protocol_constraints(
+    constraints: &mut [ProtocolConstraint],
+    container_id: ContainerId,
+    heads: &[DeclHead],
+    decl_table: &DeclTable,
+    local_module: &ModuleKey,
+    module_registry: &ModuleRegistry,
+) {
+    for constraint in constraints {
+        if constraint.protocol_decl_id.is_some() {
+            continue;
+        }
+        let Some((module_key, decl_id)) = resolve_protocol_path(
+            &constraint.protocol_name,
+            container_id,
+            heads,
+            decl_table,
+            local_module,
+            module_registry,
+        ) else {
+            continue;
+        };
+        constraint.protocol_module_key = Some(module_key);
+        constraint.protocol_decl_id = Some(decl_id);
+    }
+}
+
+fn resolve_protocol_path(
+    name: &str,
+    container_id: ContainerId,
+    heads: &[DeclHead],
+    decl_table: &DeclTable,
+    local_module: &ModuleKey,
+    module_registry: &ModuleRegistry,
+) -> Option<(ModuleKey, DeclId)> {
+    let segments = name.split('.').collect::<Vec<_>>();
+    let first = *segments.first()?;
+    let mut decl = decl_table.resolve_in_scope(container_id, first)?;
+    let mut owner_module = local_module.clone();
+    let mut current_ty = decl
+        .const_value
+        .as_ref()
+        .and_then(|value| match value {
+            Value::Type(ty) => Some(ty.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| decl.ty.clone());
+    for segment in &segments[1..] {
+        let module = match &current_ty {
+            Type::Module(path) => module_registry.get(path)?,
+            _ => return None,
+        };
+        decl = module.decls.resolve_member(ContainerId(0), segment)?;
+        owner_module = decl.canonical_path.module.clone();
+        current_ty = decl
+            .const_value
+            .as_ref()
+            .and_then(|value| match value {
+                Value::Type(ty) => Some(ty.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| decl.ty.clone());
+    }
+    let is_protocol = if &owner_module == local_module {
+        heads.iter().any(
+            |head| matches!(head, DeclHead::Protocol(protocol) if protocol.decl_id == decl.decl_id),
+        )
+    } else {
+        module_registry
+            .get_by_module_key(&owner_module)
+            .and_then(|module| module.protocol_heads.get(decl.decl_id))
+            .is_some()
+    };
+    is_protocol.then_some((owner_module, decl.decl_id))
 }
 
 /// Public resolve proc head syntax types semantic operation.
@@ -1567,9 +1766,11 @@ fn typecheck_elaborated_module_impl(
 ) -> TypedModule {
     let heads = elaborated_heads(elaborated);
     let mut decl_table = collect_decl_table(&heads, elaborated.module_id);
-    let mut diagnostics = validate_struct_layouts_from_heads(&heads);
-    let mut struct_table = collect_struct_table_from_heads(&heads);
-    struct_table.extend_from_module_registry(module_registry);
+    let mut diagnostics = Vec::new();
+    let mut imported_structs = StructTable::default();
+    imported_structs.extend_from_module_registry(module_registry);
+    let mut struct_table = collect_struct_table_from_heads_with_imports(&heads, &imported_structs);
+    struct_table.extend_from(&imported_structs);
     let mut decls = Vec::with_capacity(heads.len());
     let mut source_syntaxes = collect_source_syntax_maps(syntax_module, &decl_table);
     diagnostics.append(&mut source_syntaxes.diagnostics);
@@ -1586,7 +1787,10 @@ fn typecheck_elaborated_module_impl(
     diagnostics.extend(const_diagnostics);
 
     let resolved_heads = resolve_module_heads(&heads, &decl_table, &context);
+    diagnostics.extend(validate_flags_declarations(&resolved_heads));
     diagnostics.extend(validate_protocol_constraints(&resolved_heads));
+    let (exports, export_diagnostics) = crate::collect_export_decls(syntax_module, &resolved_heads);
+    diagnostics.extend(export_diagnostics);
     decl_table = collect_decl_table(&resolved_heads, elaborated.module_id);
     for typed_const in typed_consts.values() {
         decl_table.insert(DeclInfo {
@@ -1602,8 +1806,16 @@ fn typecheck_elaborated_module_impl(
             const_value: typed_const.value.const_value.clone(),
         });
     }
-    struct_table = collect_struct_table_from_heads(&resolved_heads);
-    struct_table.extend_from_module_registry(module_registry);
+    struct_table = collect_struct_table_from_heads_with_imports(&resolved_heads, &imported_structs);
+    struct_table.extend_from(&imported_structs);
+    diagnostics.extend(validate_struct_layouts_from_heads_with_imports(
+        &resolved_heads,
+        &imported_structs,
+    ));
+    diagnostics.extend(validate_opaque_proc_signatures(
+        &resolved_heads,
+        &struct_table,
+    ));
 
     let (typed_decls, body_diagnostics) = collect_module_decls(
         &resolved_heads,
@@ -1624,8 +1836,104 @@ fn typecheck_elaborated_module_impl(
             package: elaborated.package.clone(),
             containers: elaborated_containers(elaborated),
             decls,
+            exports,
         },
         diagnostics,
+    }
+}
+
+fn validate_flags_declarations(heads: &[DeclHead]) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for head in heads {
+        let DeclHead::Struct(item) = head else {
+            continue;
+        };
+        let AggregateKind::Flags(repr) = item.kind else {
+            continue;
+        };
+        if repr == crate::FlagsRepr::Invalid {
+            diagnostics.push(Diagnostic::invalid_flags(
+                "flags backing type must be `u8`, `u16`, `u32`, or `u64`",
+                Some(item.source_name.span),
+            ));
+            continue;
+        }
+        if u32::try_from(item.fields.len()).map_or(true, |count| count > repr.bit_width()) {
+            diagnostics.push(Diagnostic::invalid_flags(
+                format!(
+                    "flags `{}` declares {} members but `{}` provides only {} bits",
+                    item.name,
+                    item.fields.len(),
+                    repr.storage_type().display(),
+                    repr.bit_width()
+                ),
+                Some(item.source_name.span),
+            ));
+        }
+        let mut names = HashSet::new();
+        for field in &item.fields {
+            if !names.insert(field.name.as_str()) {
+                diagnostics.push(Diagnostic::invalid_flags(
+                    format!("duplicate flag member `{}`", field.name),
+                    Some(field.definition_span),
+                ));
+            }
+        }
+    }
+    diagnostics
+}
+
+fn validate_opaque_proc_signatures(
+    heads: &[DeclHead],
+    struct_table: &StructTable,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let mut validate_proc = |proc: &ProcHead| {
+        for param in &proc.params {
+            if param.mode == ParamMode::Runtime
+                && let Some(name) = direct_opaque_name(&param.binding.ty, struct_table)
+            {
+                diagnostics.push(Diagnostic::opaque_operation(
+                    name,
+                    "use as a by-value runtime parameter",
+                    Some(param.binding.definition_span),
+                ));
+            }
+        }
+        if let Some(name) = direct_opaque_name(&proc.return_type, struct_table) {
+            diagnostics.push(Diagnostic::opaque_operation(
+                name,
+                "use as a by-value runtime return type",
+                Some(proc.source_name.span),
+            ));
+        }
+    };
+    for head in heads {
+        match head {
+            DeclHead::Proc(proc) => validate_proc(proc),
+            DeclHead::Protocol(protocol) => {
+                for method in &protocol.methods {
+                    validate_proc(method);
+                }
+            }
+            DeclHead::Struct(_) | DeclHead::Const(_) => {}
+        }
+    }
+    diagnostics
+}
+
+fn direct_opaque_name(ty: &Type, struct_table: &StructTable) -> Option<String> {
+    match ty {
+        Type::Aggregate(aggregate) => struct_table
+            .get_aggregate(aggregate)
+            .filter(|info| matches!(info.kind, AggregateKind::Opaque))
+            .map(|info| info.name.clone()),
+        Type::Option(inner) | Type::Atomic(inner) | Type::FixedArray { element: inner, .. } => {
+            direct_opaque_name(inner, struct_table)
+        }
+        Type::ErrorUnion { error, payload } => direct_opaque_name(error, struct_table)
+            .or_else(|| direct_opaque_name(payload, struct_table)),
+        _ => None,
     }
 }
 
@@ -1685,6 +1993,7 @@ pub fn analyze_proc_body(
             decl_table,
             module: &local_module,
             module_id: local_module_id,
+            lexical_container: head.container_id,
             container: head.container_id,
         },
         module_registry,
@@ -1727,6 +2036,7 @@ pub fn analyze_proc_body_with_context(
             return_type: &head.return_type,
             give_type: None,
             loop_depth: 0,
+            lexical_container_id: analysis.lexical_container,
             current_container_id: analysis.container,
             current_proc: Some(head),
             runtime_lowerable: proc_is_runtime_lowerable(head),
@@ -1776,6 +2086,7 @@ fn analyze_const_decl(
         local_module: &local_module,
         local_module_id,
         module_registry,
+        lexical_container_id: head.container_id,
         current_container_id: head.container_id,
         current_proc: None,
         return_type: &Type::Unknown,

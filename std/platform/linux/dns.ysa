@@ -1,0 +1,24 @@
+pub AF_INET :: 2
+pub SOCK_STREAM :: 1
+
+pub SockAddrIn :: struct {
+    family : u16,
+    port : u16,
+    address : u32,
+    zero : [8]u8,
+}
+
+pub AddrInfo :: struct {
+    flags : i32,
+    family : i32,
+    socket_kind : i32,
+    protocol_value : i32,
+    address_len : u32,
+    address : ^mut SockAddrIn,
+    canonical_name : [*]mut u8,
+    next : [*]mut u8,
+}
+
+pub getaddrinfo :: @extern(.c, "getaddrinfo", proc(node: [*]u8, service: [*]u8, hints: ^AddrInfo, result: ^mut ^mut AddrInfo) i32)
+pub freeaddrinfo :: @extern(.c, "freeaddrinfo", proc(result: ^mut AddrInfo) void)
+pub ntohl :: @extern(.c, "ntohl", proc(value: u32) u32)

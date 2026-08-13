@@ -5,6 +5,7 @@ mod completion_context;
 mod completions;
 mod ide;
 mod ide_queries;
+mod module_registry;
 mod program_graph;
 mod source;
 
@@ -15,11 +16,12 @@ use completion_context::{
 };
 use completions::builtin_completions;
 pub use ide::{
-    CompletionItem, DefinitionLocation, HoverInfo, LineColumn, LocatedDiagnostic, LspWorkspace,
-    SourceRange,
+    CodeAction, CompletionItem, DefinitionLocation, HoverInfo, InlayHint, LineColumn,
+    LocatedDiagnostic, LspWorkspace, SemanticToken, SemanticTokenKind, SignatureHelp, SourceRange,
 };
 use ide::{display_type, display_value, locate_diagnostic};
-use program_graph::program_graph_query;
+use module_registry::imported_module_registry_query;
+use program_graph::{duplicate_native_export_diagnostics, program_graph_query};
 use salsa::Setter;
 pub use source::{QueryResult, SourceId};
 use source::{SourceCatalog, SourceProgram, SourcePrograms};
@@ -35,7 +37,7 @@ use ysa_sema::{
     collect_registration_requests_with_modules, collect_struct_table_from_heads,
     collect_type_references_with_heads, elaborate_declared_module_with_requests, elaborated_heads,
     extend_struct_table_from_decls, package_source_path, source_module_decl_table,
-    source_module_info, source_module_struct_table, standard_library_source_path, syntax_visit,
+    standard_library_source_path, struct_table_from_decls_with_imports, syntax_visit,
     typecheck_elaborated_module, typecheck_elaborated_module_headers, validate_semantic_module,
 };
 use ysa_sema::{sema_visit::SemaVisitor, syntax_visit::SyntaxVisitor};
@@ -125,10 +127,13 @@ fn proc_body_query(db: &dyn Db, source: SourceProgram, proc_index: u32) -> Arc<P
     let parsed = parse_query(db, source);
     let elaborated = elaborated_module_query(db, source);
     let typed = typed_module_query(db, source);
-    let mut struct_table = source_module_struct_table(&typed.module);
     let decl_table = source_module_decl_table(&typed.module);
     let module_registry = imported_module_registry_query(db, source);
-    struct_table.extend_from_module_registry(&module_registry);
+    let mut imported_structs = ysa_sema::StructTable::default();
+    imported_structs.extend_from_module_registry(&module_registry);
+    let mut struct_table =
+        struct_table_from_decls_with_imports(typed.module.decls.iter(), &imported_structs);
+    struct_table.extend_from(&imported_structs);
     let Some(head) = typed
         .module
         .decls
@@ -195,8 +200,11 @@ fn generated_proc_body(
 ) -> Arc<ProcBodyResult> {
     let owner_typed = typed_module_query(db, location.source);
     let lexical_typed = typed_module_query(db, origin_source);
-    let mut struct_table = source_module_struct_table(&owner_typed.module);
-    struct_table.extend_from_module_registry(program_registry);
+    let mut imported_structs = ysa_sema::StructTable::default();
+    imported_structs.extend_from_module_registry(program_registry);
+    let mut struct_table =
+        struct_table_from_decls_with_imports(owner_typed.module.decls.iter(), &imported_structs);
+    struct_table.extend_from(&imported_structs);
     let generated_decl_count = generated_decls
         .iter()
         .filter(|decl| decl.owner == location.source)
@@ -242,6 +250,11 @@ fn generated_proc_body(
             &lexical_typed.module.module_key,
             lexical_typed.module.module_id,
             analysis_head.container_id,
+        )
+        .with_lexical_container(
+            location
+                .origin_container
+                .unwrap_or(analysis_head.container_id),
         ),
         program_registry,
     );
@@ -465,21 +478,6 @@ fn is_member_name_at(text: &str, byte_offset: usize) -> bool {
 }
 
 #[salsa::tracked]
-fn source_module_info_query(db: &dyn Db, source: SourceProgram) -> Arc<ysa_sema::ModuleInfo> {
-    let typed = typed_module_query(db, source);
-    Arc::new(source_module_info(&typed.module))
-}
-
-#[salsa::tracked]
-fn imported_module_registry_query(db: &dyn Db, source: SourceProgram) -> Arc<ModuleRegistry> {
-    let mut registry = ModuleRegistry::new();
-    for import_source in imported_source_programs_recursive(db, source) {
-        registry.insert((*source_module_info_query(db, import_source)).clone());
-    }
-    Arc::new(registry)
-}
-
-#[salsa::tracked]
 fn type_references_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<TypeReference>> {
     let parsed = parse_query(db, source);
     let elaborated = elaborated_module_query(db, source);
@@ -621,6 +619,7 @@ fn full_diagnostics_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<Diagnos
                 .map(|diagnostic| diagnostic.with_source_path(source_path.clone())),
         );
     }
+    diagnostics.extend(duplicate_native_export_diagnostics(db, &graph));
     Arc::new(dedup_diagnostics(diagnostics))
 }
 
@@ -797,8 +796,10 @@ fn nth_proc_syntax<'a>(
             | ysa_syntax::ItemSyntax::Test(_)
             | ysa_syntax::ItemSyntax::Const(_)
             | ysa_syntax::ItemSyntax::Tag(_)
+            | ysa_syntax::ItemSyntax::Flags(_)
             | ysa_syntax::ItemSyntax::Error(_)
-            | ysa_syntax::ItemSyntax::Protocol(_) => {}
+            | ysa_syntax::ItemSyntax::Protocol(_)
+            | ysa_syntax::ItemSyntax::Opaque(_) => {}
             ysa_syntax::ItemSyntax::Proc(proc) => {
                 if *remaining == 0 {
                     return Some(proc);

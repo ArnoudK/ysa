@@ -56,6 +56,22 @@ main :: proc () {
 }
 
 #[test]
+fn formats_public_opaque_handles() {
+    let formatted = format_source("; native handle\npub Handle::opaque\n").required();
+    assert_eq!(formatted, "; native handle\npub Handle :: opaque\n");
+}
+
+#[test]
+fn formats_c_variadic_proc_types() {
+    let formatted =
+        format_source(r#"printf::@extern(.c,"printf",proc(format:^u8,..)i32)"#).required();
+    assert_eq!(
+        formatted,
+        "printf :: @extern(.c, \"printf\", proc(format: ^u8, ..) i32)\n"
+    );
+}
+
+#[test]
 fn formats_nested_struct_members() {
     let source = r"
 Vec2::struct{

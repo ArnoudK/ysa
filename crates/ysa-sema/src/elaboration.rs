@@ -345,6 +345,7 @@ fn type_contains_type_args(ty: &Type, type_args: &[(String, Type)]) -> bool {
         Type::Proc {
             params,
             return_type,
+            ..
         } => {
             params
                 .iter()

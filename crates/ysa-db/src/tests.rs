@@ -34,7 +34,10 @@ impl<T, E: std::fmt::Debug> RequiredOption<T> for Result<T, E> {
 use ysa_diagnostics::{DiagnosticKind, Severity, Span};
 use ysa_sema::{CanonicalPath, Decl, ModuleKey, Type, Value, standard_library_source_path};
 
-use super::{Database, DefinitionLocation, HoverInfo, LspWorkspace, program_graph_query};
+use super::{
+    Database, DefinitionLocation, HoverInfo, LspWorkspace, SemanticTokenKind, SignatureHelp,
+    program_graph_query,
+};
 
 mod program_graph;
 
@@ -252,6 +255,89 @@ fn lsp_workspace_queries_hover_and_definition_from_open_document() {
             span: Span::new(value_def, value_def + "value".len()),
         })
     );
+}
+
+#[test]
+fn lsp_workspace_returns_semantic_signature_help() {
+    let source = r"
+        choose :: proc(left: i32, right: i64) bool {
+            return true
+        }
+
+        main :: proc() bool {
+            return choose(1, 2)
+        }
+    ";
+    let path = "src/main.ysa";
+    let mut workspace = LspWorkspace::new().required();
+    workspace.open_document(path, source);
+    let cursor = source.rfind("2)").required();
+    assert_eq!(
+        workspace.signature_help_at(path, cursor),
+        Some(SignatureHelp {
+            label: "proc(left: i32, right: i64) bool".to_string(),
+            parameters: vec!["left: i32".to_string(), "right: i64".to_string()],
+            active_parameter: 1,
+        })
+    );
+}
+
+#[test]
+fn semantic_tokens_use_resolved_declaration_kinds() {
+    let source = "Count :: struct {}\nmake :: proc() Count { return Count.{} }\n";
+    let path = "src/main.ysa";
+    let mut workspace = LspWorkspace::new().required();
+    workspace.open_document(path, source);
+    let tokens = workspace.semantic_tokens(path);
+    assert!(tokens.iter().any(|token| {
+        token.span.start == source.find("Count").required() && token.kind == SemanticTokenKind::Type
+    }));
+    assert!(tokens.iter().any(|token| {
+        token.span.start == source.find("make").required()
+            && token.kind == SemanticTokenKind::Function
+    }));
+    assert!(tokens.iter().any(|token| {
+        token.span.start == source.match_indices("Count").nth(1).required().0
+            && token.kind == SemanticTokenKind::Type
+    }));
+}
+
+#[test]
+fn inlay_hints_cover_only_inferred_bindings() {
+    let source = r"
+        main :: proc(input: i32) i32 {
+            inferred :: input
+            explicit : i32 = input
+            return inferred
+        }
+    ";
+    let path = "src/main.ysa";
+    let mut workspace = LspWorkspace::new().required();
+    workspace.open_document(path, source);
+    let hints = workspace.inlay_hints(path);
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0].position, source.find("inferred").required() + 8);
+    assert_eq!(hints[0].label, ": i32");
+}
+
+#[test]
+fn code_actions_are_derived_from_error_union_guidance() {
+    let source = r"
+        Failure :: error { bad, }
+        parse :: proc() Failure!i32 { return Failure.bad }
+        main :: proc() Failure!i32 {
+            value : i32 = parse()
+            return value
+        }
+    ";
+    let path = "src/main.ysa";
+    let mut workspace = LspWorkspace::new().required();
+    workspace.open_document(path, source);
+    let actions = workspace.code_actions(path, Span::new(0, source.len()));
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].title, "Propagate the error union with `try`");
+    assert_eq!(actions[0].new_text, "try ");
+    assert_eq!(actions[0].span.start, source.rfind("parse()").required());
 }
 
 #[test]
@@ -1422,6 +1508,57 @@ fn references_follow_resolved_declaration_identity() {
 }
 
 #[test]
+fn export_references_participate_in_ide_queries_and_keep_procedures_reachable() {
+    let source = r#"
+        @export(.c, "ysa_answer", answer)
+        answer :: proc() i32 { return 42 }
+    "#;
+    let (db, source_id) = Database::from_source("src/lib.ysa", source).required();
+    assert!(
+        db.full_diagnostics(source_id).is_empty(),
+        "{:?}",
+        db.full_diagnostics(source_id)
+    );
+    let reference = source.find("answer)").required();
+    let definition = source.find("answer ::").required();
+    let locations = db.references_at(source_id, reference);
+    assert_eq!(
+        locations
+            .iter()
+            .map(|location| location.span.start)
+            .collect::<Vec<_>>(),
+        vec![reference, definition]
+    );
+    assert_eq!(
+        db.definition_at(source_id, reference).required().span.start,
+        definition
+    );
+    assert!(db.semantic_tokens(source_id).iter().any(|token| {
+        token.span.start == reference && token.kind == SemanticTokenKind::Function
+    }));
+
+    let mir = db.mir(source_id).value.required();
+    let [function] = mir.functions.as_slice() else {
+        panic!("expected the exported procedure to be reachable without `main`");
+    };
+    let export = function.export.as_ref().required();
+    assert_eq!(export.symbol, "ysa_answer");
+}
+
+#[test]
+fn procedure_parameter_names_do_not_change_callable_type_identity() {
+    let source = r"
+        invoke :: proc(callback: proc(arg: i32) i32) i32 { return callback(42) }
+        identity :: proc(value: i32) i32 { return value }
+        main :: proc() i32 { return invoke(identity) }
+    ";
+    let (db, source_id) = Database::from_source("<callable-identity>", source).required();
+    let diagnostics = db.mir_diagnostics(source_id);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(db.mir(source_id).value.is_some());
+}
+
+#[test]
 fn goto_definition_and_hover_work_for_container_members() {
     let source = r"
             Vec2 :: struct {
@@ -1540,6 +1677,7 @@ fn resolves_source_import_members_across_loaded_files() {
     assert_eq!(
         value.ty,
         Type::Proc {
+            c_variadic: false,
             params: Arc::from([]),
             return_type: Arc::new(Type::I64),
         }

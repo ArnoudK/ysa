@@ -1,0 +1,22 @@
+pub platform :: @import("./platform/signal.ysa")
+io :: @import("./io.ysa")
+
+pub interrupt :: 2
+pub terminate :: 15
+pub user1 :: 10
+
+pub Error :: error {
+    canceled,
+    invalid_signal,
+    unexpected,
+}
+
+pub raise :: proc(io_value: io.Io, signal: i32) Error!void {
+    io.check_canceled(io_value) catch |err| { return Error.canceled }
+    result :: platform.backend.raise(signal)
+    match result {
+        0 => { return }
+        22 => { return Error.invalid_signal }
+        _ => { return Error.unexpected }
+    }
+}

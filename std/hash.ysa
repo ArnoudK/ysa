@@ -1,0 +1,18 @@
+pub fnv1a_32 :: proc(bytes: []u8) u32 {
+    value : u32 = 2166136261
+    index : u64 = 0
+    while index < bytes.len {
+        byte :: @intCast(u32, bytes[index])
+        mixed :: value bXor byte
+        value = mixed *% 16777619
+        index = index + 1
+    }
+    return value
+}
+
+pub combine :: proc(left: u64, right: u64) u64 {
+    mixed :: right +% 2654435761
+    shifted_left :: left bShl 6
+    shifted_right :: left bShr 2
+    return left bXor mixed bXor shifted_left bXor shifted_right
+}

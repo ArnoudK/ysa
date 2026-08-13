@@ -1,65 +1,37 @@
-# YSA Active Milestone: Language And Systems Completion
+# YSA Active Milestone: Pre-1.0 Release Validation
 
-Compiler correctness, full runtime-capable x86_64/AArch64 conformance,
-fuzz/stress infrastructure, private-by-default visibility, declaration-level
-tests, recursive match patterns, explicit atomics, C-compatible noncapturing
-callbacks, and the basic `std.thread` lifecycle API are implemented. Native
-AArch64, sanitizer, and stress gates remain mandatory in CI; QEMU is
-supplemental.
+The language, compiler, standard-library foundations, supported applications,
+IDE query layer, LSP, and compiler bundle assembly are implemented.
 
-The implemented language is documented in [`docs/reference.md`](docs/reference.md).
-Compiler invariants and error propagation are documented in
-[`docs/compiler-architecture.md`](docs/compiler-architecture.md). This file lists
-only active work in the current milestone.
+The [language reference](docs/reference.md) defines the language. The
+[compiler architecture](docs/compiler-architecture.md) describes the pipeline.
+The [getting started guide](docs/getting-started.md) describes the supported
+project and release workflow.
 
-## Function And Protocol Values
+## Active Work
 
-- Represent every callable value as a code pointer plus environment pointer.
-  Noncapturing procedure values carry a null environment.
-- Add explicit capture lists and caller-selected environment allocation. Reject
-  implicit captures and implicit allocation with located diagnostics.
-- Use the same callable representation in direct calls, indirect calls,
-  threaded tasks, evented tasks, and C callback validation.
-- Add `@protocol(P)` dynamic values as an object pointer plus immutable method
-  table. Keep protocol-constraint calls statically dispatched.
+- Run the full release gate on native Linux x86_64 and AArch64 runners.
+- Build each compiler bundle on its matching native runner.
+- Publish both bundles only after they pass the same release gate.
+- Convert each fuzzing panic into a located error and a regression seed.
 
-## Atomics And Threads
-
-- Add `std.sync` mutex and condition-variable APIs over the Linux platform
-  layer.
-- Register spawned threads with the owning GC before managed execution and
-  unregister them after their final root state is published.
-
-## Opaque Handles And C FFI
-
-- Add module-owned opaque types. Outside their defining module, reject field
-  access, construction, size queries, and casts; allow typed pointer use.
-- Reject C-variadic YSA procedure definitions and require `@cVarArg`
-  conversions for every variadic C-call argument.
-- Add explicit exported-symbol declarations and validate the selected target's
-  C ABI before MIR construction.
-- Diagnose ownership, borrow duration, GC retention, and callback lifetime
-  violations at the FFI declaration or call boundary.
-
-## Compile-Time Parity
-
-- Keep the semantic ordered match decision tree shared by comptime and MIR.
-- Support every ordinary field, option, error, payload, recursive-pattern, and
-  supported-call operation in the comptime VM. Any unsupported operation must
-  produce one located diagnostic; no alternate evaluator is permitted.
+The release gate includes the workspace tests, end-to-end corpus, sanitizers,
+benchmark budgets, front-end fuzzing, MIR fuzzing, and threaded-GC stress.
+QEMU remains a supplemental development runner.
 
 ## Required Coverage
 
-Each change must include parser, malformed-input diagnostic, semantic, MIR,
-interpreter, native x86_64, and native AArch64 coverage where applicable. Every
-fixed compiler panic also requires a minimal regression and deterministic fuzz
-seed. Public standard-library APIs require documentation and an executable
-example.
+Each applicable change requires parser, diagnostic, semantic, MIR, interpreter,
+native x86_64, and native AArch64 coverage.
+
+Each corrected compiler panic requires a small regression and deterministic
+fuzz seed. Each public standard-library API requires documentation and an
+executable example.
 
 ## Acceptance Gate
 
-A parallel build-style workload and callback-heavy C integration must compile
-without application-specific compiler hooks and behave identically in the MIR
-runtime and native x86_64/AArch64 execution. Formatting, strict Clippy, the full
-workspace suite, fuzz seeds, sanitizers, and repeated native threaded GC stress
-must remain green.
+Both native architectures must pass the same release gate. The four supported
+applications must use only documented public APIs.
+
+Each compiler bundle must reproduce its dependency inputs and use its included
+standard library. Each published archive must have a matching SHA-256 checksum.

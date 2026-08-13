@@ -1,6 +1,7 @@
 pub errno_backend :: @import("./errno.ysa")
 
 pub AT_FDCWD :: -100
+pub AT_REMOVEDIR :: 512
 
 pub O_RDONLY :: 0
 pub O_WRONLY :: 1
@@ -119,6 +120,8 @@ pub lseek :: @extern(.c, "lseek", proc(fd: i32, offset: i64, whence: i32) i64)
 pub fstat :: @extern(.c, "fstat", proc(fd: i32, buf: ^mut StatBuffer) i32)
 pub fstatat :: @extern(.c, "fstatat", proc(dirfd: i32, path: [*]u8, buf: ^mut StatBuffer, flags: i32) i32)
 pub mkdirat :: @extern(.c, "mkdirat", proc(dirfd: i32, path: [*]u8, mode: i32) i32)
+pub unlinkat :: @extern(.c, "unlinkat", proc(dirfd: i32, path: [*]u8, flags: i32) i32)
+pub renameat :: @extern(.c, "renameat", proc(old_dirfd: i32, old_path: [*]u8, new_dirfd: i32, new_path: [*]u8) i32)
 pub libc_getdents64 :: @extern(.c, "getdents64", proc(fd: i32, buf: [*]mut u8, count: u64) i64)
 
 pub errno :: proc() i32 {

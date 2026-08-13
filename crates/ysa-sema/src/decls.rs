@@ -3,8 +3,8 @@ use ysa_syntax as syntax;
 use crate::{
     AggregateKind, AggregateType, Binding, CanonicalPath, ConstHead, Container, ContainerId,
     ContainerKind, ContainerMembers, ContainerParentsById, DeclHead, DeclId, DeclInfo, DeclTable,
-    FieldDecl, InternedName, ModuleId, ModuleKey, ParamMode, ProcHead, ProcParam, ProcTypeParam,
-    ProtocolConstraint, ProtocolConstraints, ProtocolDecl, StructDecl, StructFields,
+    FieldDecl, FlagsRepr, InternedName, ModuleId, ModuleKey, ParamMode, ProcHead, ProcParam,
+    ProcTypeParam, ProtocolConstraint, ProtocolConstraints, ProtocolDecl, StructDecl, StructFields,
     SymbolInterner, Type, Value, Visibility, typecheck::lower_type,
 };
 
@@ -44,7 +44,9 @@ pub fn collect_decl_table<'a>(
     heads: impl IntoIterator<Item = &'a DeclHead>,
     module_id: ModuleId,
 ) -> DeclTable {
-    let mut table = DeclTable::default();
+    let heads = heads.into_iter().collect::<Vec<_>>();
+    let (declaration_capacity, container_capacity) = decl_table_capacities(&heads);
+    let mut table = DeclTable::with_id_capacities(declaration_capacity, container_capacity);
     table.register_container_parent(ContainerId(0), None);
     for head in heads {
         insert_decl_head(&mut table, head, module_id);
@@ -52,15 +54,57 @@ pub fn collect_decl_table<'a>(
     table
 }
 
+fn decl_table_capacities(heads: &[&DeclHead]) -> (usize, usize) {
+    let mut max_decl_id = 0_u32;
+    let mut max_container_id = 0_u32;
+    for head in heads {
+        match head {
+            DeclHead::Struct(item) => {
+                max_decl_id = max_decl_id.max(item.decl_id.0);
+                max_container_id = max_container_id
+                    .max(item.container_id.0)
+                    .max(item.parent_container_id.0);
+            }
+            DeclHead::Protocol(item) => {
+                max_decl_id = item
+                    .methods
+                    .iter()
+                    .fold(max_decl_id.max(item.decl_id.0), |current, method| {
+                        current.max(method.decl_id.0)
+                    });
+                max_container_id = max_container_id
+                    .max(item.container_id.0)
+                    .max(item.parent_container_id.0);
+            }
+            DeclHead::Const(item) => {
+                max_decl_id = max_decl_id.max(item.decl_id.0);
+                max_container_id = max_container_id.max(item.container_id.0);
+            }
+            DeclHead::Proc(item) => {
+                max_decl_id = max_decl_id.max(item.decl_id.0);
+                max_container_id = max_container_id.max(item.container_id.0);
+            }
+        }
+    }
+    (max_decl_id as usize + 1, max_container_id as usize + 1)
+}
+
 fn insert_decl_head(table: &mut DeclTable, head: &DeclHead, module_id: ModuleId) {
     match head {
         DeclHead::Struct(item) => {
-            let aggregate = Type::Aggregate(AggregateType {
+            let identity = AggregateType {
                 decl_id: item.decl_id,
                 module_key: Some(item.canonical_path.module.clone()),
                 generated_identity: item.generated_identity.clone(),
                 name: item.name.clone().into(),
-            });
+            };
+            let aggregate = match item.kind {
+                AggregateKind::Flags(repr) => Type::Flags {
+                    aggregate: identity,
+                    repr,
+                },
+                _ => Type::Aggregate(identity),
+            };
             table.register_container_parent(item.container_id, Some(item.parent_container_id));
             table.insert(DeclInfo {
                 decl_id: item.decl_id,
@@ -143,6 +187,7 @@ fn insert_decl_head(table: &mut DeclTable, head: &DeclHead, module_id: ModuleId)
 
 fn proc_head_type(head: &ProcHead) -> Type {
     Type::Proc {
+        c_variadic: false,
         params: head
             .params
             .iter()
@@ -178,6 +223,8 @@ pub fn collect_containers(heads: &[DeclHead], module_path: CanonicalPath) -> Vec
                     kind: match item.kind {
                         AggregateKind::Struct => ContainerKind::Struct,
                         AggregateKind::Tag => ContainerKind::Tag,
+                        AggregateKind::Flags(_) => ContainerKind::Flags,
+                        AggregateKind::Opaque => ContainerKind::Opaque,
                     },
                     name: Some(item.name.to_string()),
                     decl_id: Some(item.decl_id),
@@ -295,8 +342,14 @@ impl DeclCollector<'_> {
             syntax::ItemSyntax::Struct(item) => {
                 self.collect_struct(item, parent_container_id, parent_path, visibility);
             }
+            syntax::ItemSyntax::Opaque(item) => {
+                self.collect_opaque(item, parent_container_id, parent_path, visibility);
+            }
             syntax::ItemSyntax::Tag(item) => {
                 self.collect_tag(item, parent_container_id, parent_path, visibility);
+            }
+            syntax::ItemSyntax::Flags(item) => {
+                self.collect_flags(item, parent_container_id, parent_path, visibility);
             }
             syntax::ItemSyntax::Error(item) => {
                 self.collect_error(item, parent_container_id, parent_path, visibility);
@@ -358,6 +411,32 @@ impl DeclCollector<'_> {
         }
     }
 
+    fn collect_opaque(
+        &mut self,
+        item: &syntax::OpaqueSyntax,
+        parent_container_id: ContainerId,
+        parent_path: &CanonicalPath,
+        visibility: Visibility,
+    ) {
+        let decl_id = self.next_decl_id();
+        let container_id = self.next_container_id();
+        let name = InternedName::from(item.name.as_str());
+        let canonical_path = parent_path.child_interned(&name);
+        self.heads.push(DeclHead::Struct(Arc::new(StructDecl {
+            decl_id,
+            container_id,
+            parent_container_id,
+            canonical_path,
+            generated_identity: None,
+            source_name: self.interner.name(&item.name, item.name_span),
+            name,
+            visibility,
+            kind: AggregateKind::Opaque,
+            note: item.note.clone(),
+            fields: StructFields::new(),
+        })));
+    }
+
     fn collect_tag(
         &mut self,
         item: &syntax::TagSyntax,
@@ -389,6 +468,49 @@ impl DeclCollector<'_> {
             name,
             visibility,
             kind: AggregateKind::Tag,
+            note: item.note.clone(),
+            fields,
+        })));
+    }
+
+    fn collect_flags(
+        &mut self,
+        item: &syntax::FlagsSyntax,
+        parent_container_id: ContainerId,
+        parent_path: &CanonicalPath,
+        visibility: Visibility,
+    ) {
+        let decl_id = self.next_decl_id();
+        let container_id = self.next_container_id();
+        let name = InternedName::from(item.name.as_str());
+        let canonical_path = parent_path.child_interned(&name);
+        let repr = match lower_type(&item.backing) {
+            Type::U8 => FlagsRepr::U8,
+            Type::U16 => FlagsRepr::U16,
+            Type::U32 => FlagsRepr::U32,
+            Type::U64 => FlagsRepr::U64,
+            _ => FlagsRepr::Invalid,
+        };
+        let fields = item
+            .members
+            .iter()
+            .map(|member| FieldDecl {
+                name: member.name.clone(),
+                definition_span: member.span,
+                mutable: false,
+                ty: Type::Unit,
+            })
+            .collect::<StructFields>();
+        self.heads.push(DeclHead::Struct(Arc::new(StructDecl {
+            decl_id,
+            container_id,
+            parent_container_id,
+            canonical_path,
+            generated_identity: None,
+            source_name: self.interner.name(&item.name, item.name_span),
+            name,
+            visibility,
+            kind: AggregateKind::Flags(repr),
             note: item.note.clone(),
             fields,
         })));
@@ -581,16 +703,16 @@ struct AggregateResolver {
 
 #[derive(Default)]
 struct ContainerAggregatesById {
-    entries: Vec<HashMap<String, AggregateType>>,
+    entries: Vec<HashMap<String, Type>>,
 }
 
 #[derive(Default)]
 struct ProtocolDeclsByName {
-    entries: HashMap<String, DeclId>,
+    entries: HashMap<String, (ModuleKey, DeclId)>,
 }
 
 impl ContainerAggregatesById {
-    fn insert(&mut self, container_id: ContainerId, name: String, aggregate: AggregateType) {
+    fn insert(&mut self, container_id: ContainerId, name: String, aggregate: Type) {
         let index = container_id.0 as usize;
         if self.entries.len() <= index {
             self.entries.resize_with(index + 1, HashMap::new);
@@ -598,7 +720,7 @@ impl ContainerAggregatesById {
         self.entries[index].insert(name, aggregate);
     }
 
-    fn get(&self, container_id: ContainerId, name: &str) -> Option<&AggregateType> {
+    fn get(&self, container_id: ContainerId, name: &str) -> Option<&Type> {
         self.entries
             .get(container_id.0 as usize)
             .and_then(|aggregates| aggregates.get(name))
@@ -606,12 +728,12 @@ impl ContainerAggregatesById {
 }
 
 impl ProtocolDeclsByName {
-    fn insert(&mut self, name: String, decl_id: DeclId) {
-        self.entries.insert(name, decl_id);
+    fn insert(&mut self, name: String, module_key: ModuleKey, decl_id: DeclId) {
+        self.entries.insert(name, (module_key, decl_id));
     }
 
-    fn get(&self, name: &str) -> Option<DeclId> {
-        self.entries.get(name).copied()
+    fn get(&self, name: &str) -> Option<&(ModuleKey, DeclId)> {
+        self.entries.get(name)
     }
 }
 
@@ -626,20 +748,32 @@ impl AggregateResolver {
             match head {
                 DeclHead::Struct(item) => {
                     container_parents.insert(item.container_id, Some(item.parent_container_id));
+                    let identity = AggregateType {
+                        decl_id: item.decl_id,
+                        module_key: Some(item.canonical_path.module.clone()),
+                        generated_identity: item.generated_identity.clone(),
+                        name: item.name.clone().into(),
+                    };
+                    let ty = match item.kind {
+                        AggregateKind::Flags(repr) => Type::Flags {
+                            aggregate: identity,
+                            repr,
+                        },
+                        _ => Type::Aggregate(identity),
+                    };
                     container_aggregates.insert(
                         item.parent_container_id,
                         item.name.to_string(),
-                        AggregateType {
-                            decl_id: item.decl_id,
-                            module_key: Some(item.canonical_path.module.clone()),
-                            generated_identity: item.generated_identity.clone(),
-                            name: item.name.clone().into(),
-                        },
+                        ty,
                     );
                 }
                 DeclHead::Protocol(item) => {
                     container_parents.insert(item.container_id, Some(item.parent_container_id));
-                    protocols.insert(item.name.to_string(), item.decl_id);
+                    protocols.insert(
+                        item.name.to_string(),
+                        item.canonical_path.module.clone(),
+                        item.decl_id,
+                    );
                 }
                 DeclHead::Const(_) | DeclHead::Proc(_) => {}
             }
@@ -652,7 +786,7 @@ impl AggregateResolver {
         }
     }
 
-    fn resolve(&self, container_id: ContainerId, name: &str) -> Option<AggregateType> {
+    fn resolve(&self, container_id: ContainerId, name: &str) -> Option<Type> {
         let mut current = Some(container_id);
         while let Some(scope) = current {
             if let Some(aggregate) = self.container_aggregates.get(scope, name) {
@@ -728,6 +862,7 @@ fn protocol_constraints_from_type(
             Some(ProtocolConstraint {
                 name: interner.name(&protocol_name, protocol_span),
                 protocol_name,
+                protocol_module_key: None,
                 protocol_decl_id: None,
             })
         })
@@ -739,7 +874,10 @@ fn normalize_protocol_constraints(
     resolver: &AggregateResolver,
 ) {
     for constraint in constraints {
-        constraint.protocol_decl_id = resolver.protocols.get(&constraint.protocol_name);
+        if let Some((module_key, decl_id)) = resolver.protocols.get(&constraint.protocol_name) {
+            constraint.protocol_module_key = Some(module_key.clone());
+            constraint.protocol_decl_id = Some(*decl_id);
+        }
     }
 }
 
@@ -761,6 +899,7 @@ fn normalize_type(ty: &mut Type, container_id: ContainerId, resolver: &Aggregate
         Type::Proc {
             params,
             return_type,
+            ..
         } => {
             for param in Arc::make_mut(params) {
                 normalize_type(&mut param.ty, container_id, resolver);
@@ -769,7 +908,7 @@ fn normalize_type(ty: &mut Type, container_id: ContainerId, resolver: &Aggregate
         }
         Type::Aggregate(aggregate) if !aggregate.is_resolved() => {
             if let Some(resolved) = resolver.resolve(container_id, &aggregate.name) {
-                *aggregate = resolved;
+                *ty = resolved;
             }
         }
         _ => {}

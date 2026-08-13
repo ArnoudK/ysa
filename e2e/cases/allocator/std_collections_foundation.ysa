@@ -1,0 +1,231 @@
+pub std :: @import("std")
+
+hash_u64 :: proc(value: u64) u64 {
+    return value * 2654435761
+}
+
+equal_u64 :: proc(left: u64, right: u64) bool {
+    return left == right
+}
+
+less_u64 :: proc(left: u64, right: u64) bool {
+    return left < right
+}
+
+rejects_surrogate :: proc(builder: ^mut std.text.builders.Builder) bool {
+    builder^.append_scalar(55296) catch |err| {
+        match err {
+            .invalid_scalar => { return true }
+        }
+    }
+    return false
+}
+
+pub main :: proc() u8 {
+    alloc :: std.mem.c_allocator
+
+    values : mut std.vec.Vec(u64) = std.vec.Vec(u64).init(alloc)
+    values.append(9)
+    values.append(4)
+    values.append(7)
+    std.sort.insertion(u64, values.items_mut(), less_u64)
+
+    found :: std.search.find(u64, values.items(), 7, equal_u64)
+    match found {
+        Some(index) => {
+            match index == 1 {
+                true => {}
+                false => {
+                    return 1
+                }
+            }
+        }
+        None => {
+            return 2
+        }
+    }
+
+    iterator : mut std.iter.Iterator(u64) = std.iter.Iterator(u64).init(values.items())
+    first :: iterator.next()
+    match first {
+        Some(value) => {
+            match value == 4 {
+                true => {}
+                false => {
+                    return 3
+                }
+            }
+        }
+        None => {
+            return 4
+        }
+    }
+
+    queue : mut std.queue.Queue(u64) = std.queue.Queue(u64).init(alloc)
+    queue.push(10)
+    queue.push(20)
+    first_queued :: queue.pop()
+    match first_queued {
+        Some(value) => {
+            match value == 10 {
+                true => {}
+                false => {
+                    return 5
+                }
+            }
+        }
+        None => {
+            return 6
+        }
+    }
+
+    map : mut std.hash_map.Map(u64, u64) = std.hash_map.Map(u64, u64).init(alloc, hash_u64, equal_u64)
+    map.put(5, 42)
+    mapped :: map.get(5)
+    match mapped {
+        Some(value) => {
+            match value == 42 {
+                true => {}
+                false => {
+                    return 7
+                }
+            }
+        }
+        None => {
+            return 8
+        }
+    }
+
+    set : mut std.hash_set.Set(u64) = std.hash_set.Set(u64).init(alloc, hash_u64, equal_u64)
+    set.insert(12)
+    match set.contains(12) {
+        true => {}
+        false => {
+            return 9
+        }
+    }
+
+    text_buffer : mut std.buffer.Buffer = std.buffer.init(alloc)
+    text_buffer.append_byte(65)
+    encoded :: alloc.alloc(u8, 3)
+    encoded[0] = 226
+    encoded[1] = 130
+    encoded[2] = 172
+    text_buffer.append(encoded)
+    text :: std.text.validate(text_buffer.bytes()) catch |err| {
+        return 10
+    }
+    scalars : mut std.text.Scalars = std.text.scalars(text)
+    _ = scalars.next()
+    second :: scalars.next()
+    match second {
+        Some(value) => {
+            match value == 8364 {
+                true => {}
+                false => {
+                    return 11
+                }
+            }
+        }
+        None => {
+            return 12
+        }
+    }
+
+    unicode_builder : mut std.text.builders.Builder = std.text.builder(alloc)
+    unicode_builder.append_scalar(65) catch |err| {
+        return 24
+    }
+    unicode_builder.append_scalar(8364) catch |err| {
+        return 25
+    }
+    built : std.text.Text = std.text.built_text(unicode_builder)
+    match built.bytes.len == 4 {
+        true => {}
+        false => { return 26 }
+    }
+    match built.bytes[1] == 226 {
+        true => {}
+        false => { return 27 }
+    }
+    match rejects_surrogate(^unicode_builder) {
+        true => {}
+        false => { return 29 }
+    }
+
+    match std.hash.fnv1a_32(text_buffer.bytes()[0..1]) == 3289118412 {
+        true => {}
+        false => {
+            return 13
+        }
+    }
+    random : mut std.random.Random = std.random.seeded(1)
+    match random.next_u64() == 1082269761 {
+        true => {}
+        false => {
+            return 14
+        }
+    }
+    encoded_number :: alloc.alloc(u8, 4)
+    std.binary.write_u32_le(encoded_number, 305419896) catch |err| {
+        return 15
+    }
+    decoded :: std.binary.read_u32_le(encoded_number) catch |err| {
+        return 16
+    }
+    match std.math.clamp_u64(@intCast(u64, decoded), 0, 42) == 42 {
+        true => {}
+        false => {
+            return 17
+        }
+    }
+    text_buffer.clear()
+    std.format.append_u64(^text_buffer, 42)
+    parsed :: std.parse.u64_decimal(text_buffer.bytes()) catch |err| {
+        return 18
+    }
+    match parsed == 42 {
+        true => {}
+        false => {
+            return 19
+        }
+    }
+    text_buffer.clear()
+    json_source :: alloc.alloc(u8, 3)
+    json_source[0] = 65
+    json_source[1] = 10
+    json_source[2] = 34
+    std.json.append_string(^text_buffer, json_source)
+    match text_buffer.len == 11 {
+        true => {}
+        false => {
+            return 20
+        }
+    }
+    match text_buffer.storage[2] == 92 {
+        true => {}
+        false => {
+            return 21
+        }
+    }
+    log_message :: json_source[0..1]
+    text_buffer.clear()
+    std.log.append(^text_buffer, std.log.Level.info{}, log_message)
+    match text_buffer.len == 6 {
+        true => {}
+        false => {
+            return 23
+        }
+    }
+
+    alloc.free(json_source)
+    alloc.free(encoded_number)
+    unicode_builder.deinit()
+    text_buffer.deinit()
+    alloc.free(encoded)
+    set.deinit()
+    map.deinit()
+    queue.deinit()
+    values.deinit()
+    return 42
+}

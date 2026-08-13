@@ -48,6 +48,7 @@ pub struct ProcBodyAnalysisContext<'a> {
     pub(crate) decl_table: &'a DeclTable,
     pub(crate) module: &'a ModuleKey,
     pub(crate) module_id: ModuleId,
+    pub(crate) lexical_container: ContainerId,
     pub(crate) container: ContainerId,
 }
 
@@ -64,8 +65,17 @@ impl<'a> ProcBodyAnalysisContext<'a> {
             decl_table,
             module,
             module_id,
+            lexical_container: container,
             container,
         }
+    }
+
+    /// Selects the source container used for unqualified lexical lookup while
+    /// retaining the generated owning container for `@This`.
+    #[must_use]
+    pub fn with_lexical_container(mut self, container: ContainerId) -> Self {
+        self.lexical_container = container;
+        self
     }
 }
 
@@ -77,7 +87,7 @@ pub(super) fn provenance_analysis_context<'a>(
     local_decl_table: &'a DeclTable,
     module_registry: &'a ModuleRegistry,
 ) -> Option<ProcBodyAnalysisContext<'a>> {
-    let container = provenance.origin_container_id.unwrap_or(origin_container);
+    let lexical_container = provenance.origin_container_id.unwrap_or(origin_container);
     let (module, decl_table) = if provenance.origin_module_id == local_module_id {
         (local_module, local_decl_table)
     } else {
@@ -88,7 +98,8 @@ pub(super) fn provenance_analysis_context<'a>(
         decl_table,
         module,
         module_id: provenance.origin_module_id,
-        container,
+        lexical_container,
+        container: origin_container,
     })
 }
 

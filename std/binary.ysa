@@ -1,0 +1,31 @@
+pub Error :: error {
+    short_buffer,
+}
+
+pub write_u32_le :: proc(out: []mut u8, value: u32) Error!void {
+    match out.len < 4 {
+        true => {
+            return Error.short_buffer
+        }
+        false => {}
+    }
+    out[0] = @truncate(u8, value)
+    out[1] = @truncate(u8, value bShr 8)
+    out[2] = @truncate(u8, value bShr 16)
+    out[3] = @truncate(u8, value bShr 24)
+    return
+}
+
+pub read_u32_le :: proc(bytes: []u8) Error!u32 {
+    match bytes.len < 4 {
+        true => {
+            return Error.short_buffer
+        }
+        false => {}
+    }
+    first :: @intCast(u32, bytes[0])
+    second :: @intCast(u32, bytes[1]) bShl 8
+    third :: @intCast(u32, bytes[2]) bShl 16
+    fourth :: @intCast(u32, bytes[3]) bShl 24
+    return first bOr second bOr third bOr fourth
+}

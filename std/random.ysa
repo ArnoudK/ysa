@@ -1,0 +1,37 @@
+pub Random :: struct {
+    state : u64,
+
+    next_u64 :: proc(self: ^mut Random) u64 {
+        value : u64 = self^.state
+        shifted_left :: value bShl 13
+        value = value bXor shifted_left
+        shifted_right :: value bShr 7
+        value = value bXor shifted_right
+        final_shift :: value bShl 17
+        value = value bXor final_shift
+        self^.state = value
+        return value
+    }
+
+    below :: proc(self: ^mut Random, upper: u64) ?u64 {
+        match upper == 0 {
+            true => {
+                return None
+            }
+            false => {
+                return Some(self^.next_u64() % upper)
+            }
+        }
+    }
+}
+
+pub seeded :: proc(seed: u64) Random {
+    match seed == 0 {
+        true => {
+            return Random.{state: 88172645463325252}
+        }
+        false => {
+            return Random.{state: seed}
+        }
+    }
+}

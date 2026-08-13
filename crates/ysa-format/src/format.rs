@@ -1,10 +1,10 @@
 use ysa_diagnostics::Diagnostic;
 use ysa_syntax::{
     BinaryOpSyntax, BindingSyntax, BlockSyntax, ConstSyntax, DirectiveSyntax, ErrorSyntax,
-    ExprSyntax, FieldSyntax, ForSourceSyntax, ForSyntax, ItemSyntax, MatchPatternSyntax,
-    MatchSyntax, ModuleSyntax, Note, ParamSyntax, PlaceProjectionSyntax, PlaceSyntax, ProcSyntax,
-    ProtocolSyntax, StmtSyntax, StructMemberSyntax, StructSyntax, StructValueFieldSyntax,
-    TagSyntax, TypeSyntax, WhileSyntax, parse,
+    ExprSyntax, FieldSyntax, FlagsSyntax, ForSourceSyntax, ForSyntax, ItemSyntax,
+    MatchPatternSyntax, MatchSyntax, ModuleSyntax, Note, ParamSyntax, PlaceProjectionSyntax,
+    PlaceSyntax, ProcSyntax, ProtocolSyntax, StmtSyntax, StructMemberSyntax, StructSyntax,
+    StructValueFieldSyntax, TagSyntax, TypeSyntax, WhileSyntax, parse,
 };
 
 /// Failure returned when source cannot be formatted.
@@ -61,11 +61,32 @@ fn format_item(out: &mut String, item: &ItemSyntax, indent: usize, public: bool)
         }
         ItemSyntax::Struct(item) => format_struct_with_indent(out, item, indent, public),
         ItemSyntax::Tag(item) => format_tag_with_indent(out, item, indent, public),
+        ItemSyntax::Flags(item) => format_flags_with_indent(out, item, indent, public),
         ItemSyntax::Error(item) => format_error_with_indent(out, item, indent, public),
         ItemSyntax::Protocol(item) => format_protocol_with_indent(out, item, indent, public),
+        ItemSyntax::Opaque(item) => {
+            format_note(out, item.note.as_ref(), indent);
+            format_decl_start(out, indent, public, &item.name);
+            out.push_str(" :: opaque\n");
+        }
         ItemSyntax::Const(item) => format_const(out, item, indent, public),
         ItemSyntax::Proc(item) => format_proc_with_indent(out, item, indent, public),
     }
+}
+
+fn format_flags_with_indent(out: &mut String, item: &FlagsSyntax, indent: usize, public: bool) {
+    format_note(out, item.note.as_ref(), indent);
+    format_decl_start(out, indent, public, &item.name);
+    out.push_str(" :: flags(");
+    format_type(out, &item.backing);
+    out.push_str(") {\n");
+    for member in &item.members {
+        out.push_str(&" ".repeat(indent + 4));
+        out.push_str(&member.name);
+        out.push_str(",\n");
+    }
+    out.push_str(&" ".repeat(indent));
+    out.push_str("}\n");
 }
 
 fn format_decl_start(out: &mut String, indent: usize, public: bool, name: &str) {
@@ -493,6 +514,17 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             }
             out.push('}');
         }
+        ExprSyntax::FlagsValue(ty, members, _) => {
+            format_type(out, ty);
+            out.push_str(".{");
+            for (index, member) in members.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&member.name);
+            }
+            out.push('}');
+        }
         ExprSyntax::Type(ty) => format_type(out, ty),
         ExprSyntax::Name(name) => out.push_str(&name.name),
         ExprSyntax::InferredMember(name) => {
@@ -752,6 +784,7 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
         }
         TypeSyntax::Proc {
             params,
+            c_variadic,
             return_type,
             ..
         } => {
@@ -763,6 +796,9 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
                 out.push_str(&param.name);
                 out.push_str(": ");
                 format_type(out, &param.ty);
+            }
+            if *c_variadic {
+                out.push_str(", ..");
             }
             out.push(')');
             out.push(' ');

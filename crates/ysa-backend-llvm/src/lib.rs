@@ -40,6 +40,8 @@ mod function_lowerer;
 mod function_lowerer_alloc;
 mod function_lowerer_atomic;
 mod function_lowerer_gc_access;
+mod function_lowerer_gc_threads;
+mod function_lowerer_native_boundary;
 mod function_lowerer_ops;
 mod function_lowerer_rvalue;
 mod function_lowerer_values;
@@ -321,18 +323,6 @@ fn mir_struct_shape<'a>(
     mir.structs.get_aggregate(aggregate)
 }
 
-fn llvm_struct_type<'ctx>(
-    struct_types: &HashMap<AggregateKey, StructType<'ctx>>,
-    aggregate: &ysa_sema::AggregateType,
-) -> Option<StructType<'ctx>> {
-    let key = aggregate_key(aggregate)?;
-    struct_types.get(&key).copied()
-}
-
-fn aggregate_key(aggregate: &AggregateType) -> Option<AggregateKey> {
-    aggregate.resolved_key()
-}
-
 fn mem_copy_slice_types_compatible(dst: &Type, src: &Type) -> bool {
     let Type::Slice {
         element: dst_element,
@@ -405,8 +395,8 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
     }
 
     fn struct_type_for_aggregate(&self, aggregate: &AggregateType) -> Option<StructType<'ctx>> {
-        let key = aggregate_key(aggregate)?;
-        self.struct_types.get(&key).copied()
+        let key = self.mir.structs.key_for_aggregate(aggregate)?;
+        self.struct_types.get(key).copied()
     }
 
     fn mir_function_value(&self, id: FunctionId) -> Result<FunctionValue<'ctx>, BackendError> {
@@ -439,7 +429,10 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         reason = "symbol naming belongs to the module-lowering policy interface"
     )]
     fn function_symbol_name(&self, function: &MirFunction) -> String {
-        function.canonical_path.mangle()
+        function.export.as_ref().map_or_else(
+            || function.canonical_path.mangle(),
+            |export| export.symbol.clone(),
+        )
     }
 
     fn call_target_display(&self, target: &CallTarget) -> Result<String, BackendError> {
@@ -485,7 +478,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             };
             let symbol_name = self.function_symbol_name(function);
             let llvm_function = self.module.add_function(&symbol_name, fn_type, None);
-            if function_uses_gc(function) {
+            if self.module_uses_gc() || function_uses_gc(function) {
                 llvm_function.set_gc("statepoint-example");
                 self.set_gc_stack_walk_attributes(llvm_function);
             } else {
@@ -538,6 +531,9 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                     if let Rvalue::Free { .. } = value {
                         self.declare_libc_free();
                     }
+                    if matches!(value, Rvalue::GcSpawn { .. }) {
+                        self.declare_runtime_gc_spawn_thread();
+                    }
                     self.declare_missing_call_target(function, value)?;
                 }
             }
@@ -554,6 +550,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             self.declare_runtime_gc_runtime_destroy();
             self.declare_runtime_gc_register_current_thread();
             self.declare_runtime_gc_unregister_current_thread();
+            self.declare_runtime_gc_current_thread_is_registered();
         }
         Ok(())
     }
@@ -1149,12 +1146,16 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         let shape = mir_struct_shape(self.mir, aggregate).ok_or_else(|| {
             BackendError::InvalidMir(format!("missing MIR struct shape for `{}`", aggregate.name))
         })?;
-        let key = aggregate_key(aggregate).ok_or_else(|| {
-            BackendError::InvalidMir(format!(
-                "aggregate `{}` has unresolved semantic identity",
-                aggregate.name
-            ))
-        })?;
+        let key = self
+            .mir
+            .structs
+            .key_for_aggregate(aggregate)
+            .ok_or_else(|| {
+                BackendError::InvalidMir(format!(
+                    "aggregate `{}` has unresolved semantic identity",
+                    aggregate.name
+                ))
+            })?;
         let struct_ty = self.struct_types.get(&key).copied().ok_or_else(|| {
             BackendError::InvalidMir(format!("missing LLVM struct type for `{}`", aggregate.name))
         })?;
@@ -1408,6 +1409,20 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         self.declare_cached_function("ysa_gc_unregister_current_thread", fn_type, false);
     }
 
+    fn declare_runtime_gc_current_thread_is_registered(&mut self) {
+        let fn_type = self.context.i8_type().fn_type(&[], false);
+        self.declare_cached_function("ysa_gc_current_thread_is_registered", fn_type, true);
+    }
+
+    fn declare_runtime_gc_spawn_thread(&mut self) {
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let fn_type = self.context.i32_type().fn_type(
+            &[ptr_ty.into(), ptr_ty.into(), ptr_ty.into(), ptr_ty.into()],
+            false,
+        );
+        self.declare_cached_function("ysa_gc_spawn_thread", fn_type, false);
+    }
+
     fn declare_runtime_gc_runtime_create(&mut self) {
         let ptr_ty = self.context.ptr_type(AddressSpace::default());
         let fn_type = ptr_ty.fn_type(&[], false);
@@ -1431,6 +1446,8 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             abi,
             safepoint,
             args,
+            c_variadic,
+            fixed_param_count,
             ..
         } = value
         else {
@@ -1484,6 +1501,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
 
         let param_abi = args
             .iter()
+            .take(*fixed_param_count)
             .map(|operand| operand_type(function, operand, self.mir))
             .collect::<Result<Vec<_>, _>>()?
             .iter()
@@ -1501,8 +1519,8 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             })
             .collect::<Vec<_>>();
         let fn_type = match self.lower_extern_return_type(ExternAbiKind::NativeC, ty)? {
-            Some(return_ty) => return_ty.fn_type(&param_types, false),
-            None => self.context.void_type().fn_type(&param_types, false),
+            Some(return_ty) => return_ty.fn_type(&param_types, *c_variadic),
+            None => self.context.void_type().fn_type(&param_types, *c_variadic),
         };
         let llvm_function = self
             .module
@@ -1834,6 +1852,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             Type::I16 | Type::U16 => Ok(self.context.i16_type().into()),
             Type::I32 | Type::U32 => Ok(self.context.i32_type().into()),
             Type::I64 | Type::U64 | Type::ConstInt => Ok(self.context.i64_type().into()),
+            Type::Flags { repr, .. } => self.lower_basic_type(&repr.storage_type()),
             Type::ConstFloat => Err(BackendError::InvalidMir(
                 "untyped float reached LLVM lowering".to_string(),
             )),
@@ -1878,14 +1897,21 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                 Ok(self.context.struct_type(&[len, ptr], false).into())
             }
             Type::Allocator | Type::Gc => Ok(self.allocator_struct_type().into()),
-            Type::Proc { .. } => Ok(self.context.ptr_type(AddressSpace::default()).into()),
+            Type::Proc { .. } | Type::DynamicProtocol(_) => {
+                let pointer = self.context.ptr_type(AddressSpace::default()).into();
+                Ok(self.context.struct_type(&[pointer, pointer], false).into())
+            }
             Type::Aggregate(aggregate) => self
                 .struct_type_for_aggregate(aggregate)
                 .map(Into::into)
                 .ok_or_else(|| {
+                    let identity = aggregate.resolved_key().map_or_else(
+                        || "unresolved identity".to_string(),
+                        |key| format!("{} declaration {}", key.module.display(), key.decl_id.0),
+                    );
                     BackendError::InvalidMir(format!(
-                        "missing struct shape for `{}`",
-                        aggregate.name
+                        "missing struct shape for `{}` ({identity}; {aggregate:?})",
+                        aggregate.name,
                     ))
                 }),
             Type::Unit => Ok(self.context.struct_type(&[], false).into()),
@@ -1940,6 +1966,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             Type::I16 | Type::U16 => Ok(16),
             Type::I32 | Type::U32 => Ok(32),
             Type::I64 | Type::U64 | Type::ConstInt => Ok(64),
+            Type::Flags { repr, .. } => Ok(repr.bit_width()),
             other => Err(BackendError::Unsupported(format!(
                 "bit width is not defined for `{}`",
                 display_type(other)
@@ -1954,6 +1981,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             Type::I16 | Type::U16 => Ok(self.context.i16_type()),
             Type::I32 | Type::U32 => Ok(self.context.i32_type()),
             Type::I64 | Type::U64 | Type::ConstInt => Ok(self.context.i64_type()),
+            Type::Flags { repr, .. } => self.integer_type_for(&repr.storage_type()),
             other => Err(BackendError::Unsupported(format!(
                 "integer lowering is not implemented for `{}`",
                 display_type(other)

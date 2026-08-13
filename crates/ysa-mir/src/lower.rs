@@ -17,6 +17,7 @@ mod cfg;
 mod control;
 mod error;
 mod finish;
+mod gc_threads;
 #[path = "helpers.rs"]
 mod helpers;
 mod payloads;
@@ -36,7 +37,8 @@ use helpers::{
 use state::{
     BasicBlockDraft, CatchOperandLowering, ForRangeLowering, FunctionIds, FunctionLowerer,
     GiveTarget, LocalIds, LoopTarget, PayloadSwitchLowering, RuntimeProc, StructLoweringInfo,
-    place_clone_with_projection, place_with_projection, proc_ref_constant_from_expr,
+    StructLoweringTable, place_clone_with_projection, place_with_projection,
+    proc_ref_constant_from_expr,
 };
 
 fn source_info_or_default(span: Option<Span>) -> SourceInfo {
@@ -120,8 +122,7 @@ pub fn lower_to_mir_with_imports<'a>(
         .iter()
         .map(|proc| {
             lower_function_to_mir(
-                proc.module_id,
-                proc.proc,
+                *proc,
                 source_path.as_deref(),
                 &struct_info,
                 &gc_enabled_procs,
@@ -139,14 +140,18 @@ pub fn lower_to_mir_with_imports<'a>(
 }
 
 fn lower_function_to_mir(
-    module_id: ysa_sema::ModuleId,
-    proc: &ysa_sema::ProcDecl,
+    runtime_proc: RuntimeProc<'_>,
     source_path: Option<&str>,
-    struct_info: &HashMap<AggregateKey, StructLoweringInfo>,
+    struct_info: &StructLoweringTable,
     gc_enabled_procs: &[bool],
     runtime_proc_param_types: &[Vec<&Type>],
     function_ids: &FunctionIds,
 ) -> Result<MirFunction, MirLowerError> {
+    let RuntimeProc {
+        module_id,
+        proc,
+        export: _,
+    } = runtime_proc;
     let mut local_ids = LocalIds::new();
     let function = proc.canonical_path.mangle();
     let function_span = Some(proc.source_name.span);
@@ -214,7 +219,7 @@ fn lower_function_to_mir(
     };
     let end_block = lowerer.lower_block(&proc.body, BasicBlockId(0), &mut local_ids)?;
     finish_lowered_function(
-        proc,
+        runtime_proc,
         source_path,
         &function,
         function_span,
@@ -1370,6 +1375,9 @@ impl<'a> FunctionLowerer<'a, '_> {
             ExprKind::StructValueLiteral(fields) => {
                 self.lower_struct_literal(expr, fields, current, local_ids)?
             }
+            ExprKind::ProtocolObject { object, methods } => {
+                self.lower_protocol_object(expr, object, methods, current, local_ids)?
+            }
             ExprKind::ArrayValueLiteral(values) => {
                 self.lower_array_literal(expr, values, current, local_ids)?
             }
@@ -1429,6 +1437,36 @@ impl<'a> FunctionLowerer<'a, '_> {
                 ty: contextual_operand_type(expr, expected_ty),
                 operand: self.lower_expr_operand_as(expr, expected_ty, current, local_ids)?,
             },
+        })
+    }
+
+    fn lower_protocol_object(
+        &mut self,
+        expr: &'a Expr,
+        object: &'a Expr,
+        methods: &[Arc<ysa_sema::ResolvedName>],
+        current: &mut BasicBlockId,
+        local_ids: &LocalIds,
+    ) -> Result<Rvalue, MirLowerError> {
+        let methods = methods
+            .iter()
+            .map(|resolved| {
+                self.function_ids.get_resolved(resolved).ok_or_else(|| {
+                    self.error(
+                        Some(expr.span),
+                        format!(
+                            "protocol method `{}` has no lowered function identity",
+                            resolved.name
+                        ),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, MirLowerError>>()?;
+        Ok(Rvalue::ProtocolObject {
+            source: SourceInfo { span: expr.span },
+            ty: expr.ty.clone(),
+            object: self.lower_expr_operand(object, current, local_ids)?,
+            methods: methods.into_boxed_slice(),
         })
     }
 
