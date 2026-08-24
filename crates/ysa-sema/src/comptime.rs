@@ -6,7 +6,6 @@ use std::{
 
 use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax as syntax;
-use ysa_target::Target;
 
 use crate::builtins::resolve_import_target;
 use crate::comptime::comptime_vm::GeneratedStructLiteral;
@@ -31,10 +30,7 @@ mod lowering;
 mod model;
 mod support;
 
-use conversion::{
-    comptime_tag_name, comptime_value_from_semantic_value, display_comptime_value,
-    target_arch_value, target_kind_value, target_os_value,
-};
+use conversion::{comptime_tag_name, comptime_value_from_semantic_value, display_comptime_value};
 pub use instantiate::instantiate_proc_syntax_with_type_args;
 use instantiate::{
     comptime_arg_display_in_frame, instantiate_const_syntax, instantiate_proc_syntax,
@@ -116,7 +112,6 @@ fn collect_comptime_call(
 
     let mut vm = ComptimeVm::new(
         ctx.module_envs,
-        ctx.target,
         ctx.seen_instantiations,
         ctx.next_decl_id,
         ctx.next_container_id,
@@ -164,7 +159,6 @@ fn collect_comptime_call(
         arg_type_syntaxes: vec![None; args.len()],
         arg_displays,
         call_span: span,
-        target: ctx.target,
     };
     let Some(eval_result) = evaluate_comptime_call(
         &call,
@@ -210,7 +204,6 @@ fn evaluate_comptime_call(
     let public_canonical_path = public_comptime_type_path(call);
     let mut vm = ComptimeVm::new(
         module_envs,
-        call.target,
         seen_instantiations,
         next_decl_id,
         next_container_id,
@@ -508,7 +501,6 @@ fn rewrite_type_aggregate_name(ty: &mut Type, from: &Type, to: &Type) {
 pub fn collect_registration_requests_with_modules<'a>(
     current: ComptimeModuleInput<'_>,
     imported: impl IntoIterator<Item = ComptimeModuleInput<'a>>,
-    target: Option<Target>,
 ) -> RequestCollectionResult {
     let mut requests = Vec::new();
     let mut diagnostics = Vec::new();
@@ -531,7 +523,6 @@ pub fn collect_registration_requests_with_modules<'a>(
     let mut ctx = ComptimeCollectionCtx {
         module_envs: &module_envs,
         current_declared: current.declared,
-        target,
         seen_instantiations: &mut seen_instantiations,
         next_decl_id: &mut next_decl_id,
         next_container_id: &mut next_container_id,
@@ -555,7 +546,6 @@ pub fn collect_registration_requests(
     collect_registration_requests_with_modules(
         ComptimeModuleInput { module, declared },
         std::iter::empty(),
-        None,
     )
 }
 
@@ -565,7 +555,6 @@ pub fn collect_registration_requests_for_proc_with_modules<'a>(
     head: &ProcHead,
     current: ComptimeModuleInput<'_>,
     imported: impl IntoIterator<Item = ComptimeModuleInput<'a>>,
-    target: Option<Target>,
 ) -> RequestCollectionResult {
     let mut declared = current.declared.clone();
     for source_head in &mut declared.source_heads {
@@ -604,7 +593,6 @@ pub fn collect_registration_requests_for_proc_with_modules<'a>(
     let mut ctx = ComptimeCollectionCtx {
         module_envs: &module_envs,
         current_declared: &declared,
-        target,
         seen_instantiations: &mut seen_instantiations,
         next_decl_id: &mut next_decl_id,
         next_container_id: &mut next_container_id,
@@ -624,7 +612,6 @@ pub fn collect_registration_requests_for_proc_with_modules<'a>(
 pub fn collect_link_directives_with_modules(
     current: ComptimeModuleInput<'_>,
     imported: &[ComptimeModuleInput<'_>],
-    target: Target,
 ) -> LinkCollectionResult {
     let mut directives = Vec::new();
     let mut diagnostics = Vec::new();
@@ -642,7 +629,6 @@ pub fn collect_link_directives_with_modules(
 
     let mut vm = ComptimeVm::new(
         &module_envs,
-        Some(target),
         &mut seen_instantiations,
         &mut next_decl_id,
         &mut next_container_id,
@@ -767,7 +753,10 @@ impl<'a> SyntaxVisitor<'a> for ComptimeConstValueCollector<'a, '_> {
         ) {
             let ty = match &value {
                 Value::Type(ty) => ty.clone(),
-                _ => return,
+                _ => self
+                    .decl_table
+                    .get_by_id(const_head.decl_id)
+                    .map_or(Type::Unknown, |decl| decl.ty.clone()),
             };
             self.decl_table
                 .update_value(const_head.decl_id, ty, Some(value));
@@ -898,6 +887,41 @@ fn comptime_decl_const_value(
             }
             _ => None,
         },
+        _ => literal_comptime_value(expr),
+    }
+}
+
+fn literal_comptime_value(expr: &syntax::ExprSyntax) -> Option<Value> {
+    match expr {
+        syntax::ExprSyntax::Int(value, _) => Some(Value::Int(*value)),
+        syntax::ExprSyntax::Float(value, _) => Some(Value::Float(*value)),
+        syntax::ExprSyntax::Bool(value, _) => Some(Value::Bool(*value)),
+        syntax::ExprSyntax::String(value, _) => Some(Value::String(value.clone())),
+        syntax::ExprSyntax::ArrayValue(values, _) => Some(Value::Array(
+            values
+                .iter()
+                .map(literal_comptime_value)
+                .collect::<Option<Vec<_>>>()?,
+        )),
+        syntax::ExprSyntax::StructValue(_, fields, _) => Some(Value::Struct(
+            fields
+                .iter()
+                .map(|field| Some((field.name.clone(), literal_comptime_value(&field.value)?)))
+                .collect::<Option<Vec<_>>>()?,
+        )),
+        syntax::ExprSyntax::TagValue(base, payload, _) => {
+            let syntax::ExprSyntax::Field(owner, variant) = base.as_ref() else {
+                return None;
+            };
+            Some(Value::Variant {
+                type_name: lower_comptime_callee(owner)?.join("."),
+                name: variant.name.clone(),
+                payload: match payload.as_deref() {
+                    Some(payload) => Some(Box::new(literal_comptime_value(payload)?)),
+                    None => None,
+                },
+            })
+        }
         _ => None,
     }
 }
@@ -1103,10 +1127,6 @@ fn builtin_type_kind(ty: &Type) -> Option<syntax::BuiltinTypeSyntax> {
         Type::Allocator => Some(syntax::BuiltinTypeSyntax::Allocator),
         Type::Gc => Some(syntax::BuiltinTypeSyntax::Gc),
         Type::Abi => Some(syntax::BuiltinTypeSyntax::Abi),
-        Type::Target => Some(syntax::BuiltinTypeSyntax::Target),
-        Type::TargetKind => Some(syntax::BuiltinTypeSyntax::TargetKind),
-        Type::TargetArch => Some(syntax::BuiltinTypeSyntax::TargetArch),
-        Type::TargetOs => Some(syntax::BuiltinTypeSyntax::TargetOs),
         Type::Link => Some(syntax::BuiltinTypeSyntax::Link),
         Type::LinkSet => Some(syntax::BuiltinTypeSyntax::LinkSet),
         Type::Bool => Some(syntax::BuiltinTypeSyntax::Bool),
@@ -1118,6 +1138,8 @@ fn builtin_type_kind(ty: &Type) -> Option<syntax::BuiltinTypeSyntax> {
         Type::U16 => Some(syntax::BuiltinTypeSyntax::U16),
         Type::U32 => Some(syntax::BuiltinTypeSyntax::U32),
         Type::U64 => Some(syntax::BuiltinTypeSyntax::U64),
+        Type::USize => Some(syntax::BuiltinTypeSyntax::USize),
+        Type::ISize => Some(syntax::BuiltinTypeSyntax::ISize),
         Type::F32 => Some(syntax::BuiltinTypeSyntax::F32),
         Type::F64 => Some(syntax::BuiltinTypeSyntax::F64),
         Type::String => Some(syntax::BuiltinTypeSyntax::String),

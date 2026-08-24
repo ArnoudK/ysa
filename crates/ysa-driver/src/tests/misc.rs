@@ -792,7 +792,7 @@ fn dynamic_protocol_object_dispatches_through_an_immutable_native_table() {
     )
     .required();
     let executable = temp_dir.join("dynamic_protocol");
-    build_native_executable(
+    let artifact = build_native_executable(
         source_path.to_str().required(),
         &NativeBuildOptions {
             target: native_e2e_target(),
@@ -802,7 +802,11 @@ fn dynamic_protocol_object_dispatches_through_an_immutable_native_table() {
     )
     .required();
     assert_eq!(
-        Command::new(executable).status().required().code(),
+        Command::new(&artifact.execution_plan.program)
+            .args(&artifact.execution_plan.args)
+            .status()
+            .required()
+            .code(),
         Some(42)
     );
 }
@@ -940,8 +944,10 @@ fn skips_inactive_target_conditioned_link_requirements() {
     fs::write(
         &source_path,
         r#"
+            builtin :: @import("builtin")
+
             link_for_target :: comptime proc() LinkSet {
-                match @target().os {
+                match builtin.target.os {
                     .none => {
                         return @linkSet(@systemLibrary("definitely_missing_library_name"))
                     }
@@ -978,8 +984,10 @@ fn rejects_non_native_module_link_requirement_for_native_builds() {
     fs::write(
         &source_path,
         r#"
+            builtin :: @import("builtin")
+
             link_for_target :: comptime proc() Link {
-                match @target().kind {
+                match builtin.target.kind {
                     .native => {
                         return @jsModule("fs")
                     }

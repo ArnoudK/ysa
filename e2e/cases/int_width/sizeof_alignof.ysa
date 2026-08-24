@@ -1,0 +1,33 @@
+Pair :: struct {
+    left : i32,
+    right : i64,
+}
+
+pub main :: proc() i64 {
+    size :: @sizeOf(Pair)
+    alignment :: @alignOf(Pair)
+    int_size :: @sizeOf(i32)
+    pointer_size :: @sizeOf(^i32)
+    match size == 16 {
+        true => {
+            match alignment == 8 {
+                true => {
+                    match int_size == 4 {
+                        true => {
+                            match pointer_size == 8 {
+                                true => {
+                                    return 12
+                                }
+                                false => {}
+                            }
+                        }
+                        false => {}
+                    }
+                }
+                false => {}
+            }
+        }
+        false => {}
+    }
+    return 1
+}

@@ -1,0 +1,11 @@
+pub main :: proc() i64 {
+    @asm(
+        [
+            "mov x8, #93",
+            "mov x0, #9",
+            "svc #0",
+        ],
+        clobber ("memory"),
+        noreturn,
+    )
+}

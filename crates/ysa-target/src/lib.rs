@@ -50,6 +50,16 @@ impl Target {
     /// JavaScript without a native platform.
     pub const JAVASCRIPT: Self = Self::JavaScript;
 
+    /// Returns the native target for the host running the compiler.
+    #[must_use]
+    pub fn host() -> Option<Self> {
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => Some(Self::LINUX_X86_64),
+            ("linux", "aarch64") => Some(Self::LINUX_AARCH64),
+            _ => None,
+        }
+    }
+
     /// Returns the execution environment represented by this target.
     ///
     #[must_use]

@@ -131,14 +131,14 @@ arguments, and is compiled and executed in its own process:
 
 ```ysa
 app :: @import("app")
-test :: @import("std").test
+testing :: @import("std").testing
 
-@test("parser accepts ranges") {
-    test.assert(app.check_invariant())
+test "parser accepts ranges" {
+    testing.assert(app.check_invariant())
 }
 ```
 
-`std.test.assert(bool)` aborts only the current isolated test. The test runner
+`std.testing.assert(bool)` aborts only the current isolated test. The test runner
 attributes a single assertion failure to its source call. Run every test or
 filter by display-name or package-relative source-path substring:
 

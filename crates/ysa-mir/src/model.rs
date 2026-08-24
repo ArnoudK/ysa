@@ -411,6 +411,9 @@ impl MirStats {
                 self.count_rvalue(value);
             }
             Statement::Eval { value, .. } => self.count_rvalue(value),
+            Statement::Asm { operands, .. } => {
+                self.operand_count += operands.len();
+            }
         }
     }
 
@@ -423,12 +426,7 @@ impl MirStats {
                 }
             }
             Terminator::Unreachable { .. } | Terminator::Goto { .. } => {}
-            Terminator::Switch {
-                discr,
-                arms,
-                otherwise: _,
-                ..
-            } => {
+            Terminator::Switch { discr, arms, .. } => {
                 self.count_operand(discr);
                 self.switch_arm_count += arms.len();
                 for (constant, _) in arms {
@@ -446,11 +444,15 @@ impl MirStats {
             | Rvalue::AtomicLoad {
                 pointer: operand, ..
             }
+            | Rvalue::VolatileLoad {
+                pointer: operand, ..
+            }
             | Rvalue::Not { operand, .. } => {
                 self.count_operand(operand);
             }
             Rvalue::Closure { environment, .. } => self.count_operand(environment),
             Rvalue::ProtocolObject { object, .. } => self.count_operand(object),
+            Rvalue::VolatileStore { .. } => self.count_volatile_store(value),
             Rvalue::AtomicStore { .. }
             | Rvalue::AtomicRmw { .. }
             | Rvalue::AtomicCompareExchange { .. } => self.count_atomic_rvalue(value),
@@ -483,19 +485,7 @@ impl MirStats {
                     self.count_operand(end);
                 }
             }
-            Rvalue::MemCopy {
-                dst, src, count, ..
-            } => {
-                self.count_operand(dst);
-                self.count_operand(src);
-                if let Some(count) = count {
-                    self.count_operand(count);
-                }
-            }
-            Rvalue::MemSet { dst, value, .. } => {
-                self.count_operand(dst);
-                self.count_operand(value);
-            }
+            Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => self.count_memory_rvalue(value),
             Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
             Rvalue::GcAllocator { gc, .. } | Rvalue::Collect { gc, .. } => {
                 self.count_operand(gc);
@@ -538,6 +528,32 @@ impl MirStats {
                     self.count_operand(arg);
                 }
             }
+        }
+    }
+
+    fn count_volatile_store(&mut self, value: &Rvalue) {
+        if let Rvalue::VolatileStore { pointer, value, .. } = value {
+            self.count_operand(pointer);
+            self.count_operand(value);
+        }
+    }
+
+    fn count_memory_rvalue(&mut self, value: &Rvalue) {
+        match value {
+            Rvalue::MemCopy {
+                dst, src, count, ..
+            } => {
+                self.count_operand(dst);
+                self.count_operand(src);
+                if let Some(count) = count {
+                    self.count_operand(count);
+                }
+            }
+            Rvalue::MemSet { dst, value, .. } => {
+                self.count_operand(dst);
+                self.count_operand(value);
+            }
+            _ => {}
         }
     }
 
@@ -634,6 +650,8 @@ pub enum MirAggregateKind {
     Tag,
     /// Nominal scalar flags metadata.
     Flags,
+    /// Untagged union with overlapping plain-data scalar members.
+    Union,
     /// Representation-hidden aggregate usable only behind pointers.
     Opaque,
 }

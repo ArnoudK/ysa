@@ -7,6 +7,7 @@ use std::{
 
 use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax as syntax;
+use ysa_target::Target;
 
 use crate::{
     AggregateKind, AggregateType, Decl, DeclInfo, DeclTable, ModuleId, ModuleInfo, ModuleKey,
@@ -23,7 +24,7 @@ pub(crate) fn resolve_import_target(
 ) -> Option<ModuleKey> {
     match target {
         "std" => Some(ModuleKey::SourcePath(standard_library_source_path().into())),
-        "builtin" => Some(ModuleKey::Builtin("builtin:builtin".to_string().into())),
+        "builtin" => Some(ModuleKey::SourcePath(builtin_module_path().into())),
         other if is_package_import_name(other) => {
             Some(ModuleKey::SourcePath(package_source_path(other).into()))
         }
@@ -42,6 +43,24 @@ pub(crate) fn resolve_import_target(
             None
         }
     }
+}
+
+/// Returns the stable source identity of the compiler-generated builtin module.
+#[must_use]
+pub const fn builtin_module_path() -> &'static str {
+    "builtin:builtin"
+}
+
+/// Generates the builtin module for one compilation target.
+#[must_use]
+pub fn builtin_module_source(target: Target) -> String {
+    format!(
+        "pub Kind :: tag {{\n    native : void,\n    javascript : void,\n}}\n\npub Arch :: tag {{\n    none : void,\n    x86_64 : void,\n    aarch64 : void,\n}}\n\npub Os :: tag {{\n    none : void,\n    linux : void,\n}}\n\npub TargetInfo :: struct {{\n    kind : Kind,\n    arch : Arch,\n    os : Os,\n    triple : string,\n}}\n\npub target :: TargetInfo.{{\n    kind: Kind.{kind}{{}},\n    arch: Arch.{arch}{{}},\n    os: Os.{os}{{}},\n    triple: \"{triple}\",\n}}\n",
+        kind = target.kind_name(),
+        arch = target.arch_name(),
+        os = target.os_name(),
+        triple = target.name(),
+    )
 }
 
 fn is_package_import_name(name: &str) -> bool {
@@ -63,6 +82,14 @@ pub fn package_source_path(name: &str) -> String {
 pub fn standard_library_source_path() -> String {
     if let Some(root) = std::env::var_os("YSA_STD_ROOT") {
         return normalize_path(&PathBuf::from(root).join("std.ysa"));
+    }
+    if let Ok(executable) = std::env::current_exe()
+        && let Some(directory) = executable.parent()
+    {
+        let path = directory.join("std/std.ysa");
+        if path.is_file() {
+            return normalize_path(&path);
+        }
     }
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir
@@ -109,6 +136,20 @@ fn load_standard_library_registry() -> ModuleRegistry {
     let mut registry = ModuleRegistry::new();
     let mut visited = HashSet::<String>::new();
     let mut next_module_id = 0;
+    let Some(target) = Target::host() else {
+        panic!(
+            "YSA does not support host `{}-{}`",
+            std::env::consts::ARCH,
+            std::env::consts::OS
+        );
+    };
+    load_generated_module(
+        builtin_module_path(),
+        &builtin_module_source(target),
+        &mut visited,
+        &mut registry,
+        &mut next_module_id,
+    );
     load_standard_library_module(
         &standard_library_source_path(),
         &mut visited,
@@ -116,6 +157,38 @@ fn load_standard_library_registry() -> ModuleRegistry {
         &mut next_module_id,
     );
     registry
+}
+
+fn load_generated_module(
+    path: &str,
+    source: &str,
+    visited: &mut HashSet<String>,
+    registry: &mut ModuleRegistry,
+    next_module_id: &mut u32,
+) {
+    if !visited.insert(path.to_string()) {
+        return;
+    }
+    let module_id = ModuleId(*next_module_id);
+    *next_module_id = next_module_id
+        .checked_add(1)
+        .unwrap_or_else(|| panic!("builtin module id arena exhausted"));
+    let parsed = ysa_syntax::parse(source);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "failed to parse builtin module"
+    );
+    let module_key = ModuleKey::SourcePath(path.to_string().into());
+    let declared = build_declared_module(&parsed.module, module_id, module_key);
+    let requests = collect_registration_requests(&parsed.module, &declared);
+    let elaborated = elaborate_declared_module_with_requests(&declared, requests.requests);
+    let typed = typecheck_elaborated_module(&parsed.module, &elaborated.module, registry);
+    assert!(
+        typed.diagnostics.is_empty(),
+        "failed to typecheck builtin module: {:?}",
+        typed.diagnostics
+    );
+    registry.insert(source_module_info(&typed.module));
 }
 
 fn load_standard_library_module(
@@ -336,5 +409,28 @@ pub fn source_module_info_with_imports(
         structs: crate::struct_table_from_decls_with_imports(module.decls.iter(), imported_structs),
         proc_heads: module.proc_heads(),
         protocol_heads: module.protocol_heads(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_builtin_target_is_an_ordinary_typed_constant() {
+        let registry = builtin_module_registry();
+        let module = registry
+            .get_by_module_key(&ModuleKey::SourcePath(builtin_module_path().into()))
+            .unwrap_or_else(|| panic!("builtin module was not registered"));
+        let target = module
+            .decls
+            .resolve_member(crate::ContainerId(0), "target")
+            .unwrap_or_else(|| panic!("builtin target was not registered"));
+        let Some(Value::Struct(fields)) = &target.const_value else {
+            panic!("builtin target is not a compile-time struct value");
+        };
+        assert!(fields.iter().any(|(name, value)| {
+            name == "os" && matches!(value, Value::Variant { name, .. } if name == Target::host().unwrap_or_else(|| panic!("unsupported test host")).os_name())
+        }));
     }
 }

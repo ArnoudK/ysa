@@ -1,4 +1,7 @@
-use crate::{MirFunction, Operand, Place, PlaceIndex, Projection, Rvalue, Statement, Terminator};
+use crate::{
+    MirAsmDirection, MirFunction, Operand, Place, PlaceIndex, Projection, Rvalue, Statement,
+    Terminator,
+};
 
 /// Dense live-local sets at each executable point in one MIR function.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +108,20 @@ fn transfer_statement(statement: &Statement, live: &mut [bool]) {
             mark_rvalue_uses(value, live);
         }
         Statement::Eval { value, .. } => mark_rvalue_uses(value, live),
+        Statement::Asm { operands, .. } => {
+            for operand in operands {
+                if let Some(place) = &operand.place {
+                    if place.projections.is_empty() {
+                        set_live(live, place.local, false);
+                    } else {
+                        mark_place(place, live);
+                    }
+                }
+                if !matches!(operand.direction, MirAsmDirection::Out) {
+                    mark_operand(&operand.value, live);
+                }
+            }
+        }
     }
 }
 
@@ -120,11 +137,41 @@ fn mark_terminator_uses(terminator: &Terminator, live: &mut [bool]) {
     }
 }
 
+fn mark_volatile_store_uses(value: &Rvalue, live: &mut [bool]) {
+    let Rvalue::VolatileStore { pointer, value, .. } = value else {
+        return;
+    };
+    mark_operand(pointer, live);
+    mark_operand(value, live);
+}
+
+fn mark_memory_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
+    match value {
+        Rvalue::MemCopy {
+            dst, src, count, ..
+        } => {
+            mark_operand(dst, live);
+            mark_operand(src, live);
+            if let Some(count) = count {
+                mark_operand(count, live);
+            }
+        }
+        Rvalue::MemSet { dst, value, .. } => {
+            mark_operand(dst, live);
+            mark_operand(value, live);
+        }
+        _ => {}
+    }
+}
+
 fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
     match value {
         Rvalue::Use { operand, .. }
         | Rvalue::AtomicInit { value: operand, .. }
         | Rvalue::AtomicLoad {
+            pointer: operand, ..
+        }
+        | Rvalue::VolatileLoad {
             pointer: operand, ..
         }
         | Rvalue::Cast { value: operand, .. }
@@ -150,6 +197,7 @@ fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
         Rvalue::AtomicStore { .. }
         | Rvalue::AtomicRmw { .. }
         | Rvalue::AtomicCompareExchange { .. } => mark_atomic_rvalue_uses(value, live),
+        Rvalue::VolatileStore { .. } => mark_volatile_store_uses(value, live),
         Rvalue::AggregateStruct { fields, .. } => {
             for field in fields {
                 mark_operand(field, live);
@@ -188,19 +236,7 @@ fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
             mark_operand(allocator_value, live);
             mark_operand(value, live);
         }
-        Rvalue::MemCopy {
-            dst, src, count, ..
-        } => {
-            mark_operand(dst, live);
-            mark_operand(src, live);
-            if let Some(count) = count {
-                mark_operand(count, live);
-            }
-        }
-        Rvalue::MemSet { dst, value, .. } => {
-            mark_operand(dst, live);
-            mark_operand(value, live);
-        }
+        Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => mark_memory_rvalue_uses(value, live),
         Rvalue::SliceIndex { slice, index, .. } => {
             mark_operand(slice, live);
             mark_operand(index, live);

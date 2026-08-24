@@ -31,14 +31,15 @@ use ysa_mir::{MirModule, lower_to_mir_with_imports};
 use ysa_sema::{
     CanonicalPath, ComptimeModuleInput, Decl, DeclHead, DeclaredModule, ElaboratedModule,
     ElaborationResult, Expr, ExprFact, GeneratedDeclSyntax, ModuleId, ModuleKey, ModuleRegistry,
-    ParamMode, ProcBodyAnalysisContext, ProcBodyResult, ProcHead, RequestCollectionResult,
-    SemanticModule, Type, TypeReference, TypedModule, Value, analyze_proc_body,
-    analyze_proc_body_with_context, build_declared_module,
+    ParamMode, ProcBodyAnalysisContext, ProcBodyResult, ProcHead, RequestCollectionResult, Type,
+    TypeReference, TypedModule, Value, analyze_proc_body, analyze_proc_body_with_context,
+    build_declared_module, builtin_module_path, builtin_module_source,
     collect_registration_requests_with_modules, collect_struct_table_from_heads,
     collect_type_references_with_heads, elaborate_declared_module_with_requests, elaborated_heads,
     extend_struct_table_from_decls, package_source_path, source_module_decl_table,
     standard_library_source_path, struct_table_from_decls_with_imports, syntax_visit,
-    typecheck_elaborated_module, typecheck_elaborated_module_headers, validate_semantic_module,
+    typecheck_elaborated_module, typecheck_elaborated_module_headers, validate_reference_safety,
+    validate_semantic_module,
 };
 use ysa_sema::{sema_visit::SemaVisitor, syntax_visit::SyntaxVisitor};
 use ysa_syntax::{ModuleSyntax, ParseResult, parse};
@@ -108,7 +109,6 @@ fn registration_requests_query(db: &dyn Db, source: SourceProgram) -> Arc<Reques
                 module: &parsed.module,
                 declared,
             }),
-        db.target(),
     ))
 }
 
@@ -574,6 +574,9 @@ fn mir_diagnostics_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<Diagnost
                 .map(|diagnostic| diagnostic.with_source_path(source_path.clone())),
         );
     }
+    diagnostics.extend(validate_reference_safety(
+        graph.modules.iter().map(|module| &module.typed.module),
+    ));
     if let Some(diagnostic) = mir_query(db, source).diagnostic.clone() {
         diagnostics.push(diagnostic);
     }
@@ -619,6 +622,9 @@ fn full_diagnostics_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<Diagnos
                 .map(|diagnostic| diagnostic.with_source_path(source_path.clone())),
         );
     }
+    diagnostics.extend(validate_reference_safety(
+        graph.modules.iter().map(|module| &module.typed.module),
+    ));
     diagnostics.extend(duplicate_native_export_diagnostics(db, &graph));
     Arc::new(dedup_diagnostics(diagnostics))
 }
@@ -736,6 +742,8 @@ impl<'a> SyntaxVisitor<'a> for ImportPathCollector<'_> {
         {
             if path == "std" {
                 self.imports.push(standard_library_source_path());
+            } else if path == "builtin" {
+                self.imports.push(builtin_module_path().to_string());
             } else if is_package_import_name(path) {
                 self.imports.push(package_source_path(path));
             } else if path.starts_with('.')
@@ -799,7 +807,8 @@ fn nth_proc_syntax<'a>(
             | ysa_syntax::ItemSyntax::Flags(_)
             | ysa_syntax::ItemSyntax::Error(_)
             | ysa_syntax::ItemSyntax::Protocol(_)
-            | ysa_syntax::ItemSyntax::Opaque(_) => {}
+            | ysa_syntax::ItemSyntax::Opaque(_)
+            | ysa_syntax::ItemSyntax::Union(_) => {}
             ysa_syntax::ItemSyntax::Proc(proc) => {
                 if *remaining == 0 {
                     return Some(proc);
@@ -835,7 +844,6 @@ pub(crate) trait Db: salsa::Database {
     fn source_by_path(&self, path: &str) -> Option<SourceProgram>;
     fn source_id_by_path(&self, path: &str) -> Option<SourceId>;
     fn source_catalog(&self) -> SourceCatalog;
-    fn target(&self) -> Option<Target>;
 }
 
 #[salsa::db]
@@ -880,10 +888,6 @@ impl Db for Database {
         self.source_catalog
             .unwrap_or_else(|| panic!("source catalog is not initialized"))
     }
-
-    fn target(&self) -> Option<Target> {
-        self.target
-    }
 }
 
 impl Database {
@@ -903,6 +907,9 @@ impl Database {
         text: impl Into<String>,
     ) -> io::Result<(Self, SourceId)> {
         let mut db = Self::new();
+        let target = Target::host()
+            .ok_or_else(|| io::Error::other("YSA does not support the current host target"))?;
+        db.set_target(target);
         db.load_standard_library_sources()?;
         let source_id = db.insert_source(path, text);
         Ok((db, source_id))
@@ -911,6 +918,12 @@ impl Database {
     /// Performs the database `set_target` operation.
     pub fn set_target(&mut self, target: Target) {
         self.target = Some(target);
+        let source = builtin_module_source(target);
+        if let Some(source_id) = self.source_id_for_path(builtin_module_path()) {
+            self.update_source(source_id, source);
+        } else {
+            self.insert_source(builtin_module_path(), source);
+        }
     }
 
     /// Performs the database `insert_source` operation.
@@ -1107,15 +1120,32 @@ impl Database {
         if self.source_id_for_path(path).is_some() {
             return Ok(());
         }
-        let text = fs::read_to_string(path).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("failed to read source `{path}`: {error}"),
-            )
-        })?;
+        let text = if path == builtin_module_path() {
+            let target = self.target.ok_or_else(|| {
+                io::Error::other("the builtin module requires an explicit compilation target")
+            })?;
+            builtin_module_source(target)
+        } else {
+            fs::read_to_string(path).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("failed to read source `{path}`: {error}"),
+                )
+            })?
+        };
         let source_id = self.insert_source(path.to_string(), text.clone());
         for import in collect_import_paths(self, self.lookup_source(source_id)) {
             if self.source_id_for_path(&import).is_none() {
+                self.load_source_tree_from_disk(&import)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn load_source_imports_from_disk(&mut self, source_id: SourceId) -> io::Result<()> {
+        let source = self.lookup_source(source_id);
+        for import in collect_import_paths(self, source) {
+            if !import.starts_with("package:") && self.source_id_for_path(&import).is_none() {
                 self.load_source_tree_from_disk(&import)?;
             }
         }
@@ -1130,57 +1160,6 @@ impl Database {
         };
         source_catalog.set_generation(self).to(generation);
     }
-}
-
-fn find_definition_note(module: &SemanticModule, definition: Span) -> Option<String> {
-    for decl in &module.decls {
-        match decl {
-            Decl::Struct(item) if item.source_name.span == definition => {
-                return item.note.as_ref().map(|note| note.join("\n"));
-            }
-            Decl::Const(item) => {
-                if item.source_name.span == definition {
-                    return item.note.as_ref().map(|note| note.join("\n"));
-                }
-            }
-            Decl::Protocol(item) => {
-                if item.source_name.span == definition {
-                    return item.note.as_ref().map(|note| note.join("\n"));
-                }
-                for method in &item.methods {
-                    if method.source_name.span == definition {
-                        return method.note.as_ref().map(|note| note.join("\n"));
-                    }
-                }
-            }
-            Decl::Proc(item) => {
-                if item.source_name.span == definition {
-                    return item.note.as_ref().map(|note| note.join("\n"));
-                }
-                for param in &item.params {
-                    if param.binding.definition_span == definition {
-                        return param.binding.note.as_ref().map(|note| note.join("\n"));
-                    }
-                }
-                if let Some(note) = find_binding_note_in_block(&item.body, definition) {
-                    return Some(note);
-                }
-            }
-            Decl::Struct(_) => {}
-        }
-    }
-    None
-}
-
-fn find_binding_note_in_block(block: &ysa_sema::Block, definition: Span) -> Option<String> {
-    for stmt in &block.statements {
-        if let ysa_sema::Stmt::Bind { binding, .. } = stmt
-            && binding.definition_span == definition
-        {
-            return binding.note.as_ref().map(|note| note.join("\n"));
-        }
-    }
-    None
 }
 
 #[cfg(test)]

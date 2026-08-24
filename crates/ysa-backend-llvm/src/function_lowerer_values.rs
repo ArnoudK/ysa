@@ -289,6 +289,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                     | Type::U16
                     | Type::U32
                     | Type::U64
+                    | Type::USize
+                    | Type::ISize
             )
         {
             let target_ty = self.module.integer_type_for(expected_ty)?;
@@ -308,6 +310,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 | Type::U16
                 | Type::U32
                 | Type::U64
+                | Type::USize
+                | Type::ISize
         ) && matches!(
             expected_ty,
             Type::I8
@@ -318,6 +322,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 | Type::U16
                 | Type::U32
                 | Type::U64
+                | Type::USize
+                | Type::ISize
         ) {
             let target_ty = self.module.integer_type_for(expected_ty)?;
             let value = self
@@ -374,13 +380,28 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                     (ptr, current_ty) = self.lower_index_projection(ptr, &current_ty, index)?;
                 }
                 Projection::Field(index) => {
-                    let aggregate_ty = self.module.lower_basic_type(&current_ty)?;
-                    let struct_ty = aggregate_ty.into_struct_type();
-                    ptr = self
-                        .builder
-                        .build_struct_gep(struct_ty, ptr, *index, "field_ptr")
-                        .map_err(|error| BackendError::Llvm(error.to_string()))?;
-                    current_ty = projected_field_type(&current_ty, *index, self.module.mir)?;
+                    let member_ty = projected_field_type(&current_ty, *index, self.module.mir)?;
+                    if self.module.aggregate_is_union(&current_ty) {
+                        // Union storage is one max-width integer; every member
+                        // overlaps at offset zero. With opaque pointers the
+                        // subsequent load/store names the member type.
+                        let aggregate_ty = self.module.lower_basic_type(&current_ty)?;
+                        let struct_ty = aggregate_ty.into_struct_type();
+                        // LLVM 15+ opaque pointers: the subsequent
+                        // load/store simply names the member type.
+                        ptr = self
+                            .builder
+                            .build_struct_gep(struct_ty, ptr, 0, "union_storage_ptr")
+                            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                    } else {
+                        let aggregate_ty = self.module.lower_basic_type(&current_ty)?;
+                        let struct_ty = aggregate_ty.into_struct_type();
+                        ptr = self
+                            .builder
+                            .build_struct_gep(struct_ty, ptr, *index, "field_ptr")
+                            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                    }
+                    current_ty = member_ty;
                 }
             }
         }

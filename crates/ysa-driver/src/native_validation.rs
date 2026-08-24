@@ -176,6 +176,8 @@ fn export_definition_type_supported(ty: &Type) -> bool {
         | Type::U16
         | Type::U32
         | Type::U64
+        | Type::USize
+        | Type::ISize
         | Type::F32
         | Type::F64
         | Type::Pointer { .. }
@@ -208,6 +210,8 @@ fn export_definition_value_type_supported(ty: &Type) -> bool {
             | Type::U16
             | Type::U32
             | Type::U64
+            | Type::USize
+            | Type::ISize
             | Type::F32
             | Type::F64
             | Type::Pointer { .. }

@@ -203,6 +203,8 @@ where
         | Type::U16
         | Type::U32
         | Type::U64
+        | Type::USize
+        | Type::ISize
         | Type::Flags { .. }
         | Type::F32
         | Type::F64
@@ -360,7 +362,7 @@ where
             ScalarPieceKind::Integer,
             pieces,
         )),
-        Type::I64 | Type::U64 => Ok(scalar_layout(
+        Type::I64 | Type::U64 | Type::USize | Type::ISize => Ok(scalar_layout(
             base_offset,
             8,
             8,

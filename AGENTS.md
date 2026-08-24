@@ -31,3 +31,8 @@ Keep in mind that we want to have multi-threading support in the future, so we s
 
 Avoid `unsafe` there should only be shims for the runtime and FFI, there should be an explanation in the comments WHY we need to use it.
 We want to use `Result` and `Option` for error handling, and we want to avoid using `unwrap` and `expect` in the code. We want to handle errors gracefully and provide good error messages.
+
+
+### Testing
+
+Make sure to limit the cores 10 threads

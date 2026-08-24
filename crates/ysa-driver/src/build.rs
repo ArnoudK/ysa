@@ -13,7 +13,9 @@ use crate::{
         load_project_config_for_input, merge_llvm_options, merge_toolchain_options,
         resolve_llvm_target_options, resolve_project_manifest_if_present, target_config_key,
     },
-    entry::{build_entry_shim, validate_native_entry},
+    entry::{
+        build_entry_shim, freestanding_start, validate_freestanding_entry, validate_native_entry,
+    },
     native_link::{
         NativeLinkInputs, archive_static_library, build_alloc_runtime_for_output,
         collect_link_directives, collect_native_link_inputs, default_library_output_path,
@@ -113,7 +115,15 @@ fn build_native_executable_impl(
             "compilation completed without diagnostics but produced no MIR".to_string(),
         )
     })?;
-    validate_native_entry(main_mir)?;
+    // A procedure exported as `_start` makes the executable freestanding: it
+    // owns process startup, so no host entry shim, entry wrapper, or YSA
+    // runtime archive is linked.
+    let freestanding = freestanding_start(main_mir).is_some();
+    if let Some(start) = freestanding_start(main_mir) {
+        validate_freestanding_entry(start)?;
+    } else {
+        validate_native_entry(main_mir)?;
+    }
 
     let executable_path = match &options.output_path {
         Some(path) => path.clone(),
@@ -124,17 +134,25 @@ fn build_native_executable_impl(
         fs::create_dir_all(parent)?;
     }
 
-    let main = main_mir
-        .functions
-        .iter()
-        .find(|function| function.name == "main")
-        .ok_or_else(|| NativeBuildError::Unsupported("no `main` procedure found".to_string()))?;
-    let shim_source = build_entry_shim(main)?;
     let temp_dir = unique_temp_dir("ysa-native")?;
     fs::create_dir_all(&temp_dir)?;
     let shim_path = temp_dir.join("entry.c");
-    fs::write(&shim_path, shim_source)?;
-    let alloc_runtime_archive = build_alloc_runtime_for_output(&output, options)?;
+    if !freestanding {
+        let main = main_mir
+            .functions
+            .iter()
+            .find(|function| function.name == "main")
+            .ok_or_else(|| {
+                NativeBuildError::Unsupported("no `main` procedure found".to_string())
+            })?;
+        let shim_source = build_entry_shim(main)?;
+        fs::write(&shim_path, shim_source)?;
+    }
+    let alloc_runtime_archive = if freestanding {
+        None
+    } else {
+        build_alloc_runtime_for_output(&output, options)?
+    };
     let object_emission_started = Instant::now();
     let cache_dir = native_object_cache_dir(input_path)?;
     let (object_paths, object_cache_hits) = emit_native_objects(
@@ -144,6 +162,7 @@ fn build_native_executable_impl(
         &object_path,
         &temp_dir,
         cache_dir.as_deref(),
+        freestanding,
     )?;
     let object_emission_duration = object_emission_started.elapsed();
 
@@ -154,6 +173,7 @@ fn build_native_executable_impl(
         &link_inputs,
         alloc_runtime_archive.as_deref(),
         &shim_path,
+        freestanding,
         &executable_path,
     )?;
     let link_duration = link_started.elapsed();
@@ -222,7 +242,7 @@ fn prepare_native_modules(
         ));
     }
 
-    let link_directives = collect_link_directives(&output.db, &output.source_ids, options.target)
+    let link_directives = collect_link_directives(&output.db, &output.source_ids)
         .map_err(NativeBuildError::Diagnostics)?;
     let link_inputs = collect_native_link_inputs(input_path, &link_directives)?;
 
@@ -280,6 +300,7 @@ pub fn build_native_library(
         &root_object_path,
         &temp_dir,
         cache_dir.as_deref(),
+        false,
     )?;
     let object_emission_duration = object_emission_started.elapsed();
     let runtime_archive = if matches!(kind, NativeLibraryKind::Shared) {
@@ -331,11 +352,12 @@ fn emit_native_objects(
     root_object_path: &Path,
     temp_dir: &Path,
     cache_dir: Option<&Path>,
+    freestanding: bool,
 ) -> Result<(Vec<PathBuf>, usize), NativeBuildError> {
     let object_extension = native_object_extension(options.target)?;
     let mut object_paths = Vec::with_capacity(output.source_ids.len());
     let mut cache_hits = 0;
-    let build_key = native_build_cache_key(output, options, llvm);
+    let build_key = native_build_cache_key(output, options, llvm, freestanding);
     if let Some(cache_dir) = cache_dir {
         fs::create_dir_all(cache_dir)?;
     }
@@ -376,6 +398,7 @@ fn emit_native_objects(
                     target: options.target,
                     emit_ir: false,
                     optimize: matches!(options.profile, BuildProfile::Release),
+                    emit_entry_wrapper: !freestanding,
                     llvm: resolve_llvm_target_options(llvm),
                 },
             )
@@ -407,9 +430,10 @@ fn native_build_cache_key(
     output: &CompileOutput,
     options: &NativeBuildOptions,
     llvm: &NativeLlvmOptions,
+    freestanding: bool,
 ) -> u64 {
     let mut bytes = format!(
-        "ysa={} target={:?} backend={:?} profile={:?} llvm={llvm:?}",
+        "ysa={} target={:?} backend={:?} profile={:?} freestanding={freestanding} llvm={llvm:?}",
         env!("CARGO_PKG_VERSION"),
         options.target,
         options.backend,

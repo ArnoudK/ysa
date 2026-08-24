@@ -933,11 +933,11 @@ fn parses_break_and_continue() {
     };
     assert!(matches!(
         while_stmt.body.statements[0],
-        super::StmtSyntax::Continue(_)
+        super::StmtSyntax::Continue { .. }
     ));
     assert!(matches!(
         while_stmt.body.statements[1],
-        super::StmtSyntax::Break(_)
+        super::StmtSyntax::Break { .. }
     ));
 }
 
@@ -1501,7 +1501,7 @@ fn rejects_public_fields_and_directives() {
 
 #[test]
 fn parses_declaration_level_test_bodies() {
-    let source = r#"@test("parser accepts ranges") {
+    let source = r#"test "parser accepts ranges" {
         check(true)
     }"#;
     let parsed = parse(source);
@@ -1520,11 +1520,7 @@ fn parses_declaration_level_test_bodies() {
 
 #[test]
 fn rejects_malformed_declaration_level_tests_with_locations() {
-    for source in [
-        "@test(name) {}",
-        "@test(\"name\")",
-        "pub @test(\"name\") {}",
-    ] {
+    for source in ["test name {}", "test \"name\"", "pub test \"name\" {}"] {
         let parsed = parse(source);
         assert!(!parsed.diagnostics.is_empty(), "{source}");
         assert!(
@@ -1547,4 +1543,41 @@ fn parses_atomic_types_operations_and_orderings() {
     ";
     let parsed = parse(source);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+}
+
+#[test]
+fn parses_asm_statements_across_lines_with_all_clauses() {
+    let source = r#"
+        main :: proc() i64 {
+            a : mut i64 = 6
+            b : mut i64 = 7
+            sum : mut i64 = 0
+            @asm(
+                [
+                    "movq $1, $0",
+                    "addq $2, $0",
+                ],
+                out ("rax") sum,
+                in ("rdi") a,
+                in ("rsi") b,
+                clobber ("memory"),
+                clobber ("rcx"),
+                noreturn,
+            )
+        }
+    "#;
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    match &parsed.module.items[0] {
+        ItemSyntax::Proc(proc) => match &proc.body.statements[3] {
+            super::StmtSyntax::Asm(asm) => {
+                assert_eq!(asm.operands.len(), 3);
+                assert_eq!(asm.clobbers.len(), 2);
+                assert!(asm.noreturn);
+                assert_eq!(asm.template_lines, ["movq $1, $0", "addq $2, $0"]);
+            }
+            other => panic!("expected asm statement, found {other:?}"),
+        },
+        _ => panic!("expected proc"),
+    }
 }

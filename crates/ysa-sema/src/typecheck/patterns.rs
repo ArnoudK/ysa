@@ -15,7 +15,7 @@ pub(crate) fn lookup_field_decl<'a>(
             struct_table
                 .get_aggregate(aggregate)
                 .and_then(|info| match info.kind {
-                    AggregateKind::Struct => info.fields.get(field),
+                    AggregateKind::Struct | AggregateKind::Union => info.fields.get(field),
                     AggregateKind::Tag | AggregateKind::Flags(_) | AggregateKind::Opaque => None,
                 })
         }
@@ -23,10 +23,6 @@ pub(crate) fn lookup_field_decl<'a>(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "all aggregate field diagnostics stay consistent"
-)]
 pub(crate) fn lookup_field_type(
     ty: &Type,
     field: &str,
@@ -35,20 +31,12 @@ pub(crate) fn lookup_field_type(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Type {
     match ty {
-        Type::Target => match field {
-            "kind" => Type::TargetKind,
-            "arch" => Type::TargetArch,
-            "os" => Type::TargetOs,
-            "triple" => Type::String,
-            _ => {
-                diagnostics.push(Diagnostic::missing_target_field(field, Some(field_span)));
-                Type::Unknown
-            }
-        },
         Type::Aggregate(aggregate) => struct_table
             .get_aggregate(aggregate)
             .and_then(|info| match info.kind {
-                AggregateKind::Struct => info.fields.get(field).map(|field| field.ty.clone()),
+                AggregateKind::Struct | AggregateKind::Union => {
+                    info.fields.get(field).map(|field| field.ty.clone())
+                }
                 AggregateKind::Tag => {
                     diagnostics.push(Diagnostic::missing_tag_value_field(
                         aggregate.name.as_ref(),
@@ -315,31 +303,6 @@ fn analyze_tag_variant_pattern(
     struct_table: &StructTable,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> MatchPattern {
-    if let Some(owner_name) = target_variant_owner(value_ty) {
-        let known = tagged_variant_names(value_ty, struct_table)
-            .unwrap_or_default()
-            .into_iter()
-            .any(|variant| variant == name);
-        if !known {
-            diagnostics.push(Diagnostic::unknown_target_variant(
-                owner_name,
-                name,
-                Some(span),
-            ));
-        }
-        if payload.is_some() {
-            diagnostics.push(Diagnostic::target_variant_unexpected_capture(
-                name,
-                Some(span),
-            ));
-        }
-        return MatchPattern::TagVariant {
-            name: name.to_string(),
-            payload: None,
-            span,
-        };
-    }
-
     let (variant_ty, tag_name) =
         resolve_variant_pattern_type(name, span, value_ty, struct_table, diagnostics);
     if matches!(variant_ty, Type::Unit) && payload.is_some() {
@@ -368,15 +331,6 @@ fn analyze_tag_variant_pattern(
         name: name.to_string(),
         payload,
         span,
-    }
-}
-
-fn target_variant_owner(value_ty: &Type) -> Option<&'static str> {
-    match value_ty {
-        Type::TargetKind => Some("target kind"),
-        Type::TargetArch => Some("target arch"),
-        Type::TargetOs => Some("target os"),
-        _ => None,
     }
 }
 
@@ -522,18 +476,6 @@ pub(crate) fn tagged_variant_payload_type<'a>(
             "ok" => Ok(Some((payload.as_ref(), "error union"))),
             _ => Err("error union"),
         },
-        Type::TargetKind => match variant_name {
-            "native" | "javascript" => Ok(Some((&Type::Unit, "target kind"))),
-            _ => Err("target kind"),
-        },
-        Type::TargetArch => match variant_name {
-            "none" | "x86_64" | "aarch64" => Ok(Some((&Type::Unit, "target arch"))),
-            _ => Err("target arch"),
-        },
-        Type::TargetOs => match variant_name {
-            "none" | "linux" => Ok(Some((&Type::Unit, "target os"))),
-            _ => Err("target os"),
-        },
         Type::Aggregate(tag) => match struct_table.get_aggregate(tag) {
             Some(info) if matches!(info.kind, AggregateKind::Tag) => {
                 match info.fields.get(variant_name) {
@@ -553,9 +495,6 @@ pub(crate) fn tagged_variant_names<'a>(
 ) -> Option<Vec<&'a str>> {
     match value_ty {
         Type::ErrorUnion { .. } => Some(vec!["err", "ok"]),
-        Type::TargetKind => Some(vec!["native", "javascript"]),
-        Type::TargetArch => Some(vec!["none", "x86_64", "aarch64"]),
-        Type::TargetOs => Some(vec!["none", "linux"]),
         Type::Aggregate(aggregate) => struct_table
             .get_aggregate(aggregate)
             .filter(|info| matches!(info.kind, AggregateKind::Tag))

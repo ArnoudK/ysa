@@ -16,6 +16,41 @@ use super::{
 };
 
 impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
+    fn lower_indirect_call_rvalue(
+        &mut self,
+        rvalue: &Rvalue,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let Rvalue::CallPtr {
+            ty,
+            callee,
+            params,
+            return_type,
+            args,
+            ..
+        } = rvalue
+        else {
+            return Err(BackendError::InvalidMir(
+                "memory evaluator received an incompatible rvalue".into(),
+            ));
+        };
+        self.lower_indirect_call(ty, callee, params, return_type, args)
+    }
+
+    fn lower_memory_rvalue(
+        &mut self,
+        rvalue: &Rvalue,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        match rvalue {
+            Rvalue::MemCopy {
+                dst, src, count, ..
+            } => self.lower_mem_copy(dst, src, count.as_ref()),
+            Rvalue::MemSet { dst, value, .. } => self.lower_mem_set(dst, value),
+            _ => Err(BackendError::InvalidMir(
+                "memory evaluator received an incompatible rvalue".into(),
+            )),
+        }
+    }
+
     pub(super) fn lower_rvalue(
         &mut self,
         rvalue: &Rvalue,
@@ -28,6 +63,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             | Rvalue::AtomicStore { .. }
             | Rvalue::AtomicRmw { .. }
             | Rvalue::AtomicCompareExchange { .. } => self.lower_atomic_rvalue(rvalue),
+            Rvalue::VolatileLoad { .. } | Rvalue::VolatileStore { .. } => {
+                self.lower_volatile_rvalue(rvalue)
+            }
             Rvalue::Binary {
                 ty, lhs, op, rhs, ..
             } => self.lower_binary(ty, *op, lhs, rhs),
@@ -68,10 +106,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 value,
                 ..
             } => self.lower_free(allocator_value, value),
-            Rvalue::MemCopy {
-                dst, src, count, ..
-            } => self.lower_mem_copy(dst, src, count.as_ref()),
-            Rvalue::MemSet { dst, value, .. } => self.lower_mem_set(dst, value),
+            Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => self.lower_memory_rvalue(rvalue),
             Rvalue::Alloc {
                 allocator_value,
                 ty,
@@ -89,14 +124,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 fixed_param_count: _,
                 args,
             } => self.lower_direct_call_rvalue(source, ty, callee, *abi, *safepoint, args),
-            Rvalue::CallPtr {
-                ty,
-                callee,
-                params,
-                return_type,
-                args,
-                ..
-            } => self.lower_indirect_call(ty, callee, params, return_type, args),
+            Rvalue::CallPtr { .. } => self.lower_indirect_call_rvalue(rvalue),
             Rvalue::Closure {
                 function,
                 environment,
@@ -151,6 +179,116 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         lower_variant_value(self, &variant_ty, variant_index, payload)
     }
 
+    /// Lowers a union value literal: the single member value widens into the
+    /// union's max-width integer storage slot.
+    fn lower_union_aggregate(
+        &mut self,
+        aggregate: &ysa_sema::AggregateType,
+        fields: &[Operand],
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        if fields.len() != 1 {
+            return Err(BackendError::InvalidMir(format!(
+                "union `{}` literal must carry exactly one member operand",
+                aggregate.name
+            )));
+        }
+        let shape = mir_struct_shape(self.module.mir, aggregate).ok_or_else(|| {
+            BackendError::InvalidMir(format!("missing MIR struct shape for `{}`", aggregate.name))
+        })?;
+        let mut width = 8u32;
+        for member_ty in &shape.field_types {
+            width = width.max(self.module.member_storage_width(member_ty)?);
+        }
+        let storage_ty =
+            self.module
+                .context
+                .custom_width_int_type(std::num::NonZeroU32::new(width).ok_or_else(|| {
+                    BackendError::InvalidMir("union storage width is zero".into())
+                })?)
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        // The rvalue records one operand without naming its member. Lower it
+        // untyped (integer constants arrive as i64) and normalize into the
+        // storage slot: writes replace the whole storage, zero-padding beyond
+        // the member width.
+        let member_value = self.lower_operand(&fields[0])?;
+        let widened = self.widen_to_storage(member_value, storage_ty)?;
+        let union_ty = self
+            .module
+            .struct_types
+            .get(
+                &self
+                    .module
+                    .mir
+                    .structs
+                    .key_for_aggregate(aggregate)
+                    .ok_or_else(|| {
+                        BackendError::InvalidMir(format!(
+                            "aggregate `{}` has unresolved semantic identity",
+                            aggregate.name
+                        ))
+                    })?
+                    .clone(),
+            )
+            .copied()
+            .ok_or_else(|| {
+                BackendError::InvalidMir(format!(
+                    "missing LLVM struct type for `{}`",
+                    aggregate.name
+                ))
+            })?;
+        let union_value = union_ty.get_undef();
+        let inserted = self
+            .builder
+            .build_insert_value(union_value, widened, 0, "union_storage_init")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(BasicValueEnum::StructValue(inserted.into_struct_value()))
+    }
+
+    /// Widens a scalar member value into the union's integer storage.
+    ///
+    /// Integers sign- or zero-extend, booleans and flags zero-extend, and
+    /// floats are bit-cast before widening. The stored bits are exactly the
+    /// little-endian bytes of the written member.
+    fn widen_to_storage(
+        &self,
+        value: BasicValueEnum<'ctx>,
+        storage_ty: inkwell::types::IntType<'ctx>,
+    ) -> Result<inkwell::values::IntValue<'ctx>, BackendError> {
+        let int_value = match value {
+            BasicValueEnum::IntValue(int) => int,
+            BasicValueEnum::FloatValue(float) => {
+                let bits_ty = self
+                    .module
+                    .context
+                    .custom_width_int_type(
+                        std::num::NonZeroU32::new(float.get_type().get_bit_width()).ok_or_else(
+                            || BackendError::InvalidMir("float bit-cast width is zero".into()),
+                        )?,
+                    )
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                self.builder
+                    .build_bit_cast(float, bits_ty, "union_float_bits")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_int_value()
+            }
+            other => {
+                return Err(BackendError::InvalidMir(format!(
+                    "union member must be scalar plain data; found `{}`",
+                    other.get_type()
+                )));
+            }
+        };
+        if int_value.get_type().get_bit_width() >= storage_ty.get_bit_width() {
+            return self
+                .builder
+                .build_int_truncate(int_value, storage_ty, "union_store_trunc")
+                .map_err(|error| BackendError::Llvm(error.to_string()));
+        }
+        self.builder
+            .build_int_z_extend(int_value, storage_ty, "union_store_zext")
+            .map_err(|error| BackendError::Llvm(error.to_string()))
+    }
+
     fn lower_aggregate(
         &mut self,
         ty: &Type,
@@ -186,6 +324,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 "aggregate struct rvalue must carry a struct type".to_string(),
             ));
         };
+        if self.module.aggregate_is_union(ty) {
+            return self.lower_union_aggregate(aggregate, fields);
+        }
         let key = self
             .module
             .mir

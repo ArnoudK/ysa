@@ -123,8 +123,8 @@ Foo::42
 #[test]
 fn formats_declaration_level_tests() {
     assert_eq!(
-        format_source("@test(\"works\"){check(true)}").required(),
-        "@test(\"works\") {\n    check(true)\n}\n"
+        format_source("test \"works\"{check(true)}").required(),
+        "test \"works\" {\n    check(true)\n}\n"
     );
 }
 
@@ -232,5 +232,40 @@ return ptr^
     assert_eq!(
         formatted,
         "main :: proc(\n    ptr: ^mut i32,\n) i32 {\n    running := true\n    while running {\n        ptr^ = 7\n        running = false\n    }\n    return ptr^\n}\n"
+    );
+}
+
+#[test]
+fn formats_asm_operands_with_quoted_registers_and_is_stable() {
+    let source = concat!(
+        "pub main :: proc() i64 {\n",
+        "    a : mut i64 = 6\n",
+        "    b : mut i64 = 7\n",
+        "    sum : mut i64 = 0\n",
+        "    @asm([\"movq $1, $0; addq $2, $0\"], out (\"rax\") sum,\n",
+        "        in (\"rdi\") a, in (\"rsi\") b, clobber (\"memory\"))\n",
+        "    return sum - a - b\n",
+        "}\n",
+    );
+    let formatted = format_source(source).required();
+    for clause in [
+        "@asm(",
+        "[",
+        "\"movq $1, $0; addq $2, $0\",",
+        "],",
+        "out (\"rax\") sum,",
+        "in (\"rdi\") a,",
+        "in (\"rsi\") b,",
+        "clobber (\"memory\"),",
+    ] {
+        assert!(
+            formatted.contains(clause),
+            "formatted output must contain `{clause}`:\n{formatted}"
+        );
+    }
+    let reformatted = format_source(&formatted).required();
+    assert_eq!(
+        formatted, reformatted,
+        "formatting asm must be stable across runs"
     );
 }

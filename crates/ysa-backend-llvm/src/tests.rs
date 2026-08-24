@@ -152,7 +152,11 @@ fn emits_a_runtime_guard_for_dynamic_shift_counts() {
         analysis.diagnostics
     );
     let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    let options = CodegenOptions {
+        optimize: true,
+        ..CodegenOptions::default()
+    };
+    let ir = emit_llvm_ir(&mir, &options).required();
 
     assert!(ir.contains("icmp uge i8"), "{ir}");
     assert!(ir.contains("shift_out_of_range"), "{ir}");
@@ -178,7 +182,11 @@ fn emits_llvm_ir_for_gc_allocations_across_calls() {
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
     let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    let options = CodegenOptions {
+        optimize: true,
+        ..CodegenOptions::default()
+    };
+    let ir = emit_llvm_ir(&mir, &options).required();
     let statepoint_count = ir.matches("llvm.experimental.gc.statepoint").count()
         + ir.matches("llvm.gc.statepoint").count();
 
@@ -282,7 +290,11 @@ fn leaves_non_gc_calls_out_of_statepoint_rewrite() {
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
     let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    let options = CodegenOptions {
+        optimize: true,
+        ..CodegenOptions::default()
+    };
+    let ir = emit_llvm_ir(&mir, &options).required();
 
     assert!(ir.contains("\"gc-leaf-function\""), "{ir}");
     assert!(
@@ -318,7 +330,11 @@ fn gc_functions_exit_around_native_calls() {
         analysis.diagnostics
     );
     let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    let options = CodegenOptions {
+        optimize: true,
+        ..CodegenOptions::default()
+    };
+    let ir = emit_llvm_ir(&mir, &options).required();
 
     assert!(ir.contains("ysa_gc_exit_managed"), "{ir}");
     assert!(ir.contains("ysa_gc_enter_managed"), "{ir}");
@@ -346,7 +362,11 @@ fn unsafe_gc_externs_exclude_collection_for_the_call() {
         analysis.diagnostics
     );
     let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    let options = CodegenOptions {
+        optimize: true,
+        ..CodegenOptions::default()
+    };
+    let ir = emit_llvm_ir(&mir, &options).required();
 
     assert!(ir.contains("call void @ysa_gc_begin_unsafe_ffi()"), "{ir}");
     assert!(ir.contains("call void @ysa_gc_end_unsafe_ffi()"), "{ir}");
@@ -366,7 +386,11 @@ fn leaves_runtime_gc_thread_hooks_out_of_non_gc_modules() {
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
     let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    let options = CodegenOptions {
+        optimize: true,
+        ..CodegenOptions::default()
+    };
+    let ir = emit_llvm_ir(&mir, &options).required();
 
     assert!(!ir.contains("ysa_gc_register_current_thread"), "{ir}");
     assert!(!ir.contains("ysa_gc_unregister_current_thread"), "{ir}");
@@ -390,7 +414,11 @@ fn emits_llvm_ir_for_gc_collect_calls() {
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
     let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    let options = CodegenOptions {
+        optimize: true,
+        ..CodegenOptions::default()
+    };
+    let ir = emit_llvm_ir(&mir, &options).required();
 
     assert!(ir.contains("declare i64 @ysa_gc_collect(ptr)"), "{ir}");
     assert!(ir.contains("@ysa_gc_collect"), "{ir}");
@@ -427,7 +455,11 @@ fn skips_write_barrier_for_stack_local_gc_pointer_assignments() {
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
     let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    let options = CodegenOptions {
+        optimize: true,
+        ..CodegenOptions::default()
+    };
+    let ir = emit_llvm_ir(&mir, &options).required();
 
     assert!(
         ir.contains("gc.relocate") || ir.contains("experimental.gc.relocate"),
@@ -474,7 +506,11 @@ fn lowers_gc_enabled_functions_without_gc_allocations() {
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
     let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    let options = CodegenOptions {
+        optimize: true,
+        ..CodegenOptions::default()
+    };
+    let ir = emit_llvm_ir(&mir, &options).required();
 
     assert!(ir.contains("gc \"statepoint-example\""), "{ir}");
     assert!(ir.contains("ysa_gc_safepoint_poll"), "{ir}");
@@ -1327,6 +1363,183 @@ fn emits_llvm_ir_with_slice_debug_field_metadata() {
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"len\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"ptr\""));
 }
+#[test]
+fn inout_asm_lowering_uses_output_and_tied_input_constraints() {
+    let source = concat!(
+        "main :: proc() i64 {\n",
+        "    v : mut i64 = 10\n",
+        "    @asm([\"addq $$32, $0\"], inout (\"rax\") v)\n",
+        "    return v - 42\n",
+        "}\n",
+    );
+    let analysis = analyze(&parse(source).module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    let constraint_line = ir
+        .lines()
+        .find(|line| line.contains("call i64 asm"))
+        .unwrap_or_else(|| panic!("expected an inline-asm call in:\n{ir}"));
+    assert!(
+        constraint_line.contains(r#""={rax},0""#),
+        "inout operands must lower to an output constraint plus a tied numeric input, got: {constraint_line}"
+    );
+    assert!(
+        !constraint_line.contains("+="),
+        "LLVM inline asm rejects the GCC `+` modifier, got: {constraint_line}"
+    );
+    assert!(
+        constraint_line.contains("(i64 %load)"),
+        "the tied input must receive the operand value, got: {constraint_line}"
+    );
+}
+
+#[test]
+fn asm_template_references_renumber_from_declaration_to_llvm_order() {
+    let source = concat!(
+        "main :: proc() i64 {\n",
+        "    a : mut i64 = 6\n",
+        "    sum : mut i64 = 0\n",
+        "    @asm([\"movq $1, $0\"], in (\"rdi\") a, out (\"rax\") sum)\n",
+        "    return sum - 6\n",
+        "}\n",
+    );
+    let analysis = analyze(&parse(source).module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    // Declaration order is `[in $0, out $1]`; LLVM constraint order puts the
+    // output first, so the references must be rewritten to `$0` and `$1`.
+    assert!(
+        ir.contains(r#"call i64 asm sideeffect "movq $0, $1", "={rax},{rdi}""#),
+        "template references must follow LLVM constraint order, got:\n{ir}"
+    );
+}
+
+#[test]
+fn asm_operand_registers_must_exist_on_the_target_architecture() {
+    let source_for = |target: Target, register: &str| {
+        let template = match target.arch() {
+            ysa_target::TargetArch::X86_64 => "movq $$42, $0",
+            _ => "mov $0, #42",
+        };
+        format!(
+            "main :: proc() i64 {{\n    v : mut i64 = 0\n    @asm([\"{template}\"], out (\"{register}\") v)\n    return v\n}}\n"
+        )
+    };
+    for (target, register, valid) in [
+        (Target::LINUX_X86_64, "rax", true),
+        (Target::LINUX_X86_64, "eax", false),
+        (Target::LINUX_X86_64, "zz1", false),
+        (Target::LINUX_AARCH64, "x0", true),
+        (Target::LINUX_AARCH64, "rdi", false),
+    ] {
+        let analysis = analyze(&parse(&source_for(target, register)).module);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{register}: front-end diagnostics must stay empty"
+        );
+        let mir = lower_to_mir(&analysis.module).required();
+        let options = CodegenOptions {
+            target,
+            ..CodegenOptions::default()
+        };
+        let result = emit_object(&mir, &options);
+        assert_eq!(
+            result.is_ok(),
+            valid,
+            "{register} on {}: expected {}",
+            target.name(),
+            if valid { "acceptance" } else { "rejection" }
+        );
+    }
+}
+
+#[test]
+fn freestanding_options_omit_the_entry_wrapper() {
+    let source = concat!("main :: proc() i64 {\n", "    return 7\n", "}\n",);
+    let analysis = analyze(&parse(source).module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let hosted = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    assert!(
+        hosted.contains("ysa_main_entry"),
+        "hosted codegen must define the entry wrapper"
+    );
+    let options = CodegenOptions {
+        emit_entry_wrapper: false,
+        ..CodegenOptions::default()
+    };
+    let freestanding = emit_llvm_ir(&mir, &options).required();
+    assert!(
+        !freestanding.contains("ysa_main_entry"),
+        "freestanding codegen must not reference the entry wrapper or its runtime registration:\n{freestanding}"
+    );
+}
+
+#[test]
+fn volatile_accesses_are_marked_volatile_in_llvm_ir() {
+    let source = concat!(
+        "pub main :: proc() i64 {\n",
+        "    v : mut i64 = 0\n",
+        "    p : ^mut i64 = ^v\n",
+        "    @volatileStore(p, 7)\n",
+        "    r : i64 = @volatileLoad(p)\n",
+        "    return r - 7\n",
+        "}\n",
+    );
+    let analysis = analyze(&parse(source).module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    assert!(ir.contains("load volatile"), "{ir}");
+    assert!(ir.contains("store volatile"), "{ir}");
+}
+
+#[test]
+fn byte_mem_set_lowers_to_the_llvm_memset_intrinsic() {
+    let source = concat!(
+        "fill :: proc(dst: []mut u8) void {\n",
+        "    @memSet(dst, 65)\n",
+        "}\n",
+        "\n",
+        "buf : [16]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]\n",
+        "\n",
+        "pub main :: proc() i64 {\n",
+        "    fill(buf[..])\n",
+        "    return 0\n",
+        "}\n",
+    );
+    let analysis = analyze(&parse(source).module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    assert!(
+        ir.contains("@llvm.memset"),
+        "@memSet on bytes must lower to the llvm.memset intrinsic:\n{ir}"
+    );
+}
+
 trait RequiredBackendResult<T> {
     fn required(self) -> T;
 }

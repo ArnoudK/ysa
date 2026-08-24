@@ -112,7 +112,9 @@ fn mutate_mir(module: &mut ysa_mir::MirModule, entropy: u64) -> Result<(), Strin
             span: ysa_diagnostics::Span::new(0, 0),
         },
         |statement| match statement {
-            Statement::Assign { source, .. } | Statement::Eval { source, .. } => *source,
+            Statement::Asm { source, .. }
+            | Statement::Assign { source, .. }
+            | Statement::Eval { source, .. } => *source,
         },
     );
     match entropy % 10 {
@@ -224,7 +226,6 @@ fn fuzz_source(state: &mut u64) -> String {
         "bool",
         "void",
         "@import",
-        "@target",
         "@alloc",
         "::",
         ":=",

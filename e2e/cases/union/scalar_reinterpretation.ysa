@@ -1,0 +1,34 @@
+Pair :: union {
+    as_float : f32,
+    as_int : i32,
+}
+
+Bytes :: union {
+    whole : u16,
+    low : u8,
+}
+
+pub main :: proc() i64 {
+    pair : mut Pair = Pair.{as_int: 1065353216}
+    float_view := pair.as_float
+    match float_view ==. 1.0 {
+        true => {
+            pair.as_float = 2.0
+            match pair.as_int == 1073741824 {
+                true => {
+                    bytes : mut Bytes = Bytes.{whole: 65535}
+                    low := bytes.low
+                    match low == 255 {
+                        true => {
+                            return 9
+                        }
+                        false => {}
+                    }
+                }
+                false => {}
+            }
+        }
+        false => {}
+    }
+    return 1
+}

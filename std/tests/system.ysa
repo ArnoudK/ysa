@@ -1,0 +1,67 @@
+dns :: @import("../dns.ysa")
+
+env :: @import("../env.ysa")
+
+io :: @import("../io.ysa")
+
+net :: @import("../net.ysa")
+
+process :: @import("../process.ysa")
+
+terminal :: @import("../terminal.ysa")
+
+testing :: @import("../test.ysa")
+
+raw_mode_rejects_invalid_fd :: proc(io_value: io.Io) bool {
+    _ = terminal.raw_mode(io_value, -1) catch |_| {
+    return true
+}
+    return false
+}
+
+test "std system wrappers expose process, terminal, and DNS behavior" {
+    io_value :: io.sync()
+    process_id :: process.id(io_value) catch |_| {
+    testing.assert(false)
+    return
+}
+    testing.assert(process_id > 0)
+    terminal_value :: terminal.is_terminal(io_value, -1) catch |_| {
+    testing.assert(false)
+    return
+}
+    testing.assert(not terminal_value)
+    testing.assert(raw_mode_rejects_invalid_fd(io_value))
+    localhost :: dns.resolve_ipv4(io_value, "localhost") catch |_| {
+    testing.assert(false)
+    return
+}
+    testing.assert(localhost == net.loopback_ipv4)
+}
+
+test "std.env sets, gets, and removes values in the isolated test process" {
+    io_value :: io.sync()
+    alloc :: @createAlloc(.c_alloc)
+    name : string = "YSA_STD_NATIVE_TEST_VALUE"
+    env.set(io_value, name, "present", true) catch |_| {
+    testing.assert(false)
+    return
+}
+    loaded :: env.get(io_value, alloc, name) catch |_| {
+    testing.assert(false)
+    return
+}
+    match loaded {
+        .found |value| => {
+            testing.assert(value.len == 7)
+            alloc.free(value)
+        }
+        .missing => {
+            testing.assert(false)
+        }
+    }
+    env.unset(io_value, name) catch |_| {
+    testing.assert(false)
+    return
+}
+}

@@ -88,7 +88,23 @@ pub fn has_pkg_config_library(name: &str) -> bool {
 }
 
 pub fn compile_c_object(source_path: &std::path::Path, object_path: &std::path::Path) {
-    let mut command = clang_command();
+    let target = native_e2e_target();
+    let toolchain = resolve_toolchain(target, &NativeToolchainOptions::default()).required();
+    let mut command = Command::new(toolchain.linker);
+    if std::env::var_os(NATIVE_C_UBSAN_ENV).is_some() {
+        match target {
+            Target::LINUX_AARCH64 => {
+                command.args(["-fsanitize=undefined", "-fsanitize-undefined-trap-on-error"]);
+            }
+            _ => {
+                command.args([
+                    "-fsanitize=undefined",
+                    "-fsanitize-trap=undefined",
+                    "-fno-sanitize-recover=all",
+                ]);
+            }
+        }
+    }
     let status = command
         .args([
             "-c",

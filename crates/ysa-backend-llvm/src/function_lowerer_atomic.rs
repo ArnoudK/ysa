@@ -252,6 +252,66 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .map(Into::into)
             .map_err(|error| BackendError::Llvm(error.to_string()))
     }
+
+    /// Dispatches a volatile access rvalue.
+    pub(super) fn lower_volatile_rvalue(
+        &mut self,
+        rvalue: &ysa_mir::Rvalue,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        match rvalue {
+            ysa_mir::Rvalue::VolatileLoad { ty, pointer, .. } => {
+                self.lower_volatile_load(ty, pointer)
+            }
+            ysa_mir::Rvalue::VolatileStore {
+                ty, pointer, value, ..
+            } => self.lower_volatile_store(ty, pointer, value),
+            _ => Err(BackendError::InvalidMir(
+                "memory evaluator received an incompatible rvalue".into(),
+            )),
+        }
+    }
+
+    /// Lowers a volatile load; the access is marked `volatile` so LLVM keeps
+    /// it exactly where source order places it.
+    pub(super) fn lower_volatile_load(
+        &mut self,
+        ty: &Type,
+        pointer: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let pointer = self.lower_atomic_pointer(pointer)?;
+        let storage_ty = self.module.lower_basic_type(ty)?;
+        let loaded = self
+            .builder
+            .build_load(storage_ty, pointer, "volatile_load")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        loaded
+            .as_instruction_value()
+            .ok_or_else(|| {
+                BackendError::Llvm("volatile load did not produce an instruction".into())
+            })?
+            .set_volatile(true)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(loaded)
+    }
+
+    /// Lowers a volatile store.
+    pub(super) fn lower_volatile_store(
+        &mut self,
+        ty: &Type,
+        pointer: &Operand,
+        value: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let pointer = self.lower_atomic_pointer(pointer)?;
+        let value = self.lower_operand_with_type(value, Some(ty))?;
+        let store = self
+            .builder
+            .build_store(pointer, value)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        store
+            .set_volatile(true)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(self.context().struct_type(&[], false).const_zero().into())
+    }
 }
 
 fn llvm_atomic_order(order: MemoryOrder) -> AtomicOrdering {

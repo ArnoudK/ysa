@@ -2,6 +2,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::path::Path;
 
+use ysa_mir::MirAggregateKind;
+
 use inkwell::{
     AddressSpace,
     debug_info::{
@@ -71,7 +73,9 @@ pub(super) fn function_debug_line(function: &MirFunction, mir: &MirModule) -> u3
     for block in &function.blocks {
         if let Some(statement) = block.statements.first() {
             let span = match statement {
-                Statement::Assign { source, .. } | Statement::Eval { source, .. } => source.span,
+                Statement::Assign { source, .. }
+                | Statement::Eval { source, .. }
+                | Statement::Asm { source, .. } => source.span,
             };
             return mir.line_col(span.start).0.max(1);
         }
@@ -125,6 +129,8 @@ pub(super) fn debug_type_for<'ctx>(
         Type::U32 => debug_basic_type(module, "u32", 32, DW_ATE_UNSIGNED),
         Type::I64 => debug_basic_type(module, "i64", 64, DW_ATE_SIGNED),
         Type::U64 | Type::ConstInt => debug_basic_type(module, "u64", 64, DW_ATE_UNSIGNED),
+        Type::USize => debug_basic_type(module, "usize", 64, DW_ATE_UNSIGNED),
+        Type::ISize => debug_basic_type(module, "isize", 64, DW_ATE_SIGNED),
         Type::Flags { aggregate, repr } => debug_basic_type(
             module,
             aggregate.name.as_ref(),
@@ -154,10 +160,6 @@ pub(super) fn debug_type_for<'ctx>(
         Type::Unit => debug_basic_type(module, "void", 0, DW_ATE_ADDRESS),
         Type::Type
         | Type::Abi
-        | Type::Target
-        | Type::TargetKind
-        | Type::TargetArch
-        | Type::TargetOs
         | Type::Link
         | Type::LinkSet
         | Type::MemoryOrder
@@ -489,11 +491,29 @@ pub(super) fn debug_aggregate_type<'ctx>(
         BackendError::InvalidMir(format!("missing LLVM struct type for `{}`", aggregate.name))
     })?;
 
+    let (field_names, field_types) = if shape.kind == MirAggregateKind::Union {
+        // Union debug info describes the overlapping integer storage slot;
+        // member identities are not statically meaningful without a tag.
+        let mut width = 8u32;
+        for member_ty in &shape.field_types {
+            width = width.max(module.member_storage_width(member_ty)?);
+        }
+        let storage_ty = match width {
+            8 => Type::U8,
+            16 => Type::U16,
+            32 => Type::U32,
+            _ => Type::U64,
+        };
+        (vec!["$storage".to_string()], vec![storage_ty])
+    } else {
+        (shape.field_names.clone(), shape.field_types.clone())
+    };
+
     let composite = build_debug_composite_type(
         module,
         &aggregate.name,
-        &shape.field_names,
-        &shape.field_types,
+        &field_names,
+        &field_types,
         llvm_struct,
     )?;
     let typedef = debug.builder.create_typedef(
@@ -529,6 +549,8 @@ pub(super) fn debug_type_name(ty: &Type) -> String {
         Type::U32 => "u32".to_string(),
         Type::I64 => "i64".to_string(),
         Type::U64 => "u64".to_string(),
+        Type::USize => "usize".to_string(),
+        Type::ISize => "isize".to_string(),
         Type::F32 => "f32".to_string(),
         Type::F64 => "f64".to_string(),
         Type::ConstInt => "const_int".to_string(),
@@ -564,10 +586,6 @@ pub(super) fn debug_type_name(ty: &Type) -> String {
         Type::Allocator => "Allocator".to_string(),
         Type::Gc => "GC".to_string(),
         Type::Abi => "Abi".to_string(),
-        Type::Target => "Target".to_string(),
-        Type::TargetKind => "TargetKind".to_string(),
-        Type::TargetArch => "TargetArch".to_string(),
-        Type::TargetOs => "TargetOs".to_string(),
         Type::Link => "Link".to_string(),
         Type::LinkSet => "LinkSet".to_string(),
         Type::MemoryOrder => "MemoryOrder".to_string(),

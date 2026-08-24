@@ -582,6 +582,34 @@ fn lsp_workspace_completes_imported_module_members() {
 }
 
 #[test]
+fn lsp_workspace_loads_relative_imports_from_disk() {
+    let directory = std::env::temp_dir().join(format!(
+        "ysa-lsp-relative-import-{}-{}",
+        std::process::id(),
+        std::thread::current().name().unwrap_or("unnamed")
+    ));
+    std::fs::create_dir(&directory).required();
+    let main_path = directory.join("main.ysa");
+    std::fs::write(directory.join("math.ysa"), "pub answer :: 42\n").required();
+
+    let source = "math :: @import(\"./math.ysa\")\nmain :: proc() i32 { return math.answer }\n";
+    let path = main_path.to_string_lossy().into_owned();
+    let mut workspace = LspWorkspace::new().required();
+    workspace.open_document(&path, source);
+    let offset = source.find("math.answer").required() + "math.".len();
+
+    assert_eq!(
+        workspace
+            .completions_at(&path, offset)
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>(),
+        vec!["answer"]
+    );
+    std::fs::remove_dir_all(directory).required();
+}
+
+#[test]
 fn lsp_workspace_filters_imported_module_member_completions_by_prefix() {
     let main = r#"
             math :: @import("./math.ysa")
@@ -916,14 +944,14 @@ fn lsp_workspace_completes_local_bindings_and_params() {
 fn lsp_workspace_completes_builtin_names() {
     let source = r"
             main :: proc() i32 {
-                target :: @tar
+                value :: @imp
                 return 0
             }
         ";
 
     let mut workspace = LspWorkspace::new().required();
     workspace.open_document("src/main.ysa", source);
-    let offset = source.find("@tar").required() + "@tar".len();
+    let offset = source.find("@imp").required() + "@imp".len();
     let completions = workspace.completions_at("src/main.ysa", offset);
 
     assert_eq!(
@@ -931,7 +959,31 @@ fn lsp_workspace_completes_builtin_names() {
             .iter()
             .map(|item| item.label.as_str())
             .collect::<Vec<_>>(),
-        vec!["@target"]
+        vec!["@import"]
+    );
+}
+
+#[test]
+fn lsp_workspace_completes_generated_builtin_target_fields() {
+    let source = r#"
+            builtin :: @import("builtin")
+
+            main :: proc() i32 {
+                value :: builtin.target.os
+                return 0
+            }
+        "#;
+
+    let mut workspace = LspWorkspace::new().required();
+    workspace.open_document("src/main.ysa", source);
+    let offset = source.find("builtin.target.").required() + "builtin.target.".len();
+    let completions = workspace.completions_at("src/main.ysa", offset);
+    assert_eq!(
+        completions
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>(),
+        vec!["arch", "kind", "os", "triple"]
     );
 }
 
@@ -2224,4 +2276,31 @@ fn validates_imported_container_member_protocol_conformance() {
 
     let diagnostics = db.mir_diagnostics(main_id);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn reports_inferred_lifetime_errors_with_the_source_path() {
+    let source = r"
+            bad :: proc() ^i32 {
+                value : mut i32 = 1
+                return ^value
+            }
+
+            main :: proc() i32 {
+                return bad()^
+            }
+        ";
+    let (db, source_id) = Database::from_source("src/main.ysa", source).required();
+
+    let diagnostics = db.mir_diagnostics(source_id);
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic.kind,
+                DiagnosticKind::InvalidReferenceLifetime { .. }
+            ) && diagnostic.span.is_some()
+                && diagnostic.source_path.as_deref() == Some("src/main.ysa")
+        }),
+        "{diagnostics:?}"
+    );
 }

@@ -26,18 +26,26 @@ pub main :: proc() i32 {
 Bindings separately control reassignment and owned-value mutation. Pointers and
 slices separately control mutation of their referents.
 
-Control flow includes `match`, `while`, range `for`, `break`, `continue`, and
-`defer`. Options and error unions require explicit handling or propagation.
+Control flow includes `match`, `while`, range `for`, labeled loops with
+`break :name` and `continue :name`, and `defer`. Options and error unions
+require explicit handling or propagation.
 Every expression evaluates from left to right.
+
+Integer arithmetic is checked for overflow. Wrapping operators (`+%`, `-%`,
+`*%`) and saturating operators (`+|`, `-|`, `*|`) make the overflow behavior
+explicit at the use site.
 
 ## Types And Compile Time
 
-Implemented types include integers, floats, booleans, strings, arrays, slices,
-pointers, structs, tags, flags, errors, options, procedures, and protocols.
+Implemented types include integers (including the pointer-sized `usize` and
+`isize`), floats, booleans, strings, arrays, slices,
+pointers, structs, tags, unions of scalar plain data, flags, errors, options,
+procedures, and protocols.
 
 Generic procedure parameters are compile-time parameters. The compiler
 specializes each runtime call with concrete types before MIR construction.
 Compile-time execution uses the same semantic types and checked operations.
+`@sizeOf(T)` and `@alignOf(T)` expose target layout as `usize` constants.
 
 Protocols use structural conformance. `@conforms(P)` selects static dispatch.
 `@protocol(P, pointer)` creates an explicit dynamic protocol value.
@@ -49,6 +57,10 @@ Procedure values contain a code pointer and an environment pointer. Use
 
 Allocation is always explicit. Raw, arena, stack, and GC allocation policies
 produce distinct reference information during semantic analysis.
+
+YSA source has no general unsafe mode. The compiler rejects unsafe memory and
+thread operations or emits a specified runtime trap. FFI is the only boundary
+that can depend on an external safety contract.
 
 The native GC is exact, nonmoving, and concurrent. LLVM statepoints and stack
 maps expose roots. GC-aware native workers start through `gc.spawn`.
@@ -63,6 +75,8 @@ array, sentinel, and allocation rules.
 
 Extern declarations state their ABI and GC policy. Source-level `@link` values
 declare native libraries, object files, and library files.
+
+The C ABI is the current foreign boundary. A checked Fil-C ABI is planned.
 
 YSA supports noncapturing C callbacks, explicit callback lifetimes, C-variadic
 imports, opaque handles, and explicit C exports. The compiler rejects an ABI

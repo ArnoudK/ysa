@@ -1,0 +1,23 @@
+pub main :: proc() i64 {
+    total : i64 = 0
+    while :outer true {
+        inner : i64 = 0
+        while :inner true {
+            inner = inner + 1
+            match inner == 3 {
+                true => {
+                    break :inner
+                }
+                false => {}
+            }
+        }
+        total = total + inner
+        match total == 6 {
+            true => {
+                break :outer
+            }
+            false => {}
+        }
+    }
+    return total
+}

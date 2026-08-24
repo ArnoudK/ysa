@@ -1,5 +1,8 @@
 /target
 /fuzz/target
-/out
+out/
+.ysa/
+node_modules/
+*.vsix
 *.bak
 *.pyc

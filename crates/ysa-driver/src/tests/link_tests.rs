@@ -8,8 +8,10 @@ fn reports_comptime_compile_error_in_target_selected_link_directive() {
     fs::write(
         &source_path,
         r#"
+            builtin :: @import("builtin")
+
             link_for_target :: comptime proc() LinkSet {
-                match @target().os {
+                match builtin.target.os {
                     .linux => {
                         @compileError("linux intentionally rejected")
                     }

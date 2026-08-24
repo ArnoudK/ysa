@@ -77,6 +77,25 @@ impl<'a> FunctionLowerer<'a, '_> {
                 | BuiltinKind::AtomicFetchOr
                 | BuiltinKind::AtomicFetchXor),
             ) => self.lower_atomic_call(expr, kind, args, current, local_ids),
+            ExprKind::Builtin(kind @ (BuiltinKind::VolatileLoad | BuiltinKind::VolatileStore)) => {
+                self.lower_volatile_call(expr, kind, args, current, local_ids)
+            }
+            ExprKind::Builtin(
+                BuiltinKind::SizeOf | BuiltinKind::AlignOf | BuiltinKind::OffsetOf,
+            ) => {
+                let Some(constant) = super::helpers::constant_from_expr_with_hint(expr, None)
+                else {
+                    return Err(self.error(
+                        Some(expr.span),
+                        "layout builtin did not resolve to a compile-time constant",
+                    ));
+                };
+                Ok(Rvalue::Use {
+                    source: SourceInfo { span: expr.span },
+                    ty: expr.ty.clone(),
+                    operand: Operand::Const(constant),
+                })
+            }
             ExprKind::Builtin(kind) => Err(self.error(
                 Some(expr.span),
                 format!(
@@ -204,6 +223,50 @@ impl<'a> FunctionLowerer<'a, '_> {
                 format!("@{} ordering is not compile-time known", kind.name()),
             )),
         }
+    }
+
+    fn lower_volatile_call(
+        &mut self,
+        expr: &'a Expr,
+        kind: &ysa_syntax::BuiltinKind,
+        args: &'a [Expr],
+        current: &mut BasicBlockId,
+        local_ids: &LocalIds,
+    ) -> Result<Rvalue, MirLowerError> {
+        let source = SourceInfo { span: expr.span };
+        let pointer = {
+            let arg = self.call_arg(args, 0, expr, kind.name())?;
+            self.lower_expr_operand(arg, current, local_ids)?
+        };
+        if matches!(kind, ysa_syntax::BuiltinKind::VolatileLoad) {
+            return Ok(Rvalue::VolatileLoad {
+                source,
+                ty: expr.ty.clone(),
+                pointer,
+            });
+        }
+        let value = self.call_arg(args, 1, expr, "@volatileStore")?;
+        Ok(Rvalue::VolatileStore {
+            source,
+            ty: self.volatile_pointee_from_pointer_arg(args, expr, kind)?,
+            pointer,
+            value: self.lower_expr_operand(value, current, local_ids)?,
+        })
+    }
+
+    fn volatile_pointee_from_pointer_arg(
+        &self,
+        args: &[Expr],
+        expr: &Expr,
+        kind: &ysa_syntax::BuiltinKind,
+    ) -> Result<Type, MirLowerError> {
+        let Some(Type::Pointer { pointee, .. }) = args.first().map(|arg| &arg.ty) else {
+            return Err(self.error(
+                Some(expr.span),
+                format!("@{} is missing its typed pointer", kind.name()),
+            ));
+        };
+        Ok(pointee.as_ref().clone())
     }
 
     fn atomic_inner_from_pointer_arg(

@@ -41,7 +41,7 @@ pub(crate) fn eval_binary(
             }
             _ => Err(invalid_binary_operands(module, span, ty)),
         },
-        Type::I64 | Type::ConstInt => match (lhs, rhs) {
+        Type::I64 | Type::ISize | Type::ConstInt => match (lhs, rhs) {
             (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
                 eval_int_bin_i64(module, span, op, lhs, rhs).map(RuntimeValue::Int)
             }
@@ -68,7 +68,7 @@ pub(crate) fn eval_binary(
             }
             _ => Err(invalid_binary_operands(module, span, ty)),
         },
-        Type::U64 => match (lhs, rhs) {
+        Type::U64 | Type::USize => match (lhs, rhs) {
             (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
                 eval_int_bin_u64(module, span, op, lhs, rhs)
                     .and_then(|value| {
@@ -157,6 +157,9 @@ fn op_name(op: BinaryOp) -> &'static str {
         BinaryOp::AddWrap => "+%",
         BinaryOp::SubWrap => "-%",
         BinaryOp::MulWrap => "*%",
+        BinaryOp::AddSat => "+|",
+        BinaryOp::SubSat => "-|",
+        BinaryOp::MulSat => "*|",
         BinaryOp::BitAnd => "bAnd",
         BinaryOp::BitOr => "bOr",
         BinaryOp::BitXor => "bXor",
@@ -219,6 +222,9 @@ macro_rules! impl_int_bin {
                 BinaryOp::AddWrap => Ok(lhs.wrapping_add(rhs)),
                 BinaryOp::SubWrap => Ok(lhs.wrapping_sub(rhs)),
                 BinaryOp::MulWrap => Ok(lhs.wrapping_mul(rhs)),
+                BinaryOp::AddSat => Ok(lhs.saturating_add(rhs)),
+                BinaryOp::SubSat => Ok(lhs.saturating_sub(rhs)),
+                BinaryOp::MulSat => Ok(lhs.saturating_mul(rhs)),
                 BinaryOp::BitAnd => Ok(lhs & rhs),
                 BinaryOp::BitOr => Ok(lhs | rhs),
                 BinaryOp::BitXor => Ok(lhs ^ rhs),
@@ -293,6 +299,9 @@ fn eval_float_bin_f32(
         | BinaryOp::AddWrap
         | BinaryOp::SubWrap
         | BinaryOp::MulWrap
+        | BinaryOp::AddSat
+        | BinaryOp::SubSat
+        | BinaryOp::MulSat
         | BinaryOp::BitAnd
         | BinaryOp::BitOr
         | BinaryOp::BitXor
@@ -341,6 +350,9 @@ fn eval_float_bin(
         | BinaryOp::AddWrap
         | BinaryOp::SubWrap
         | BinaryOp::MulWrap
+        | BinaryOp::AddSat
+        | BinaryOp::SubSat
+        | BinaryOp::MulSat
         | BinaryOp::BitAnd
         | BinaryOp::BitOr
         | BinaryOp::BitXor

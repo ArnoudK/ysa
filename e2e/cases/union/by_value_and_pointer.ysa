@@ -1,0 +1,21 @@
+Pair :: union {
+    left : i32,
+    right : i64,
+}
+
+store :: proc(pair: ^mut Pair, value: i64) void {
+    pair^ = Pair.{left: 7}
+}
+
+pub main :: proc() i64 {
+    pair : mut Pair = Pair.{right: 0}
+    store(^pair, 7)
+    view := pair.left
+    match view == 7 {
+        true => {
+            return 5
+        }
+        false => {}
+    }
+    return 1
+}

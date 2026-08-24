@@ -1,0 +1,33 @@
+math :: @import("../math.ysa")
+
+testing :: @import("../test.ysa")
+
+test "std.math minimum and maximum" {
+    testing.assert(math.min_u64(2, 3) == 2)
+    testing.assert(math.max_u64(2, 3) == 3)
+}
+
+test "std.math clamp" {
+    testing.assert(math.clamp_u64(1, 2, 4) == 2)
+    testing.assert(math.clamp_u64(3, 2, 4) == 3)
+    testing.assert(math.clamp_u64(5, 2, 4) == 4)
+}
+
+test "std.math absolute value handles signed minimum" {
+    match math.abs_i64(-42) {
+        Some(value) => {
+            testing.assert(value == 42)
+        }
+        None => {
+            testing.assert(false)
+        }
+    }
+    minimum : i64 = -9223372036854775807 - 1
+    match math.abs_i64(minimum) {
+        Some(_) => {
+            testing.assert(false)
+        }
+        None => {
+        }
+    }
+}

@@ -35,6 +35,18 @@ math :: @import("math")
 std :: @import("std")
 ```
 
+The compiler provides one target-specific source module:
+
+```ysa
+builtin :: @import("builtin")
+```
+
+`builtin.target` is a compile-time `TargetInfo` value. Its `kind`, `arch`,
+`os`, and `triple` fields describe the selected compilation target. `kind`,
+`arch`, and `os` are typed tags, so target selection uses ordinary exhaustive
+matching. The module is generated from the requested target and is never read
+from the host file system.
+
 Relative imports must begin with `.` and end in `.ysa`. A bare identifier names
 a dependency declared in `ysa.toml`. Declaring a dependency never imports it.
 The same canonical module has one identity even when referenced more than once.
@@ -59,6 +71,9 @@ for an error.
 Procedure calls complete before the surrounding expression continues. YSA has
 no implicit asynchronous execution or hidden exception control flow.
 
+A call result can be the base of a value projection, such as `make().field`.
+The compiler evaluates the call one time before it reads the projected value.
+
 ## Values, initialization, and mutation
 
 A local must be initialized before it is read. There is no observable
@@ -75,8 +90,9 @@ the first missing capability at the assignment target.
 
 ## Integers and arithmetic
 
-Integer types have the exact width and signedness in their name. Integer
-conversions that can change value require an explicit cast.
+Integer types have the exact width and signedness in their name. `usize` and
+`isize` are pointer-sized integers; both supported targets give them 64-bit
+storage. Integer conversions that can change value require an explicit cast.
 
 Ordinary integer arithmetic is checked. Overflow, division by zero, invalid
 shifts, and the signed minimum divided by `-1` trap with a source-located runtime
@@ -85,8 +101,40 @@ counts must be within the left operand's bit width.
 
 Comparisons produce `bool`. Integer division truncates toward zero. Signed
 remainder has the sign of the dividend. YSA does not use C integer promotion.
-Wrapping and saturating arithmetic are **planned explicit builtins**; ordinary
-operators never silently select those behaviors.
+
+Wrapping arithmetic uses the `+%`, `-%`, and `*%` operators. Saturating
+arithmetic uses the `+|`, `-|`, and `*|` operators. Both families require two
+operands of the same integer type and produce that type. Wrapping operators use
+fixed-width two's-complement wraparound; saturating operators clamp at the type's
+minimum or maximum. Ordinary operators never silently select those behaviors.
+
+## Unions
+
+An untagged union declares overlapping scalar members:
+
+```ysa
+Pair :: union {
+    as_int : i32,
+    as_float : f32,
+}
+```
+
+Members must be fixed-width scalars — booleans, integers, floats, or flags.
+Every bit pattern is then a defined value of every member, so reading an
+inactive member stays well-defined: it reinterprets the stored bits as the
+accessed member's type. Aggregates, arrays, and anything carrying provenance
+are rejected as members.
+
+Union layout follows C: all members overlap at offset zero, the alignment is
+the widest member alignment, and the size is the largest member size rounded
+up to that alignment.
+
+A union value literal initializes exactly one declared member:
+`Pair.{as_int: 1065353216}`. Writing a member replaces the complete storage,
+zero-padding beyond the written member's width; reading a member interprets
+the low bits of the storage at that width. Selecting the correct member is
+the program's contract, as in C. Unions do not support equality comparison.
+`@sizeOf` and `@alignOf` accept unions.
 
 ## Flags
 
@@ -111,7 +159,11 @@ over the declared members.
 ## Control flow and cleanup
 
 `match`, `while`, and range `for` are statement-level control flow. `break` and
-`continue` target the innermost loop.
+`continue` target the innermost loop. A loop may declare a label immediately
+after its keyword (`while :outer cond { ... }`, `for :rows 0..<n |i| { ... }`);
+`break :name` and `continue :name` target the innermost enclosing loop carrying
+that label. A labeled `break` or `continue` whose name matches no enclosing
+loop is a located error.
 
 `defer` registers a block in the current lexical block. Deferred blocks execute
 in last-in-first-out order whenever that block exits, including `return` and
@@ -168,10 +220,26 @@ out-of-bounds, or provenance-invalid pointers is invalid. The language does not
 grant C-style freedom to manufacture dereferenceable pointers from arbitrary
 integers.
 
-Multiple read aliases are permitted. Mutation through aliases is currently an
-explicit programmer responsibility at low-level and FFI boundaries. A complete
-static borrowing model is **planned**. Compiler optimizations must not assume
-exclusive access that the type system has not established.
+YSA source has no general unsafe mode. The compiler must reject an operation
+that it cannot prove safe. A defined runtime check can trap when a static check
+is not possible. Missing validation is a compiler defect, not undefined
+language behavior.
+
+Multiple read aliases are permitted. The compiler must reject conflicting
+mutation and invalid lifetimes outside FFI. Optimizations must not assume
+exclusive access that the compiler has not established.
+
+Reference lifetimes are inferred; YSA has no lifetime annotation syntax. A
+reference derived from a parameter can be returned, and the compiler records
+that relationship across procedure calls. A reference to a local or `.stack`
+allocation cannot escape its procedure, enter longer-lived storage, or cross a
+thread boundary.
+
+A mutable reference requires exclusive access until its final use. Read-only
+references can overlap, but they cannot overlap a mutable reference to the same
+storage. Reassignment, `free`, and `realloc` require access compatible with all
+live aliases. `free` invalidates the allocation; `realloc` invalidates every
+reference to the old allocation and returns the only valid replacement view.
 
 ## Allocation and collection
 
@@ -183,6 +251,12 @@ The C allocator requires explicit matching release. Arena storage lives until
 the arena is released. GC storage is managed by YSA's exact nonmoving collector;
 object addresses do not change during their lifetime. A collected pointer must
 not be used afterward.
+
+Lifetime inference does not change allocation policy. An allocation requested
+from a GC allocator remains GC-managed even when the compiler proves that it is
+used by only one procedure. The compiler does not silently promote it to stack
+storage, and collection counts remain observable according to the explicit
+allocator operations.
 
 GC safepoints may occur only at compiler-designated operations. Native code
 must expose exact roots through generated stack maps. Interior and traced edges
@@ -246,6 +320,18 @@ arithmetic, and failure behavior as runtime execution. It may perform only
 operations explicitly supported at compile time. Unsupported operations produce
 located diagnostics; they do not fall back to a second evaluator.
 
+`@sizeOf(T)` and `@alignOf(T)` accept a single type argument and produce a
+`usize` constant describing the target layout of `T`. Both require a fully
+laid-out type; opaque handles, unsized sequences, and compile-time-only types
+are located errors.
+
+`@offsetOf(T, "field")` produces the byte offset of one named field in an
+aggregate. Struct fields are laid out in declaration order with C alignment
+rules: each field sits at the next multiple of its alignment, and trailing
+padding rounds the size up to the struct alignment. This layout is part of
+the language contract, so declarations that must match an external ABI can
+assert their offsets with `@offsetOf` at compile time.
+
 Compile-time evaluation must be deterministic for the same source, target, and
 locked dependency graph. Compiler-owned filesystem, environment, network, and
 process access is forbidden unless exposed by a documented builtin.
@@ -279,13 +365,34 @@ and compare-exchange failure ordering cannot contain release semantics or be
 stronger than its success ordering. The compiler preserves the requested
 ordering and never silently weakens it.
 
+## Volatile memory access
+
+`@volatileLoad(ptr)` and `@volatileStore(ptr, value)` perform single accesses
+that the optimizer must keep exactly where the source places them. They are
+the tools for memory-mapped device registers and signal-shared flags; ordinary
+variables do not need them.
+
+The pointer must reference plain data (garbage-collected storage is rejected),
+loads take any pointer, stores require a mutable pointer, and both are
+native-code only: the MIR runtime rejects them.
+
+## Memory block operations
+
+`@memCopy(dst, src)`, `@memCopyN(dst, src, count)`, and `@memSet(dst, value)`
+operate on whole slices instead of raw pointers. Both slice storage classes
+must match, source bounds and (for `@memCopy`) overlap are checked at runtime,
+and known-overlapping copies are compile errors. Byte slices fill with a
+single machine memset; garbage-collected element copies run write barriers.
+These builtins lower to LLVM memory intrinsics so implementing the system
+layer's own `memcpy` or `memset` on top of them does not recurse into itself.
+
 Each atomic object has a single modification order. A release operation
 synchronizes with an acquire operation that observes it; synchronizes-with plus
 sequenced-before forms happens-before. Sequentially consistent operations also
 participate in one total order consistent with happens-before. Concurrent
-conflicting non-atomic accesses, or mixing ordinary and atomic access to the
-same storage, is an invalid program. Initialization before the value is shared
-is not an atomic access.
+conflicting non-atomic accesses, or mixed ordinary and atomic access to the
+same storage, must produce a compile error or a defined runtime trap.
+Initialization before the value is shared is not an atomic access.
 
 `std.sync` exposes allocator-owned opaque `Mutex` and `Condition` handles. Their
 lifecycle is explicit: `mutex_create(alloc, ^out)` / `mutex_destroy(alloc,
@@ -325,6 +432,10 @@ when the immediate wrapper itself does not allocate through the GC.
 
 ## Foreign function interface
 
+FFI is the only YSA boundary that can depend on an external safety contract.
+Safe YSA code cannot disable memory, lifetime, or race validation. A foreign
+declaration must state its ABI and all supported ownership and callback rules.
+
 Foreign declarations use an explicit ABI such as `.c`. Only signatures validated
 for the selected target may reach code generation. ABI validation covers scalar
 widths, aggregate layout, calling convention, and GC-managed storage.
@@ -334,9 +445,12 @@ Pointers are borrowed for the duration of a call by default. `.gc_unsafe`
 permits explicitly call-borrowed managed storage and does not allow native code
 to retain it after return.
 
+A future Fil-C ABI will provide a checked foreign boundary. The Fil-C ABI is
+planned and is not part of the accepted language.
+
 Native dependency inputs are declared only through source-level `@link` values.
 `@systemLibrary`, `@objectFile`, and `@libraryFile` are typed compile-time values;
-target-specific selection uses ordinary compile-time `@target()` matching.
+target-specific selection imports `builtin` and matches fields on `builtin.target`.
 
 Noncapturing procedures with C-compatible parameter and result types can be
 passed explicitly as callbacks in an extern C signature. Every callback
@@ -384,8 +498,8 @@ procedures must be unique across the package. Export references participate in
 definition, reference, rename, and semantic-token queries, and an exported
 library procedure remains reachable without a `main` procedure.
 
-An exported definition must be non-comptime, non-variadic, and use only the C
-ABI types implemented for definitions on the selected target: `void`, booleans,
+An exported definition must be non-comptime, non-variadic, and use only the
+C ABI types implemented for definitions on the selected target: `void`, booleans,
 fixed-width integers, floats, raw pointers, unknown-length pointer arrays, and
 noncapturing C-compatible procedure values. By-value aggregates are rejected
 until definition-side aggregate ABI lowering is implemented. Exported bodies
@@ -393,11 +507,86 @@ cannot enable or expose the YSA garbage collector. Every rejected export is
 reported at its source directive; YSA declaration names and unexported layouts
 are not a stable C ABI.
 
+### Freestanding executables
+
+Exporting a procedure as `_start` switches the executable to freestanding
+mode. The program then owns process startup: no host entry shim, no
+`ysa_main_entry` wrapper, and no YSA runtime archive is linked, and the
+executable is linked statically with `-nostdlib`. A freestanding `_start`
+currently takes no parameters and returns nothing; startup state such as
+argc, argv, envp, and auxv is read from the initial stack through inline
+assembly. Any missing runtime symbols (allocator or garbage-collector calls)
+are link errors, so freestanding code must provide its own replacements.
+
+```ysa
+@export(.c, "_start", start)
+
+start :: proc() void {
+    @asm(
+        [
+            "movq $$60, %rax",
+            "xorl %edi, %edi",
+            "syscall",
+        ],
+        clobber ("rcx"),
+        clobber ("r11"),
+        noreturn,
+    )
+}
+```
+
+## Inline assembly
+
+`@asm` inserts typed inline assembly into a procedure body. It is inherently
+architecture-specific: templates, registers, and instructions are validated and
+assembled for the selected target only. The MIR runtime cannot execute inline
+assembly, so `@asm` procedures require a native build.
+
+```ysa
+sum : mut i64 = 0
+@asm(
+    [
+        "movq $1, $0",
+        "addq $2, $0",
+    ],
+    out ("rax") sum,
+    in ("rdi") a,
+    in ("rsi") b,
+    clobber ("memory"),
+)
+```
+
+The template is an array of AT&T-syntax instruction strings for the target
+assembler, joined with newlines into one template. `$0`, `$1`, ...
+refer to operands in declaration order; `$$` produces a literal `$`. Each
+operand declares a direction and one pointer-width general-purpose register:
+
+- `in ("reg") value` reads any scalar expression of pointer-width plain type.
+- `out ("reg") place` writes an initialized mutable local after the assembly.
+- `inout ("reg") place` reads the place before and writes it back after.
+
+Operands are normalized to pointer-width integers in registers. Booleans widen
+to zero and one; pointers pass as their raw address. `clobber` names additional
+destroyed registers or the `memory` pseudo-clobber so the optimizer knows what
+the assembly may change. `noreturn` states that control never returns; the
+assembly then ends its basic block and code after it is unreachable.
+
+Registers are validated against the selected architecture (for example,
+`rax`..`r15` on x86_64 and `x0`..`x30`, `xzr`, `sp` on AArch64), and template
+references beyond the declared operand count are compile errors with source
+locations. Assembly is unchecked beyond these rules: a valid register with an
+instruction that misuses it traps or corrupts like equivalent hand-written
+assembly linked into the program.
+
 ## Diagnostics and invalid programs
 
 Invalid source must never crash the compiler. Every user-facing error or warning
 has a source path and span when it originates in source. It explains the
 violated rule. It can suggest a valid correction when one is unambiguous.
+
+YSA has no undefined language behavior. The compiler must reject an invalid
+program or emit a specified runtime trap. Only FFI can depend on rules that an
+external implementation must satisfy.
 
 Malformed internal MIR is rejected by validation before interpretation or code
 generation. Internal invariant failures are compiler bugs, not language

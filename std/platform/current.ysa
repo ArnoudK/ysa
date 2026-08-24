@@ -1,16 +1,27 @@
+pub builtin :: @import("builtin")
+
 pub linux_file :: @import("./linux/file.ysa")
+
 pub linux_time :: @import("./linux/time.ysa")
+
 pub linux_thread :: @import("./linux/thread.ysa")
+
 pub linux_sync :: @import("./linux/sync.ysa")
+
 pub linux_event :: @import("./linux/event.ysa")
+
 pub linux_process :: @import("./linux/process.ysa")
+
 pub linux_net :: @import("./linux/net.ysa")
+
 pub linux_dns :: @import("./linux/dns.ysa")
+
 pub linux_signal :: @import("./linux/signal.ysa")
+
 pub linux_terminal :: @import("./linux/terminal.ysa")
 
 pub file_for_target :: comptime proc() type {
-    match @target().os {
+    match builtin.target.os {
         .linux => {
             return linux_file
         }
@@ -21,7 +32,7 @@ pub file_for_target :: comptime proc() type {
 }
 
 pub time_for_target :: comptime proc() type {
-    match @target().os {
+    match builtin.target.os {
         .linux => {
             return linux_time
         }
@@ -32,7 +43,7 @@ pub time_for_target :: comptime proc() type {
 }
 
 pub thread_for_target :: comptime proc() type {
-    match @target().os {
+    match builtin.target.os {
         .linux => {
             return linux_thread
         }
@@ -43,7 +54,7 @@ pub thread_for_target :: comptime proc() type {
 }
 
 pub sync_for_target :: comptime proc() type {
-    match @target().os {
+    match builtin.target.os {
         .linux => {
             return linux_sync
         }
@@ -54,7 +65,7 @@ pub sync_for_target :: comptime proc() type {
 }
 
 pub event_for_target :: comptime proc() type {
-    match @target().os {
+    match builtin.target.os {
         .linux => {
             return linux_event
         }
@@ -65,7 +76,7 @@ pub event_for_target :: comptime proc() type {
 }
 
 pub process_for_target :: comptime proc() type {
-    match @target().os {
+    match builtin.target.os {
         .linux => {
             return linux_process
         }
@@ -76,7 +87,7 @@ pub process_for_target :: comptime proc() type {
 }
 
 pub net_for_target :: comptime proc() type {
-    match @target().os {
+    match builtin.target.os {
         .linux => {
             return linux_net
         }
@@ -87,7 +98,7 @@ pub net_for_target :: comptime proc() type {
 }
 
 pub dns_for_target :: comptime proc() type {
-    match @target().os {
+    match builtin.target.os {
         .linux => {
             return linux_dns
         }
@@ -98,7 +109,7 @@ pub dns_for_target :: comptime proc() type {
 }
 
 pub signal_for_target :: comptime proc() type {
-    match @target().os {
+    match builtin.target.os {
         .linux => {
             return linux_signal
         }
@@ -109,7 +120,7 @@ pub signal_for_target :: comptime proc() type {
 }
 
 pub terminal_for_target :: comptime proc() type {
-    match @target().os {
+    match builtin.target.os {
         .linux => {
             return linux_terminal
         }
@@ -120,12 +131,21 @@ pub terminal_for_target :: comptime proc() type {
 }
 
 pub file :: file_for_target()
+
 pub time :: time_for_target()
+
 pub thread :: thread_for_target()
+
 pub sync :: sync_for_target()
+
 pub event :: event_for_target()
+
 pub process :: process_for_target()
+
 pub net :: net_for_target()
+
 pub dns :: dns_for_target()
+
 pub signal :: signal_for_target()
+
 pub terminal :: terminal_for_target()

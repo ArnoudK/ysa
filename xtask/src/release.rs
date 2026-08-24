@@ -190,7 +190,7 @@ fn assemble_bundle(
         .join("release/ysa");
     fs::copy(&compiler, libexec.join("ysa")).map_err(display_io("copy", &compiler))?;
     copy_llvm_library(&lib, &pin.llvm)?;
-    copy_tree(&root.join("std"), &share.join("std"))?;
+    copy_tree(&root.join("std"), &libexec.join("std"))?;
     copy_tree(&root.join("docs"), &share.join("docs"))?;
     write_launcher(&bin.join("ysa"))?;
     let manifest = format!(
@@ -252,7 +252,7 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), String> {
 }
 
 fn write_launcher(path: &Path) -> Result<(), String> {
-    let source = "#!/bin/sh\nset -eu\nROOT=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd)\nexport YSA_STD_ROOT=\"$ROOT/share/ysa/std\"\nexport LD_LIBRARY_PATH=\"$ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\nexec \"$ROOT/libexec/ysa\" \"$@\"\n";
+    let source = "#!/bin/sh\nset -eu\nROOT=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd)\nexport LD_LIBRARY_PATH=\"$ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\nexec \"$ROOT/libexec/ysa\" \"$@\"\n";
     fs::write(path, source).map_err(display_io("write", path))?;
     let mut permissions = fs::metadata(path)
         .map_err(display_io("inspect", path))?

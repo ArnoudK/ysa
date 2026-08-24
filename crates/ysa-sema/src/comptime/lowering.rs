@@ -53,12 +53,13 @@ fn lower_comptime_stmt(statement: &syntax::StmtSyntax) -> Option<ComptimeStmtIr>
         } => Some(ComptimeStmtIr::Return(lower_comptime_expr(expr)?)),
         syntax::StmtSyntax::Return { value: None, .. }
         | syntax::StmtSyntax::Give(_)
+        | syntax::StmtSyntax::Asm(_)
         | syntax::StmtSyntax::Assign(_)
         | syntax::StmtSyntax::For(_)
         | syntax::StmtSyntax::While(_)
         | syntax::StmtSyntax::Defer { .. }
-        | syntax::StmtSyntax::Break(_)
-        | syntax::StmtSyntax::Continue(_) => None,
+        | syntax::StmtSyntax::Break { .. }
+        | syntax::StmtSyntax::Continue { .. } => None,
     }
 }
 

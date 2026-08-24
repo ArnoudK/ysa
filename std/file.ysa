@@ -444,7 +444,7 @@ pub Dir :: struct {
         }
     }
 
-    rename :: proc(self: ^mut Dir, io_value: io.Io, old_path: string, destination: ^mut Dir, new_path: string) Error!void {
+    rename :: proc(self: ^Dir, io_value: io.Io, old_path: string, destination: ^Dir, new_path: string) Error!void {
         try io.check_canceled(io_value)
         result :: file_platform.renameat(self^.handle.fd, old_path.ptr, destination^.handle.fd, new_path.ptr)
         zero : i32 : 0

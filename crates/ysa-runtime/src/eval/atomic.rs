@@ -2,7 +2,8 @@ use ysa_diagnostics::Span;
 use ysa_mir::{AtomicRmwOp, MirModule, Operand, Rvalue};
 use ysa_sema::Type;
 
-use super::{eval_operand, invalid_rvalue_category};
+use crate::eval::eval_operand;
+use crate::eval::rvalue::invalid_rvalue_category;
 use crate::{
     heap::RuntimeState,
     place::{assign_pointer, coerce_runtime_value, eval_pointer},
@@ -28,12 +29,13 @@ pub(super) fn eval_atomic_rvalue(
                     "atomic initialization",
                 ));
             };
-            let value = eval_operand(initial, frame, state)?;
+            let value = eval_operand(module, initial, frame, state)?;
             coerce_runtime_value(value, inner, source_path, span)
         }
         Rvalue::AtomicLoad { pointer, .. } => {
-            let pointer = eval_atomic_pointer(pointer, frame, state, source_path.clone(), span)?;
-            eval_pointer(&pointer, state, source_path, span)
+            let pointer =
+                eval_atomic_pointer(module, pointer, frame, state, source_path.clone(), span)?;
+            eval_pointer(module, &pointer, state, source_path, span)
         }
         Rvalue::AtomicStore {
             pointer,
@@ -41,10 +43,11 @@ pub(super) fn eval_atomic_rvalue(
             ty,
             ..
         } => {
-            let pointer = eval_atomic_pointer(pointer, frame, state, source_path.clone(), span)?;
-            let new_value = eval_operand(new_value, frame, state)?;
+            let pointer =
+                eval_atomic_pointer(module, pointer, frame, state, source_path.clone(), span)?;
+            let new_value = eval_operand(module, new_value, frame, state)?;
             let new_value = coerce_runtime_value(new_value, ty, source_path.clone(), span)?;
-            assign_pointer(&pointer, new_value, state, source_path, span)?;
+            assign_pointer(module, &pointer, new_value, state, source_path, span)?;
             Ok(RuntimeValue::Unit)
         }
         Rvalue::AtomicRmw {
@@ -54,9 +57,10 @@ pub(super) fn eval_atomic_rvalue(
             ty,
             ..
         } => {
-            let pointer = eval_atomic_pointer(pointer, frame, state, source_path.clone(), span)?;
-            let previous = eval_pointer(&pointer, state, source_path.clone(), span)?;
-            let operand = eval_operand(operand, frame, state)?;
+            let pointer =
+                eval_atomic_pointer(module, pointer, frame, state, source_path.clone(), span)?;
+            let previous = eval_pointer(module, &pointer, state, source_path.clone(), span)?;
+            let operand = eval_operand(module, operand, frame, state)?;
             let operand = coerce_runtime_value(operand, ty, source_path.clone(), span)?;
             let next = eval_atomic_rmw(*op, &previous, &operand).ok_or_else(|| {
                 RuntimeError::message(
@@ -68,7 +72,7 @@ pub(super) fn eval_atomic_rvalue(
                     span,
                 )
             })?;
-            assign_pointer(&pointer, next, state, source_path, span)?;
+            assign_pointer(module, &pointer, next, state, source_path, span)?;
             Ok(previous)
         }
         Rvalue::AtomicCompareExchange {
@@ -78,22 +82,23 @@ pub(super) fn eval_atomic_rvalue(
             ty,
             ..
         } => {
-            let pointer = eval_atomic_pointer(pointer, frame, state, source_path.clone(), span)?;
-            let previous = eval_pointer(&pointer, state, source_path.clone(), span)?;
+            let pointer =
+                eval_atomic_pointer(module, pointer, frame, state, source_path.clone(), span)?;
+            let previous = eval_pointer(module, &pointer, state, source_path.clone(), span)?;
             let expected = coerce_runtime_value(
-                eval_operand(expected, frame, state)?,
+                eval_operand(module, expected, frame, state)?,
                 ty,
                 source_path.clone(),
                 span,
             )?;
             if previous == expected {
                 let desired = coerce_runtime_value(
-                    eval_operand(desired, frame, state)?,
+                    eval_operand(module, desired, frame, state)?,
                     ty,
                     source_path.clone(),
                     span,
                 )?;
-                assign_pointer(&pointer, desired, state, source_path, span)?;
+                assign_pointer(module, &pointer, desired, state, source_path, span)?;
             }
             Ok(previous)
         }
@@ -102,13 +107,14 @@ pub(super) fn eval_atomic_rvalue(
 }
 
 fn eval_atomic_pointer(
+    module: &MirModule,
     operand: &Operand,
     frame: RuntimeFrameId,
     state: &RuntimeState,
     source_path: Option<String>,
     span: Option<Span>,
 ) -> Result<RuntimePointer, RuntimeError> {
-    match eval_operand(operand, frame, state)? {
+    match eval_operand(module, operand, frame, state)? {
         RuntimeValue::Pointer(pointer) => Ok(pointer),
         _ => Err(RuntimeError::message(
             "atomic operation requires a pointer",

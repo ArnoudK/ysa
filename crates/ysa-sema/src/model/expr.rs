@@ -126,6 +126,8 @@ pub struct MatchArm {
 pub struct WhileStmt {
     /// The `span` component of this semantic value.
     pub span: Span,
+    /// Optional loop label for labeled break and continue.
+    pub label: Option<(String, Span)>,
     /// The `condition` component of this semantic value.
     pub condition: Expr,
     /// The `body` component of this semantic value.
@@ -137,6 +139,8 @@ pub struct WhileStmt {
 pub struct ForStmt {
     /// The `span` component of this semantic value.
     pub span: Span,
+    /// Optional loop label for labeled break and continue.
+    pub label: Option<(String, Span)>,
     /// The `source` component of this semantic value.
     pub source: ForSource,
     /// The `bindings` component of this semantic value.
@@ -264,15 +268,21 @@ pub enum Stmt {
     For(ForStmt),
     /// Represents the while semantic form.
     While(WhileStmt),
+    /// Represents typed inline-assembly.
+    Asm(Box<AsmStmt>),
     /// Represents the defer semantic form.
     Defer(Block),
     /// Represents the break semantic form.
     Break {
+        /// Optional loop label targeted by this break.
+        label: Option<(String, Span)>,
         /// The `span` component of this semantic form.
         span: Span,
     },
     /// Represents the continue semantic form.
     Continue {
+        /// Optional loop label targeted by this continue.
+        label: Option<(String, Span)>,
         /// The `span` component of this semantic form.
         span: Span,
     },
@@ -294,6 +304,47 @@ pub enum Stmt {
     Discard(Expr),
     /// Represents the expr semantic form.
     Expr(Expr),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Direction of one inline-assembly operand.
+pub enum AsmDirection {
+    /// Register is read by the assembly.
+    In,
+    /// Register is written by the assembly into an lvalue.
+    Out,
+    /// Register is read and rewritten back into the lvalue.
+    InOut,
+}
+
+/// One analyzed inline-assembly operand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AsmOperand {
+    /// Read, written, or updated direction.
+    pub direction: AsmDirection,
+    /// Architecture register name.
+    pub register: String,
+    /// Span of the register name.
+    pub register_span: Span,
+    /// Analyzed value expression (`in`/`inout` input).
+    pub value: Expr,
+}
+
+/// An analyzed inline-assembly statement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AsmStmt {
+    /// Assembly template with `$0..$n` operand references.
+    pub template: String,
+    /// Span of the template literal.
+    pub template_span: Span,
+    /// Typed operand bindings in declaration order.
+    pub operands: Vec<AsmOperand>,
+    /// Extra clobbered registers plus `memory`.
+    pub clobbers: Vec<String>,
+    /// Whether control never returns from this assembly.
+    pub noreturn: bool,
+    /// Full span of the statement.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,0 +1,6 @@
+status = 0
+stdout = ""
+stderr = ""
+interpreter = false
+interpreter_reason = "the MIR runtime does not execute inline assembly"
+targets = ["aarch64-linux"]

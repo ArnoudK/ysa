@@ -1193,6 +1193,14 @@ fn emit_native_build_error(
                     ysa_backend_llvm::BackendError::Unsupported(message)
                     | ysa_backend_llvm::BackendError::InvalidMir(message)
                     | ysa_backend_llvm::BackendError::Llvm(message) => message.clone(),
+                    ysa_backend_llvm::BackendError::Located { error, .. } => match &**error {
+                        ysa_backend_llvm::BackendError::Unsupported(message)
+                        | ysa_backend_llvm::BackendError::InvalidMir(message)
+                        | ysa_backend_llvm::BackendError::Llvm(message) => message.clone(),
+                        ysa_backend_llvm::BackendError::Located { .. } => {
+                            format!("{error:?}")
+                        }
+                    },
                 };
                 let mut diagnostic = Diagnostic::invalid_mir(message, Some(span));
                 diagnostic.source_path = source_path;
@@ -1277,8 +1285,8 @@ mod tests {
     fn declaration_test_overlay_selects_exactly_one_non_callable_body() {
         let source = r#"
             helper :: proc() bool { return true }
-            @test("first") { helper() }
-            @test("second") { helper() }
+            test "first" { helper() }
+            test "second" { helper() }
         "#;
         let parsed = parse(source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);

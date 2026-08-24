@@ -11,14 +11,14 @@ use super::{
     ComptimeVm, ComptimeVmResult, ConstHead, Container, ContainerId, ContainerKind, DeclId,
     Diagnostic, FieldDecl, InstantiationKey, LinkDirective, LinkDirectiveKind, ParamMode, ProcHead,
     ProcParam, ProcTypeParam, ProtocolConstraints, Provenance, RegistrationRequest, Span,
-    StructDecl, SymbolInterner, Target, Type, Visibility, VmEffect, builtin_named_comptime_value,
+    StructDecl, SymbolInterner, Type, Visibility, VmEffect, builtin_named_comptime_value,
     comptime_arg_display_in_frame, comptime_instantiation_display, comptime_proc_param_mode,
     comptime_tag_name, comptime_value_from_semantic_value, display_comptime_value,
     display_string_segments, instantiate_const_syntax, instantiate_proc_syntax,
     lower_comptime_body, lower_comptime_expr, lower_comptime_type, lower_type,
     proc_syntax_from_head, resolve_comptime_proc, resolve_named_comptime_value,
-    substitute_this_type, syntax, syntax_expr_span, target_arch_value, target_kind_value,
-    target_os_value, type_syntax_from_comptime_expr_in_frame, type_syntax_from_comptime_value,
+    substitute_this_type, syntax, syntax_expr_span, type_syntax_from_comptime_expr_in_frame,
+    type_syntax_from_comptime_value,
 };
 
 pub(super) struct GeneratedStructLiteral {
@@ -46,7 +46,6 @@ struct GeneratedMembersCtx<'a> {
 impl<'a, 'b> ComptimeVm<'a, 'b> {
     pub(super) fn new(
         module_envs: &'a ComptimeModuleEnvs<'a>,
-        target: Option<Target>,
         seen_instantiations: &'b mut ComptimeInstantiations,
         next_decl_id: &'b mut u32,
         next_container_id: &'b mut u32,
@@ -54,7 +53,6 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
     ) -> Self {
         Self {
             module_envs,
-            target,
             seen_instantiations,
             next_decl_id,
             next_container_id,
@@ -336,17 +334,6 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         effects: &mut Vec<VmEffect>,
     ) -> Option<ComptimeValue> {
         match self.eval_expr(base, frame, effects)? {
-            ComptimeValue::Target(target) => match field {
-                "kind" => Some(ComptimeValue::TargetKind(target_kind_value(target.kind()))),
-                "arch" => Some(ComptimeValue::TargetArch(target_arch_value(target.arch()))),
-                "os" => Some(ComptimeValue::TargetOs(target_os_value(target.os()))),
-                "triple" => Some(ComptimeValue::String(target.name().to_string())),
-                _ => {
-                    self.diagnostics
-                        .push(Diagnostic::unknown_target_field(field, Some(span)));
-                    None
-                }
-            },
             ComptimeValue::Type(Type::Module(path)) => {
                 self.resolve_module_member_value(&path, field, span)
             }
@@ -435,7 +422,6 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
             arg_type_syntaxes,
             arg_displays,
             call_span: span,
-            target: self.target,
         };
         let mut result = self.execute_call(&call)?;
         effects.append(&mut result.effects);
@@ -478,7 +464,6 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         effects: &mut Vec<VmEffect>,
     ) -> Option<ComptimeValue> {
         match builtin {
-            "target" => self.eval_target_builtin(args, span),
             "compileError" => {
                 if args.len() != 1 {
                     self.diagnostics
@@ -603,27 +588,6 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         }))
     }
 
-    fn eval_target_builtin(
-        &mut self,
-        args: &[ComptimeExprIr],
-        span: Span,
-    ) -> Option<ComptimeValue> {
-        if !args.is_empty() {
-            self.diagnostics
-                .push(Diagnostic::builtin_argument_count_mismatch(
-                    "@target",
-                    "no arguments",
-                    Some(span),
-                ));
-            return None;
-        }
-        self.target.map(ComptimeValue::Target).or_else(|| {
-            self.diagnostics
-                .push(Diagnostic::target_unavailable(Some(span)));
-            None
-        })
-    }
-
     fn resolve_name_in_frame(
         &mut self,
         name: &str,
@@ -710,15 +674,6 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
     ) -> Option<String> {
         match value {
             ComptimeValue::String(value) | ComptimeValue::Enum(value) => Some(value),
-            ComptimeValue::TargetKind(value) => {
-                Some(value.display().trim_start_matches('.').to_string())
-            }
-            ComptimeValue::TargetArch(value) => {
-                Some(value.display().trim_start_matches('.').to_string())
-            }
-            ComptimeValue::TargetOs(value) => {
-                Some(value.display().trim_start_matches('.').to_string())
-            }
             _ => {
                 self.diagnostics
                     .push(Diagnostic::builtin_argument_expectation_mismatch(
@@ -1046,7 +1001,6 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
             arg_type_syntaxes,
             arg_displays,
             call_span: span,
-            target: self.target,
         };
         let mut result = self.execute_call(&call)?;
         effects.append(&mut result.effects);
@@ -1210,7 +1164,9 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                     ctx,
                     effects,
                 ),
-                syntax::ItemSyntax::Directive(_) | syntax::ItemSyntax::Test(_) => {}
+                syntax::ItemSyntax::Directive(_)
+                | syntax::ItemSyntax::Test(_)
+                | syntax::ItemSyntax::Union(_) => {}
                 syntax::ItemSyntax::Proc(proc) => {
                     let proc = instantiate_proc_syntax(proc, frame);
                     let decl_id = DeclId(*self.next_decl_id);

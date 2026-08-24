@@ -15,6 +15,11 @@ pub struct CodegenOptions {
     pub emit_ir: bool,
     /// Whether LLVM optimization should be enabled.
     pub optimize: bool,
+    /// Whether the `ysa_main_entry` host-entry wrapper should be emitted.
+    ///
+    /// Freestanding executables define their own `_start` and must not
+    /// reference the wrapper or the runtime registration it performs.
+    pub emit_entry_wrapper: bool,
     /// LLVM-specific target configuration.
     pub llvm: LlvmTargetOptions,
 }
@@ -100,6 +105,7 @@ impl Default for CodegenOptions {
             target: Target::LINUX_X86_64,
             emit_ir: false,
             optimize: false,
+            emit_entry_wrapper: true,
             llvm: LlvmTargetOptions::default(),
         }
     }

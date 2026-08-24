@@ -1,10 +1,11 @@
 use super::{
     AllocatorKind, Analyzer, Binding, Block, BodyAnalysisCtx, Diagnostic, ForSource, ForStmt,
     HashSet, MatchArm, MatchPattern, PatternCoverage, ScopeStack, Span, Stmt, Type, WhileStmt,
-    analyze_match_pattern, lower_type_in_scope_with_module, module_type_contains_allocator,
-    resolve_for_range_type, statement_guarantees_exit, syntax, syntax_expr_span, syntax_type_span,
-    type_mismatch_guidance, types_compatible_with_value,
+    analyze_match_pattern, expr_is_place, expr_place_is_mutable, lower_type_in_scope_with_module,
+    module_type_contains_allocator, resolve_for_range_type, statement_guarantees_exit, syntax,
+    syntax_expr_span, syntax_type_span, type_mismatch_guidance, types_compatible_with_value,
 };
+use crate::{AsmDirection, AsmOperand, AsmStmt};
 
 impl Analyzer {
     pub(super) fn analyze_block(
@@ -40,6 +41,9 @@ impl Analyzer {
                 syntax::StmtSyntax::While(statement) => {
                     statements.push(self.analyze_while_statement(statement, ctx, env));
                 }
+                syntax::StmtSyntax::Asm(asm) => {
+                    statements.push(self.analyze_asm_statement(asm, ctx, env));
+                }
                 syntax::StmtSyntax::Defer { block, .. } => {
                     env.push_scope();
                     let defer_ctx = BodyAnalysisCtx {
@@ -50,7 +54,7 @@ impl Analyzer {
                     env.pop_scope();
                     statements.push(Stmt::Defer(block));
                 }
-                syntax::StmtSyntax::Break(span) => {
+                syntax::StmtSyntax::Break { label, span } => {
                     if ctx.in_defer {
                         self.diagnostics
                             .push(Diagnostic::control_flow_in_defer("break", Some(*span)));
@@ -59,9 +63,15 @@ impl Analyzer {
                         self.diagnostics
                             .push(Diagnostic::break_outside_loop(Some(*span)));
                     }
-                    statements.push(Stmt::Break { span: *span });
+                    if let Some((name, label_span)) = label {
+                        self.validate_loop_label(name, label_span);
+                    }
+                    statements.push(Stmt::Break {
+                        label: label.clone(),
+                        span: *span,
+                    });
                 }
-                syntax::StmtSyntax::Continue(span) => {
+                syntax::StmtSyntax::Continue { label, span } => {
                     if ctx.in_defer {
                         self.diagnostics
                             .push(Diagnostic::control_flow_in_defer("continue", Some(*span)));
@@ -70,7 +80,13 @@ impl Analyzer {
                         self.diagnostics
                             .push(Diagnostic::continue_outside_loop(Some(*span)));
                     }
-                    statements.push(Stmt::Continue { span: *span });
+                    if let Some((name, label_span)) = label {
+                        self.validate_loop_label(name, label_span);
+                    }
+                    statements.push(Stmt::Continue {
+                        label: label.clone(),
+                        span: *span,
+                    });
                 }
                 syntax::StmtSyntax::Give(expr) => {
                     statements.push(self.analyze_give_statement(expr, ctx, env));
@@ -300,6 +316,7 @@ impl Analyzer {
                 None,
             );
         }
+        self.loop_labels.push(statement.label.clone());
         let body = self.analyze_block(
             &statement.body,
             &BodyAnalysisCtx {
@@ -308,9 +325,11 @@ impl Analyzer {
             },
             env,
         );
+        self.loop_labels.pop();
         env.pop_scope();
         Stmt::For(ForStmt {
             span,
+            label: statement.label.clone(),
             source,
             bindings,
             body,
@@ -339,6 +358,7 @@ impl Analyzer {
                 ));
         }
         env.push_scope();
+        self.loop_labels.push(statement.label.clone());
         let body = self.analyze_block(
             &statement.body,
             &BodyAnalysisCtx {
@@ -347,12 +367,124 @@ impl Analyzer {
             },
             env,
         );
+        self.loop_labels.pop();
         env.pop_scope();
         Stmt::While(WhileStmt {
             span,
+            label: statement.label.clone(),
             condition,
             body,
         })
+    }
+
+    fn analyze_asm_statement(
+        &mut self,
+        asm: &syntax::AsmStatementSyntax,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &mut ScopeStack,
+    ) -> Stmt {
+        let template = asm.template_lines.join("\n");
+        if template.trim().is_empty() {
+            self.diagnostics.push(Diagnostic::invalid_asm(
+                "the assembly template must not be empty",
+                Some(asm.template_span),
+            ));
+        }
+        let mut operands = Vec::with_capacity(asm.operands.len());
+        for operand in &asm.operands {
+            let value = self.analyze_expr(&operand.value, &ctx.expr(), env);
+            let direction = match operand.direction {
+                syntax::AsmOperandDirection::In => crate::AsmDirection::In,
+                syntax::AsmOperandDirection::Out => crate::AsmDirection::Out,
+                syntax::AsmOperandDirection::InOut => crate::AsmDirection::InOut,
+            };
+            let writes = !matches!(direction, AsmDirection::In);
+            if writes && !expr_is_place(&value) {
+                self.diagnostics.push(Diagnostic::invalid_asm(
+                    format!(
+                        "`{}` operands must bind an lvalue to store into",
+                        operand.direction.direction_name()
+                    ),
+                    Some(value.span),
+                ));
+                continue;
+            }
+            if writes && !expr_place_is_mutable(&value, ctx.struct_table, env) {
+                self.diagnostics.push(Diagnostic::invalid_asm(
+                    format!(
+                        "`{}` operand target must be mutable",
+                        operand.direction.direction_name()
+                    ),
+                    Some(value.span),
+                ));
+                continue;
+            }
+            let value = self.contextualize_expr_type(value, &Type::U64);
+            if !asm_operand_type_supported(&value.ty) {
+                self.diagnostics.push(Diagnostic::invalid_asm(
+                    format!(
+                        "operands must be pointer-width scalars, found `{}`",
+                        value.ty.display()
+                    ),
+                    Some(value.span),
+                ));
+                continue;
+            }
+            if operand.register.is_empty()
+                || !operand
+                    .register
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric())
+            {
+                self.diagnostics.push(Diagnostic::invalid_asm(
+                    format!(
+                        "register name `{}` is not a valid register",
+                        operand.register
+                    ),
+                    Some(operand.register_span),
+                ));
+                continue;
+            }
+            operands.push(AsmOperand {
+                direction,
+                register: operand.register.clone(),
+                register_span: operand.register_span,
+                value,
+            });
+        }
+        for (clobber, clobber_span) in &asm.clobbers {
+            let recognized = matches!(clobber.as_str(), "memory")
+                || (!clobber.is_empty()
+                    && clobber.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+            if !recognized {
+                self.diagnostics.push(Diagnostic::invalid_asm(
+                    format!("clobber `{clobber}` is not a valid register or `memory`"),
+                    Some(*clobber_span),
+                ));
+            }
+        }
+        Stmt::Asm(Box::new(AsmStmt {
+            template: template.clone(),
+            template_span: asm.template_span,
+            operands,
+            clobbers: asm.clobbers.iter().map(|(name, _)| name.clone()).collect(),
+            noreturn: asm.noreturn,
+            span: asm.span,
+        }))
+    }
+
+    fn validate_loop_label(&mut self, name: &str, span: &Span) {
+        let known = self
+            .loop_labels
+            .iter()
+            .rev()
+            .filter_map(Option::as_ref)
+            .map(|(label_name, _)| label_name.clone())
+            .collect::<Vec<_>>();
+        if !known.iter().any(|label_name| label_name == name) {
+            self.diagnostics
+                .push(Diagnostic::unknown_loop_label(name, &known, Some(*span)));
+        }
     }
 
     fn analyze_give_statement(
@@ -865,11 +997,26 @@ fn syntax_statement_span(statement: &syntax::StmtSyntax) -> Span {
             syntax::ForSourceSyntax::Range { start, .. } => syntax_expr_span(start),
         },
         syntax::StmtSyntax::While(while_stmt) => syntax_expr_span(&while_stmt.condition),
+        syntax::StmtSyntax::Asm(asm) => asm.span,
         syntax::StmtSyntax::Defer { span, .. }
-        | syntax::StmtSyntax::Break(span)
-        | syntax::StmtSyntax::Continue(span)
+        | syntax::StmtSyntax::Break { span, .. }
+        | syntax::StmtSyntax::Continue { span, .. }
         | syntax::StmtSyntax::Return { span, .. }
         | syntax::StmtSyntax::Discard { span, .. } => *span,
         syntax::StmtSyntax::Give(expr) | syntax::StmtSyntax::Expr(expr) => syntax_expr_span(expr),
     }
+}
+
+/// Returns whether a type can occupy one general-purpose register.
+fn asm_operand_type_supported(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Bool
+            | Type::I64
+            | Type::U64
+            | Type::USize
+            | Type::ISize
+            | Type::ConstInt
+            | Type::Pointer { .. }
+    )
 }

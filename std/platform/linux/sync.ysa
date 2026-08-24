@@ -4,7 +4,7 @@ MutexAttributes :: opaque
 ConditionAttributes :: opaque
 
 MutexStorage :: struct {
-    words : [5]u64,
+    words : [6]u64,
 }
 
 ConditionStorage :: struct {
@@ -24,7 +24,7 @@ pthread_cond_broadcast :: @extern(.c, "pthread_cond_broadcast", proc(condition: 
 
 pub mutex_create :: proc(alloc: Allocator, out: ^mut ^mut Mutex) i32 {
     storage : mut ^mut MutexStorage = alloc.create(MutexStorage)
-    storage^.words = [0, 0, 0, 0, 0]
+    storage^.words = [0, 0, 0, 0, 0, 0]
     result :: pthread_mutex_init(storage, @null(^MutexAttributes))
     match result == 0 {
         true => {

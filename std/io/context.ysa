@@ -37,13 +37,13 @@ thread_start :: proc(arg: [*]mut u8) [*]mut u8 {
         state^.failure = Some(err)
         state^.done = true
         thread_task^.alloc.free(thread_task)
-        return arg
+        return @ptrCast([*]mut u8, state)
     }
     state^.failed = false
     state^.failure = None
     state^.done = true
     thread_task^.alloc.free(thread_task)
-    return arg
+    return @ptrCast([*]mut u8, state)
 }
 
 thread_value_start :: proc(T: type, arg: [*]mut u8) [*]mut u8 {
@@ -54,7 +54,7 @@ thread_value_start :: proc(T: type, arg: [*]mut u8) [*]mut u8 {
         state^.failure = Some(err)
         state^.done = true
         value_task^.alloc.free(value_task)
-        return arg
+        return @ptrCast([*]mut u8, state)
     }
     value_ptr : mut ^mut T = value_task^.alloc.create(T)
     value_ptr^ = value
@@ -63,7 +63,7 @@ thread_value_start :: proc(T: type, arg: [*]mut u8) [*]mut u8 {
     state^.failure = None
     state^.done = true
     value_task^.alloc.free(value_task)
-    return arg
+    return @ptrCast([*]mut u8, state)
 }
 
 pub group :: proc() Group {

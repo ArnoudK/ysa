@@ -55,12 +55,14 @@ impl<W: Write> LspServer<W> {
                 "textDocument/didOpen" => {
                     if let Some((path, text)) = did_open_document(&message) {
                         self.workspace.open_document(path.clone(), text);
+                        self.publish_import_error()?;
                         self.publish_diagnostics(&path)?;
                     }
                 }
                 "textDocument/didChange" => {
                     if let Some((path, text)) = did_change_document(&message) {
                         self.workspace.change_document(&path, text);
+                        self.publish_import_error()?;
                         self.publish_diagnostics(&path)?;
                     }
                 }
@@ -120,7 +122,11 @@ impl<W: Write> LspServer<W> {
                 }
                 _ => {
                     if id.is_some() {
-                        self.respond(id, &Value::Null)?;
+                        self.respond_error(
+                            id,
+                            -32601,
+                            &format!("method `{method}` is not supported"),
+                        )?;
                     }
                 }
             }
@@ -150,9 +156,18 @@ impl<W: Write> LspServer<W> {
         }
 
         for (diagnostic_path, diagnostics) in diagnostics_by_path {
+            let source = self
+                .workspace
+                .source_id_for_path(&diagnostic_path)
+                .map(|source_id| self.workspace.database().source(source_id));
             let diagnostics = diagnostics
                 .into_iter()
-                .map(lsp_diagnostic)
+                .map(|diagnostic| {
+                    lsp_diagnostic(
+                        diagnostic,
+                        source.as_ref().map(|source| source.text.as_str()),
+                    )
+                })
                 .collect::<Vec<_>>();
             self.send_notification(
                 "textDocument/publishDiagnostics",
@@ -163,6 +178,16 @@ impl<W: Write> LspServer<W> {
             )?;
         }
         Ok(())
+    }
+
+    fn publish_import_error(&mut self) -> io::Result<()> {
+        let Some(message) = self.workspace.take_import_error() else {
+            return Ok(());
+        };
+        self.send_notification(
+            "window/logMessage",
+            &json!({ "type": 1, "message": message }),
+        )
     }
 
     fn respond(&mut self, id: Option<Value>, result: &Value) -> io::Result<()> {
@@ -181,6 +206,20 @@ impl<W: Write> LspServer<W> {
             "jsonrpc": "2.0",
             "method": method,
             "params": params,
+        }))
+    }
+
+    fn respond_error(&mut self, id: Option<Value>, code: i32, message: &str) -> io::Result<()> {
+        let Some(id) = id else {
+            return Ok(());
+        };
+        self.write_json(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": code,
+                "message": message,
+            },
         }))
     }
 
@@ -446,7 +485,9 @@ fn semantic_tokens_result(workspace: &LspWorkspace, message: &Value) -> Value {
         data.extend([
             delta_line,
             delta_column,
-            token.span.end.saturating_sub(token.span.start),
+            source.text[token.span.start..token.span.end]
+                .encode_utf16()
+                .count(),
             match token.kind {
                 SemanticTokenKind::Type => 0,
                 SemanticTokenKind::Interface => 1,
@@ -563,9 +604,17 @@ fn definition_label(workspace: &LspWorkspace, definition: &DefinitionLocation) -
     Some(format!("{path}:{}:{}", position.line, position.column))
 }
 
-fn lsp_diagnostic(diagnostic: LocatedDiagnostic) -> Value {
+fn lsp_diagnostic(diagnostic: LocatedDiagnostic, source: Option<&str>) -> Value {
+    let range = diagnostic
+        .span
+        .and_then(|span| source.map(|source| lsp_range_from_span(source, span)))
+        .unwrap_or_else(|| {
+            diagnostic
+                .range
+                .map_or_else(zero_range, |range| lsp_range(&range))
+        });
     json!({
-        "range": diagnostic.range.map_or_else(zero_range, |range| lsp_range(&range)),
+        "range": range,
         "severity": severity_number(&diagnostic.severity),
         "source": "ysa",
         "message": diagnostic.message,
@@ -658,13 +707,17 @@ fn offset_for_lsp_position(text: &str, line: usize, character: usize) -> usize {
             line_start = index + ch.len_utf8();
         }
     }
-    let line_text = &text[line_start..];
-    line_start
-        + line_text
-            .chars()
-            .take(character)
-            .map(char::len_utf8)
-            .sum::<usize>()
+    let line_text = text[line_start..]
+        .split_once('\n')
+        .map_or(&text[line_start..], |(line, _)| line);
+    let mut utf16_offset = 0usize;
+    for (byte_offset, ch) in line_text.char_indices() {
+        if utf16_offset >= character {
+            return line_start + byte_offset;
+        }
+        utf16_offset += ch.len_utf16();
+    }
+    line_start + line_text.len()
 }
 
 fn line_column_for_offset(text: &str, offset: usize) -> LineColumn {
@@ -676,7 +729,7 @@ fn line_column_for_offset(text: &str, offset: usize) -> LineColumn {
             line += 1;
             column = 1;
         } else {
-            column += 1;
+            column += ch.len_utf16();
         }
     }
     LineColumn { line, column }
@@ -686,7 +739,7 @@ fn line_column_for_offset(text: &str, offset: usize) -> LineColumn {
 mod tests {
     use std::fmt::Debug;
 
-    use super::{LspServer, offset_for_lsp_position, read_message};
+    use super::{LspServer, line_column_for_offset, offset_for_lsp_position, read_message};
 
     trait Required<T> {
         fn required(self) -> T;
@@ -720,8 +773,25 @@ mod tests {
     }
 
     #[test]
-    fn lsp_position_maps_to_byte_offsets() {
+    fn lsp_position_maps_utf16_units_to_byte_offsets() {
         assert_eq!(offset_for_lsp_position("one\ntwo\n", 1, 2), 6);
+        assert_eq!(offset_for_lsp_position("😀x", 0, 2), 4);
+        assert_eq!(line_column_for_offset("😀x", 4).column, 3);
+    }
+
+    #[test]
+    fn unknown_request_returns_method_not_found() {
+        let request = r#"{"jsonrpc":"2.0","id":99,"method":"ysa/unknown","params":{}}"#;
+        let input = format!("Content-Length: {}\r\n\r\n{}", request.len(), request);
+        let mut output = Vec::new();
+
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
+
+        let messages = framed_output_messages(&output);
+        assert_eq!(response_with_id(&messages, 99)["error"]["code"], -32601);
     }
 
     #[test]
@@ -1286,7 +1356,7 @@ mod tests {
 
     #[test]
     fn completion_response_lists_builtins() {
-        let source = "main :: proc() i32 {\n    target :: @tar\n    return 0\n}\n";
+        let source = "main :: proc() i32 {\n    value :: @imp\n    return 0\n}\n";
         let input = framed_messages([
             did_open_message("src/main.ysa", source),
             serde_json::json!({
@@ -1295,7 +1365,7 @@ mod tests {
                 "method": "textDocument/completion",
                 "params": {
                     "textDocument": { "uri": "file://src/main.ysa" },
-                    "position": { "line": 1, "character": 18 },
+                    "position": { "line": 1, "character": 17 },
                 },
             })
             .to_string(),
@@ -1309,7 +1379,7 @@ mod tests {
 
         let response = String::from_utf8(output).required();
         assert!(response.contains("\"id\":11"));
-        assert!(response.contains("\"label\":\"@target\""));
+        assert!(response.contains("\"label\":\"@import\""));
     }
 
     #[test]
@@ -1428,6 +1498,151 @@ mod tests {
         assert!(response.contains("\"newText\":\"try \""));
     }
 
+    #[test]
+    fn std_vec_completion_preserves_the_element_type() {
+        let source = r#"std :: @import("std")
+main :: proc() i32 {
+    raw :: @createAlloc(.c_alloc)
+    list : mut std.vec.Vec(i32) = std.vec.Vec(i32).init(raw)
+    list.append(42)
+    return list.at(0)
+}
+"#;
+        let input = framed_messages([
+            did_open_message("src/main.ysa", source),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "textDocument/completion",
+                "params": {
+                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "position": { "line": 5, "character": 16 },
+                },
+            })
+            .to_string(),
+        ]);
+        let mut output = Vec::new();
+
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
+
+        let messages = framed_output_messages(&output);
+        let completion = &response_with_id(&messages, 30)["result"];
+        assert!(
+            completion
+                .as_array()
+                .required()
+                .iter()
+                .any(|item| item["label"] == "append"),
+            "{completion}"
+        );
+        assert!(
+            completion
+                .as_array()
+                .required()
+                .iter()
+                .any(|item| item["label"] == "storage" && item["detail"] == "[]mut i32"),
+            "{completion}"
+        );
+        assert!(
+            messages.iter().all(|message| {
+                message["method"] != "textDocument/publishDiagnostics"
+                    || message["params"]["diagnostics"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+            }),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn references_and_rename_return_all_resolved_occurrences() {
+        let source = "helper :: proc(value: i32) i32 { return value }\nmain :: proc() i32 {\n    return helper(1) + helper(2)\n}\n";
+        let document = serde_json::json!({ "uri": "file://src/main.ysa" });
+        let position = serde_json::json!({ "line": 2, "character": 11 });
+        let input = framed_messages([
+            did_open_message("src/main.ysa", source),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 31,
+                "method": "textDocument/references",
+                "params": { "textDocument": document, "position": position },
+            })
+            .to_string(),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 32,
+                "method": "textDocument/rename",
+                "params": {
+                    "textDocument": document,
+                    "position": position,
+                    "newName": "renamed",
+                },
+            })
+            .to_string(),
+        ]);
+        let mut output = Vec::new();
+
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
+
+        let messages = framed_output_messages(&output);
+        assert_eq!(
+            response_with_id(&messages, 31)["result"]
+                .as_array()
+                .required()
+                .len(),
+            3
+        );
+        let edits = &response_with_id(&messages, 32)["result"]["changes"]["file://src/main.ysa"];
+        assert_eq!(edits.as_array().required().len(), 3);
+        assert!(
+            edits
+                .as_array()
+                .required()
+                .iter()
+                .all(|edit| edit["newText"] == "renamed")
+        );
+    }
+
+    #[test]
+    fn formatting_returns_a_whole_document_edit() {
+        let source = "main::proc()i32{return 42}\n";
+        let input = framed_messages([
+            did_open_message("src/main.ysa", source),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 33,
+                "method": "textDocument/formatting",
+                "params": {
+                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "options": { "tabSize": 4, "insertSpaces": true },
+                },
+            })
+            .to_string(),
+        ]);
+        let mut output = Vec::new();
+
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
+
+        let messages = framed_output_messages(&output);
+        let edits = response_with_id(&messages, 33)["result"]
+            .as_array()
+            .required();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(
+            edits[0]["newText"],
+            "main :: proc() i32 {\n    return 42\n}\n"
+        );
+    }
+
     fn did_open_message(path: &str, source: &str) -> String {
         serde_json::json!({
             "jsonrpc": "2.0",
@@ -1451,5 +1666,20 @@ mod tests {
             framed.push_str(&message);
         }
         framed
+    }
+
+    fn framed_output_messages(mut output: &[u8]) -> Vec<serde_json::Value> {
+        let mut messages = Vec::new();
+        while let Some(message) = read_message(&mut output).required() {
+            messages.push(message);
+        }
+        messages
+    }
+
+    fn response_with_id(messages: &[serde_json::Value], id: u64) -> &serde_json::Value {
+        messages
+            .iter()
+            .find(|message| message["id"] == id)
+            .required()
     }
 }

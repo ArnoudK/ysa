@@ -1,0 +1,24 @@
+pub main :: proc() i64 {
+    a : mut i64 = 6
+    b : mut i64 = 7
+    sum : mut i64 = 0
+    @asm(
+        [
+            "mov $0, $1",
+            "add $0, $0, $2",
+        ],
+        out ("x0") sum,
+        in ("x1") a,
+        in ("x2") b,
+        clobber ("memory"),
+    )
+    @asm(["add $0, $0, $1"], inout ("x3") a, in ("x4") b)
+    doubled : mut i64 = 0
+    @asm(
+        ["add $2, $0, $1"],
+        in ("x0") sum,
+        in ("x1") a,
+        out ("x5") doubled,
+    )
+    return sum + doubled - 39
+}

@@ -1,0 +1,6 @@
+app :: @import("../../concurrent_data_processor/processor.ysa")
+std :: @import("std")
+
+pub main :: proc() i32 {
+    return app.run(std.io.sync(), @createAlloc(.c_alloc))
+}

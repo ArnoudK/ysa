@@ -1,0 +1,12 @@
+pub main :: proc() i64 {
+    @asm(
+        [
+            "movq $$60, %rax",
+            "movq $$9, %rdi",
+            "syscall",
+        ],
+        clobber ("rcx"),
+        clobber ("r11"),
+        noreturn,
+    )
+}

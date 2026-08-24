@@ -1,7 +1,4 @@
-use crate::{
-    AbiKind, AggregateType, AllocatorKind, ProcTypeParam, TargetArchValue, TargetKindValue,
-    TargetOsValue, Type,
-};
+use crate::{AbiKind, AggregateType, AllocatorKind, ProcTypeParam, Type};
 use std::sync::Arc;
 
 /// Performs the `substitute_type_args` semantic operation.
@@ -210,40 +207,6 @@ impl AbiKind {
     pub fn display(self) -> &'static str {
         match self {
             Self::C => ".c",
-        }
-    }
-}
-
-impl TargetKindValue {
-    /// Performs the `display` operation for this semantic value.
-    #[must_use]
-    pub fn display(self) -> &'static str {
-        match self {
-            Self::Native => ".native",
-            Self::JavaScript => ".javascript",
-        }
-    }
-}
-
-impl TargetArchValue {
-    /// Performs the `display` operation for this semantic value.
-    #[must_use]
-    pub fn display(self) -> &'static str {
-        match self {
-            Self::None => ".none",
-            Self::X86_64 => ".x86_64",
-            Self::Aarch64 => ".aarch64",
-        }
-    }
-}
-
-impl TargetOsValue {
-    /// Performs the `display` operation for this semantic value.
-    #[must_use]
-    pub fn display(self) -> &'static str {
-        match self {
-            Self::None => ".none",
-            Self::Linux => ".linux",
         }
     }
 }

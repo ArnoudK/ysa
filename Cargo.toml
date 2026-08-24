@@ -21,7 +21,7 @@ resolver = "2"
 [workspace.package]
 edition = "2024"
 version = "0.1.0"
-license = "MIT OR Apache-2.0"
+license = "0BSD"
 authors = ["ysa contributors"]
 
 [workspace.lints.rust]

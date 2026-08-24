@@ -221,7 +221,7 @@ pub fn collect_containers(heads: &[DeclHead], module_path: CanonicalPath) -> Vec
                 containers.push(Container {
                     container_id: item.container_id,
                     kind: match item.kind {
-                        AggregateKind::Struct => ContainerKind::Struct,
+                        AggregateKind::Struct | AggregateKind::Union => ContainerKind::Struct,
                         AggregateKind::Tag => ContainerKind::Tag,
                         AggregateKind::Flags(_) => ContainerKind::Flags,
                         AggregateKind::Opaque => ContainerKind::Opaque,
@@ -348,6 +348,9 @@ impl DeclCollector<'_> {
             syntax::ItemSyntax::Tag(item) => {
                 self.collect_tag(item, parent_container_id, parent_path, visibility);
             }
+            syntax::ItemSyntax::Union(item) => {
+                self.collect_union(item, parent_container_id, parent_path, visibility);
+            }
             syntax::ItemSyntax::Flags(item) => {
                 self.collect_flags(item, parent_container_id, parent_path, visibility);
             }
@@ -409,6 +412,42 @@ impl DeclCollector<'_> {
                 self.collect_item(nested_item, container_id, &canonical_path);
             }
         }
+    }
+
+    fn collect_union(
+        &mut self,
+        item: &syntax::UnionSyntax,
+        parent_container_id: ContainerId,
+        parent_path: &CanonicalPath,
+        visibility: Visibility,
+    ) {
+        let decl_id = self.next_decl_id();
+        let container_id = self.next_container_id();
+        let name = InternedName::from(item.name.as_str());
+        let canonical_path = parent_path.child_interned(&name);
+        let fields = item
+            .fields
+            .iter()
+            .map(|field| FieldDecl {
+                name: field.name.clone(),
+                definition_span: field.name_span,
+                mutable: false,
+                ty: lower_type(&field.ty),
+            })
+            .collect::<StructFields>();
+        self.heads.push(DeclHead::Struct(Arc::new(StructDecl {
+            decl_id,
+            container_id,
+            parent_container_id,
+            canonical_path,
+            generated_identity: None,
+            source_name: self.interner.name(&item.name, item.name_span),
+            name,
+            visibility,
+            kind: AggregateKind::Union,
+            note: item.note.clone(),
+            fields,
+        })));
     }
 
     fn collect_opaque(

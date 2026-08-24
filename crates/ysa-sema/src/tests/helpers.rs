@@ -105,14 +105,6 @@ pub fn assert_invalid_link_import_builtin_diagnostics(diagnostics: &[Diagnostic]
     assert!(
         diagnostics.iter().any(|diagnostic| matches!(
             &diagnostic.kind,
-            DiagnosticKind::BuiltinArgumentCountMismatch { builtin, expected }
-                if builtin == "@target" && expected == "no arguments" && diagnostic.span.is_some()
-        )),
-        "{diagnostics:?}"
-    );
-    assert!(
-        diagnostics.iter().any(|diagnostic| matches!(
-            &diagnostic.kind,
             DiagnosticKind::BuiltinArgumentExpectationMismatch {
                 builtin,
                 expectation,

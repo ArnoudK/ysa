@@ -1,5 +1,19 @@
 pub current :: @import("./current.ysa")
+pub builtin :: @import("builtin")
 pub backend :: current.file
+
+x86_64_flags :: @import("./linux/file_flags_x86_64.ysa")
+aarch64_flags :: @import("./linux/file_flags_aarch64.ysa")
+
+file_flags_for_target :: comptime proc() type {
+    match builtin.target.arch {
+        .x86_64 => { return x86_64_flags }
+        .aarch64 => { return aarch64_flags }
+        _ => { @compileError("file flags are unsupported on this architecture") }
+    }
+}
+
+file_flags :: file_flags_for_target()
 
 pub AT_FDCWD :: -100
 pub AT_REMOVEDIR :: 512
@@ -14,7 +28,7 @@ pub O_CREAT :: 64
 pub O_EXCL :: 128
 pub O_TRUNC :: 512
 pub O_APPEND :: 1024
-pub O_DIRECTORY :: 65536
+pub O_DIRECTORY :: file_flags.O_DIRECTORY
 
 pub SEEK_SET :: 0
 pub SEEK_CUR :: 1

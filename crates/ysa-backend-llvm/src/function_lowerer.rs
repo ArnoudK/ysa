@@ -224,11 +224,25 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
     }
 
     fn lower_statement(&mut self, statement: &Statement) -> Result<(), BackendError> {
-        match statement {
-            Statement::Assign { source, .. } | Statement::Eval { source, .. } => {
+        let source = match statement {
+            Statement::Assign { source, .. }
+            | Statement::Eval { source, .. }
+            | Statement::Asm { source, .. } => {
                 self.set_debug_location(source.span);
+                Some(source.span)
             }
-        }
+        };
+        self.lower_statement_inner(statement)
+            .map_err(|error| match source {
+                Some(span) => BackendError::Located {
+                    error: Box::new(error),
+                    span,
+                },
+                None => error,
+            })
+    }
+
+    fn lower_statement_inner(&mut self, statement: &Statement) -> Result<(), BackendError> {
         match statement {
             Statement::Assign { target, value, .. } => {
                 let ptr = self.lower_place_ptr(target)?;
@@ -236,6 +250,13 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 let value = self.lower_rvalue(value, Some(&target_ty))?;
                 self.store_value(ptr, &target_ty, value)
             }
+            Statement::Asm {
+                source: _,
+                template,
+                operands,
+                clobbers,
+                noreturn,
+            } => self.lower_asm_statement(template, operands, clobbers, *noreturn),
             Statement::Eval { value, .. } => match value {
                 Rvalue::GcEnable { .. } => Ok(()),
                 Rvalue::Call {

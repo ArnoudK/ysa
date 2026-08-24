@@ -1,0 +1,28 @@
+pub main :: proc() i64 {
+    big : i8 = 100
+    more : i8 = 100
+    sum : i8 = big +| more
+    low : i8 = -100
+    factor : i8 = 2
+    floor : i8 = low *| factor
+    umax : u8 = 250
+    inc : u8 = 10
+    capped : u8 = umax +| inc
+    match sum == 127 {
+        true => {
+            match floor == -128 {
+                true => {
+                    match capped == 255 {
+                        true => {
+                            return 9
+                        }
+                        false => {}
+                    }
+                }
+                false => {}
+            }
+        }
+        false => {}
+    }
+    return 1
+}

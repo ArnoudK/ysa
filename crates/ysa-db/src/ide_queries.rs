@@ -1,14 +1,17 @@
 //! Database-facing definition, completion, and hover queries.
 use ysa_diagnostics::{DiagnosticKind, Span, TypeMismatchGuidance};
 use ysa_sema::sema_visit::{SemaVisitor, walk_stmt};
-use ysa_sema::{AggregateKind, Decl, DeclHead, ModuleKey, Type, Visibility};
+use ysa_sema::{
+    AggregateKind, Decl, DeclHead, ModuleKey, ModuleRegistry, SemanticModule, StructInfo, Type,
+    Visibility, source_module_decl_table,
+};
 
 use super::{
     CodeAction, CompletionItem, Database, DefinitionLocation, HoverInfo, InlayHint, SemanticToken,
     SemanticTokenKind, SignatureHelp, SourceId, SourceProgram, builtin_completions,
     builtin_prefix_at, collect_local_completions_from_block, completion_struct_table, display_type,
     display_value, elaborated_module_query, expected_type_for_inferred_member,
-    final_typed_module_query, find_definition_note, full_typed_module_query, identifier_prefix_at,
+    final_typed_module_query, full_typed_module_query, identifier_prefix_at,
     imported_module_registry_query, inferred_member_prefix_at, is_member_name_at,
     member_completion_context, proc_expr_facts_query, resolved_expr_at, tag_variant_completions,
     type_references_query, typed_module_query,
@@ -402,16 +405,12 @@ impl Database {
                             let Some(info) = struct_table.get_aggregate(aggregate) else {
                                 return Vec::new();
                             };
-                            let mut fields = info.fields.values().collect::<Vec<_>>();
-                            fields.sort_by(|left, right| left.name.cmp(&right.name));
-                            return fields
-                                .into_iter()
-                                .filter(|field| field.name.starts_with(&context.prefix))
-                                .map(|field| CompletionItem {
-                                    label: field.name.clone(),
-                                    detail: Some(display_type(&field.ty)),
-                                })
-                                .collect();
+                            return aggregate_member_completions(
+                                &typed.module,
+                                &module_registry,
+                                info,
+                                &context.prefix,
+                            );
                         }
                         _ => {}
                     }
@@ -612,6 +611,99 @@ impl Database {
         let typed = full_typed_module_query(self, self.lookup_source(source_id));
         find_definition_note(&typed.module, definition.span)
     }
+}
+
+fn find_definition_note(module: &SemanticModule, definition: Span) -> Option<String> {
+    for decl in &module.decls {
+        match decl {
+            Decl::Struct(item) if item.source_name.span == definition => {
+                return item.note.as_ref().map(|note| note.join("\n"));
+            }
+            Decl::Const(item) => {
+                if item.source_name.span == definition {
+                    return item.note.as_ref().map(|note| note.join("\n"));
+                }
+            }
+            Decl::Protocol(item) => {
+                if item.source_name.span == definition {
+                    return item.note.as_ref().map(|note| note.join("\n"));
+                }
+                for method in &item.methods {
+                    if method.source_name.span == definition {
+                        return method.note.as_ref().map(|note| note.join("\n"));
+                    }
+                }
+            }
+            Decl::Proc(item) => {
+                if item.source_name.span == definition {
+                    return item.note.as_ref().map(|note| note.join("\n"));
+                }
+                for param in &item.params {
+                    if param.binding.definition_span == definition {
+                        return param.binding.note.as_ref().map(|note| note.join("\n"));
+                    }
+                }
+                if let Some(note) = find_binding_note_in_block(&item.body, definition) {
+                    return Some(note);
+                }
+            }
+            Decl::Struct(_) => {}
+        }
+    }
+    None
+}
+
+fn find_binding_note_in_block(block: &ysa_sema::Block, definition: Span) -> Option<String> {
+    for stmt in &block.statements {
+        if let ysa_sema::Stmt::Bind { binding, .. } = stmt
+            && binding.definition_span == definition
+        {
+            return binding.note.as_ref().map(|note| note.join("\n"));
+        }
+    }
+    None
+}
+
+fn aggregate_member_completions(
+    module: &SemanticModule,
+    module_registry: &ModuleRegistry,
+    info: &StructInfo,
+    prefix: &str,
+) -> Vec<CompletionItem> {
+    let mut items = info
+        .fields
+        .values()
+        .filter(|field| field.name.starts_with(prefix))
+        .map(|field| CompletionItem {
+            label: field.name.clone(),
+            detail: Some(display_type(&field.ty)),
+        })
+        .collect::<Vec<_>>();
+    let local_decls = source_module_decl_table(module);
+    let decls = if info.canonical_path.module == module.module_key {
+        Some(&local_decls)
+    } else {
+        module_registry
+            .get_by_module_key(&info.canonical_path.module)
+            .map(|module| &module.decls)
+    };
+    if let Some(decls) = decls {
+        items.extend(
+            decls
+                .iter()
+                .filter(|member| {
+                    member.owner_container_id == info.container_id
+                        && member.name.starts_with(prefix)
+                        && matches!(member.ty, Type::Proc { .. })
+                })
+                .map(|member| CompletionItem {
+                    label: member.name.to_string(),
+                    detail: Some(display_type(&member.ty)),
+                }),
+        );
+    }
+    items.sort_by(|left, right| left.label.cmp(&right.label));
+    items
 }
 
 struct InlayHintCollector<'a> {

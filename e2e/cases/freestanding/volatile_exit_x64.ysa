@@ -1,0 +1,23 @@
+@export(.c, "_start", start)
+
+start :: proc() void {
+    flag : mut u64 = 0
+    p : ^mut u64 = ^flag
+    @volatileStore(p, 42)
+    check : u64 = @volatileLoad(p)
+    exit(check)
+}
+
+exit :: proc(code : u64) void {
+    @asm(
+        [
+            "movq $$60, %rax",
+            "movq $0, %rdi",
+            "syscall",
+        ],
+        in ("rdi") code,
+        clobber ("rcx"),
+        clobber ("r11"),
+        noreturn,
+    )
+}

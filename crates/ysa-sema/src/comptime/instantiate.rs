@@ -95,11 +95,32 @@ pub(super) fn instantiate_block_syntax(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "every statement kind is instantiated explicitly"
+)]
 pub(super) fn instantiate_stmt_syntax(
     statement: &syntax::StmtSyntax,
     frame: &ComptimeFrame,
 ) -> syntax::StmtSyntax {
     match statement {
+        syntax::StmtSyntax::Asm(asm) => syntax::StmtSyntax::Asm(syntax::AsmStatementSyntax {
+            template_lines: asm.template_lines.clone(),
+            template_span: asm.template_span,
+            operands: asm
+                .operands
+                .iter()
+                .map(|operand| syntax::AsmOperandSyntax {
+                    direction: operand.direction,
+                    register: operand.register.clone(),
+                    register_span: operand.register_span,
+                    value: instantiate_expr_syntax(&operand.value, frame),
+                })
+                .collect(),
+            clobbers: asm.clobbers.clone(),
+            noreturn: asm.noreturn,
+            span: asm.span,
+        }),
         syntax::StmtSyntax::Binding(binding) => {
             syntax::StmtSyntax::Binding(syntax::BindingSyntax {
                 reassignable: binding.reassignable,
@@ -134,6 +155,7 @@ pub(super) fn instantiate_stmt_syntax(
                 .collect(),
         }),
         syntax::StmtSyntax::For(for_stmt) => syntax::StmtSyntax::For(syntax::ForSyntax {
+            label: for_stmt.label.clone(),
             source: match &for_stmt.source {
                 syntax::ForSourceSyntax::Expr(expr) => {
                     syntax::ForSourceSyntax::Expr(instantiate_expr_syntax(expr, frame))
@@ -152,6 +174,7 @@ pub(super) fn instantiate_stmt_syntax(
             body: instantiate_block_syntax(&for_stmt.body, frame),
         }),
         syntax::StmtSyntax::While(while_stmt) => syntax::StmtSyntax::While(syntax::WhileSyntax {
+            label: while_stmt.label.clone(),
             condition: instantiate_expr_syntax(&while_stmt.condition, frame),
             body: instantiate_block_syntax(&while_stmt.body, frame),
         }),
@@ -159,8 +182,14 @@ pub(super) fn instantiate_stmt_syntax(
             block: instantiate_block_syntax(block, frame),
             span: *span,
         },
-        syntax::StmtSyntax::Break(span) => syntax::StmtSyntax::Break(*span),
-        syntax::StmtSyntax::Continue(span) => syntax::StmtSyntax::Continue(*span),
+        syntax::StmtSyntax::Break { label, span } => syntax::StmtSyntax::Break {
+            label: label.clone(),
+            span: *span,
+        },
+        syntax::StmtSyntax::Continue { label, span } => syntax::StmtSyntax::Continue {
+            label: label.clone(),
+            span: *span,
+        },
         syntax::StmtSyntax::Give(expr) => {
             syntax::StmtSyntax::Give(instantiate_expr_syntax(expr, frame))
         }
@@ -600,24 +629,6 @@ pub(super) fn comptime_value_to_expr_syntax(value: &ComptimeValue) -> Option<syn
                 span: Span::new(0, 0),
             }))
         }
-        ComptimeValue::TargetKind(value) => {
-            Some(syntax::ExprSyntax::InferredMember(syntax::NameExprSyntax {
-                name: value.display().trim_start_matches('.').to_string(),
-                span: Span::new(0, 0),
-            }))
-        }
-        ComptimeValue::TargetArch(value) => {
-            Some(syntax::ExprSyntax::InferredMember(syntax::NameExprSyntax {
-                name: value.display().trim_start_matches('.').to_string(),
-                span: Span::new(0, 0),
-            }))
-        }
-        ComptimeValue::TargetOs(value) => {
-            Some(syntax::ExprSyntax::InferredMember(syntax::NameExprSyntax {
-                name: value.display().trim_start_matches('.').to_string(),
-                span: Span::new(0, 0),
-            }))
-        }
         ComptimeValue::Int(value) => Some(syntax::ExprSyntax::Int(*value, Span::new(0, 0))),
         ComptimeValue::Bool(value) => Some(syntax::ExprSyntax::Bool(*value, Span::new(0, 0))),
         ComptimeValue::String(value) => {
@@ -655,8 +666,7 @@ pub(super) fn comptime_value_to_expr_syntax(value: &ComptimeValue) -> Option<syn
         ComptimeValue::Type(_) => {
             comptime_value_to_type_syntax(value).and_then(type_syntax_to_expr_syntax)
         }
-        ComptimeValue::Target(_)
-        | ComptimeValue::Link(_)
+        ComptimeValue::Link(_)
         | ComptimeValue::LinkSet(_)
         | ComptimeValue::StructValue(_)
         | ComptimeValue::Variant {
@@ -696,12 +706,7 @@ pub(super) fn type_syntax_to_expr_syntax(ty: syntax::TypeSyntax) -> Option<synta
             }
             Some(expr)
         }
-        syntax::TypeSyntax::Call {
-            callee,
-            args,
-            span: _,
-            ..
-        } => {
+        syntax::TypeSyntax::Call { callee, args, .. } => {
             let callee = type_syntax_to_expr_syntax(syntax::TypeSyntax::Path {
                 segments: callee,
                 span: Span::new(0, 0),

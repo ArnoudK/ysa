@@ -89,7 +89,14 @@ fn compile_path_with_target(
     target: Option<Target>,
 ) -> Result<CompileOutput, std::io::Error> {
     let path = path.into();
-    compile_path_source_with_target(&path, None, target)
+    let target = target.or_else(Target::host).ok_or_else(|| {
+        std::io::Error::other(format!(
+            "YSA does not support host `{}-{}`",
+            std::env::consts::ARCH,
+            std::env::consts::OS
+        ))
+    })?;
+    compile_path_source_with_target(&path, None, Some(target))
 }
 
 pub(crate) fn compile_path_source_with_target(

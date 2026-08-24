@@ -1,0 +1,39 @@
+Packet :: struct {
+    kind : u8,
+    length : u16,
+    payload : u32,
+    total : u64,
+}
+
+pub main :: proc() i64 {
+    match @offsetOf(Packet, "kind") == 0 {
+        false => { return 1 }
+        true => {}
+    }
+    match @offsetOf(Packet, "length") == 2 {
+        false => { return 2 }
+        true => {}
+    }
+    match @offsetOf(Packet, "payload") == 4 {
+        false => { return 3 }
+        true => {}
+    }
+    match @offsetOf(Packet, "total") == 8 {
+        false => { return 4 }
+        true => {}
+    }
+    match @sizeOf(Packet) == 16 {
+        false => { return 5 }
+        true => {}
+    }
+    match @alignOf(Packet) == 8 {
+        false => { return 6 }
+        true => {}
+    }
+    packet : mut Packet = Packet.{kind: 7, length: 8, payload: 9, total: 10}
+    match packet.total == 10 {
+        false => { return 7 }
+        true => {}
+    }
+    return 0
+}

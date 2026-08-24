@@ -66,6 +66,9 @@ actions.
 Parser and semantic errors are ordinary diagnostics. Backend failures keep the
 source span and partial LLVM IR when available.
 
+FFI is the only boundary that can depend on external safety rules. All other
+invalid operations must become diagnostics or defined runtime traps.
+
 Internal table corruption and impossible MIR states are compiler bugs. They do
 not define language behavior and must not trigger a fallback implementation.
 
@@ -73,7 +76,7 @@ not define language behavior and must not trigger a fallback implementation.
 
 The workspace uses unit tests, discovered end-to-end cases, front-end fuzzing,
 MIR fuzzing, sanitizers, benchmark budgets, and repeated threaded-GC stress.
-Native release validation runs on Linux x86_64 and AArch64.
+Native validation runs on Linux x86_64 and AArch64.
 
 See [LLVM Backend](llvm-backend.md) for native lowering. See
-[Getting Started](getting-started.md) for project and release commands.
+[Getting Started](getting-started.md) for project commands.

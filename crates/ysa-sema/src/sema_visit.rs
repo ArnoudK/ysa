@@ -34,6 +34,11 @@ where
     V: SemaVisitor<'a> + ?Sized,
 {
     match statement {
+        Stmt::Asm(asm) => {
+            for operand in &asm.operands {
+                visitor.visit_expr(&operand.value);
+            }
+        }
         Stmt::Bind { value, .. } => visitor.visit_expr(value),
         Stmt::Assign { value, .. } | Stmt::Give { value, .. } => {
             visitor.visit_expr(value);
@@ -176,6 +181,11 @@ where
     V: SemaFolder + ?Sized,
 {
     match statement {
+        Stmt::Asm(asm) => {
+            for operand in &mut asm.operands {
+                folder.fold_expr(&mut operand.value);
+            }
+        }
         Stmt::Bind { value, .. } => folder.fold_expr(value),
         Stmt::Assign { target, value, .. } => {
             folder.fold_place(target);

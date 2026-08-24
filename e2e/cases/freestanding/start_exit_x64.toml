@@ -1,0 +1,6 @@
+status = 0
+stdout = ""
+stderr = ""
+interpreter = false
+interpreter_reason = "freestanding executables define their own _start and cannot run in the MIR runtime"
+targets = ["x86_64-linux"]

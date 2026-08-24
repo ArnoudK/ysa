@@ -83,6 +83,8 @@ pub enum AggregateKind {
     Tag,
     /// A nominal fixed-width set of independent bits.
     Flags(FlagsRepr),
+    /// An untagged union with overlapping plain-data members.
+    Union,
     /// A module-owned handle whose representation is intentionally unavailable.
     Opaque,
 }

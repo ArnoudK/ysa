@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use ysa_diagnostics::{Diagnostic, SliceRangeBound, Span, TypeMismatchGuidance};
+use ysa_diagnostics::{Diagnostic, Span, TypeMismatchGuidance};
 use ysa_syntax as syntax;
 
 use crate::{
@@ -13,9 +13,8 @@ use crate::{
     ForStmt, MatchArm, MatchPattern, MemoryOrder, ModuleId, ModuleKey, ModuleRegistry, Name,
     ParamMode, Place, PlaceProjection, PlaceProjections, ProcBodyResult, ProcDecl, ProcHead,
     ProcParam, ProcTypeParam, ProtocolConstraint, ProtocolDecl, ResolvedKind, ResolvedName,
-    SemanticModule, SpecializationUse, Stmt, StructTable, Symbol, SymbolInterner, TargetArchValue,
-    TargetKindValue, TargetOsValue, Type, TypeReference, TypedModule, Value, WhileStmt,
-    builtin_module_registry,
+    SemanticModule, SpecializationUse, Stmt, StructTable, Symbol, SymbolInterner, Type,
+    TypeReference, TypedModule, Value, WhileStmt, builtin_module_registry,
     builtins::resolve_import_target,
     collect_decl_table,
     comptime::format_comptime_arg_syntax,
@@ -63,6 +62,7 @@ struct Analyzer {
     expr_facts: Vec<ExprFact>,
     specialization_uses: Vec<SpecializationUse>,
     diagnostics: Vec<Diagnostic>,
+    loop_labels: Vec<Option<(String, Span)>>,
 }
 
 #[derive(Clone, Copy)]
@@ -127,6 +127,11 @@ mod block;
 mod builtins;
 mod calls;
 mod expr;
+mod expr_access;
+mod expr_aggregates;
+mod expr_calls;
+mod expr_control;
+mod expr_literals;
 mod patterns;
 mod place;
 mod resolution;
@@ -140,7 +145,6 @@ use self::{
     builtins::{
         abi_kind_for_member, allocator_kind_for_member, builtin_method_name_for_receiver,
         evaluate_builtin_call, extern_proc_type, gc_length_argument_valid, proc_value_type,
-        target_arch_for_member, target_kind_for_member, target_os_for_member,
     },
     patterns::{PatternCoverage, lookup_field_decl, lookup_field_type},
     resolution::{
@@ -169,14 +173,7 @@ fn classify_runtime_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
         ParamMode::Comptime
     } else {
         match ty {
-            Type::Type
-            | Type::Abi
-            | Type::Target
-            | Type::TargetKind
-            | Type::TargetArch
-            | Type::TargetOs
-            | Type::Link
-            | Type::LinkSet => ParamMode::Comptime,
+            Type::Type | Type::Abi | Type::Link | Type::LinkSet => ParamMode::Comptime,
             _ => ParamMode::Runtime,
         }
     }

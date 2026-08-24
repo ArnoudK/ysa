@@ -632,6 +632,7 @@ dependencies = [
 name = "ysa-cli"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "ysa-backend-llvm",
  "ysa-diagnostics",
  "ysa-driver",

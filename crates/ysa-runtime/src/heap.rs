@@ -1,3 +1,5 @@
+use ysa_sema::Type;
+
 use std::collections::HashSet;
 
 use ysa_diagnostics::Span;
@@ -15,7 +17,7 @@ pub(crate) struct RuntimeFrame {
     pub(crate) locals: RuntimeLocals,
     pub(crate) allocations: Vec<RuntimeAllocationId>,
     pub(crate) gc_enabled: bool,
-    function: FunctionId,
+    pub(crate) function: FunctionId,
     live_locals: Vec<bool>,
 }
 
@@ -174,6 +176,8 @@ pub(crate) struct RuntimeHeap {
 
 pub(crate) struct RuntimeAllocation {
     pub(crate) allocator: AllocatorKind,
+    /// Declared element type, used to decode union member projections.
+    pub(crate) element_type: Option<Type>,
     pub(crate) elements: Vec<RuntimeValue>,
 }
 
@@ -204,10 +208,12 @@ impl RuntimeHeap {
         &mut self,
         allocator: AllocatorKind,
         elements: Vec<RuntimeValue>,
+        element_type: Option<Type>,
     ) -> Option<RuntimeAllocationId> {
         let id = RuntimeAllocationId(u64::try_from(self.allocations.len()).ok()?);
         self.allocations.push(Some(RuntimeAllocation {
             allocator,
+            element_type,
             elements,
         }));
         Some(id)
@@ -302,6 +308,8 @@ impl RuntimeHeap {
             | RuntimeValue::Gc
             | RuntimeValue::String(_)
             | RuntimeValue::Unit
+            // Unions hold scalar plain data only; no traced edges.
+            | RuntimeValue::Union { .. }
             | RuntimeValue::Pointer(
                 RuntimePointer::Dangling
                 | RuntimePointer::String { .. }

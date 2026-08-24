@@ -12,6 +12,9 @@ use crate::{
 struct ResolvedRuntimePlace {
     root: RuntimePlaceRoot,
     projections: Vec<Projection>,
+    /// Declared type of the place after all projections, when known. Used to
+    /// decode union member reads and encode union member writes.
+    root_ty: Option<Type>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -28,22 +31,88 @@ enum RuntimePlaceRoot {
 }
 
 pub(crate) fn eval_place(
+    module: &MirModule,
     place: &Place,
     frame: RuntimeFrameId,
     state: &RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
-    let resolved = resolve_runtime_place(place, frame, state, None, None)?;
-    eval_resolved_place(&resolved, state)
+    let resolved = resolve_runtime_place(module, place, frame, state, None, None)?;
+    eval_resolved_union_aware(module, &resolved, state)
+}
+
+/// Evaluates a resolved place, decoding union member storage at field steps.
+///
+/// The walked declared type starts at the resolved root's type and advances
+/// through each projection; whenever the current value is union storage, the
+/// next field projection reinterprets its bits as the member type.
+fn eval_resolved_union_aware(
+    module: &MirModule,
+    resolved: &ResolvedRuntimePlace,
+    state: &RuntimeState,
+) -> Result<RuntimeValue, RuntimeError> {
+    let Some(mut walked_ty) = resolved.root_ty.clone() else {
+        return eval_resolved_place(resolved, state);
+    };
+    let mut value = eval_place_root(resolved.root, state)?;
+    for projection in &resolved.projections {
+        match projection {
+            Projection::Field(index) => {
+                let member_ty = module
+                    .projected_field_type(&walked_ty, *index)
+                    .map_err(|error| RuntimeError::message(error.message, None, None))?;
+                if let RuntimeValue::Union { bits } = value {
+                    value = crate::union::bits_to_scalar(bits, &member_ty);
+                } else {
+                    value = eval_value_projection(value, projection)?;
+                }
+                walked_ty = member_ty;
+            }
+            Projection::Index(_) => {
+                advance_walked_index_type(&mut walked_ty)?;
+                value = eval_value_projection(value, projection)?;
+            }
+            Projection::Deref => {
+                return Err(RuntimeError::message(
+                    "runtime dereference must be resolved before place evaluation",
+                    None,
+                    None,
+                ));
+            }
+        }
+    }
+    Ok(value)
+}
+
+/// Steps a walked type through one index projection onto its element type.
+fn advance_walked_index_type(walked_ty: &mut Type) -> Result<(), RuntimeError> {
+    let element = match walked_ty {
+        Type::FixedArray { element, .. }
+        | Type::Slice { element, .. }
+        | Type::UnknownArray { element, .. } => element.as_ref().clone(),
+        other => {
+            return Err(RuntimeError::message(
+                format!(
+                    "runtime index projection requires a sequence type, found `{}`",
+                    other.display()
+                ),
+                None,
+                None,
+            ));
+        }
+    };
+    *walked_ty = element;
+    Ok(())
 }
 
 pub(crate) fn address_of_place(
+    module: &MirModule,
     place: &Place,
     frame: RuntimeFrameId,
     state: &RuntimeState,
     source_path: Option<String>,
     span: Option<Span>,
 ) -> Result<RuntimePointer, RuntimeError> {
-    let resolved = resolve_runtime_place(place, frame, state, source_path, span)?;
+    let resolved = resolve_runtime_place(module, place, frame, state, source_path, span)?;
     Ok(match resolved.root {
         RuntimePlaceRoot::StringByte(_) => {
             return Err(RuntimeError::message(
@@ -69,6 +138,7 @@ pub(crate) fn address_of_place(
 }
 
 pub(crate) fn eval_pointer(
+    module: &MirModule,
     pointer: &RuntimePointer,
     state: &RuntimeState,
     source_path: Option<String>,
@@ -84,11 +154,12 @@ pub(crate) fn eval_pointer(
                 RuntimeError::message("runtime string pointer is out of bounds", source_path, span)
             });
     }
-    let resolved = resolved_pointer(pointer, source_path, span)?;
-    eval_resolved_place(&resolved, state)
+    let resolved = resolved_pointer(module, pointer, state);
+    eval_resolved_union_aware(module, &resolved, state)
 }
 
 pub(crate) fn assign_pointer(
+    module: &MirModule,
     pointer: &RuntimePointer,
     value: RuntimeValue,
     state: &mut RuntimeState,
@@ -102,48 +173,152 @@ pub(crate) fn assign_pointer(
             span,
         ));
     }
-    let resolved = resolved_pointer(pointer, source_path.clone(), span)?;
-    assign_resolved_place(&resolved, value, state, source_path, span)
+    let resolved = resolved_pointer(module, pointer, state);
+    let start_ty = pointer_root_type(module, pointer, state);
+    match union_member_write(
+        module,
+        start_ty.as_ref(),
+        &resolved.projections,
+        &value,
+        source_path.as_ref(),
+        span,
+    ) {
+        Some(Ok(encoded)) => {
+            let mut truncated = resolved;
+            truncated.projections.pop();
+            truncated.root_ty = None;
+            assign_resolved_place(&truncated, encoded, state, source_path, span)
+        }
+        Some(Err(error)) => Err(error),
+        None => assign_resolved_place(&resolved, value, state, source_path, span),
+    }
+}
+
+/// Returns the declared type of a frame local, when the frame is live.
+fn pointer_root_declared_type(
+    module: &MirModule,
+    state: &RuntimeState,
+    frame: RuntimeFrameId,
+    local: LocalId,
+) -> Option<Type> {
+    let function_id = state.frame(frame)?.function;
+    let function = module.function(function_id)?;
+    function.locals.get(local.0 as usize).map(|l| l.ty.clone())
+}
+
+/// Returns the declared root type behind a runtime pointer, when known.
+fn pointer_root_type(
+    module: &MirModule,
+    pointer: &RuntimePointer,
+    state: &RuntimeState,
+) -> Option<Type> {
+    match pointer {
+        RuntimePointer::Frame { frame, local, .. } => {
+            let function_id = state.frame(*frame)?.function;
+            let function = module.function(function_id)?;
+            Some(function.locals.get(local.0 as usize)?.ty.clone())
+        }
+        RuntimePointer::Heap { allocation, .. } => {
+            state.heap.allocation(*allocation)?.element_type.clone()
+        }
+        _ => None,
+    }
+}
+
+/// Encodes a union member write into whole-union storage replacement.
+///
+/// Returns `None` when the write does not target a union member; `Some(Ok)`
+/// yields the encoded union value to store through the truncated place.
+fn union_member_write(
+    module: &MirModule,
+    start_ty: Option<&Type>,
+    projections: &[Projection],
+    value: &RuntimeValue,
+    source_path: Option<&String>,
+    span: Option<Span>,
+) -> Option<Result<RuntimeValue, RuntimeError>> {
+    let Projection::Field(_) = projections.last()? else {
+        return None;
+    };
+    let mut walked = start_ty.cloned()?;
+    for projection in &projections[..projections.len() - 1] {
+        match projection {
+            Projection::Field(index) => {
+                walked = module.projected_field_type(&walked.clone(), *index).ok()?;
+            }
+            Projection::Index(_) => {
+                let mut walked_mut = walked;
+                advance_walked_index_type(&mut walked_mut).ok()?;
+                walked = walked_mut;
+            }
+            Projection::Deref => return None,
+        }
+    }
+    let Type::Aggregate(aggregate) = &walked else {
+        return None;
+    };
+    let is_union = module
+        .structs
+        .get_aggregate(aggregate)
+        .is_some_and(|shape| shape.kind == ysa_mir::MirAggregateKind::Union);
+    if !is_union {
+        return None;
+    }
+    let member_ty = module
+        .projected_field_type(
+            &walked,
+            match projections.last()? {
+                Projection::Field(index) => *index,
+                _ => return None,
+            },
+        )
+        .ok()?;
+    match crate::union::scalar_to_bits(value, &member_ty, source_path, span) {
+        Ok(bits) => Some(Ok(RuntimeValue::Union { bits })),
+        Err(error) => Some(Err(error)),
+    }
 }
 
 fn resolved_pointer(
+    module: &MirModule,
     pointer: &RuntimePointer,
-    source_path: Option<String>,
-    span: Option<Span>,
-) -> Result<ResolvedRuntimePlace, RuntimeError> {
-    match pointer {
-        RuntimePointer::Frame {
-            frame,
-            local,
-            projections,
-        } => Ok(ResolvedRuntimePlace {
-            root: RuntimePlaceRoot::Frame {
-                frame: *frame,
-                local: *local,
-            },
-            projections: projections.clone(),
-        }),
+    state: &RuntimeState,
+) -> ResolvedRuntimePlace {
+    let root_ty = match pointer {
+        RuntimePointer::Frame { frame, local, .. } => {
+            pointer_root_declared_type(module, state, *frame, *local)
+        }
+        RuntimePointer::Heap { allocation, .. } => state
+            .heap
+            .allocation(*allocation)
+            .and_then(|record| record.element_type.clone()),
+        _ => None,
+    };
+    let root = match pointer {
+        RuntimePointer::Frame { frame, local, .. } => RuntimePlaceRoot::Frame {
+            frame: *frame,
+            local: *local,
+        },
         RuntimePointer::Heap {
             allocation,
             element_index,
-            projections,
-        } => Ok(ResolvedRuntimePlace {
-            root: RuntimePlaceRoot::Heap {
-                allocation: *allocation,
-                element_index: *element_index,
-            },
-            projections: projections.clone(),
-        }),
-        RuntimePointer::Dangling => Err(RuntimeError::message(
-            "atomic operation used a dangling pointer",
-            source_path,
-            span,
-        )),
-        RuntimePointer::String { .. } => Err(RuntimeError::message(
-            "runtime string pointer cannot be resolved as mutable storage",
-            source_path,
-            span,
-        )),
+            ..
+        } => RuntimePlaceRoot::Heap {
+            allocation: *allocation,
+            element_index: *element_index,
+        },
+        _ => {
+            return ResolvedRuntimePlace {
+                root: RuntimePlaceRoot::StringByte(0),
+                projections: Vec::new(),
+                root_ty: None,
+            };
+        }
+    };
+    ResolvedRuntimePlace {
+        root,
+        projections: pointer.projections().to_vec(),
+        root_ty,
     }
 }
 
@@ -167,9 +342,28 @@ pub(crate) fn assign_place(
         source_path,
         span,
     } = context;
-    let resolved = resolve_runtime_place(place, frame, state, source_path.clone(), span)?;
+    let resolved = resolve_runtime_place(module, place, frame, state, source_path.clone(), span)?;
     let target_ty = place_target_type(module, place, &root_ty, source_path.as_ref(), span)?;
     let value = coerce_runtime_value(value, &target_ty, source_path.clone(), span)?;
+    if resolved.projections.last().is_some() {
+        match union_member_write(
+            module,
+            Some(&root_ty),
+            &resolved.projections,
+            &value,
+            source_path.as_ref(),
+            span,
+        ) {
+            Some(Ok(encoded)) => {
+                let mut truncated = resolved;
+                truncated.projections.pop();
+                truncated.root_ty = None;
+                return assign_resolved_place(&truncated, encoded, state, source_path, span);
+            }
+            Some(Err(error)) => return Err(error),
+            None => {}
+        }
+    }
     assign_resolved_place(&resolved, value, state, source_path, span)
 }
 
@@ -289,31 +483,50 @@ fn assign_resolved_place(
 }
 
 fn resolve_runtime_place(
+    module: &MirModule,
     place: &Place,
     frame: RuntimeFrameId,
     state: &RuntimeState,
     source_path: Option<String>,
     span: Option<Span>,
 ) -> Result<ResolvedRuntimePlace, RuntimeError> {
+    let function_id = state
+        .frame(frame)
+        .ok_or_else(|| RuntimeError::message("runtime frame is no longer live", None, None))?
+        .function;
+    let function = module
+        .function(function_id)
+        .ok_or_else(|| RuntimeError::message("runtime frame function is missing", None, None))?;
+    // The stored root type is the declared type of the root local; the
+    // union-aware walkers step it through the projections themselves.
+    let root_ty = function
+        .locals
+        .get(place.local.0 as usize)
+        .map(|local| local.ty.clone());
     let mut resolved = ResolvedRuntimePlace {
         root: RuntimePlaceRoot::Frame {
             frame,
             local: place.local,
         },
         projections: Vec::new(),
+        root_ty: root_ty.clone(),
     };
 
     for projection in &place.projections {
         match projection {
-            Projection::Field(index) => resolved.projections.push(Projection::Field(*index)),
-            Projection::Index(index) => resolve_index_projection(
-                &mut resolved,
-                index,
-                frame,
-                state,
-                source_path.clone(),
-                span,
-            )?,
+            Projection::Field(index) => {
+                resolved.projections.push(Projection::Field(*index));
+            }
+            Projection::Index(index) => {
+                resolve_index_projection(
+                    &mut resolved,
+                    index,
+                    frame,
+                    state,
+                    source_path.clone(),
+                    span,
+                )?;
+            }
             Projection::Deref => {
                 let pointer_value = eval_resolved_place(&resolved, state)?;
                 let RuntimeValue::Pointer(pointer) = pointer_value else {
@@ -339,12 +552,16 @@ fn resolve_runtime_place(
                         ));
                     }
                     RuntimePointer::Frame {
-                        frame,
+                        frame: inner_frame,
                         local,
                         projections,
                     } => ResolvedRuntimePlace {
-                        root: RuntimePlaceRoot::Frame { frame, local },
+                        root: RuntimePlaceRoot::Frame {
+                            frame: inner_frame,
+                            local,
+                        },
                         projections,
+                        root_ty: pointer_root_declared_type(module, state, inner_frame, local),
                     },
                     RuntimePointer::Heap {
                         allocation,
@@ -356,6 +573,10 @@ fn resolve_runtime_place(
                             element_index,
                         },
                         projections,
+                        root_ty: state
+                            .heap
+                            .allocation(allocation)
+                            .and_then(|record| record.element_type.clone()),
                     },
                 };
             }
@@ -365,6 +586,10 @@ fn resolve_runtime_place(
     Ok(resolved)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "index resolution covers slices, arrays, and their bounds checks"
+)]
 fn resolve_index_projection(
     resolved: &mut ResolvedRuntimePlace,
     place_index: &PlaceIndex,
@@ -405,6 +630,7 @@ fn resolve_index_projection(
                     element_index: slice.offset + index,
                 },
                 projections: Vec::new(),
+                root_ty: None,
             };
         }
         RuntimeValue::Pointer(RuntimePointer::Heap {
@@ -418,6 +644,7 @@ fn resolve_index_projection(
                     element_index: element_index + index,
                 },
                 projections: Vec::new(),
+                root_ty: None,
             };
         }
         RuntimeValue::Pointer(RuntimePointer::Dangling) => {
@@ -437,6 +664,7 @@ fn resolve_index_projection(
             *resolved = ResolvedRuntimePlace {
                 root: RuntimePlaceRoot::StringByte(byte),
                 projections: Vec::new(),
+                root_ty: None,
             };
         }
         RuntimeValue::Pointer(RuntimePointer::Frame { .. } | RuntimePointer::Heap { .. }) => {
@@ -649,6 +877,7 @@ fn runtime_value_kind(value: &RuntimeValue) -> &'static str {
         RuntimeValue::Bool(_) => "boolean",
         RuntimeValue::String(_) => "string",
         RuntimeValue::Struct(_) => "struct",
+        RuntimeValue::Union { .. } => "union",
         RuntimeValue::Option(_) => "option",
         RuntimeValue::Slice(_) => "slice",
         RuntimeValue::Pointer(_) => "pointer",
@@ -673,6 +902,10 @@ pub(crate) fn place_target_type(
         .map_err(|error| RuntimeError::message(error.message, source_path.cloned(), span))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "runtime coercion rules are enumerated per target type"
+)]
 pub(crate) fn coerce_runtime_value(
     value: RuntimeValue,
     ty: &Type,
@@ -698,7 +931,9 @@ pub(crate) fn coerce_runtime_value(
             .map_err(|_| {
                 RuntimeError::message("integer value does not fit in `i32`", source_path, span)
             }),
-        (RuntimeValue::Int(value), Type::I64 | Type::ConstInt) => Ok(RuntimeValue::Int(value)),
+        (RuntimeValue::Int(value), Type::I64 | Type::ISize | Type::ConstInt) => {
+            Ok(RuntimeValue::Int(value))
+        }
         (RuntimeValue::Int(value), Type::U8) => u8::try_from(value)
             .map(|value| RuntimeValue::Int(i64::from(value)))
             .map_err(|_| {
@@ -714,7 +949,7 @@ pub(crate) fn coerce_runtime_value(
             .map_err(|_| {
                 RuntimeError::message("integer value does not fit in `u32`", source_path, span)
             }),
-        (RuntimeValue::Int(value), Type::U64) => u64::try_from(value)
+        (RuntimeValue::Int(value), Type::U64 | Type::USize) => u64::try_from(value)
             .map_err(|_| {
                 RuntimeError::message(
                     "integer value does not fit in unsigned type",
@@ -752,7 +987,10 @@ pub(crate) fn coerce_runtime_value(
         | (value @ RuntimeValue::String(_), Type::String)
         | (value @ RuntimeValue::Allocator(_), Type::Allocator)
         | (value @ RuntimeValue::Gc, Type::Gc)
-        | (value @ RuntimeValue::Struct(_), Type::Aggregate(_) | Type::FixedArray { .. })
+        | (
+            value @ (RuntimeValue::Struct(_) | RuntimeValue::Union { .. }),
+            Type::Aggregate(_) | Type::FixedArray { .. },
+        )
         | (value @ RuntimeValue::Slice(_), Type::Slice { .. })
         | (value @ RuntimeValue::Pointer(_), Type::Pointer { .. } | Type::UnknownArray { .. })
         | (value @ (RuntimeValue::ProcRef(_) | RuntimeValue::Closure { .. }), Type::Proc { .. })
@@ -782,6 +1020,8 @@ pub(crate) fn coerce_runtime_value(
 
 pub(crate) fn statement_span(statement: &Statement) -> Span {
     match statement {
-        Statement::Assign { source, .. } | Statement::Eval { source, .. } => source.span,
+        Statement::Asm { source, .. }
+        | Statement::Assign { source, .. }
+        | Statement::Eval { source, .. } => source.span,
     }
 }

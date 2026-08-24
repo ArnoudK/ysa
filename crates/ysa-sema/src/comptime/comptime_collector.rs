@@ -47,7 +47,8 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
             | syntax::ItemSyntax::Flags(_)
             | syntax::ItemSyntax::Protocol(_)
             | syntax::ItemSyntax::Error(_)
-            | syntax::ItemSyntax::Opaque(_) => {}
+            | syntax::ItemSyntax::Opaque(_)
+            | syntax::ItemSyntax::Union(_) => {}
             syntax::ItemSyntax::Proc(proc) => self.collect_proc(proc, container_id),
         }
     }
@@ -163,7 +164,9 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 }
             }
             syntax::StmtSyntax::Expr(expr) => self.collect_expr(expr, container_id),
-            syntax::StmtSyntax::Break(_) | syntax::StmtSyntax::Continue(_) => {}
+            syntax::StmtSyntax::Asm(_)
+            | syntax::StmtSyntax::Break { .. }
+            | syntax::StmtSyntax::Continue { .. } => {}
         }
     }
 

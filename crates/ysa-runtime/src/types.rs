@@ -140,6 +140,13 @@ pub enum RuntimeValue {
     Gc,
     /// The `Struct` alternative.
     Struct(Vec<RuntimeValue>),
+    /// Untagged-union storage: the overlapping scalar members as one
+    /// zero-padded integer bit pattern. Member access reinterprets the low
+    /// bits of `bits` as the accessed member's type.
+    Union {
+        /// The overlapping storage bit pattern.
+        bits: i64,
+    },
     /// The `Option` alternative.
     Option(Option<Box<RuntimeValue>>),
     /// The `Slice` alternative.
@@ -161,6 +168,17 @@ pub struct RuntimeFrameId {
     pub index: u32,
     /// Monotonic generation preventing stale pointers from aliasing a reused slot.
     pub generation: u64,
+}
+
+impl RuntimePointer {
+    /// Returns the projections carried by frame and heap pointers.
+    pub(crate) fn projections(&self) -> &[Projection] {
+        match self {
+            RuntimePointer::Frame { projections, .. }
+            | RuntimePointer::Heap { projections, .. } => projections,
+            _ => &[],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

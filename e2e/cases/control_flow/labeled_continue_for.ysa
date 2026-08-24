@@ -1,0 +1,15 @@
+pub main :: proc() i64 {
+    total : i64 = 0
+    for :rows 0..<4 |i| {
+        for :cols 0..<4 |j| {
+            match j > i {
+                true => {
+                    continue :cols
+                }
+                false => {}
+            }
+            total = total + 1
+        }
+    }
+    return total
+}

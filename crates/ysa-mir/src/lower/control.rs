@@ -283,6 +283,7 @@ impl<'a> FunctionLowerer<'a, '_> {
 
         let mut body_locals = local_ids.clone();
         self.loop_targets.push(LoopTarget {
+            label: statement.label.as_ref().map(|(name, _)| name.clone()),
             break_block: join_block,
             continue_block: condition_block,
             defer_depth: self.defer_scopes.len(),
@@ -584,6 +585,7 @@ impl<'a> FunctionLowerer<'a, '_> {
         let mut body_locals = local_ids.clone();
         body_locals.insert(binding_name, loop_local);
         self.loop_targets.push(LoopTarget {
+            label: statement.label.as_ref().map(|(name, _)| name.clone()),
             break_block: join_block,
             continue_block: update_block,
             defer_depth: self.defer_scopes.len(),
@@ -641,6 +643,7 @@ impl<'a> FunctionLowerer<'a, '_> {
         }
         body_locals.insert(item_name, item_local);
         self.loop_targets.push(LoopTarget {
+            label: statement.label.as_ref().map(|(name, _)| name.clone()),
             break_block: join_block,
             continue_block: update_block,
             defer_depth: self.defer_scopes.len(),

@@ -19,7 +19,7 @@ use crate::support::{format_target, repo_root, unique_temp_dir};
 
 pub(super) fn run(args: Vec<String>) -> Result<(), String> {
     let options = parse_e2e_options(args)?;
-    let cases = discover_cases(&repo_root().join("e2e").join("cases"))?;
+    let cases = discover_repository_cases()?;
     if options.list_only {
         print_case_names(&cases);
         return Ok(());
@@ -35,7 +35,7 @@ pub(super) fn run(args: Vec<String>) -> Result<(), String> {
 
 pub(super) fn run_matrix(args: Vec<String>) -> Result<(), String> {
     let options = parse_e2e_options(args)?;
-    let cases = discover_cases(&repo_root().join("e2e").join("cases"))?;
+    let cases = discover_repository_cases()?;
     let selected = select_cases(&cases, &options.selected)?;
     if options.list_only {
         print_case_refs(&selected);
@@ -66,8 +66,21 @@ struct E2eCase {
     expectation: E2eExpectation,
 }
 
+impl E2eCase {
+    /// Returns whether the case applies to `target` when the expectation
+    /// restricts itself to an explicit target list.
+    fn applies_to(&self, target: Target) -> bool {
+        self.expectation
+            .targets
+            .as_deref()
+            .is_none_or(|targets| targets.iter().any(|name| name == format_target(target)))
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct E2eExpectation {
+    #[serde(default)]
+    targets: Option<Vec<String>>,
     #[serde(default)]
     kind: E2eExpectationKind,
     #[serde(default)]
@@ -101,6 +114,18 @@ enum E2eExpectationKind {
     #[default]
     Run,
     CompileError,
+}
+
+fn discover_repository_cases() -> Result<Vec<E2eCase>, String> {
+    let root = repo_root();
+    let mut cases = discover_cases(&root.join("e2e").join("cases"))?;
+    cases.extend(discover_cases(&root.join("examples").join("tests"))?);
+    cases.sort_by(|lhs, rhs| {
+        lhs.suite
+            .cmp(&rhs.suite)
+            .then_with(|| lhs.name.cmp(&rhs.name))
+    });
+    Ok(cases)
 }
 
 fn discover_cases(dir: &Path) -> Result<Vec<E2eCase>, String> {
@@ -282,13 +307,21 @@ fn run_cases_for_targets(
     }
 
     for &target in targets {
-        for case in cases {
+        let applicable: Vec<&E2eCase> = cases
+            .iter()
+            .copied()
+            .filter(|case| case.applies_to(target))
+            .collect();
+        if applicable.is_empty() {
+            continue;
+        }
+        let passed = applicable.len();
+        for case in applicable {
             run_case(case, target, profile, toolchain)?;
         }
 
         println!(
-            "e2e: {} case(s) passed for target {}",
-            cases.len(),
+            "e2e: {passed} case(s) passed for target {}",
             format_target(target)
         );
     }
@@ -507,7 +540,9 @@ mod tests {
 
     use ysa_diagnostics::{Diagnostic, DiagnosticKind, Severity};
 
-    use super::{E2eCase, E2eExpectation, contains_error_diagnostic, select_cases};
+    use super::{
+        E2eCase, E2eExpectation, contains_error_diagnostic, discover_repository_cases, select_cases,
+    };
 
     #[test]
     fn compile_error_cases_require_error_severity() {
@@ -545,6 +580,25 @@ mod tests {
             .map(|case| format!("{}/{}", case.suite, case.name))
             .collect::<Vec<_>>();
         assert_eq!(names, vec!["error/error_basic", "main_return/exit_0"]);
+    }
+
+    #[test]
+    fn repository_cases_include_supported_applications() {
+        let cases = discover_repository_cases()
+            .unwrap_or_else(|error| panic!("application cases must be discoverable: {error}"));
+        for name in [
+            "build_tool",
+            "concurrent_data_processor",
+            "file_indexer",
+            "http_server_builds",
+        ] {
+            assert!(
+                cases
+                    .iter()
+                    .any(|case| case.suite == "apps" && case.name == name),
+                "missing application case `{name}`"
+            );
+        }
     }
 
     fn test_case(suite: &str, name: &str) -> E2eCase {

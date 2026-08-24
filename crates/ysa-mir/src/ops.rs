@@ -22,9 +22,46 @@ pub enum CallAbi {
     NativeCUnsafe,
 }
 
+/// Direction of one inline-assembly operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirAsmDirection {
+    /// Register is read by the assembly.
+    In,
+    /// Register is written into `place` after the assembly.
+    Out,
+    /// Register is read and written back into `place`.
+    InOut,
+}
+
+/// One register-bound inline-assembly operand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirAsmOperand {
+    /// Read, written, or updated direction.
+    pub direction: MirAsmDirection,
+    /// Architecture register name without braces.
+    pub register: String,
+    /// Input value for `in`/`inout`.
+    pub value: Operand,
+    /// Target place for `out`/`inout` writes; `None` for `in` operands.
+    pub place: Option<Place>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// MIR alternatives for `Statement`.
 pub enum Statement {
+    /// Typed inline assembly with explicit register-bound operands.
+    Asm {
+        /// Source span of the statement.
+        source: SourceInfo,
+        /// Assembly template referencing `$0..$n` operands.
+        template: String,
+        /// Register-bound operands in declaration order.
+        operands: Vec<MirAsmOperand>,
+        /// Extra clobbered registers plus `memory`.
+        clobbers: Vec<String>,
+        /// Whether control never returns from this assembly.
+        noreturn: bool,
+    },
     /// The `Assign` alternative.
     Assign {
         /// The `source` operand.
@@ -171,6 +208,27 @@ pub enum Rvalue {
         value: Operand,
         /// Requested ordering.
         order: ysa_sema::MemoryOrder,
+    },
+    /// Performs a volatile load through a pointer; the access cannot be
+    /// merged, elided, or reordered by the optimizer.
+    VolatileLoad {
+        /// Source location.
+        source: SourceInfo,
+        /// Loaded value type.
+        ty: Type,
+        /// Pointer to volatile storage.
+        pointer: Operand,
+    },
+    /// Performs a volatile store through a mutable pointer.
+    VolatileStore {
+        /// Source location.
+        source: SourceInfo,
+        /// Stored value type.
+        ty: Type,
+        /// Pointer to volatile storage.
+        pointer: Operand,
+        /// New value.
+        value: Operand,
     },
     /// Performs an atomic read-modify-write and returns the previous value.
     AtomicRmw {
@@ -477,6 +535,8 @@ impl Rvalue {
             | Self::AtomicInit { source, .. }
             | Self::AtomicLoad { source, .. }
             | Self::AtomicStore { source, .. }
+            | Self::VolatileLoad { source, .. }
+            | Self::VolatileStore { source, .. }
             | Self::AtomicRmw { source, .. }
             | Self::AtomicCompareExchange { source, .. }
             | Self::Binary { source, .. }
@@ -513,6 +573,7 @@ impl Rvalue {
             Self::Use { ty, .. }
             | Self::AtomicInit { ty, .. }
             | Self::AtomicLoad { ty, .. }
+            | Self::VolatileLoad { ty, .. }
             | Self::AtomicRmw { ty, .. }
             | Self::AtomicCompareExchange { ty, .. }
             | Self::Binary { ty, .. }
@@ -532,6 +593,7 @@ impl Rvalue {
             Self::SliceIndex { element_ty, .. } => element_ty.clone(),
             Self::MemCopy { .. }
             | Self::MemSet { .. }
+            | Self::VolatileStore { .. }
             | Self::AtomicStore { .. }
             | Self::GcEnable { .. }
             | Self::Free { .. } => Type::Unit,

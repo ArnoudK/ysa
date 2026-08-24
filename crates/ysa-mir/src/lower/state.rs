@@ -232,8 +232,9 @@ pub(super) struct GiveTarget {
     pub(super) defer_depth: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct LoopTarget {
+    pub(super) label: Option<String>,
     pub(super) break_block: BasicBlockId,
     pub(super) continue_block: BasicBlockId,
     pub(super) defer_depth: usize,

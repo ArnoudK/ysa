@@ -81,6 +81,59 @@ fn builds_and_runs_a_native_host_executable_with_structs() {
     assert_eq!(output.status.code(), Some(42));
     assert!(output.stdout.is_empty());
 }
+
+#[test]
+fn builds_and_runs_field_access_on_a_call_result_once() {
+    let temp_dir = unique_temp_dir("ysa-driver-call-result-field-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r"
+                Pair :: struct {
+                    left : i32,
+                    right : i32,
+                }
+
+                make_pair :: proc(calls: ^mut i32) Pair {
+                    calls^ = calls^ + 1
+                    return Pair.{left: 1, right: 42}
+                }
+
+                main :: proc() i32 {
+                    calls : mut i32 = 0
+                    result :: make_pair(^calls).right
+                    match calls == 1 {
+                        true => {
+                            return result
+                        }
+                        false => {
+                            return 0
+                        }
+                    }
+                }
+            ",
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(42));
+    assert!(output.stdout.is_empty());
+}
+
 #[test]
 fn builds_and_runs_a_native_host_executable_with_mut_struct_param_calls() {
     let temp_dir = unique_temp_dir("ysa-driver-struct-mut-test").required();

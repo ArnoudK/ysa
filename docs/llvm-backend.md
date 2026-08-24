@@ -50,14 +50,17 @@ Heap GC loads, stores, and bulk operations use atomic edges and an insertion
 barrier. Native externs reject GC references unless `.gc_unsafe` permits a
 borrow for that dynamic call.
 
+The backend must not introduce undefined behavior for safe YSA operations. FFI
+is the only boundary that can depend on external memory and concurrency rules.
+
 ## Build And Execution
 
 `ysa-driver` links emitted objects with source-declared native inputs and the
 required YSA allocation runtime. Host binaries run directly. AArch64
 development runs can use an explicit runner or the discovered QEMU tool.
 
-Native release gates run on matching x86_64 and AArch64 machines. QEMU does not
-replace native AArch64 validation.
+Native checks run on matching x86_64 and AArch64 machines. QEMU is a
+supplemental AArch64 runner.
 
 ## Verification
 

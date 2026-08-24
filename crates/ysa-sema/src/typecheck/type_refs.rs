@@ -427,7 +427,8 @@ fn collect_type_references_from_item(
         ),
         syntax::ItemSyntax::Test(_)
         | syntax::ItemSyntax::Error(_)
-        | syntax::ItemSyntax::Opaque(_) => {}
+        | syntax::ItemSyntax::Opaque(_)
+        | syntax::ItemSyntax::Union(_) => {}
         syntax::ItemSyntax::Directive(item) => {
             collect_type_reference_in_expr(
                 &item.expr,

@@ -54,6 +54,8 @@ fn is_runtime_integer_type(ty: &Type) -> bool {
             | Type::U16
             | Type::U32
             | Type::U64
+            | Type::USize
+            | Type::ISize
             | Type::ConstInt
     )
 }

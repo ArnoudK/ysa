@@ -155,6 +155,9 @@ fn binary_op_symbol(op: syntax::BinaryOpSyntax) -> &'static str {
         syntax::BinaryOpSyntax::AddWrap => "+%",
         syntax::BinaryOpSyntax::SubWrap => "-%",
         syntax::BinaryOpSyntax::MulWrap => "*%",
+        syntax::BinaryOpSyntax::AddSat => "+|",
+        syntax::BinaryOpSyntax::SubSat => "-|",
+        syntax::BinaryOpSyntax::MulSat => "*|",
         syntax::BinaryOpSyntax::BitAnd => "bAnd",
         syntax::BinaryOpSyntax::BitOr => "bOr",
         syntax::BinaryOpSyntax::BitXor => "bXor",
@@ -201,9 +204,9 @@ fn format_struct_item(formatted: &mut String, item: &syntax::ItemSyntax) {
             format_struct_item(formatted, item);
         }
         syntax::ItemSyntax::Test(item) => {
-            formatted.push_str("@test(\"");
+            formatted.push_str("test \"");
             formatted.push_str(&item.display_name);
-            formatted.push_str("\") { .. }");
+            formatted.push_str("\" { .. }");
         }
         syntax::ItemSyntax::Directive(_) => formatted.push_str("@directive"),
         syntax::ItemSyntax::Proc(item) => {
@@ -221,6 +224,10 @@ fn format_struct_item(formatted: &mut String, item: &syntax::ItemSyntax) {
         syntax::ItemSyntax::Tag(item) => {
             formatted.push_str(&item.name);
             formatted.push_str(" :: tag { .. }");
+        }
+        syntax::ItemSyntax::Union(item) => {
+            formatted.push_str(&item.name);
+            formatted.push_str(" :: union { .. }");
         }
         syntax::ItemSyntax::Flags(item) => {
             formatted.push_str(&item.name);
@@ -294,10 +301,6 @@ pub(super) fn builtin_named_comptime_value(name: &str) -> Option<ComptimeValue> 
         "Allocator" => Type::Allocator,
         "GC" => Type::Gc,
         "Abi" => Type::Abi,
-        "Target" => Type::Target,
-        "TargetKind" => Type::TargetKind,
-        "TargetArch" => Type::TargetArch,
-        "TargetOs" => Type::TargetOs,
         "Link" => Type::Link,
         "LinkSet" => Type::LinkSet,
         "bool" => Type::Bool,
@@ -309,6 +312,8 @@ pub(super) fn builtin_named_comptime_value(name: &str) -> Option<ComptimeValue> 
         "u16" => Type::U16,
         "u32" => Type::U32,
         "u64" => Type::U64,
+        "usize" => Type::USize,
+        "isize" => Type::ISize,
 
         "f32" => Type::F32,
         "f64" => Type::F64,
@@ -323,14 +328,7 @@ pub(super) fn comptime_proc_param_mode(proc_is_comptime: bool, ty: &Type) -> Par
         ParamMode::Comptime
     } else {
         match ty {
-            Type::Type
-            | Type::Abi
-            | Type::Target
-            | Type::TargetKind
-            | Type::TargetArch
-            | Type::TargetOs
-            | Type::Link
-            | Type::LinkSet => ParamMode::Comptime,
+            Type::Type | Type::Abi | Type::Link | Type::LinkSet => ParamMode::Comptime,
             _ => ParamMode::Runtime,
         }
     }

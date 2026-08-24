@@ -191,10 +191,6 @@ pub fn layout_of_type(
     match ty {
         Type::Type
         | Type::Abi
-        | Type::Target
-        | Type::TargetKind
-        | Type::TargetArch
-        | Type::TargetOs
         | Type::Link
         | Type::LinkSet
         | Type::MemoryOrder
@@ -207,6 +203,10 @@ pub fn layout_of_type(
         Type::I16 | Type::U16 => Some(TypeLayout { size: 2, align: 2 }),
         Type::I32 | Type::U32 | Type::F32 => Some(TypeLayout { size: 4, align: 4 }),
         Type::I64 | Type::U64 | Type::F64 => Some(TypeLayout { size: 8, align: 8 }),
+        Type::USize | Type::ISize => Some(TypeLayout {
+            size: target.isize_size,
+            align: target.isize_align,
+        }),
         Type::Flags { repr, .. } => layout_of_type(&repr.storage_type(), structs, target),
         Type::Option(inner) => {
             let payload = layout_of_type(inner, structs, target)?;

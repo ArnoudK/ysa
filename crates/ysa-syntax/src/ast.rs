@@ -33,6 +33,8 @@ pub enum ItemSyntax {
     Tag(TagSyntax),
     /// Declares a nominal set of bit flags.
     Flags(FlagsSyntax),
+    /// Declares an untagged union with overlapping plain-data members.
+    Union(UnionSyntax),
     /// Represents error syntax.
     Error(ErrorSyntax),
     /// Represents protocol syntax.
@@ -52,7 +54,7 @@ pub struct TestSyntax {
     pub display_name: String,
     /// Span of the display-name string literal.
     pub name_span: Span,
-    /// Complete span from `@test` through the closing brace.
+    /// Complete span from `test` through the closing brace.
     pub span: Span,
     /// Span of the test body including braces.
     pub body_span: Span,
@@ -72,6 +74,59 @@ impl ItemSyntax {
             item => (item, false),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Direction of one inline-assembly operand.
+pub enum AsmOperandDirection {
+    /// Register is read by the assembly.
+    In,
+    /// Register is written by the assembly into an lvalue.
+    Out,
+    /// Register is read and rewritten back into the lvalue.
+    InOut,
+}
+
+impl AsmOperandDirection {
+    /// Returns the source-level keyword for this direction.
+    #[must_use]
+    pub fn direction_name(self) -> &'static str {
+        match self {
+            Self::In => "in",
+            Self::Out => "out",
+            Self::InOut => "inout",
+        }
+    }
+}
+
+/// One typed operand binding of an inline-assembly statement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AsmOperandSyntax {
+    /// Read, written, or updated direction.
+    pub direction: AsmOperandDirection,
+    /// Architecture register name, validated against the target.
+    pub register: String,
+    /// Span of the register name.
+    pub register_span: Span,
+    /// Value expression for `in`; target lvalue for `out`/`inout`.
+    pub value: ExprSyntax,
+}
+
+/// A typed inline-assembly statement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AsmStatementSyntax {
+    /// Assembly template lines; joined with newlines into the final template.
+    pub template_lines: Vec<String>,
+    /// Span of the template line array.
+    pub template_span: Span,
+    /// Typed operand bindings in declaration order.
+    pub operands: Vec<AsmOperandSyntax>,
+    /// Extra clobbered registers plus the `memory` pseudo-clobber.
+    pub clobbers: Vec<(String, Span)>,
+    /// Whether control never returns from this assembly.
+    pub noreturn: bool,
+    /// Full span of the statement.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +156,19 @@ pub struct StructSyntax {
     pub note: Option<Note>,
     /// The `members` component of this syntax node.
     pub members: Vec<StructMemberSyntax>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Untagged union declaration syntax.
+pub struct UnionSyntax {
+    /// The `name` component of this syntax node.
+    pub name: String,
+    /// The `name_span` component of this syntax node.
+    pub name_span: Span,
+    /// The `note` component of this syntax node.
+    pub note: Option<Note>,
+    /// Overlapping members in declaration order.
+    pub fields: Vec<FieldSyntax>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -248,6 +316,8 @@ pub enum StmtSyntax {
     For(ForSyntax),
     /// Represents while syntax.
     While(WhileSyntax),
+    /// Represents typed inline-assembly syntax.
+    Asm(AsmStatementSyntax),
     /// Represents defer syntax.
     Defer {
         /// The `block` component of this syntax form.
@@ -256,9 +326,19 @@ pub enum StmtSyntax {
         span: Span,
     },
     /// Represents break syntax.
-    Break(Span),
+    Break {
+        /// Optional loop label targeted by this break.
+        label: Option<(String, Span)>,
+        /// The `span` component of this syntax form.
+        span: Span,
+    },
     /// Represents continue syntax.
-    Continue(Span),
+    Continue {
+        /// Optional loop label targeted by this continue.
+        label: Option<(String, Span)>,
+        /// The `span` component of this syntax form.
+        span: Span,
+    },
     /// Represents give syntax.
     Give(ExprSyntax),
     /// Represents return syntax.
@@ -319,6 +399,8 @@ pub struct MatchSyntax {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// while syntax syntax node.
 pub struct WhileSyntax {
+    /// Optional loop label for labeled break and continue.
+    pub label: Option<(String, Span)>,
     /// The `condition` component of this syntax node.
     pub condition: ExprSyntax,
     /// The `body` component of this syntax node.
@@ -328,6 +410,8 @@ pub struct WhileSyntax {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// for syntax syntax node.
 pub struct ForSyntax {
+    /// Optional loop label for labeled break and continue.
+    pub label: Option<(String, Span)>,
     /// The `source` component of this syntax node.
     pub source: ForSourceSyntax,
     /// The `bindings` component of this syntax node.
@@ -598,6 +682,12 @@ pub enum BinaryOpSyntax {
     SubWrap,
     /// Represents mul wrap syntax.
     MulWrap,
+    /// Represents the add saturating semantic form.
+    AddSat,
+    /// Represents the sub saturating semantic form.
+    SubSat,
+    /// Represents the mul saturating semantic form.
+    MulSat,
     /// Represents bit and syntax.
     BitAnd,
     /// Represents bit or syntax.
@@ -685,10 +775,16 @@ pub enum BuiltinKind {
     CVarArg,
     /// Constructs a callable from an environment-taking procedure and raw environment pointer.
     Closure,
+    /// Returns the byte size of a fully laid-out type at compile time.
+    SizeOf,
+    /// Declares module-level assembly appended to the object file.
+    GlobalAsm,
+    /// Declares a typed inline-assembly statement.
+    Asm,
+    /// Returns the byte alignment of a fully laid-out type at compile time.
+    AlignOf,
     /// Constructs a dynamic protocol type or erases an object pointer to that type.
     Protocol,
-    /// Represents target syntax.
-    Target,
     /// Represents system library syntax.
     SystemLibrary,
     /// Represents js module syntax.
@@ -707,12 +803,18 @@ pub enum BuiltinKind {
     Conforms,
     /// Represents the atomic type constructor.
     Atomic,
+    /// Represents the field-offset layout query.
+    OffsetOf,
     /// Constructs an atomic value before it becomes shared.
     AtomicInit,
     /// Performs an atomic load.
     AtomicLoad,
     /// Performs an atomic store.
     AtomicStore,
+    /// Performs a non-mergeable volatile load through a pointer.
+    VolatileLoad,
+    /// Performs a non-mergeable volatile store through a pointer.
+    VolatileStore,
     /// Performs an atomic exchange.
     AtomicExchange,
     /// Performs an atomic compare-exchange.
@@ -764,8 +866,11 @@ impl BuiltinKind {
             "export" => Self::Export,
             "cVarArg" => Self::CVarArg,
             "closure" => Self::Closure,
+            "sizeOf" => Self::SizeOf,
+            "globalAsm" => Self::GlobalAsm,
+            "asm" => Self::Asm,
+            "alignOf" => Self::AlignOf,
             "protocol" => Self::Protocol,
-            "target" => Self::Target,
             "systemLibrary" => Self::SystemLibrary,
             "jsModule" => Self::JsModule,
             "objectFile" => Self::ObjectFile,
@@ -774,10 +879,13 @@ impl BuiltinKind {
             "This" => Self::This,
             "import" => Self::Import,
             "conforms" => Self::Conforms,
+            "offsetOf" => Self::OffsetOf,
             "atomic" => Self::Atomic,
             "atomicInit" => Self::AtomicInit,
             "atomicLoad" => Self::AtomicLoad,
             "atomicStore" => Self::AtomicStore,
+            "volatileLoad" => Self::VolatileLoad,
+            "volatileStore" => Self::VolatileStore,
             "atomicExchange" => Self::AtomicExchange,
             "atomicCompareExchange" => Self::AtomicCompareExchange,
             "atomicFetchAdd" => Self::AtomicFetchAdd,
@@ -819,8 +927,11 @@ impl BuiltinKind {
             Self::Export => "export",
             Self::CVarArg => "cVarArg",
             Self::Closure => "closure",
+            Self::SizeOf => "sizeOf",
+            Self::GlobalAsm => "globalAsm",
+            Self::Asm => "asm",
+            Self::AlignOf => "alignOf",
             Self::Protocol => "protocol",
-            Self::Target => "target",
             Self::SystemLibrary => "systemLibrary",
             Self::JsModule => "jsModule",
             Self::ObjectFile => "objectFile",
@@ -829,10 +940,13 @@ impl BuiltinKind {
             Self::This => "This",
             Self::Import => "import",
             Self::Conforms => "conforms",
+            Self::OffsetOf => "offsetOf",
             Self::Atomic => "atomic",
             Self::AtomicInit => "atomicInit",
             Self::AtomicLoad => "atomicLoad",
             Self::AtomicStore => "atomicStore",
+            Self::VolatileLoad => "volatileLoad",
+            Self::VolatileStore => "volatileStore",
             Self::AtomicExchange => "atomicExchange",
             Self::AtomicCompareExchange => "atomicCompareExchange",
             Self::AtomicFetchAdd => "atomicFetchAdd",
@@ -858,14 +972,6 @@ pub enum BuiltinTypeSyntax {
     Gc,
     /// Represents abi syntax.
     Abi,
-    /// Represents target syntax.
-    Target,
-    /// Represents target kind syntax.
-    TargetKind,
-    /// Represents target arch syntax.
-    TargetArch,
-    /// Represents target os syntax.
-    TargetOs,
     /// Represents link syntax.
     Link,
     /// Represents link set syntax.
@@ -888,6 +994,10 @@ pub enum BuiltinTypeSyntax {
     U32,
     /// Represents u64 syntax.
     U64,
+    /// Represents usize syntax.
+    USize,
+    /// Represents isize syntax.
+    ISize,
     /// Represents f32 syntax.
     F32,
     /// Represents f64 syntax.
@@ -907,10 +1017,6 @@ impl BuiltinTypeSyntax {
             Self::Allocator => "Allocator",
             Self::Gc => "GC",
             Self::Abi => "Abi",
-            Self::Target => "Target",
-            Self::TargetKind => "TargetKind",
-            Self::TargetArch => "TargetArch",
-            Self::TargetOs => "TargetOs",
             Self::Link => "Link",
             Self::LinkSet => "LinkSet",
             Self::Bool => "bool",
@@ -922,6 +1028,8 @@ impl BuiltinTypeSyntax {
             Self::U16 => "u16",
             Self::U32 => "u32",
             Self::U64 => "u64",
+            Self::USize => "usize",
+            Self::ISize => "isize",
             Self::F32 => "f32",
             Self::F64 => "f64",
             Self::String => "string",

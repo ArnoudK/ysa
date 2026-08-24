@@ -1,0 +1,4 @@
+status = 10
+stdout = ""
+stderr = ""
+interpreter = true

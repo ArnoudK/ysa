@@ -327,7 +327,6 @@ fn invalid_link_and_import_builtin_diagnostics_are_structured() {
             bad_extern_abi :: @extern(1, "x", proc() void)
             bad_extern_symbol :: @extern(.c, 1, proc() void)
             bad_extern_type_arg :: @extern(.c, "x", i32)
-            bad_target :: @target(1)
             bad_system_arg :: @systemLibrary(1)
             bad_js_arg :: @jsModule(1)
             bad_link_arg :: @linkSet(1)

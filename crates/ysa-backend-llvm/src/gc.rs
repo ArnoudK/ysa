@@ -47,6 +47,7 @@ fn statement_uses_gc(statement: &Statement) -> bool {
             target: _, value, ..
         }
         | Statement::Eval { value, .. } => rvalue_uses_gc(value),
+        Statement::Asm { .. } => false,
     }
 }
 
@@ -66,6 +67,14 @@ fn rvalue_uses_gc(value: &Rvalue) -> bool {
         | Rvalue::AtomicStore { .. }
         | Rvalue::AtomicRmw { .. }
         | Rvalue::AtomicCompareExchange { .. } => atomic_rvalue_uses_gc(value),
+        // Volatile accesses are rejected on garbage-collected storage by MIR
+        // validation, so they never introduce GC-managed references.
+        Rvalue::VolatileLoad { ty, pointer, .. } => {
+            ty.uses_gc_managed_refs() || operand_uses_gc(pointer)
+        }
+        Rvalue::VolatileStore {
+            ty, pointer, value, ..
+        } => ty.uses_gc_managed_refs() || operand_uses_gc(pointer) || operand_uses_gc(value),
         Rvalue::Binary { ty, lhs, rhs, .. } | Rvalue::Compare { ty, lhs, rhs, .. } => {
             ty.uses_gc_managed_refs() || operand_uses_gc(lhs) || operand_uses_gc(rhs)
         }
@@ -220,6 +229,8 @@ pub(super) fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
         | Type::U16
         | Type::U32
         | Type::U64
+        | Type::USize
+        | Type::ISize
         | Type::Flags { .. }
         | Type::F32
         | Type::F64
@@ -230,10 +241,6 @@ pub(super) fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
         | Type::Type
         | Type::Allocator
         | Type::Abi
-        | Type::Target
-        | Type::TargetKind
-        | Type::TargetArch
-        | Type::TargetOs
         | Type::Link
         | Type::LinkSet
         | Type::MemoryOrder
@@ -245,12 +252,21 @@ pub(super) fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
         Type::ErrorUnion { error, payload } => {
             type_contains_gc_trace_edges(error, mir) || type_contains_gc_trace_edges(payload, mir)
         }
-        Type::Aggregate(aggregate) => mir_struct_shape(mir, aggregate).is_some_and(|shape| {
-            shape
-                .field_types
-                .iter()
-                .any(|field_ty| type_contains_gc_trace_edges(field_ty, mir))
-        }),
+        Type::Aggregate(aggregate) => {
+            // Unions hold scalar plain data only and lower to one integer
+            // storage slot; they never contain traced edges.
+            if mir_struct_shape(mir, aggregate)
+                .is_some_and(|shape| shape.kind == ysa_mir::MirAggregateKind::Union)
+            {
+                return false;
+            }
+            mir_struct_shape(mir, aggregate).is_some_and(|shape| {
+                shape
+                    .field_types
+                    .iter()
+                    .any(|field_ty| type_contains_gc_trace_edges(field_ty, mir))
+            })
+        }
     }
 }
 

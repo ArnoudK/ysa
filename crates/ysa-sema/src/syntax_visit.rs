@@ -68,7 +68,8 @@ where
         | syntax::ItemSyntax::Flags(_)
         | syntax::ItemSyntax::Error(_)
         | syntax::ItemSyntax::Protocol(_)
-        | syntax::ItemSyntax::Opaque(_) => {}
+        | syntax::ItemSyntax::Opaque(_)
+        | syntax::ItemSyntax::Union(_) => {}
     }
 }
 
@@ -114,6 +115,11 @@ where
     V: SyntaxVisitor<'a> + ?Sized,
 {
     match statement {
+        syntax::StmtSyntax::Asm(asm) => {
+            for operand in &asm.operands {
+                visitor.visit_expr(&operand.value);
+            }
+        }
         syntax::StmtSyntax::Binding(binding) => visitor.visit_expr(&binding.value),
         syntax::StmtSyntax::Assign(assign) => {
             walk_place(visitor, &assign.target);
@@ -147,8 +153,8 @@ where
         | syntax::StmtSyntax::Discard { value: expr, .. }
         | syntax::StmtSyntax::Expr(expr) => visitor.visit_expr(expr),
         syntax::StmtSyntax::Return { value: None, .. }
-        | syntax::StmtSyntax::Break(_)
-        | syntax::StmtSyntax::Continue(_) => {}
+        | syntax::StmtSyntax::Break { .. }
+        | syntax::StmtSyntax::Continue { .. } => {}
     }
 }
 

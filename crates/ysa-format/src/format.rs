@@ -1,10 +1,11 @@
 use ysa_diagnostics::Diagnostic;
+use ysa_diagnostics::Span;
 use ysa_syntax::{
-    BinaryOpSyntax, BindingSyntax, BlockSyntax, ConstSyntax, DirectiveSyntax, ErrorSyntax,
-    ExprSyntax, FieldSyntax, FlagsSyntax, ForSourceSyntax, ForSyntax, ItemSyntax,
+    AsmOperandDirection, BinaryOpSyntax, BindingSyntax, BlockSyntax, ConstSyntax, DirectiveSyntax,
+    ErrorSyntax, ExprSyntax, FieldSyntax, FlagsSyntax, ForSourceSyntax, ForSyntax, ItemSyntax,
     MatchPatternSyntax, MatchSyntax, ModuleSyntax, Note, ParamSyntax, PlaceProjectionSyntax,
     PlaceSyntax, ProcSyntax, ProtocolSyntax, StmtSyntax, StructMemberSyntax, StructSyntax,
-    StructValueFieldSyntax, TagSyntax, TypeSyntax, WhileSyntax, parse,
+    StructValueFieldSyntax, TagSyntax, TypeSyntax, UnionSyntax, WhileSyntax, parse,
 };
 
 /// Failure returned when source cannot be formatted.
@@ -48,9 +49,9 @@ fn format_item(out: &mut String, item: &ItemSyntax, indent: usize, public: bool)
         ItemSyntax::Public { item, .. } => format_item(out, item, indent, true),
         ItemSyntax::Test(item) => {
             out.push_str(&" ".repeat(indent));
-            out.push_str("@test(");
+            out.push_str("test ");
             format_string_literal(out, &item.display_name);
-            out.push_str(") {\n");
+            out.push_str(" {\n");
             format_block(out, &item.body, indent + 4);
             out.push_str(&" ".repeat(indent));
             out.push_str("}\n");
@@ -61,6 +62,7 @@ fn format_item(out: &mut String, item: &ItemSyntax, indent: usize, public: bool)
         }
         ItemSyntax::Struct(item) => format_struct_with_indent(out, item, indent, public),
         ItemSyntax::Tag(item) => format_tag_with_indent(out, item, indent, public),
+        ItemSyntax::Union(item) => format_union_with_indent(out, item, indent, public),
         ItemSyntax::Flags(item) => format_flags_with_indent(out, item, indent, public),
         ItemSyntax::Error(item) => format_error_with_indent(out, item, indent, public),
         ItemSyntax::Protocol(item) => format_protocol_with_indent(out, item, indent, public),
@@ -109,6 +111,20 @@ fn format_tag_with_indent(out: &mut String, item: &TagSyntax, indent: usize, pub
     for variant in &item.variants {
         out.push_str(&" ".repeat(indent + 4));
         format_field(out, variant);
+        out.push_str(",\n");
+    }
+    out.push_str(&" ".repeat(indent));
+    out.push('}');
+    out.push('\n');
+}
+
+fn format_union_with_indent(out: &mut String, item: &UnionSyntax, indent: usize, public: bool) {
+    format_note(out, item.note.as_ref(), indent);
+    format_decl_start(out, indent, public, &item.name);
+    out.push_str(" :: union {\n");
+    for field in &item.fields {
+        out.push_str(&" ".repeat(indent + 4));
+        format_field(out, field);
         out.push_str(",\n");
     }
     out.push_str(&" ".repeat(indent));
@@ -287,9 +303,59 @@ fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
         StmtSyntax::Match(statement) => format_match(out, statement, indent),
         StmtSyntax::For(statement) => format_for(out, statement, indent),
         StmtSyntax::While(statement) => format_while(out, statement, indent),
+        StmtSyntax::Asm(asm) => {
+            out.push_str("@asm(\n");
+            out.push_str(&" ".repeat(indent + 4));
+            out.push_str("[\n");
+            for line in &asm.template_lines {
+                out.push_str(&" ".repeat(indent + 8));
+                out.push('"');
+                out.push_str(line);
+                out.push_str("\",\n");
+            }
+            out.push_str(&" ".repeat(indent + 4));
+            out.push_str("],\n");
+            for operand in &asm.operands {
+                out.push_str(&" ".repeat(indent + 4));
+                match operand.direction {
+                    AsmOperandDirection::In => out.push_str("in"),
+                    AsmOperandDirection::Out => out.push_str("out"),
+                    AsmOperandDirection::InOut => out.push_str("inout"),
+                }
+                out.push_str(" (\"");
+                out.push_str(&operand.register);
+                out.push_str("\") ");
+                format_expr(out, &operand.value);
+                out.push_str(",\n");
+            }
+            for (clobber, _) in &asm.clobbers {
+                out.push_str(&" ".repeat(indent + 4));
+                out.push_str("clobber (\"");
+                out.push_str(clobber);
+                out.push_str("\"),\n");
+            }
+            if asm.noreturn {
+                out.push_str(&" ".repeat(indent + 4));
+                out.push_str("noreturn,\n");
+            }
+            out.push_str(&" ".repeat(indent));
+            out.push(')');
+        }
         StmtSyntax::Defer { block, .. } => format_defer(out, block, indent),
-        StmtSyntax::Break(_) => out.push_str("break"),
-        StmtSyntax::Continue(_) => out.push_str("continue"),
+        StmtSyntax::Break { label, .. } => {
+            out.push_str("break");
+            if let Some((name, _)) = label {
+                out.push_str(" :");
+                out.push_str(name);
+            }
+        }
+        StmtSyntax::Continue { label, .. } => {
+            out.push_str("continue");
+            if let Some((name, _)) = label {
+                out.push_str(" :");
+                out.push_str(name);
+            }
+        }
         StmtSyntax::Give(expr) => {
             out.push_str("give ");
             format_expr(out, expr);
@@ -355,6 +421,7 @@ fn format_match(out: &mut String, match_stmt: &MatchSyntax, indent: usize) {
 
 fn format_for(out: &mut String, for_stmt: &ForSyntax, indent: usize) {
     out.push_str("for ");
+    format_loop_label(out, for_stmt.label.as_ref());
     match &for_stmt.source {
         ForSourceSyntax::Expr(expr) => format_expr(out, expr),
         ForSourceSyntax::Range {
@@ -380,8 +447,17 @@ fn format_for(out: &mut String, for_stmt: &ForSyntax, indent: usize) {
     out.push('}');
 }
 
+fn format_loop_label(out: &mut String, label: Option<&(String, Span)>) {
+    if let Some((name, _)) = label {
+        out.push(':');
+        out.push_str(name);
+        out.push(' ');
+    }
+}
+
 fn format_while(out: &mut String, while_stmt: &WhileSyntax, indent: usize) {
     out.push_str("while ");
+    format_loop_label(out, while_stmt.label.as_ref());
     format_expr(out, &while_stmt.condition);
     out.push_str(" {\n");
     format_block(out, &while_stmt.body, indent + 4);
@@ -649,6 +725,9 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
                 BinaryOpSyntax::AddWrap => "+%",
                 BinaryOpSyntax::SubWrap => "-%",
                 BinaryOpSyntax::MulWrap => "*%",
+                BinaryOpSyntax::AddSat => "+|",
+                BinaryOpSyntax::SubSat => "-|",
+                BinaryOpSyntax::MulSat => "*|",
                 BinaryOpSyntax::BitAnd => "bAnd",
                 BinaryOpSyntax::BitOr => "bOr",
                 BinaryOpSyntax::BitXor => "bXor",

@@ -12,5 +12,5 @@ work in a focused module beside it.
 - `examples/build_tool` forwards structured arguments to `/usr/bin/cc` through
   `std.process.Command`, without shell parsing or raw linker configuration.
 
-The corresponding `e2e/cases/apps` cases compile the shared application modules
-and exercise the concurrent and command-execution paths natively.
+The checks in `examples/tests/apps` compile all four applications. The checks
+also run the file, thread, and process paths on native targets.

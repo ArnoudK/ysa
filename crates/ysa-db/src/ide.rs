@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use ysa_diagnostics::{Diagnostic, Severity, SourceFile, Span};
 use ysa_sema::{ModuleKey, Type, Value};
+use ysa_target::Target;
 
 use crate::{Database, SourceId};
 
@@ -128,6 +129,7 @@ pub struct CodeAction {
 pub struct LspWorkspace {
     db: Database,
     open_documents: HashMap<String, SourceId>,
+    import_error: Option<String>,
 }
 
 impl LspWorkspace {
@@ -138,10 +140,19 @@ impl LspWorkspace {
     /// Returns an I/O error when the standard library source graph cannot be loaded.
     pub fn new() -> std::io::Result<Self> {
         let mut db = Database::new();
+        let target = Target::host().ok_or_else(|| {
+            std::io::Error::other(format!(
+                "the YSA language server does not support host `{}-{}`",
+                std::env::consts::ARCH,
+                std::env::consts::OS
+            ))
+        })?;
+        db.set_target(target);
         db.load_standard_library_sources()?;
         Ok(Self {
             db,
             open_documents: HashMap::new(),
+            import_error: None,
         })
     }
 
@@ -155,6 +166,11 @@ impl LspWorkspace {
         let path = path.into();
         let source_id = self.upsert_source(path.clone(), text);
         self.open_documents.insert(path, source_id);
+        self.import_error = self
+            .db
+            .load_source_imports_from_disk(source_id)
+            .err()
+            .map(|error| error.to_string());
         source_id
     }
 
@@ -162,7 +178,17 @@ impl LspWorkspace {
     pub fn change_document(&mut self, path: &str, text: impl Into<String>) -> SourceId {
         let source_id = self.upsert_source(path.to_string(), text);
         self.open_documents.insert(path.to_string(), source_id);
+        self.import_error = self
+            .db
+            .load_source_imports_from_disk(source_id)
+            .err()
+            .map(|error| error.to_string());
         source_id
+    }
+
+    /// Takes the latest error produced while loading a document's imports.
+    pub fn take_import_error(&mut self) -> Option<String> {
+        self.import_error.take()
     }
 
     /// Performs the database `close_document` operation.
@@ -304,10 +330,6 @@ pub(crate) fn display_type(ty: &Type) -> String {
         Type::Allocator => "Allocator".to_string(),
         Type::Gc => "GC".to_string(),
         Type::Abi => "Abi".to_string(),
-        Type::Target => "Target".to_string(),
-        Type::TargetKind => "TargetKind".to_string(),
-        Type::TargetArch => "TargetArch".to_string(),
-        Type::TargetOs => "TargetOs".to_string(),
         Type::Link => "Link".to_string(),
         Type::LinkSet => "LinkSet".to_string(),
         Type::MemoryOrder => "MemoryOrder".to_string(),
@@ -320,17 +342,30 @@ pub(crate) fn display_type(ty: &Type) -> String {
         Type::U16 => "u16".to_string(),
         Type::U32 => "u32".to_string(),
         Type::U64 => "u64".to_string(),
+        Type::USize => "usize".to_string(),
+        Type::ISize => "isize".to_string(),
         Type::F32 => "f32".to_string(),
         Type::F64 => "f64".to_string(),
         Type::String => "string".to_string(),
-        Type::Slice { element, .. } => format!("[]{}", display_type(element)),
+        Type::Slice {
+            element, mutable, ..
+        } => format!(
+            "[]{}{}",
+            if *mutable { "mut " } else { "" },
+            display_type(element)
+        ),
         Type::UnknownArray {
             element,
             zero_terminated,
+            mutable,
             ..
         } => {
             let prefix = if *zero_terminated { "[*:0]" } else { "[*]" };
-            format!("{prefix}{}", display_type(element))
+            format!(
+                "{prefix}{}{}",
+                if *mutable { "mut " } else { "" },
+                display_type(element)
+            )
         }
         Type::FixedArray { element, len } => format!("[{len}]{}", display_type(element)),
         Type::Option(inner) => format!("?{}", display_type(inner)),
@@ -408,12 +443,13 @@ pub(crate) fn display_value(value: &Value) -> String {
             display.push(']');
             display
         }
+        Value::Variant { name, payload, .. } => match payload {
+            Some(value) => format!(".{name}({})", display_value(value)),
+            None => format!(".{name}"),
+        },
         Value::Allocator(value) => value.display().to_string(),
         Value::Null(ty) => format!("@null({})", display_type(ty)),
         Value::Abi(value) => value.display().to_string(),
-        Value::TargetKind(value) => value.display().to_string(),
-        Value::TargetArch(value) => value.display().to_string(),
-        Value::TargetOs(value) => value.display().to_string(),
         Value::MemoryOrder(value) => value.display().to_string(),
         Value::OptionNone => "none".to_string(),
         Value::OptionSome(value) => format!("some({})", display_value(value)),

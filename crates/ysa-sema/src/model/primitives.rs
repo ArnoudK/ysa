@@ -35,6 +35,12 @@ pub enum BinaryOp {
     SubWrap,
     /// Represents the mul wrap semantic form.
     MulWrap,
+    /// Represents the add saturating semantic form.
+    AddSat,
+    /// Represents the sub saturating semantic form.
+    SubSat,
+    /// Represents the mul saturating semantic form.
+    MulSat,
     /// Represents the bit and semantic form.
     BitAnd,
     /// Represents the bit or semantic form.
@@ -107,35 +113,6 @@ pub enum ExternCallbackMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-/// Semantic target kind value alternatives.
-pub enum TargetKindValue {
-    /// Represents the native semantic form.
-    Native,
-    /// Represents the java script semantic form.
-    JavaScript,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-/// Semantic target arch value alternatives.
-pub enum TargetArchValue {
-    /// Represents the none semantic form.
-    None,
-    /// Represents the x86 64 semantic form.
-    X86_64,
-    /// Represents the aarch64 semantic form.
-    Aarch64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-/// Semantic target os value alternatives.
-pub enum TargetOsValue {
-    /// Represents the none semantic form.
-    None,
-    /// Represents the linux semantic form.
-    Linux,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 /// Semantic module id representation.
 pub struct ModuleId(pub u32);
 
@@ -176,16 +153,13 @@ impl Eq for AggregateKey {}
 
 impl Hash for AggregateKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match &self.generated_identity {
-            Some(identity) => {
-                1_u8.hash(state);
-                identity.hash(state);
-            }
-            None => {
-                0_u8.hash(state);
-                self.module.hash(state);
-                self.decl_id.hash(state);
-            }
+        if let Some(identity) = &self.generated_identity {
+            1_u8.hash(state);
+            identity.hash(state);
+        } else {
+            0_u8.hash(state);
+            self.module.hash(state);
+            self.decl_id.hash(state);
         }
     }
 }

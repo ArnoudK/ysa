@@ -72,6 +72,10 @@ main :: proc() void {
 invalid because `[*]T` carries no length. Converting `[*]T` to `^T` is also
 invalid because `[*]T` is not a pointer type.
 
+YSA source has no unchecked pointer operation. A pointer conversion must keep
+the required lifetime, alignment, provenance, and storage size. The compiler
+must reject an unproven conversion or emit a defined runtime check.
+
 Allocation is explicit:
 
 ```ysa
@@ -115,7 +119,26 @@ Current reference rules:
 - `.stack` references cannot appear in struct fields, procedure parameters, or procedure returns
 - allocation counts and slice lengths are language-level `u64` values
 
+The compiler infers reference lifetimes without source annotations. References
+to local and `.stack` storage cannot escape the current procedure. A returned
+view can borrow from an input parameter, and that relationship is propagated
+through direct procedure calls.
+
+Multiple read-only views can coexist. A mutable view must be exclusive until
+its final use. The compiler rejects owner access or another overlapping view
+that conflicts with a live mutable view. `free` and `realloc` invalidate every
+alias of the old allocation; only the value returned by `realloc` refers to the
+replacement allocation.
+
+Inference is a safety check, not an allocation optimization. Storage requested
+from a GC allocator stays in the GC even when its lifetime fits in one
+procedure. YSA does not silently replace explicit GC allocation with stack
+allocation.
+
 The compiler keeps allocator information in semantic types when it is known,
 but source code should rely on the smallest precise annotation needed for the
 contract. Local values should usually infer their pointer and slice types from
 the allocator operation.
+
+FFI is the only boundary that can rely on an external pointer contract. The
+foreign declaration must state the ABI and supported ownership rules.

@@ -4,6 +4,10 @@ Native dependencies are declared in YSA source. The compiler does not accept
 arbitrary linker arguments, linker search paths, or dependency paths from its
 CLI or `ysa.toml`.
 
+Linking a native input does not make YSA source unsafe. Only an explicit FFI
+declaration can expose a foreign operation. The declaration must use a
+supported ABI and state its ownership rules.
+
 `@link` accepts one compile-time `Link` or `LinkSet` value:
 
 ```ysa
@@ -30,11 +34,13 @@ errors. The compiler never retries with a search path or alternate filename.
 ## Target selection
 
 Link values are ordinary compile-time values. Select platform files inside YSA
-using `@target()` and a compile-time procedure:
+using `builtin :: @import("builtin")` and a compile-time procedure:
 
 ```ysa
+builtin :: @import("builtin")
+
 platform_codec :: comptime proc() Link {
-    match @target().arch {
+    match builtin.target.arch {
         .x86_64 => {
             return @libraryFile("../native/x86_64/libcodec.a")
         }
@@ -60,3 +66,6 @@ The source declares what must be linked. A versioned compiler bundle supplies
 or discovers the linker and target runtime needed to produce the selected output.
 Those implementation tools are not package dependencies and are not configured
 by YSA source, environment escape hatches, or arbitrary compiler flags.
+
+The C ABI is the current foreign boundary. YSA will add a checked Fil-C ABI in
+the future. Unsupported ABIs produce a located compile error.

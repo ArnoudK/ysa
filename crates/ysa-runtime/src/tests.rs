@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ysa_diagnostics::{SourceFile, Span};
+use ysa_diagnostics::{DiagnosticKind, SourceFile, Span};
 use ysa_mir::{
     BasicBlock, BasicBlockId, CallTarget, Constant, Local, LocalId, MirFunction, MirModule,
     MirStruct, MirStructTable, Operand, Place, Projection, Rvalue, SourceInfo, Statement,
@@ -175,7 +175,7 @@ fn run_main_mutates_a_caller_local_through_a_procedure_pointer() {
 }
 
 #[test]
-fn run_main_rejects_a_pointer_to_a_popped_frame() {
+fn analysis_rejects_a_pointer_to_a_popped_frame() {
     let source = r"
         leaked :: proc() ^mut i32 {
             value : mut i32 = 41
@@ -196,17 +196,12 @@ fn run_main_rejects_a_pointer_to_a_popped_frame() {
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
     assert!(
-        analysis.diagnostics.is_empty(),
+        analysis.diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic.kind,
+            DiagnosticKind::InvalidReferenceLifetime { .. }
+        )),
         "{:?}",
         analysis.diagnostics
-    );
-    let mir = lower_to_mir(&analysis.module).required();
-
-    let error = run_main(&mir).required_error();
-    assert!(
-        error
-            .render(None)
-            .contains("pointer references a frame that is no longer live")
     );
 }
 
@@ -485,8 +480,8 @@ fn run_main_executes_slice_ranges() {
             items[1] = 2
             items[2] = 3
             items[3] = 4
-            middle :: items[1..3]
-            tail :: items[2..]
+            middle : []i32 : items[1..3]
+            tail : []i32 : items[2..]
             return middle[0] + middle[1] + tail[1]
         }
     ";

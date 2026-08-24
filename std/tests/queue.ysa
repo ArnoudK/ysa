@@ -1,0 +1,41 @@
+queues :: @import("../queue.ysa")
+
+testing :: @import("../test.ysa")
+
+assert_value :: proc(
+    value: ?i32,
+    expected: i32,
+) void {
+    match value {
+        Some(actual) => {
+            testing.assert(actual == expected)
+        }
+        None => {
+            testing.assert(false)
+        }
+    }
+}
+
+test "std.queue preserves FIFO order through wrap and growth" {
+    values : mut queues.Queue(i32) = queues.Queue(i32).init(@createAlloc(.c_alloc))
+    values.push(10)
+    values.push(20)
+    assert_value(values.pop(), 10)
+    values.push(30)
+    values.push(40)
+    assert_value(values.pop(), 20)
+    values.push(50)
+    values.push(60)
+    assert_value(values.pop(), 30)
+    assert_value(values.pop(), 40)
+    assert_value(values.pop(), 50)
+    assert_value(values.pop(), 60)
+    match values.pop() {
+        Some(_) => {
+            testing.assert(false)
+        }
+        None => {
+        }
+    }
+    values.deinit()
+}

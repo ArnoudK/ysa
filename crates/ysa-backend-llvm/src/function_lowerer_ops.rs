@@ -4,6 +4,7 @@ use inkwell::{
     IntPredicate,
     values::{BasicValueEnum, IntValue},
 };
+use std::num::NonZeroU32;
 use ysa_mir::{CastKind, CompareOp, Operand};
 use ysa_sema::{BinaryOp, Type};
 
@@ -54,6 +55,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 .build_int_mul(lhs, rhs, "mul_wrap")
                 .map_err(|error| BackendError::Llvm(error.to_string()))?
                 .into()),
+            BinaryOp::AddSat | BinaryOp::SubSat | BinaryOp::MulSat => {
+                self.lower_saturating_arithmetic(ty, op, lhs, rhs)
+            }
             BinaryOp::BitAnd => Ok(self
                 .builder
                 .build_and(lhs, rhs, "band")
@@ -103,6 +107,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             | BinaryOp::AddWrap
             | BinaryOp::SubWrap
             | BinaryOp::MulWrap
+            | BinaryOp::AddSat
+            | BinaryOp::SubSat
+            | BinaryOp::MulSat
             | BinaryOp::BitAnd
             | BinaryOp::BitOr
             | BinaryOp::BitXor
@@ -552,6 +559,322 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         Ok(value.into())
     }
 
+    fn lower_saturating_arithmetic(
+        &mut self,
+        ty: &Type,
+        op: BinaryOp,
+        lhs: IntValue<'ctx>,
+        rhs: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let signed = self.module.is_signed_int(ty);
+        match op {
+            BinaryOp::AddSat => {
+                if signed {
+                    self.lower_signed_saturating_add(lhs, rhs)
+                } else {
+                    self.lower_unsigned_saturating_add(lhs, rhs)
+                }
+            }
+            BinaryOp::SubSat => {
+                if signed {
+                    self.lower_signed_saturating_sub(lhs, rhs)
+                } else {
+                    self.lower_unsigned_saturating_sub(lhs, rhs)
+                }
+            }
+            BinaryOp::MulSat => {
+                if signed {
+                    self.lower_signed_saturating_mul(ty, lhs, rhs)
+                } else {
+                    self.lower_unsigned_saturating_mul(ty, lhs, rhs)
+                }
+            }
+            other => Err(BackendError::InvalidMir(format!(
+                "saturating lowering requested for non-saturating op `{}`",
+                op_name(other)
+            ))),
+        }
+    }
+
+    fn lower_signed_saturating_add(
+        &mut self,
+        lhs: IntValue<'ctx>,
+        rhs: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let int_type = lhs.get_type();
+        let zero = int_type.const_int(0, false);
+        let sum = self
+            .builder
+            .build_int_add(lhs, rhs, "sat_add")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let lhs_negative = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, lhs, zero, "sat_lhs_neg")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let rhs_negative = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, rhs, zero, "sat_rhs_neg")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let sum_negative = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, sum, zero, "sat_sum_neg")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let any_negative = self
+            .builder
+            .build_or(lhs_negative, rhs_negative, "sat_any_neg")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let inputs_positive = self
+            .builder
+            .build_not(any_negative, "sat_inputs_pos")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let overflow_positive = self
+            .builder
+            .build_and(inputs_positive, sum_negative, "sat_over_pos")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let inputs_negative = self
+            .builder
+            .build_and(lhs_negative, rhs_negative, "sat_inputs_neg")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let sum_positive = self
+            .builder
+            .build_not(sum_negative, "sat_sum_pos")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let overflow_negative = self
+            .builder
+            .build_and(inputs_negative, sum_positive, "sat_over_neg")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.select_clamped(sum, overflow_positive, overflow_negative)
+    }
+
+    fn lower_signed_saturating_sub(
+        &mut self,
+        lhs: IntValue<'ctx>,
+        rhs: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let int_type = lhs.get_type();
+        let zero = int_type.const_int(0, false);
+        let difference = self
+            .builder
+            .build_int_sub(lhs, rhs, "sat_sub")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let lhs_negative = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, lhs, zero, "sat_lhs_neg")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let rhs_negative = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, rhs, zero, "sat_rhs_neg")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let result_negative = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, difference, zero, "sat_res_neg")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let lhs_positive = self
+            .builder
+            .build_not(lhs_negative, "sat_lhs_pos")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let rhs_positive = self
+            .builder
+            .build_not(rhs_negative, "sat_rhs_pos")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let result_positive = self
+            .builder
+            .build_not(result_negative, "sat_res_pos")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let overflow_positive = self
+            .builder
+            .build_and(lhs_positive, rhs_negative, "sat_over_pos_a")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let overflow_positive = self
+            .builder
+            .build_and(overflow_positive, result_negative, "sat_over_pos")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let overflow_negative = self
+            .builder
+            .build_and(lhs_negative, rhs_positive, "sat_over_neg_a")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let overflow_negative = self
+            .builder
+            .build_and(overflow_negative, result_positive, "sat_over_neg")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.select_clamped(difference, overflow_positive, overflow_negative)
+    }
+
+    fn lower_unsigned_saturating_add(
+        &mut self,
+        lhs: IntValue<'ctx>,
+        rhs: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let int_type = lhs.get_type();
+        let sum = self
+            .builder
+            .build_int_add(lhs, rhs, "sat_uadd")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let wrapped = self
+            .builder
+            .build_int_compare(IntPredicate::ULT, sum, lhs, "sat_uadd_wrap")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.select_all_ones_when(sum, wrapped, int_type)
+    }
+
+    fn lower_unsigned_saturating_sub(
+        &mut self,
+        lhs: IntValue<'ctx>,
+        rhs: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let underflow = self
+            .builder
+            .build_int_compare(IntPredicate::ULT, lhs, rhs, "sat_usub_under")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let zero = lhs.get_type().const_int(0, false);
+        self.builder
+            .build_select(underflow, zero, lhs, "sat_usub")
+            .map_err(|error| BackendError::Llvm(error.to_string()))
+    }
+
+    fn lower_signed_saturating_mul(
+        &mut self,
+        ty: &Type,
+        lhs: IntValue<'ctx>,
+        rhs: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let width = self.module.bit_width(ty)?;
+        let wide_bits = width * 2;
+        let wide_type =
+            self.context()
+                .custom_width_int_type(NonZeroU32::new(wide_bits).ok_or_else(|| {
+                    BackendError::InvalidMir("saturating multiply width is zero".into())
+                })?);
+        let wide_type = wide_type.map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let wide_lhs = self
+            .builder
+            .build_int_s_extend(lhs, wide_type, "sat_smul_lhs")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let wide_rhs = self
+            .builder
+            .build_int_s_extend(rhs, wide_type, "sat_smul_rhs")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let product = self
+            .builder
+            .build_int_mul(wide_lhs, wide_rhs, "sat_smul")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let int_type = lhs.get_type();
+        let max = max_signed_constant(int_type);
+        let min = min_signed_constant(int_type);
+        let wide_max = self
+            .builder
+            .build_int_s_extend(max, wide_type, "sat_smul_max")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let wide_min = self
+            .builder
+            .build_int_s_extend(min, wide_type, "sat_smul_min")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let above_max = self
+            .builder
+            .build_int_compare(IntPredicate::SGT, product, wide_max, "sat_smul_high")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let below_min = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, product, wide_min, "sat_smul_low")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let clamped_high = self
+            .builder
+            .build_select(above_max, wide_max, product, "sat_smul_clamp_hi")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_int_value();
+        let clamped = self
+            .builder
+            .build_select(below_min, wide_min, clamped_high, "sat_smul_clamp_lo")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_int_value();
+        let truncated = self
+            .builder
+            .build_int_cast(clamped, int_type, "sat_smul_trunc")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(truncated.into())
+    }
+
+    fn lower_unsigned_saturating_mul(
+        &mut self,
+        ty: &Type,
+        lhs: IntValue<'ctx>,
+        rhs: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let width = self.module.bit_width(ty)?;
+        let wide_bits = width * 2;
+        let wide_type =
+            self.context()
+                .custom_width_int_type(NonZeroU32::new(wide_bits).ok_or_else(|| {
+                    BackendError::InvalidMir("saturating multiply width is zero".into())
+                })?);
+        let wide_type = wide_type.map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let wide_lhs = self
+            .builder
+            .build_int_z_extend(lhs, wide_type, "sat_umul_lhs")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let wide_rhs = self
+            .builder
+            .build_int_z_extend(rhs, wide_type, "sat_umul_rhs")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let product = self
+            .builder
+            .build_int_mul(wide_lhs, wide_rhs, "sat_umul")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let int_type = lhs.get_type();
+        let all_ones = int_type.const_int(u64::MAX, false);
+        let wide_max = self
+            .builder
+            .build_int_z_extend(all_ones, wide_type, "sat_umul_max")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let above_max = self
+            .builder
+            .build_int_compare(IntPredicate::UGT, product, wide_max, "sat_umul_high")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let clamped = self
+            .builder
+            .build_select(above_max, all_ones, product, "sat_umul_clamp")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let truncated = self
+            .builder
+            .build_int_cast(clamped.into_int_value(), int_type, "sat_umul_trunc")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(truncated.into())
+    }
+
+    fn select_clamped(
+        &mut self,
+        value: IntValue<'ctx>,
+        overflow_positive: IntValue<'ctx>,
+        overflow_negative: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let int_type = value.get_type();
+        let max = max_signed_constant(int_type);
+        let min = min_signed_constant(int_type);
+        let clamped_high = self
+            .builder
+            .build_select(overflow_positive, max, value, "sat_clamp_hi")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_int_value();
+        let clamped = self
+            .builder
+            .build_select(overflow_negative, min, clamped_high, "sat_clamp_lo")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_int_value();
+        Ok(clamped.into())
+    }
+
+    fn select_all_ones_when(
+        &mut self,
+        value: IntValue<'ctx>,
+        saturate: IntValue<'ctx>,
+        int_type: inkwell::types::IntType<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let all_ones = int_type.const_int(u64::MAX, false);
+        self.builder
+            .build_select(saturate, all_ones, value, "sat_uclamp")
+            .map_err(|error| BackendError::Llvm(error.to_string()))
+    }
+
     fn lower_checked_division(
         &mut self,
         ty: &Type,
@@ -734,4 +1057,20 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         self.builder.position_at_end(continue_block);
         Ok(())
     }
+}
+
+fn max_signed_constant(int_type: inkwell::types::IntType<'_>) -> IntValue<'_> {
+    let bits = int_type.get_bit_width();
+    if bits >= 64 {
+        return int_type.const_int(i64::MAX.cast_unsigned(), false);
+    }
+    int_type.const_int((1u64 << (bits - 1)) - 1, false)
+}
+
+fn min_signed_constant(int_type: inkwell::types::IntType<'_>) -> IntValue<'_> {
+    let bits = int_type.get_bit_width();
+    if bits >= 64 {
+        return int_type.const_int(i64::MIN.cast_unsigned(), false);
+    }
+    int_type.const_int(1u64 << (bits - 1), false)
 }

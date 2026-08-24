@@ -5,7 +5,7 @@ use std::{
 };
 
 use ysa_db::{Database, SourceId};
-use ysa_sema::standard_library_source_path;
+use ysa_sema::{builtin_module_path, standard_library_source_path};
 use ysa_syntax::{
     ExprSyntax, ItemSyntax, MatchPatternSyntax, MatchSyntax, ModuleSyntax, PlaceProjectionSyntax,
     PlaceSyntax, StmtSyntax, StructMemberSyntax, parse,
@@ -80,7 +80,14 @@ fn load_source_graph_source_as(
 
     let parsed = parse(source);
     for import in collect_source_imports(&parsed.module, target) {
-        if import == standard_library_source_path() {
+        if import == builtin_module_path() {
+            if db.source_id_for_path(builtin_module_path()).is_none() {
+                return Err(std::io::Error::other(
+                    "the builtin module requires an explicit compilation target",
+                ));
+            }
+            visited.insert(builtin_module_path().to_string());
+        } else if import == standard_library_source_path() {
             load_source_graph_as(db, &import, &import, visited, target)?;
         } else {
             let import_source_path = normalize_relative_import(source_path, &import);
@@ -124,6 +131,7 @@ fn collect_item_imports(item: &ItemSyntax, imports: &mut Vec<String>, target: Op
         }
         ItemSyntax::Const(item) => collect_expr_imports(&item.value, imports, target),
         ItemSyntax::Tag(_)
+        | ItemSyntax::Union(_)
         | ItemSyntax::Flags(_)
         | ItemSyntax::Error(_)
         | ItemSyntax::Protocol(_)
@@ -177,8 +185,10 @@ fn collect_stmt_imports(statement: &StmtSyntax, imports: &mut Vec<String>, targe
         }
         | StmtSyntax::Discard { value: expr, .. }
         | StmtSyntax::Expr(expr) => collect_expr_imports(expr, imports, target),
-        StmtSyntax::Return { value: None, .. } | StmtSyntax::Break(_) | StmtSyntax::Continue(_) => {
-        }
+        StmtSyntax::Return { value: None, .. }
+        | StmtSyntax::Break { .. }
+        | StmtSyntax::Continue { .. }
+        | StmtSyntax::Asm(_) => {}
     }
 }
 
@@ -197,7 +207,9 @@ fn collect_expr_imports(expr: &ExprSyntax, imports: &mut Vec<String>, target: Op
                 && name.name == "import"
                 && let Some(ExprSyntax::String(target, _)) = args.first()
             {
-                if target == "std" {
+                if target == "builtin" {
+                    imports.push(builtin_module_path().to_string());
+                } else if target == "std" {
                     imports.push(standard_library_source_path());
                 } else if target.starts_with('.')
                     && Path::new(target)
@@ -283,24 +295,19 @@ fn target_member_value(expr: &ExprSyntax, target: Target) -> Option<TargetMember
     let ExprSyntax::Field(base, field) = expr else {
         return None;
     };
-    let ExprSyntax::Call(callee, args) = base.as_ref() else {
-        return None;
-    };
-    if !args.is_empty() {
-        return None;
+    if let ExprSyntax::Field(module, target_field) = base.as_ref()
+        && target_field.name == "target"
+        && let ExprSyntax::Name(module) = module.as_ref()
+        && module.name == "builtin"
+    {
+        return match field.name.as_str() {
+            "kind" => Some(TargetMemberValue::Kind(target.kind())),
+            "arch" => Some(TargetMemberValue::Arch(target.arch())),
+            "os" => Some(TargetMemberValue::Os(target.os())),
+            _ => None,
+        };
     }
-    let ExprSyntax::Builtin(builtin) = callee.as_ref() else {
-        return None;
-    };
-    if builtin.name != "target" {
-        return None;
-    }
-    match field.name.as_str() {
-        "kind" => Some(TargetMemberValue::Kind(target.kind())),
-        "arch" => Some(TargetMemberValue::Arch(target.arch())),
-        "os" => Some(TargetMemberValue::Os(target.os())),
-        _ => None,
-    }
+    None
 }
 
 fn target_pattern_matches(pattern: &MatchPatternSyntax, selected: TargetMemberValue) -> bool {
@@ -394,8 +401,10 @@ mod tests {
     fn target_match_import_discovery_keeps_only_selected_os_arm() {
         let parsed = parse(
             r#"
+            builtin :: @import("builtin")
+
             main :: proc() void {
-                match @target().os {
+                match builtin.target.os {
                     .linux {
                         linux :: @import("./linux.ysa")
                     }
@@ -409,7 +418,7 @@ mod tests {
 
         assert_eq!(
             collect_source_imports(&parsed.module, Some(Target::LINUX_X86_64)),
-            vec!["./linux.ysa"]
+            vec![builtin_module_path(), "./linux.ysa"]
         );
     }
 
@@ -417,8 +426,10 @@ mod tests {
     fn targetless_match_import_discovery_keeps_all_arms() {
         let parsed = parse(
             r#"
+            builtin :: @import("builtin")
+
             main :: proc() void {
-                match @target().arch {
+                match builtin.target.arch {
                     .x86_64 {
                         x86 :: @import("./x86.ysa")
                     }
@@ -432,7 +443,7 @@ mod tests {
 
         assert_eq!(
             collect_source_imports(&parsed.module, None),
-            vec!["./x86.ysa", "./arm.ysa"]
+            vec![builtin_module_path(), "./x86.ysa", "./arm.ysa"]
         );
     }
 
@@ -451,8 +462,10 @@ mod tests {
         fs::write(
             &root,
             r#"
+            builtin :: @import("builtin")
+
             main :: proc() void {
-                match @target().os {
+                match builtin.target.os {
                     .linux {
                         linux :: @import("./linux.ysa")
                     }
@@ -467,6 +480,7 @@ mod tests {
         fs::write(&linux, "linux_value :: 1").required();
 
         let mut db = Database::new();
+        db.set_target(Target::LINUX_X86_64);
         let mut visited = HashSet::new();
         load_source_graph(
             &mut db,

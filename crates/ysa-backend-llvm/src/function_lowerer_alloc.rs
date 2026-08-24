@@ -192,6 +192,26 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         Ok(())
     }
 
+    /// Fills a whole slice of one-byte elements with a single `llvm.memset`;
+    /// this is the shape the system layer needs for buffer initialization.
+    fn lower_byte_mem_set(
+        &mut self,
+        dst_ptr: PointerValue<'ctx>,
+        align: u32,
+        value: BasicValueEnum<'ctx>,
+        len: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let byte_ty = self.module.context.i8_type();
+        let byte = self
+            .builder
+            .build_int_truncate(value.into_int_value(), byte_ty, "memset_byte")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.builder
+            .build_memset(dst_ptr, align, byte, len)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(self.context().bool_type().const_zero().into())
+    }
+
     pub(super) fn lower_mem_set(
         &mut self,
         dst: &Operand,
@@ -216,6 +236,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         let element_size_value = dst_len.get_type().const_int(element_size, false);
         let value = self.lower_operand_with_type(value, Some(element))?;
         let traced = type_contains_gc_trace_edges(element, self.module.mir);
+
+        if !traced && element_size == 1 {
+            return self.lower_byte_mem_set(dst_ptr, element_align, value, dst_len);
+        }
         let alloca = if traced {
             None
         } else {

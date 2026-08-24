@@ -7,7 +7,8 @@ use crate::{
     types::{RuntimeError, RuntimeFrameId, RuntimeValue},
 };
 
-use super::{eval_operand, execute_function, invalid_rvalue_category, runtime_effective_type};
+use super::{execute_function, runtime_effective_type};
+use crate::eval::{eval_operand, rvalue::invalid_rvalue_category};
 
 pub(super) fn eval_protocol_object(
     module: &MirModule,
@@ -21,7 +22,7 @@ pub(super) fn eval_protocol_object(
     else {
         return Err(invalid_rvalue_category(module, value, "protocol object"));
     };
-    let RuntimeValue::Pointer(object) = eval_operand(object, frame, state)? else {
+    let RuntimeValue::Pointer(object) = eval_operand(module, object, frame, state)? else {
         return Err(RuntimeError::message(
             "protocol object did not evaluate to a pointer",
             module.source_path.clone(),
@@ -52,7 +53,8 @@ pub(super) fn eval_protocol_call_rvalue(
     else {
         return Err(invalid_rvalue_category(module, value, "protocol call"));
     };
-    let RuntimeValue::ProtocolObject { object, methods } = eval_operand(object, frame, state)?
+    let RuntimeValue::ProtocolObject { object, methods } =
+        eval_operand(module, object, frame, state)?
     else {
         return Err(RuntimeError::message(
             "runtime protocol call receiver is not a protocol object",
@@ -84,7 +86,7 @@ pub(super) fn eval_protocol_call_rvalue(
     let mut values = Vec::with_capacity(args.len() + 1);
     values.push(RuntimeValue::Pointer(object));
     for (index, operand) in args.iter().enumerate() {
-        let argument = eval_operand(operand, frame, state)?;
+        let argument = eval_operand(module, operand, frame, state)?;
         let param_ty = target_function
             .locals
             .get(index + 1)

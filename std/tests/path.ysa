@@ -1,0 +1,35 @@
+buffer :: @import("../buffer.ysa")
+
+bytes :: @import("../bytes.ysa")
+
+path :: @import("../path.ysa")
+
+testing :: @import("../test.ysa")
+
+test "std.path splits and classifies paths" {
+    testing.assert(path.is_separator(47))
+    testing.assert(path.is_absolute("/tmp/file.txt"))
+    testing.assert(path.is_root("///"))
+    testing.assert(bytes.equal(path.trim_trailing_separators("/tmp///"), "/tmp"))
+    testing.assert(bytes.equal(path.basename("/tmp/file.txt"), "file.txt"))
+    testing.assert(bytes.equal(path.dirname("/tmp/file.txt"), "/tmp"))
+    testing.assert(bytes.equal(path.stem("/tmp/file.txt"), "file"))
+    match path.extension("/tmp/file.txt") {
+        Some(extension) => {
+            testing.assert(bytes.equal(extension, "txt"))
+        }
+        None => {
+            testing.assert(false)
+        }
+    }
+}
+
+test "std.path joins relative and absolute paths" {
+    out : mut buffer.Buffer = buffer.init(@createAlloc(.c_alloc))
+    path.append_join(^out, "/tmp", "child")
+    testing.assert(bytes.equal(out.bytes(), "/tmp/child"))
+    out.clear()
+    path.append_join(^out, "/tmp", "/absolute")
+    testing.assert(bytes.equal(out.bytes(), "/absolute"))
+    out.deinit()
+}

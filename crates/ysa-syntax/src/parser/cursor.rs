@@ -1,0 +1,289 @@
+//! Parser token-cursor helpers and recovery routines.
+
+use crate::Parser;
+use crate::lexer::TokenKind;
+use ysa_diagnostics::{Diagnostic, Span};
+
+impl Parser<'_> {
+    pub(crate) fn looks_like_binding(&self) -> bool {
+        matches!(
+            (self.current_kind(), self.peek_kind()),
+            (
+                TokenKind::Ident,
+                Some(TokenKind::DoubleColon | TokenKind::ColonEqual | TokenKind::Colon)
+            )
+        )
+    }
+
+    pub(crate) fn looks_like_assignment(&self) -> bool {
+        let mut idx = self.index;
+        if !matches!(
+            self.tokens.get(idx).map(|token| &token.kind),
+            Some(TokenKind::Ident)
+        ) {
+            return false;
+        }
+        idx += 1;
+        loop {
+            match self.tokens.get(idx).map(|token| &token.kind) {
+                Some(TokenKind::Caret) => idx += 1,
+                Some(TokenKind::Dot) => {
+                    idx += 1;
+                    if !matches!(
+                        self.tokens.get(idx).map(|token| &token.kind),
+                        Some(TokenKind::Ident)
+                    ) {
+                        return false;
+                    }
+                    idx += 1;
+                }
+                Some(TokenKind::LBracket) => {
+                    idx += 1;
+                    let mut depth = 1usize;
+                    while let Some(kind) = self.tokens.get(idx).map(|token| &token.kind) {
+                        match kind {
+                            TokenKind::LBracket => depth += 1,
+                            TokenKind::RBracket => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    idx += 1;
+                                    break;
+                                }
+                            }
+                            TokenKind::Eof => return false,
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                    if depth != 0 {
+                        return false;
+                    }
+                }
+                _ => break,
+            }
+        }
+        matches!(
+            self.tokens.get(idx).map(|token| &token.kind),
+            Some(TokenKind::Equal)
+        )
+    }
+
+    pub(crate) fn at_type_start(&self) -> bool {
+        matches!(
+            self.current_kind(),
+            TokenKind::Ident
+                | TokenKind::Builtin
+                | TokenKind::LBracket
+                | TokenKind::Question
+                | TokenKind::Caret
+                | TokenKind::Proc
+        )
+    }
+
+    pub(crate) fn skip_newlines(&mut self) {
+        while self.at(&TokenKind::Newline) {
+            self.bump();
+        }
+    }
+
+    pub(crate) fn is_stmt_terminator(&self) -> bool {
+        self.at(&TokenKind::Newline) || self.at(&TokenKind::RBrace) || self.at(&TokenKind::Eof)
+    }
+
+    pub(crate) fn expect_ident_with_span(&mut self, message: &str) -> Option<(String, Span)> {
+        if self.current_kind() == &TokenKind::Ident {
+            let name = self.current_name();
+            let span = self.current_span();
+            self.bump();
+            Some((name, span))
+        } else {
+            self.error_here(message);
+            None
+        }
+    }
+
+    pub(crate) fn expect_string_with_span(&mut self, message: &str) -> Option<(String, Span)> {
+        if self.current_kind() == &TokenKind::String {
+            let text = self.current_string();
+            let span = self.current_span();
+            self.bump();
+            Some((text, span))
+        } else {
+            self.error_here(message);
+            None
+        }
+    }
+
+    pub(crate) fn previous_span_end(&self) -> usize {
+        self.tokens[self.index.saturating_sub(1)].span.end
+    }
+
+    pub(crate) fn error_at(&mut self, span: crate::Span, message: &str) {
+        self.diagnostics
+            .push(Diagnostic::parse_error(message, Some(span)));
+    }
+
+    pub(crate) fn expect_builtin_with_span(&mut self, message: &str) -> Option<(String, Span)> {
+        if self.current_kind() == &TokenKind::Builtin {
+            let name = self.current_builtin_name();
+            let span = self.current_span();
+            self.bump();
+            Some((name, span))
+        } else {
+            self.error_here(message);
+            None
+        }
+    }
+
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "parser call sites construct expected token values solely for this comparison"
+    )]
+    pub(crate) fn expect(&mut self, expected: TokenKind, message: &str) {
+        if self.at(&expected) {
+            self.bump();
+        } else {
+            self.error_here(message);
+        }
+    }
+
+    pub(crate) fn at(&self, kind: &TokenKind) -> bool {
+        self.current_kind().same_variant(kind)
+    }
+
+    pub(crate) fn current_kind(&self) -> &TokenKind {
+        &self.tokens[self.index].kind
+    }
+
+    pub(crate) fn current_span(&self) -> Span {
+        self.tokens[self.index].span
+    }
+
+    pub(crate) fn current_text(&self) -> &str {
+        self.token_text(self.index)
+    }
+
+    pub(crate) fn current_builtin_text(&self) -> &str {
+        let span = self.current_span();
+        &self.source[span.start + 1..span.end]
+    }
+
+    pub(crate) fn current_builtin_name(&self) -> String {
+        self.current_builtin_text().to_owned()
+    }
+
+    pub(crate) fn current_string_text(&self) -> &str {
+        let span = self.current_span();
+        &self.source[span.start + 1..span.end.saturating_sub(1)]
+    }
+
+    pub(crate) fn current_string(&mut self) -> String {
+        let span = self.current_span();
+        let text = self.current_string_text();
+        if !text.as_bytes().contains(&b'\\') {
+            return text.to_owned();
+        }
+
+        let mut decoded = String::with_capacity(text.len());
+        let mut diagnostics = Vec::new();
+        let mut chars = text.char_indices();
+        while let Some((index, ch)) = chars.next() {
+            if ch != '\\' {
+                decoded.push(ch);
+                continue;
+            }
+
+            let escape_start = span.start + 1 + index;
+            let Some((_, escaped)) = chars.next() else {
+                diagnostics.push(Diagnostic::parse_error(
+                    "unterminated string escape",
+                    Some(Span::new(escape_start, escape_start + 1)),
+                ));
+                break;
+            };
+            match escaped {
+                '\\' => decoded.push('\\'),
+                '"' => decoded.push('"'),
+                'n' => decoded.push('\n'),
+                'r' => decoded.push('\r'),
+                't' => decoded.push('\t'),
+                '0' => decoded.push('\0'),
+                other => {
+                    diagnostics.push(Diagnostic::parse_error(
+                        format!("invalid string escape `\\{other}`"),
+                        Some(Span::new(escape_start, escape_start + 1 + other.len_utf8())),
+                    ));
+                    decoded.push(other);
+                }
+            }
+        }
+        self.diagnostics.extend(diagnostics);
+        decoded
+    }
+
+    pub(crate) fn current_name(&self) -> String {
+        self.current_text().to_owned()
+    }
+
+    pub(crate) fn at_flags_keyword(&self) -> bool {
+        self.at(&TokenKind::Ident)
+            && self.current_text() == "flags"
+            && self.peek_kind_n(1) == Some(&TokenKind::LParen)
+    }
+
+    pub(crate) fn token_text(&self, index: usize) -> &str {
+        let span = self.tokens[index].span;
+        &self.source[span.start..span.end]
+    }
+
+    pub(crate) fn peek_kind(&self) -> Option<&TokenKind> {
+        self.tokens.get(self.index + 1).map(|token| &token.kind)
+    }
+
+    pub(crate) fn peek_kind_n(&self, offset: usize) -> Option<&TokenKind> {
+        self.tokens
+            .get(self.index + offset)
+            .map(|token| &token.kind)
+    }
+
+    pub(crate) fn bump(&mut self) {
+        if self.index < self.tokens.len().saturating_sub(1) {
+            self.index += 1;
+        }
+    }
+
+    pub(crate) fn error_here(&mut self, message: &str) {
+        let span = self.tokens.get(self.index).map(|token| token.span);
+        self.diagnostics
+            .push(Diagnostic::parse_error(message, span));
+    }
+
+    pub(crate) fn synchronize_item(&mut self) {
+        while !self.at(&TokenKind::Eof) {
+            if matches!(self.current_kind(), TokenKind::Ident)
+                && matches!(self.peek_kind(), Some(TokenKind::DoubleColon))
+            {
+                break;
+            }
+            self.bump();
+        }
+    }
+
+    pub(crate) fn synchronize_stmt(&mut self) {
+        while !self.is_stmt_terminator() {
+            self.bump();
+        }
+    }
+
+    pub(crate) fn synchronize_brace(&mut self) {
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            self.bump();
+        }
+    }
+}
+
+impl TokenKind {
+    pub(crate) fn same_variant(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+}

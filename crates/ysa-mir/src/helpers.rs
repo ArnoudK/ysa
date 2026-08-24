@@ -162,7 +162,9 @@ pub(super) fn stmt_uses_gc_directly(statement: &Stmt) -> bool {
         Stmt::Defer(block) => block_uses_gc_directly(block),
         Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_uses_gc_directly),
         Stmt::Discard(expr) | Stmt::Expr(expr) => expr_uses_gc_directly(expr),
-        Stmt::Break { .. } | Stmt::Continue { .. } => false,
+        // Inline assembly is opaque to GC analysis; operands are scalar plain
+        // data and cannot reference the collector directly.
+        Stmt::Asm(_) | Stmt::Break { .. } | Stmt::Continue { .. } => false,
     }
 }
 
@@ -183,6 +185,7 @@ pub(super) fn stmt_calls_gc_enabled(
     gc_enabled: &[bool],
 ) -> bool {
     match statement {
+        Stmt::Asm(_) | Stmt::Break { .. } | Stmt::Continue { .. } => false,
         Stmt::Bind { value, .. } => expr_calls_gc_enabled(value, function_ids, gc_enabled),
         Stmt::Assign { value, .. } | Stmt::Give { value, .. } => {
             expr_calls_gc_enabled(value, function_ids, gc_enabled)
@@ -215,7 +218,6 @@ pub(super) fn stmt_calls_gc_enabled(
         Stmt::Discard(expr) | Stmt::Expr(expr) => {
             expr_calls_gc_enabled(expr, function_ids, gc_enabled)
         }
-        Stmt::Break { .. } | Stmt::Continue { .. } => false,
     }
 }
 
@@ -376,6 +378,8 @@ pub(super) fn value_source_span(value: &Rvalue) -> Span {
         Rvalue::Use { source, .. }
         | Rvalue::AtomicInit { source, .. }
         | Rvalue::AtomicLoad { source, .. }
+        | Rvalue::VolatileLoad { source, .. }
+        | Rvalue::VolatileStore { source, .. }
         | Rvalue::AtomicStore { source, .. }
         | Rvalue::AtomicRmw { source, .. }
         | Rvalue::AtomicCompareExchange { source, .. }
@@ -604,12 +608,10 @@ pub(super) fn constant_from_sema_value(value: &ysa_sema::Value) -> Option<Consta
         | ysa_sema::Value::Float(_)
         | ysa_sema::Value::Struct(_)
         | ysa_sema::Value::Array(_)
+        | ysa_sema::Value::Variant { .. }
         | ysa_sema::Value::OptionNone
         | ysa_sema::Value::OptionSome(_)
         | ysa_sema::Value::Abi(_)
-        | ysa_sema::Value::TargetKind(_)
-        | ysa_sema::Value::TargetArch(_)
-        | ysa_sema::Value::TargetOs(_)
         | ysa_sema::Value::MemoryOrder(_)
         | ysa_sema::Value::Builtin(_)
         | ysa_sema::Value::Type(_)
@@ -705,7 +707,7 @@ pub(super) fn current_field_type(
     }
 }
 
-fn aggregate_info_by_type<'a>(
+pub(super) fn aggregate_info_by_type<'a>(
     aggregate: &AggregateType,
     struct_info: &'a StructLoweringTable,
 ) -> Option<&'a StructLoweringInfo> {
@@ -812,6 +814,11 @@ pub(super) fn build_struct_shapes(struct_info: StructLoweringTable) -> MirStruct
                     vec![repr.storage_type()],
                     MirAggregateKind::Flags,
                 ),
+                AggregateKind::Union => (
+                    info.field_names.clone(),
+                    info.field_types.clone(),
+                    MirAggregateKind::Union,
+                ),
                 AggregateKind::Opaque => (Vec::new(), Vec::new(), MirAggregateKind::Opaque),
             };
             (
@@ -916,6 +923,34 @@ mod tests {
         CallTarget, CompareOp, Constant, FunctionId, Operand, Place, Projection, Rvalue, Statement,
         Terminator, lower_to_mir,
     };
+
+    #[test]
+    fn lowers_noreturn_asm_to_an_unreachable_terminator() {
+        let source = r#"
+            main :: proc() i64 {
+                @asm(
+                    ["ud2"],
+                    noreturn,
+                )
+            }
+        "#;
+        let analysis = analyze(&parse(source).module);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let mir = lower_to_mir(&analysis.module).required();
+        let block = &mir.functions[0].blocks[0];
+        match &block.terminator {
+            Terminator::Unreachable { .. } => {}
+            other => panic!("noreturn asm must terminate its block, got {other:?}"),
+        }
+        match &block.statements[..] {
+            [crate::Statement::Asm { noreturn: true, .. }] => {}
+            other => panic!("expected a single asm statement, got {other:?}"),
+        }
+    }
 
     trait Required<T> {
         fn required(self) -> T;

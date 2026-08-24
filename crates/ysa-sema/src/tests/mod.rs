@@ -17,5 +17,6 @@ pub(crate) mod misc;
 pub(crate) mod nullable;
 pub(crate) mod operator;
 pub(crate) mod pattern;
+pub(crate) mod reference_safety;
 pub(crate) mod resolution;
 pub(crate) mod struct_tests;

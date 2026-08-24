@@ -20,6 +20,7 @@ pub(crate) fn module_uses_alloc_runtime(module: &MirModule) -> bool {
                     Statement::Assign { value, .. } | Statement::Eval { value, .. } => {
                         rvalue_uses_alloc_runtime(value)
                     }
+                    Statement::Asm { .. } => false,
                 })
             })
     })
@@ -33,6 +34,22 @@ fn terminator_uses_alloc_runtime(terminator: &Terminator) -> bool {
     }
 }
 
+fn volatile_rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
+    match value {
+        Rvalue::VolatileLoad { ty, pointer, .. } => {
+            ty.uses_gc_managed_refs() || operand_uses_alloc_runtime(pointer)
+        }
+        Rvalue::VolatileStore {
+            ty, pointer, value, ..
+        } => {
+            ty.uses_gc_managed_refs()
+                || operand_uses_alloc_runtime(pointer)
+                || operand_uses_alloc_runtime(value)
+        }
+        _ => false,
+    }
+}
+
 fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
     match value {
         Rvalue::Use { ty, operand, .. } => {
@@ -43,6 +60,10 @@ fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
         | Rvalue::AtomicStore { .. }
         | Rvalue::AtomicRmw { .. }
         | Rvalue::AtomicCompareExchange { .. } => atomic_rvalue_uses_alloc_runtime(value),
+        // Volatile accesses never touch garbage-collected storage.
+        Rvalue::VolatileLoad { .. } | Rvalue::VolatileStore { .. } => {
+            volatile_rvalue_uses_alloc_runtime(value)
+        }
         Rvalue::Binary { ty, lhs, rhs, .. } | Rvalue::Compare { ty, lhs, rhs, .. } => {
             typed_operands_use_alloc_runtime(ty, [lhs, rhs])
         }

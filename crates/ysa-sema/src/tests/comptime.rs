@@ -4,8 +4,10 @@ use crate::*;
 #[test]
 fn target_and_link_builtins_typecheck_inside_comptime_proc_matches() {
     let source = r#"
+            builtin :: @import("builtin")
+
             select_link :: comptime proc() Link {
-                match @target().kind {
+                match builtin.target.kind {
                     .native => {
                         return @systemLibrary("m")
                     }
@@ -30,7 +32,7 @@ fn target_and_link_builtins_typecheck_inside_comptime_proc_matches() {
         "{:?}",
         analyzed.diagnostics
     );
-    let Decl::Proc(proc) = &analyzed.module.decls[0] else {
+    let Decl::Proc(proc) = &analyzed.module.decls[1] else {
         panic!("expected comptime proc");
     };
     assert!(proc.comptime);
@@ -39,7 +41,7 @@ fn target_and_link_builtins_typecheck_inside_comptime_proc_matches() {
     let Stmt::Match { value, arms, .. } = &proc.body.statements[0] else {
         panic!("expected match statement");
     };
-    assert_eq!(value.ty, Type::TargetKind);
+    assert_eq!(value.ty.display(), "Kind");
     assert_eq!(arms.len(), 2);
 
     let Stmt::Return {

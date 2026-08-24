@@ -1,6 +1,6 @@
 use crate::{
     AbiKind, AggregateKey, AllocatorKind, CanonicalPath, DeclId, ExternCallbackMode, ExternGcMode,
-    FlagsRepr, MemoryOrder, ModuleId, ModuleKey, TargetArchValue, TargetKindValue, TargetOsValue,
+    FlagsRepr, MemoryOrder, ModuleId, ModuleKey,
 };
 use std::sync::Arc;
 use ysa_syntax as syntax;
@@ -16,14 +16,6 @@ pub enum Type {
     Gc,
     /// Represents the abi semantic form.
     Abi,
-    /// Represents the target semantic form.
-    Target,
-    /// Represents the target kind semantic form.
-    TargetKind,
-    /// Represents the target arch semantic form.
-    TargetArch,
-    /// Represents the target os semantic form.
-    TargetOs,
     /// Represents the link semantic form.
     Link,
     /// Represents the link set semantic form.
@@ -48,6 +40,10 @@ pub enum Type {
     U32,
     /// Represents the u64 semantic form.
     U64,
+    /// Represents the usize semantic form: an unsigned pointer-sized integer.
+    USize,
+    /// Represents the isize semantic form: a signed pointer-sized integer.
+    ISize,
     /// Represents the f32 semantic form.
     F32,
     /// Represents the f64 semantic form.
@@ -192,6 +188,15 @@ pub enum Value {
     Struct(Vec<(String, Value)>),
     /// Represents the array semantic form.
     Array(Vec<Value>),
+    /// Represents a tag variant semantic form.
+    Variant {
+        /// Declared tag type name.
+        type_name: String,
+        /// Selected variant name.
+        name: String,
+        /// Compile-time payload, when present.
+        payload: Option<Box<Value>>,
+    },
     /// Represents the allocator semantic form.
     Allocator(AllocatorKind),
     /// Represents the null semantic form.
@@ -202,12 +207,6 @@ pub enum Value {
     ExternGcMode(ExternGcMode),
     /// Represents a named extern callback-lifetime binding.
     ExternCallbackBinding(ExternCallbackBinding),
-    /// Represents the target kind semantic form.
-    TargetKind(TargetKindValue),
-    /// Represents the target arch semantic form.
-    TargetArch(TargetArchValue),
-    /// Represents the target os semantic form.
-    TargetOs(TargetOsValue),
     /// Represents an atomic memory ordering.
     MemoryOrder(MemoryOrder),
     /// Represents the option none semantic form.
@@ -253,10 +252,6 @@ impl Type {
             Type::Allocator => "Allocator".to_string(),
             Type::Gc => "GC".to_string(),
             Type::Abi => "Abi".to_string(),
-            Type::Target => "Target".to_string(),
-            Type::TargetKind => "TargetKind".to_string(),
-            Type::TargetArch => "TargetArch".to_string(),
-            Type::TargetOs => "TargetOs".to_string(),
             Type::Link => "Link".to_string(),
             Type::LinkSet => "LinkSet".to_string(),
             Type::MemoryOrder => "MemoryOrder".to_string(),
@@ -269,6 +264,8 @@ impl Type {
             Type::U16 => "u16".to_string(),
             Type::U32 => "u32".to_string(),
             Type::U64 => "u64".to_string(),
+            Type::USize => "usize".to_string(),
+            Type::ISize => "isize".to_string(),
             Type::F32 => "f32".to_string(),
             Type::F64 => "f64".to_string(),
             Type::String => "string".to_string(),
@@ -428,6 +425,8 @@ impl Type {
                 | Type::U16
                 | Type::U32
                 | Type::U64
+                | Type::USize
+                | Type::ISize
                 | Type::Flags { .. }
                 | Type::Pointer {
                     gc_managed: false,

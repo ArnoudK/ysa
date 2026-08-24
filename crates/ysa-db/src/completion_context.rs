@@ -47,7 +47,8 @@ pub(super) fn collect_local_completions_from_block(
             Stmt::Defer(block) => {
                 collect_local_completions_from_block(block, byte_offset, prefix, items);
             }
-            Stmt::Bind { .. }
+            Stmt::Asm(_)
+            | Stmt::Bind { .. }
             | Stmt::For(_)
             | Stmt::While(_)
             | Stmt::Match { .. }
@@ -146,6 +147,10 @@ pub(super) fn expected_type_for_inferred_member_in_block<'a>(
     None
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "expected-type rules are enumerated per statement kind"
+)]
 fn expected_type_for_statement(
     statement: &Stmt,
     return_type: &Type,
@@ -251,7 +256,10 @@ fn expected_type_for_statement(
                 byte_offset,
             );
         }
-        Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        Stmt::Asm(_)
+        | Stmt::Return { value: None, .. }
+        | Stmt::Break { .. }
+        | Stmt::Continue { .. } => {}
     }
     None
 }

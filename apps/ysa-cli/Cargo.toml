@@ -18,6 +18,9 @@ ysa-runtime.workspace = true
 ysa-sema.workspace = true
 ysa-syntax.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [[bin]]
 name = "ysa"
 path = "src/main.rs"

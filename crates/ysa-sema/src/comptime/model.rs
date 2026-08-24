@@ -2,12 +2,10 @@ use std::collections::HashMap;
 
 use ysa_diagnostics::Span;
 use ysa_syntax as syntax;
-use ysa_target::Target;
 
 use crate::{
     AllocatorKind, ContainerId, DeclId, DeclTable, DeclaredModule, Diagnostic, FieldDecl,
-    InstantiationKey, LinkDirective, MatchPattern, ModuleKey, ProcHead, RegistrationRequest,
-    TargetArchValue, TargetKindValue, TargetOsValue, Type,
+    InstantiationKey, LinkDirective, MatchPattern, ModuleKey, ProcHead, RegistrationRequest, Type,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,10 +13,6 @@ pub(super) enum ComptimeValue {
     Type(Type),
     Allocator(AllocatorKind),
     Enum(String),
-    Target(Target),
-    TargetKind(TargetKindValue),
-    TargetArch(TargetArchValue),
-    TargetOs(TargetOsValue),
     Link(LinkDirective),
     LinkSet(Vec<LinkDirective>),
     Int(i64),
@@ -188,12 +182,10 @@ pub(super) struct ComptimeCall<'a> {
     pub(super) arg_type_syntaxes: Vec<Option<syntax::TypeSyntax>>,
     pub(super) arg_displays: Vec<String>,
     pub(super) call_span: Span,
-    pub(super) target: Option<Target>,
 }
 
 pub(super) struct ComptimeVm<'a, 'b> {
     pub(super) module_envs: &'a ComptimeModuleEnvs<'a>,
-    pub(super) target: Option<Target>,
     pub(super) seen_instantiations: &'b mut ComptimeInstantiations,
     pub(super) next_decl_id: &'b mut u32,
     pub(super) next_container_id: &'b mut u32,
@@ -203,7 +195,6 @@ pub(super) struct ComptimeVm<'a, 'b> {
 pub(super) struct ComptimeCollectionCtx<'a, 'b> {
     pub(super) module_envs: &'a ComptimeModuleEnvs<'a>,
     pub(super) current_declared: &'a DeclaredModule,
-    pub(super) target: Option<Target>,
     pub(super) seen_instantiations: &'b mut ComptimeInstantiations,
     pub(super) next_decl_id: &'b mut u32,
     pub(super) next_container_id: &'b mut u32,

@@ -164,6 +164,7 @@ pub(crate) fn link_native_executable(
     link_inputs: &NativeLinkInputs,
     gc_runtime_archive: Option<&Path>,
     shim_path: &Path,
+    freestanding: bool,
     executable_path: &Path,
 ) -> Result<(), NativeBuildError> {
     let target_triple = native_target_triple(toolchain.target)?;
@@ -177,7 +178,14 @@ pub(crate) fn link_native_executable(
     if matches!(toolchain.target.os(), TargetOs::Linux) {
         command.arg("-no-pie");
     }
-    command.arg(shim_path);
+    if freestanding {
+        // The program owns startup and every runtime symbol; nothing from the
+        // host libc or its start files may leak in.
+        command.arg("-nostdlib");
+        command.arg("-static");
+    } else {
+        command.arg(shim_path);
+    }
     command.args(object_paths);
     command.args(&link_inputs.object_files);
     command.args(&link_inputs.library_files);
@@ -254,7 +262,6 @@ pub(crate) fn link_native_executable(
 pub(crate) fn collect_link_directives(
     db: &Database,
     source_ids: &[ysa_db::SourceId],
-    target: Target,
 ) -> Result<Vec<LinkDirective>, Vec<Diagnostic>> {
     let mut modules = source_ids
         .iter()
@@ -279,7 +286,7 @@ pub(crate) fn collect_link_directives(
             declared: &entry.1,
         })
         .collect::<Vec<_>>();
-    let result = collect_link_directives_with_modules(current, &imported, target);
+    let result = collect_link_directives_with_modules(current, &imported);
     if result.diagnostics.is_empty() {
         Ok(result.directives)
     } else {

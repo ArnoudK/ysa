@@ -3,6 +3,7 @@ use ysa_diagnostics::{Diagnostic, Span};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TokenKind {
     Pub,
+    Test,
     If,
     Comptime,
     Match,
@@ -21,6 +22,7 @@ pub(crate) enum TokenKind {
     Error,
     Protocol,
     Opaque,
+    Union,
     Give,
     Return,
     Mut,
@@ -50,9 +52,11 @@ pub(crate) enum TokenKind {
     Plus,
     PlusDot,
     PlusWrap,
+    PlusSat,
     Star,
     StarDot,
     StarWrap,
+    StarSat,
     Slash,
     SlashDot,
     Percent,
@@ -60,6 +64,7 @@ pub(crate) enum TokenKind {
     Minus,
     MinusDot,
     MinusWrap,
+    MinusSat,
     Comma,
     Dot,
     Caret,
@@ -208,6 +213,14 @@ impl<'a> Lexer<'a> {
                         span: Span::new(start, self.pos),
                     });
                 }
+                '+' if self.peek_next() == Some('|') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::PlusSat,
+                        span: Span::new(start, self.pos),
+                    });
+                }
                 '+' => tokens.push(self.simple_token(TokenKind::Plus)),
                 '*' if self.peek_next() == Some('.') => {
                     let start = self.pos;
@@ -222,6 +235,14 @@ impl<'a> Lexer<'a> {
                     self.pos += 2;
                     tokens.push(Token {
                         kind: TokenKind::StarWrap,
+                        span: Span::new(start, self.pos),
+                    });
+                }
+                '*' if self.peek_next() == Some('|') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::StarSat,
                         span: Span::new(start, self.pos),
                     });
                 }
@@ -274,6 +295,14 @@ impl<'a> Lexer<'a> {
                     self.pos += 2;
                     tokens.push(Token {
                         kind: TokenKind::MinusWrap,
+                        span: Span::new(start, self.pos),
+                    });
+                }
+                '-' if self.peek_next() == Some('|') => {
+                    let start = self.pos;
+                    self.pos += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::MinusSat,
                         span: Span::new(start, self.pos),
                     });
                 }
@@ -451,6 +480,7 @@ impl<'a> Lexer<'a> {
         }
         let kind = match &self.input[start..self.pos] {
             "pub" => TokenKind::Pub,
+            "test" => TokenKind::Test,
             "if" => TokenKind::If,
             "proc" => TokenKind::Proc,
             "comptime" => TokenKind::Comptime,
@@ -468,6 +498,7 @@ impl<'a> Lexer<'a> {
             "error" => TokenKind::Error,
             "protocol" => TokenKind::Protocol,
             "opaque" => TokenKind::Opaque,
+            "union" => TokenKind::Union,
             "give" => TokenKind::Give,
             "return" => TokenKind::Return,
             "mut" => TokenKind::Mut,

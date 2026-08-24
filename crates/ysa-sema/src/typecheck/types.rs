@@ -7,15 +7,7 @@ use super::{
 
 pub(crate) fn is_compile_time_only_type(ty: &Type) -> bool {
     match ty {
-        Type::Type
-        | Type::Abi
-        | Type::Target
-        | Type::TargetKind
-        | Type::TargetArch
-        | Type::TargetOs
-        | Type::Link
-        | Type::LinkSet
-        | Type::Module(_) => true,
+        Type::Type | Type::Abi | Type::Link | Type::LinkSet | Type::Module(_) => true,
         Type::Option(inner) => is_compile_time_only_type(inner),
         Type::ErrorUnion { error, payload } => {
             is_compile_time_only_type(error) || is_compile_time_only_type(payload)
@@ -103,6 +95,9 @@ pub(crate) fn lower_binary_syntax(op: syntax::BinaryOpSyntax) -> LoweredBinarySy
         Syntax::AddWrap => LoweredBinarySyntax::Binary(BinaryOp::AddWrap),
         Syntax::SubWrap => LoweredBinarySyntax::Binary(BinaryOp::SubWrap),
         Syntax::MulWrap => LoweredBinarySyntax::Binary(BinaryOp::MulWrap),
+        Syntax::AddSat => LoweredBinarySyntax::Binary(BinaryOp::AddSat),
+        Syntax::SubSat => LoweredBinarySyntax::Binary(BinaryOp::SubSat),
+        Syntax::MulSat => LoweredBinarySyntax::Binary(BinaryOp::MulSat),
         Syntax::BitAnd => LoweredBinarySyntax::Binary(BinaryOp::BitAnd),
         Syntax::BitOr => LoweredBinarySyntax::Binary(BinaryOp::BitOr),
         Syntax::BitXor => LoweredBinarySyntax::Binary(BinaryOp::BitXor),
@@ -281,7 +276,7 @@ pub(crate) fn resolve_binary_type(
             diagnostics.push(Diagnostic::float_operator_requires_float(Some(span)));
             return None;
         }
-    } else if is_wrapping_op(op) || is_bitwise_op(op) {
+    } else if is_wrapping_op(op) || is_saturating_op(op) || is_bitwise_op(op) {
         if !is_integer_like(&result_ty) {
             diagnostics.push(Diagnostic::wrapping_or_bitwise_requires_integer(Some(span)));
             return None;
@@ -405,6 +400,9 @@ pub(crate) fn eval_const_int_binary(
         BinaryOp::AddWrap => Some(lhs.wrapping_add(rhs)),
         BinaryOp::SubWrap => Some(lhs.wrapping_sub(rhs)),
         BinaryOp::MulWrap => Some(lhs.wrapping_mul(rhs)),
+        BinaryOp::AddSat => Some(lhs.saturating_add(rhs)),
+        BinaryOp::SubSat => Some(lhs.saturating_sub(rhs)),
+        BinaryOp::MulSat => Some(lhs.saturating_mul(rhs)),
         BinaryOp::BitAnd => Some(lhs & rhs),
         BinaryOp::BitOr => Some(lhs | rhs),
         BinaryOp::BitXor => Some(lhs ^ rhs),
@@ -426,6 +424,10 @@ pub(crate) fn is_wrapping_op(op: BinaryOp) -> bool {
         op,
         BinaryOp::AddWrap | BinaryOp::SubWrap | BinaryOp::MulWrap
     )
+}
+
+pub(crate) fn is_saturating_op(op: BinaryOp) -> bool {
+    matches!(op, BinaryOp::AddSat | BinaryOp::SubSat | BinaryOp::MulSat)
 }
 
 pub(crate) fn is_bitwise_op(op: BinaryOp) -> bool {
@@ -470,6 +472,8 @@ pub(crate) fn is_integer_like(ty: &Type) -> bool {
             | Type::U16
             | Type::U32
             | Type::U64
+            | Type::USize
+            | Type::ISize
             | Type::ConstInt
     )
 }
@@ -479,7 +483,8 @@ pub(crate) fn integer_bit_width(ty: &Type) -> Option<u32> {
         Type::I8 | Type::U8 => Some(8),
         Type::I16 | Type::U16 => Some(16),
         Type::I32 | Type::U32 => Some(32),
-        Type::I64 | Type::U64 | Type::ConstInt => Some(64),
+        // Pointer-sized integers use the default target layout width.
+        Type::I64 | Type::U64 | Type::USize | Type::ISize | Type::ConstInt => Some(64),
         _ => None,
     }
 }
@@ -745,6 +750,7 @@ pub(crate) fn statement_guarantees_exit(statement: &Stmt, struct_table: &StructT
             matches!(while_stmt.condition.kind, ExprKind::Bool(true))
                 && !block_breaks_current_loop(&while_stmt.body)
         }
+        Stmt::Asm(asm) => asm.noreturn,
         Stmt::Bind { .. }
         | Stmt::Assign { .. }
         | Stmt::For(_)
@@ -761,6 +767,7 @@ fn block_breaks_current_loop(block: &Block) -> bool {
 fn statement_breaks_current_loop(statement: &Stmt) -> bool {
     match statement {
         Stmt::Break { .. } => true,
+        Stmt::Asm(asm) => asm.noreturn,
         Stmt::Match { arms, .. } => arms.iter().any(|arm| block_breaks_current_loop(&arm.block)),
         Stmt::Defer(block) => block_breaks_current_loop(block),
         Stmt::Bind { .. }
@@ -801,11 +808,11 @@ pub(crate) fn can_coerce_const_int(value: i64, target: &Type) -> bool {
         Type::I8 => i8::try_from(value).is_ok(),
         Type::I16 => i16::try_from(value).is_ok(),
         Type::I32 => i32::try_from(value).is_ok(),
-        Type::I64 | Type::F32 | Type::F64 => true,
+        Type::I64 | Type::F32 | Type::F64 | Type::ISize => true,
         Type::U8 => u8::try_from(value).is_ok(),
         Type::U16 => u16::try_from(value).is_ok(),
         Type::U32 => u32::try_from(value).is_ok(),
-        Type::U64 => u64::try_from(value).is_ok(),
+        Type::U64 | Type::USize => u64::try_from(value).is_ok(),
         _ => false,
     }
 }
@@ -958,10 +965,6 @@ fn lower_builtin_type(kind: &syntax::BuiltinTypeSyntax) -> Type {
         syntax::BuiltinTypeSyntax::Allocator => Type::Allocator,
         syntax::BuiltinTypeSyntax::Gc => Type::Gc,
         syntax::BuiltinTypeSyntax::Abi => Type::Abi,
-        syntax::BuiltinTypeSyntax::Target => Type::Target,
-        syntax::BuiltinTypeSyntax::TargetKind => Type::TargetKind,
-        syntax::BuiltinTypeSyntax::TargetArch => Type::TargetArch,
-        syntax::BuiltinTypeSyntax::TargetOs => Type::TargetOs,
         syntax::BuiltinTypeSyntax::Link => Type::Link,
         syntax::BuiltinTypeSyntax::LinkSet => Type::LinkSet,
         syntax::BuiltinTypeSyntax::Bool => Type::Bool,
@@ -973,6 +976,8 @@ fn lower_builtin_type(kind: &syntax::BuiltinTypeSyntax) -> Type {
         syntax::BuiltinTypeSyntax::U16 => Type::U16,
         syntax::BuiltinTypeSyntax::U32 => Type::U32,
         syntax::BuiltinTypeSyntax::U64 => Type::U64,
+        syntax::BuiltinTypeSyntax::USize => Type::USize,
+        syntax::BuiltinTypeSyntax::ISize => Type::ISize,
         syntax::BuiltinTypeSyntax::F32 => Type::F32,
         syntax::BuiltinTypeSyntax::F64 => Type::F64,
         syntax::BuiltinTypeSyntax::String => Type::String,
@@ -986,10 +991,6 @@ fn lower_named_type(name: &str) -> Type {
         "Allocator" => Type::Allocator,
         "GC" => Type::Gc,
         "Abi" => Type::Abi,
-        "Target" => Type::Target,
-        "TargetKind" => Type::TargetKind,
-        "TargetArch" => Type::TargetArch,
-        "TargetOs" => Type::TargetOs,
         "Link" => Type::Link,
         "LinkSet" => Type::LinkSet,
         "bool" => Type::Bool,
@@ -1001,6 +1002,8 @@ fn lower_named_type(name: &str) -> Type {
         "u16" => Type::U16,
         "u32" => Type::U32,
         "u64" => Type::U64,
+        "usize" => Type::USize,
+        "isize" => Type::ISize,
         "f32" => Type::F32,
         "f64" => Type::F64,
         "string" => Type::String,

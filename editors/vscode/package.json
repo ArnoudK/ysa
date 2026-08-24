@@ -1,0 +1,80 @@
+{
+  "name": "ysa",
+  "displayName": "YSA",
+  "description": "Language support for YSA",
+  "version": "0.1.0",
+  "publisher": "ysa-lang",
+  "license": "0BSD",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ArnoudK/ysa.git",
+    "directory": "editors/vscode"
+  },
+  "packageManager": "pnpm@11.21.0",
+  "engines": {
+    "vscode": "^1.125.0"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "11.21.0",
+      "onFail": "download"
+    }
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "ysa",
+        "aliases": [
+          "YSA",
+          "ysa"
+        ],
+        "extensions": [
+          ".ysa"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "ysa",
+        "scopeName": "source.ysa",
+        "path": "./syntaxes/ysa.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "ysa.restartLsp",
+        "title": "Restart LSP",
+        "category": "YSA"
+      }
+    ],
+    "configuration": {
+      "title": "YSA",
+      "properties": {
+        "ysa.server.path": {
+          "type": "string",
+          "default": "ysa",
+          "scope": "machine-overridable",
+          "description": "Path to the YSA compiler executable used to start the language server."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "package": "vp run check && vp pack && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "26.2.0",
+    "@types/vscode": "1.125.0",
+    "@vscode/vsce": "3.9.2",
+    "typescript": "7.0.2",
+    "vite-plus": "^0.2.9",
+    "vscode-languageclient": "10.1.0"
+  }
+}

@@ -629,29 +629,36 @@ fn collect_specialization_use(
     );
     head.canonical_path = specialization_use.instantiated.clone();
     analysis_head.canonical_path = head.canonical_path.clone();
+    let location = ProcLocation {
+        source: source_location_source,
+        decl_index: usize::MAX,
+        head,
+        analysis_head: Some(analysis_head),
+        generated_syntax: Some(GeneratedProcSyntax::Owned(Arc::new(syntax))),
+        origin_source: source_location
+            .origin_source
+            .or(Some(source_location_source)),
+        origin_container: source_location.origin_container,
+    };
+    register_reified_specialization(context, specialization_use, key, location);
+    diagnostics
+}
+
+fn register_reified_specialization<'locations>(
+    context: &mut SpecializationCollectionContext<'_, 'locations>,
+    specialization_use: &ysa_sema::SpecializationUse,
+    key: ProcKey,
+    location: ProcLocation<'locations>,
+) {
     context.reified_specializations.push(ReifiedSpecialization {
         source: specialization_use.source.clone(),
         instantiated: specialization_use.instantiated.clone(),
-        owner: source_location_source,
-        decl_id: head.decl_id,
+        owner: location.source,
+        decl_id: location.head.decl_id,
         call_span: specialization_use.call_span,
     });
-    context.proc_locations.insert(
-        key.clone(),
-        ProcLocation {
-            source: source_location_source,
-            decl_index: usize::MAX,
-            head,
-            analysis_head: Some(analysis_head),
-            generated_syntax: Some(GeneratedProcSyntax::Owned(Arc::new(syntax))),
-            origin_source: source_location
-                .origin_source
-                .or(Some(source_location_source)),
-            origin_container: source_location.origin_container,
-        },
-    );
+    context.proc_locations.insert(key.clone(), location);
     context.queue.push_back(key);
-    diagnostics
 }
 
 fn missing_source_generic_proc_diagnostic(
@@ -771,7 +778,6 @@ fn collect_generated_type_decls_for_specialization(
                 module: &parsed.module,
                 declared,
             }),
-        db.target(),
     );
     let elaborated = elaborate_declared_module_with_requests(&declared, collected.requests);
     let generated_heads = elaborated_heads(&elaborated.module);
@@ -984,7 +990,7 @@ fn collect_called_proc_paths_from_stmt(
         Stmt::Discard(expr) | Stmt::Expr(expr) => {
             collect_called_proc_paths_from_expr(expr, proc_locations, source_by_module_id, queue);
         }
-        Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        Stmt::Asm(_) | Stmt::Break { .. } | Stmt::Continue { .. } => {}
     }
 }
 

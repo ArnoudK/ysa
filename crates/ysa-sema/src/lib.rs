@@ -11,6 +11,8 @@ mod exports;
 mod layout;
 mod model;
 mod native_c_abi;
+mod reference_borrows;
+mod reference_safety;
 /// Reusable visitors and folders for the typed semantic tree.
 pub mod sema_visit;
 mod specialization;
@@ -19,9 +21,9 @@ pub mod syntax_visit;
 mod typecheck;
 
 pub use builtins::{
-    builtin_module_registry, decl_table_from_decls, extend_decl_table_from_decls,
-    package_source_path, source_module_decl_table, source_module_info,
-    source_module_info_with_imports, standard_library_source_path,
+    builtin_module_path, builtin_module_registry, builtin_module_source, decl_table_from_decls,
+    extend_decl_table_from_decls, package_source_path, source_module_decl_table,
+    source_module_info, source_module_info_with_imports, standard_library_source_path,
 };
 pub use comptime::{
     ComptimeModuleInput, collect_link_directives_with_modules, collect_registration_requests,
@@ -46,6 +48,7 @@ pub use native_c_abi::{
     classify_native_c_aggregate_pass_mode, native_c_extern_proc_uses_gc,
     validate_native_c_extern_proc_signature, validate_native_c_extern_type_support,
 };
+pub use reference_safety::validate_reference_safety;
 pub use specialization::{
     instantiate_proc_head_with_type_args, specialization_key_from_type_args,
     specialization_registration_request,
@@ -87,6 +90,7 @@ pub fn analyze_with_registry(
     let elaborated = elaborate_declared_module_with_requests(&declared, requests);
     let typed = typecheck_elaborated_module(module, &elaborated.module, module_registry);
     let reserved_name_diagnostics = validate_semantic_module(&typed.module);
+    let reference_diagnostics = validate_reference_safety([&typed.module]);
 
     AnalysisResult {
         module: typed.module,
@@ -95,6 +99,7 @@ pub fn analyze_with_registry(
             elaborated.diagnostics,
             typed.diagnostics,
             reserved_name_diagnostics,
+            reference_diagnostics,
         ]
         .concat(),
     }

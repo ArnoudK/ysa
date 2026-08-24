@@ -98,11 +98,25 @@ fn extract_and_check_bundle(
         .args(["check", "main.ysa"])
         .output()
         .map_err(|error| format!("failed to run extracted {}: {error}", launcher.display()))?;
+    if !output.status.success() {
+        return Err(format!(
+            "extracted compiler failed bundle-local standard-library discovery: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    let output = Command::new(&launcher)
+        .current_dir(&fixture)
+        .env_remove("YSA_STD_ROOT")
+        .env_remove("LD_LIBRARY_PATH")
+        .arg("lsp")
+        .output()
+        .map_err(|error| format!("failed to run extracted {}: {error}", launcher.display()))?;
     if output.status.success() {
         return Ok(());
     }
     Err(format!(
-        "extracted compiler failed bundle-local standard-library discovery: {}",
+        "extracted language server failed bundle-local standard-library discovery: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     ))
 }

@@ -2,8 +2,8 @@ use std::fmt;
 
 use ysa_diagnostics::Span;
 use ysa_mir::{
-    BasicBlock, LocalId, MirFunction, MirModule, MirValidationError, Operand, Place, PlaceIndex,
-    Projection, Rvalue, Statement, Terminator, validate_mir,
+    BasicBlock, LocalId, MirAsmDirection, MirFunction, MirModule, MirValidationError, Operand,
+    Place, PlaceIndex, Projection, Rvalue, Statement, Terminator, validate_mir,
 };
 
 /// A structural failure encountered before, during, or after MIR optimization.
@@ -175,6 +175,16 @@ fn used_locals(function: &MirFunction) -> Vec<bool> {
                 Statement::Eval { value, .. } => {
                     collect_rvalue_uses(value, &mut used);
                 }
+                Statement::Asm { operands, .. } => {
+                    for operand in operands {
+                        if let Some(place) = &operand.place {
+                            collect_place_locals(place, &mut used);
+                        }
+                        if !matches!(operand.direction, MirAsmDirection::Out) {
+                            collect_operand_uses(&operand.value, &mut used);
+                        }
+                    }
+                }
             }
         }
         match &block.terminator {
@@ -204,6 +214,16 @@ fn kept_locals(function: &MirFunction) -> Result<Vec<bool>, MirOptimizationError
                     collect_rvalue_uses(value, &mut kept);
                 }
                 Statement::Eval { value, .. } => collect_rvalue_uses(value, &mut kept),
+                Statement::Asm { operands, .. } => {
+                    for operand in operands {
+                        if let Some(place) = &operand.place {
+                            collect_place_locals(place, &mut kept);
+                        }
+                        if !matches!(operand.direction, MirAsmDirection::Out) {
+                            collect_operand_uses(&operand.value, &mut kept);
+                        }
+                    }
+                }
             }
         }
         match &block.terminator {
@@ -220,11 +240,41 @@ fn kept_locals(function: &MirFunction) -> Result<Vec<bool>, MirOptimizationError
     Ok(kept)
 }
 
+fn collect_memory_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
+    match value {
+        Rvalue::MemCopy {
+            dst, src, count, ..
+        } => {
+            collect_operand_uses(dst, locals);
+            collect_operand_uses(src, locals);
+            if let Some(count) = count {
+                collect_operand_uses(count, locals);
+            }
+        }
+        Rvalue::MemSet { dst, value, .. } => {
+            collect_operand_uses(dst, locals);
+            collect_operand_uses(value, locals);
+        }
+        _ => {}
+    }
+}
+
+fn collect_volatile_store_uses(value: &Rvalue, locals: &mut [bool]) {
+    let Rvalue::VolatileStore { pointer, value, .. } = value else {
+        return;
+    };
+    collect_operand_uses(pointer, locals);
+    collect_operand_uses(value, locals);
+}
+
 fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
     match value {
         Rvalue::Use { operand, .. }
         | Rvalue::AtomicInit { value: operand, .. }
         | Rvalue::AtomicLoad {
+            pointer: operand, ..
+        }
+        | Rvalue::VolatileLoad {
             pointer: operand, ..
         }
         | Rvalue::Cast { value: operand, .. }
@@ -250,6 +300,7 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
         Rvalue::AtomicStore { .. }
         | Rvalue::AtomicRmw { .. }
         | Rvalue::AtomicCompareExchange { .. } => collect_atomic_rvalue_uses(value, locals),
+        Rvalue::VolatileStore { .. } => collect_volatile_store_uses(value, locals),
         Rvalue::AggregateStruct { fields, .. } => {
             for field in fields {
                 collect_operand_uses(field, locals);
@@ -288,19 +339,7 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
             collect_operand_uses(allocator_value, locals);
             collect_operand_uses(value, locals);
         }
-        Rvalue::MemCopy {
-            dst, src, count, ..
-        } => {
-            collect_operand_uses(dst, locals);
-            collect_operand_uses(src, locals);
-            if let Some(count) = count {
-                collect_operand_uses(count, locals);
-            }
-        }
-        Rvalue::MemSet { dst, value, .. } => {
-            collect_operand_uses(dst, locals);
-            collect_operand_uses(value, locals);
-        }
+        Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => collect_memory_rvalue_uses(value, locals),
         Rvalue::SliceIndex { slice, index, .. } => {
             collect_operand_uses(slice, locals);
             collect_operand_uses(index, locals);
@@ -402,6 +441,8 @@ fn rvalue_span(value: &Rvalue) -> Span {
         Rvalue::Use { source, .. }
         | Rvalue::AtomicInit { source, .. }
         | Rvalue::AtomicLoad { source, .. }
+        | Rvalue::VolatileLoad { source, .. }
+        | Rvalue::VolatileStore { source, .. }
         | Rvalue::AtomicStore { source, .. }
         | Rvalue::AtomicRmw { source, .. }
         | Rvalue::AtomicCompareExchange { source, .. }
@@ -488,6 +529,34 @@ fn remap_statement(
             source,
             value: remap_rvalue(value, remap, function_name)?,
         },
+        Statement::Asm {
+            source,
+            template,
+            operands,
+            clobbers,
+            noreturn,
+        } => {
+            let mut remapped = Vec::with_capacity(operands.len());
+            for operand in operands {
+                let direction = operand.direction;
+                remapped.push(ysa_mir::MirAsmOperand {
+                    direction,
+                    register: operand.register,
+                    value: remap_operand(operand.value, remap, function_name, None)?,
+                    place: operand
+                        .place
+                        .map(|place| remap_place(place, remap, function_name, Some(source.span)))
+                        .transpose()?,
+                });
+            }
+            Statement::Asm {
+                source,
+                template,
+                operands: remapped,
+                clobbers,
+                noreturn,
+            }
+        }
     })
 }
 
@@ -557,6 +626,8 @@ fn remap_rvalue(
         | Rvalue::AtomicCompareExchange { .. }) => remap_atomic_rvalue(value, remap, function_name),
         value @ (Rvalue::MemCopy { .. }
         | Rvalue::MemSet { .. }
+        | Rvalue::VolatileLoad { .. }
+        | Rvalue::VolatileStore { .. }
         | Rvalue::SliceIndex { .. }
         | Rvalue::SliceRange { .. }) => remap_memory_rvalue(value, remap, function_name),
         value @ (Rvalue::Call { .. } | Rvalue::CallPtr { .. } | Rvalue::ProtocolCall { .. }) => {
@@ -800,6 +871,26 @@ fn remap_memory_rvalue(
         Rvalue::MemSet { source, dst, value } => Rvalue::MemSet {
             source,
             dst: remap_operand(dst, remap, function_name, span)?,
+            value: remap_operand(value, remap, function_name, span)?,
+        },
+        Rvalue::VolatileLoad {
+            source,
+            ty,
+            pointer,
+        } => Rvalue::VolatileLoad {
+            source,
+            ty,
+            pointer: remap_operand(pointer, remap, function_name, span)?,
+        },
+        Rvalue::VolatileStore {
+            source,
+            ty,
+            pointer,
+            value,
+        } => Rvalue::VolatileStore {
+            source,
+            ty,
+            pointer: remap_operand(pointer, remap, function_name, span)?,
             value: remap_operand(value, remap, function_name, span)?,
         },
         Rvalue::SliceIndex {
