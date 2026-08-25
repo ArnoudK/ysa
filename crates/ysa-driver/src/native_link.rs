@@ -197,66 +197,7 @@ pub(crate) fn link_native_executable(
     }
     command.arg("-o");
     command.arg(executable_path);
-
-    let output = command.output()?;
-    if output.status.success() {
-        return Ok(());
-    }
-
-    Err(NativeBuildError::LinkFailed {
-        command: format!(
-            "{}{}{} -no-pie {} {}{}{}{} -o {}",
-            toolchain.linker.display(),
-            if linker_accepts_clang_target_flag(&toolchain.linker) {
-                format!(" --target={target_triple}")
-            } else {
-                String::new()
-            },
-            toolchain
-                .sysroot
-                .as_deref()
-                .map(|path| format!(" --sysroot={}", path.display()))
-                .unwrap_or_default(),
-            shim_path.display(),
-            object_paths
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(" "),
-            if link_inputs.object_files.is_empty() && link_inputs.library_files.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " {}",
-                    link_inputs
-                        .object_files
-                        .iter()
-                        .chain(&link_inputs.library_files)
-                        .map(|path| path.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                )
-            },
-            gc_runtime_archive
-                .map(|path| format!(" {}", path.display()))
-                .unwrap_or_default(),
-            if link_inputs.system_libraries.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " {}",
-                    link_inputs
-                        .system_libraries
-                        .iter()
-                        .map(|library| format!("-l{library}"))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                )
-            },
-            executable_path.display()
-        ),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    })
+    run_native_output_command(&mut command)
 }
 
 pub(crate) fn collect_link_directives(

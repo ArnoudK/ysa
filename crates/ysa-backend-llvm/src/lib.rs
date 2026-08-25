@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use inkwell::{
-    AddressSpace, AtomicOrdering,
+    AddressSpace, AtomicOrdering, IntPredicate,
     attributes::{Attribute, AttributeLoc},
     basic_block::BasicBlock,
     builder::Builder,
@@ -53,6 +53,7 @@ mod function_lowerer_values;
 mod gc;
 mod gc_declarations;
 mod gc_trace;
+mod kernel_alloc;
 mod lowering_helpers;
 mod module_setup;
 mod native_abi;
@@ -71,8 +72,8 @@ use lowering_helpers::{
     projected_field_type,
 };
 pub use target::{
-    CodegenOptions, ENTRY_WRAPPER_NAME, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel,
-    LlvmTargetOptions,
+    CodegenOptions, ENTRY_WRAPPER_NAME, EntryOptions, ExecutionPlan, LlvmCodeModel,
+    LlvmRelocationModel, LlvmTargetOptions,
 };
 use target::{create_target_machine, initialize_llvm};
 
@@ -206,7 +207,14 @@ fn lower_module<'ctx>(
 
     let builder = context.create_builder();
     {
-        let mut lowerer = ModuleLowerer::new(context, builder, &llvm_module, mir, target);
+        let mut lowerer = ModuleLowerer::new(
+            context,
+            builder,
+            &llvm_module,
+            mir,
+            target,
+            options.entry.kernel_allocators,
+        );
         lowerer
             .define_structs()
             .map_err(|error| capture_failure(error, &llvm_module))?;
@@ -216,9 +224,22 @@ fn lower_module<'ctx>(
         lowerer
             .lower_functions()
             .map_err(|error| capture_failure(error, &llvm_module))?;
-        if options.emit_entry_wrapper {
+        if options.entry.wrapper {
             lowerer
                 .define_entry_wrapper()
+                .map_err(|error| capture_failure(error, &llvm_module))?;
+            if options.entry.kernel_start {
+                lowerer
+                    .define_kernel_start()
+                    .map_err(|error| capture_failure(error, &llvm_module))?;
+            }
+        }
+        lowerer
+            .define_kernel_allocators()
+            .map_err(|error| capture_failure(error, &llvm_module))?;
+        if options.entry.kernel_start {
+            lowerer
+                .define_kernel_strlen()
                 .map_err(|error| capture_failure(error, &llvm_module))?;
         }
         if lowerer.module_uses_gc() {
@@ -239,6 +260,9 @@ fn lower_module<'ctx>(
                     .map_err(|error| capture_failure(error, &llvm_module))?;
             }
         }
+        lowerer
+            .define_global_asm(options.entry.kernel_start)
+            .map_err(|error| capture_failure(error, &llvm_module))?;
         if let Some(debug) = lowerer.debug.as_ref() {
             debug.builder.finalize();
         }
@@ -287,6 +311,7 @@ struct ModuleLowerer<'ctx, 'mir, 'm> {
     module: &'m Module<'ctx>,
     mir: &'mir MirModule,
     target: Target,
+    kernel_allocators: bool,
     target_data: TargetData,
     debug: Option<ModuleDebugInfo<'ctx>>,
     debug_aggregate_types: RefCell<HashMap<AggregateKey, DIDerivedType<'ctx>>>,

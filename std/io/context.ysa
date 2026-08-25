@@ -114,7 +114,7 @@ pub Io :: struct {
             zero : i32 : 0
             match result < zero {
                 true => {
-                    return errors.from_errno()
+                    return errors.from_result(result)
                 }
                 false => {
                     return Timestamp.{
@@ -150,7 +150,7 @@ pub Io :: struct {
                                 zero : i32 : 0
                                 match result < zero {
                                     true => {
-                                        err :: errors.from_errno()
+                                        err :: errors.from_result(result)
                                         match err {
                                             .interrupted => {
                                                 try check_canceled(self)

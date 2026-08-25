@@ -53,6 +53,10 @@ struct SafetyAnalyzer<'a> {
     references: std::collections::HashSet<String>,
     /// Names whose referenced storage has been invalidated.
     invalidated: HashMap<String, (String, Span)>,
+    /// Root names whose storage an inline-assembly statement wrote; assembly
+    /// is the same external-contract boundary as FFI, so pointers minted
+    /// there may escape the frame.
+    asm_written: std::collections::HashSet<String>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -78,6 +82,7 @@ impl<'a> SafetyAnalyzer<'a> {
             proc,
             references: std::collections::HashSet::new(),
             invalidated: HashMap::new(),
+            asm_written: std::collections::HashSet::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -101,6 +106,11 @@ impl<'a> SafetyAnalyzer<'a> {
             Stmt::Asm(asm) => {
                 for operand in &asm.operands {
                     self.check_expr(&operand.value);
+                    if operand.direction != crate::AsmDirection::In
+                        && let ExprKind::Name(root) = &operand.value.kind
+                    {
+                        self.asm_written.insert(root.clone());
+                    }
                 }
             }
             Stmt::Bind { binding, value, .. } => {
@@ -137,7 +147,13 @@ impl<'a> SafetyAnalyzer<'a> {
             Stmt::Defer(block) => self.check_block(block),
             Stmt::Match { value, arms, .. } => {
                 self.check_expr(value);
+                let before_match = self.invalidated.clone();
+                let mut after_match = before_match.clone();
                 for arm in arms {
+                    // Analyze each arm from the same incoming state. An
+                    // invalidation in one arm must not affect a sibling arm,
+                    // but it can make a later use after the match invalid.
+                    self.invalidated.clone_from(&before_match);
                     // Pattern bindings introduce fresh storage views; a name
                     // bound by the pattern must not inherit invalidation from
                     // a previous loop iteration over the same arm.
@@ -153,7 +169,11 @@ impl<'a> SafetyAnalyzer<'a> {
                     for name in &bound {
                         self.invalidated.remove(name);
                     }
+                    if !block_guarantees_exit(&arm.block) {
+                        after_match.extend(self.invalidated.clone());
+                    }
                 }
+                self.invalidated = after_match;
             }
             Stmt::While(item) => {
                 self.check_expr(&item.condition);
@@ -188,19 +208,28 @@ impl<'a> SafetyAnalyzer<'a> {
         }
         match &value.kind {
             // `return ^local` hands out an address into the current frame.
-            ExprKind::AddressOf(_) => {
-                self.diagnostics
-                    .push(Diagnostic::invalid_reference_lifetime(
-                        "cannot return an address into the current frame".to_string(),
-                        value.span,
-                        Some(value.span),
-                    ));
+            ExprKind::AddressOf(inner) => {
+                let borrowed_from_parameter = expression_root_name(inner).is_some_and(|name| {
+                    let root = self.canonical_root(name);
+                    self.is_parameter(&root)
+                });
+                if !borrowed_from_parameter {
+                    self.diagnostics
+                        .push(Diagnostic::invalid_reference_lifetime(
+                            "cannot return an address into the current frame".to_string(),
+                            value.span,
+                            Some(value.span),
+                        ));
+                }
             }
             // `return alias` where `alias` borrows frame storage escapes too;
             // returning a borrowed parameter is legal.
             ExprKind::Name(name) => {
                 let frame_bound = self.references.contains(name.as_str());
-                if frame_bound && !self.is_parameter(name.as_str()) {
+                if frame_bound
+                    && !self.is_parameter(name.as_str())
+                    && !self.asm_written.contains(name.as_str())
+                {
                     self.diagnostics
                         .push(Diagnostic::invalid_reference_lifetime(
                             "cannot return a reference bound to the current frame".to_string(),
@@ -277,7 +306,6 @@ impl<'a> SafetyAnalyzer<'a> {
             if let Some(target) = args.get(1)
                 && let Some(name) = place_root_name(target)
             {
-                eprintln!("DEBUG invalidate {name:?}");
                 let root = self.canonical_root(&name);
                 for alias in self.storage_aliases(&root) {
                     self.invalidated
@@ -294,7 +322,7 @@ impl<'a> SafetyAnalyzer<'a> {
             // Scan transferred arguments (receiver and entry proc come
             // first). A frame address handed to a worker whose entry returns
             // a reference cannot be validated against the spawn contract.
-            for data in args.iter().skip(2) {
+            if let Some(data) = args.get(2) {
                 let is_frame_address = matches!(&data.kind,
                     ExprKind::AddressOf(inner) if matches!(inner.kind, ExprKind::Name(_)));
                 if is_frame_address {
@@ -337,6 +365,16 @@ impl<'a> SafetyAnalyzer<'a> {
         self.invalidated.remove(name);
     }
 }
+
+fn block_guarantees_exit(block: &Block) -> bool {
+    block.statements.iter().any(|statement| match statement {
+        Stmt::Return { .. } | Stmt::Give { .. } => true,
+        Stmt::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|arm| block_guarantees_exit(&arm.block))
+        }
+        _ => false,
+    })
+}
 /// Returns `"free"` or `"realloc"` when `callee` invokes an allocator method
 /// that invalidates existing references.
 fn allocator_operation(callee: &Expr) -> Option<&'static str> {
@@ -358,6 +396,17 @@ fn allocator_operation(callee: &Expr) -> Option<&'static str> {
 fn place_root_name(expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Name(name) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+fn expression_root_name(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(name),
+        ExprKind::Field(base, _)
+        | ExprKind::Deref(base)
+        | ExprKind::SliceIndex(base, _)
+        | ExprKind::SliceRange { base, .. } => expression_root_name(base),
         _ => None,
     }
 }

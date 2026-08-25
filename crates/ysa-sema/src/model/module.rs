@@ -25,6 +25,17 @@ pub struct SemanticModule {
     pub decls: Vec<Decl>,
     /// Explicit native symbols exported by this source module.
     pub exports: Vec<ExportDecl>,
+    /// Module-level assembly lines emitted verbatim into the object file.
+    pub global_asm: Vec<GlobalAsmLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// One module-level assembly line with its source location.
+pub struct GlobalAsmLine {
+    /// The raw assembly text.
+    pub text: String,
+    /// Source range of the string literal.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

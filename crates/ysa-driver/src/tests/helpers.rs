@@ -21,9 +21,9 @@ pub(crate) use crate::{
         host_target, host_target_for, parse_profile_name, parse_target_name, resolve_toolchain,
     },
     types::{
-        BackendKind, BuildProfile, NativeBuildError, NativeBuildOptions, NativeLibraryKind,
-        NativeLlvmOptions, NativeRunner, NativeToolchainOptions, ProjectLlvmConfig,
-        ProjectRuntimeConfig, ProjectTargetConfig,
+        BackendKind, BuildProfile, LinkMode, NativeBuildError, NativeBuildOptions,
+        NativeLibraryKind, NativeLlvmOptions, NativeRunner, NativeToolchainOptions,
+        ProjectLlvmConfig, ProjectRuntimeConfig, ProjectTargetConfig,
     },
 };
 pub(crate) use ysa_diagnostics::Span;

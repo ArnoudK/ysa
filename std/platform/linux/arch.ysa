@@ -1,0 +1,15 @@
+pub builtin :: @import("builtin")
+
+x86_64 :: @import("./syscall_x86_64.ysa")
+
+aarch64 :: @import("./syscall_aarch64.ysa")
+
+sys_for_target :: comptime proc() type {
+    match builtin.target.arch {
+        .x86_64 => { return x86_64 }
+        .aarch64 => { return aarch64 }
+        _ => { @compileError("direct syscalls are not implemented for this architecture") }
+    }
+}
+
+pub sys :: sys_for_target()

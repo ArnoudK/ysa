@@ -1,8 +1,7 @@
 model :: @import("./model.ysa")
-time_platform :: @import("../platform/time.ysa")
 
-pub from_errno :: proc() model.Error {
-    return from_code(time_platform.errno())
+pub from_result :: proc(result: i32) model.Error {
+    return from_code(0 - result)
 }
 
 pub from_code :: proc(code: i32) model.Error {

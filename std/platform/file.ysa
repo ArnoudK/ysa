@@ -97,11 +97,15 @@ pub renameat :: proc(old_dirfd: i32, old_path: [*]u8, new_dirfd: i32, new_path: 
 }
 
 pub getdents64 :: proc(fd: i32, buf: [*]mut u8, count: u64) i64 {
-    return backend.libc_getdents64(fd, buf, count)
+    return backend.getdents64(fd, buf, count)
 }
 
-pub errno :: proc() i32 {
-    return backend.errno()
+pub errno_of :: proc(result: i32) i32 {
+    return backend.errno_of(result)
+}
+
+pub is_error :: proc(result: i64) bool {
+    return backend.is_error(result)
 }
 
 pub stat_mode :: proc(raw: StatBuffer) u32 {

@@ -1,14 +1,48 @@
-pub raise :: @extern(.c, "raise", proc(signal: i32) i32)
-pub install_handler :: @extern(.c, "signal", proc(signal: i32, handler: proc(signal: i32) void) [*]u8, @callbackRetained("handler"))
+pub sys :: @import("./arch.ysa").sys
+pub builtin :: @import("builtin")
 
-errno_location :: @extern(.c, "__errno_location", proc() ^mut i32)
+pub SIGABRT :: 6
 
-pub clear_errno :: proc() void {
-    location :: errno_location()
-    location^ = 0
+pub SA_RESTORER :: 67108864
+
+; The x86_64 syscall ABI requires userspace to supply a restorer that calls
+; rt_sigreturn when a handler finishes; other architectures use their vDSO.
+pub install_handler :: proc(signal_number: i32, handler: proc(signal: i32) void) i32 {
+    match builtin.target.arch {
+        .x86_64 => { return install_handler_x86_64(signal_number, handler) }
+        _ => { return install_handler_generic(signal_number, handler) }
+    }
 }
 
-pub errno :: proc() i32 {
-    location :: errno_location()
-    return location^
+install_handler_x86_64 :: proc(signal_number: i32, handler: proc(signal: i32) void) i32 {
+    action : mut KernelSigAction = KernelSigAction.{
+        handler: handler,
+        flags: SA_RESTORER,
+        restorer: trampoline_address(),
+        mask: 0,
+    }
+    raw : ^mut u8 = @ptrCast(^mut u8, ^action)
+    return sys.rt_sigaction(signal_number, raw, @null(^mut u8), 8)
+}
+
+install_handler_generic :: proc(signal_number: i32, handler: proc(signal: i32) void) i32 {
+    action : mut KernelSigAction = KernelSigAction.{
+        handler: handler,
+        flags: 0,
+        restorer: 0,
+        mask: 0,
+    }
+    raw : ^mut u8 = @ptrCast(^mut u8, ^action)
+    return sys.rt_sigaction(signal_number, raw, @null(^mut u8), 8)
+}
+
+pub kill :: proc(pid: i32, signal_number: i32) i32 {
+    return sys.kill(pid, signal_number)
+}
+
+KernelSigAction :: struct {
+    handler : proc(signal: i32) void,
+    flags : u64,
+    restorer : u64,
+    mask : u64,
 }

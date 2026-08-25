@@ -1788,6 +1788,8 @@ fn typecheck_elaborated_module_impl(
     diagnostics.extend(validate_protocol_constraints(&resolved_heads));
     let (exports, export_diagnostics) = crate::collect_export_decls(syntax_module, &resolved_heads);
     diagnostics.extend(export_diagnostics);
+    let (global_asm, global_asm_diagnostics) = crate::collect_global_asm(syntax_module);
+    diagnostics.extend(global_asm_diagnostics);
     decl_table = collect_decl_table(&resolved_heads, elaborated.module_id);
     for typed_const in typed_consts.values() {
         decl_table.insert(DeclInfo {
@@ -1834,6 +1836,7 @@ fn typecheck_elaborated_module_impl(
             containers: elaborated_containers(elaborated),
             decls,
             exports,
+            global_asm,
         },
         diagnostics,
     }

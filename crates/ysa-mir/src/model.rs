@@ -18,6 +18,8 @@ pub struct MirModule {
     pub structs: MirStructTable,
     /// The `functions` component.
     pub functions: Vec<MirFunction>,
+    /// Module-level assembly lines emitted verbatim into the object file.
+    pub global_asm: Vec<String>,
 }
 
 impl MirModule {

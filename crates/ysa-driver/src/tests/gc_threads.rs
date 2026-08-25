@@ -30,17 +30,20 @@ fn repeated_concurrent_gc_threads_collect_and_unregister_cleanly() {
 
             main :: proc() i32 {
                 gc :: @createGC()
-                state : mut State = State.{
+                alloc :: @createAlloc(.c_alloc)
+                state := alloc.create(State)
+                state^ = State.{
                     completed: @atomicInit(u64, 0),
                 }
                 first : mut u64 = 0
                 second : mut u64 = 0
-                result : mut i32 = gc.spawn(worker, @ptrCast(^mut u8, ^state), ^first)
-                result = result + gc.spawn(worker, @ptrCast(^mut u8, ^state), ^second)
+                result : mut i32 = gc.spawn(worker, @ptrCast(^mut u8, state), ^first)
+                result = result + gc.spawn(worker, @ptrCast(^mut u8, state), ^second)
                 io :: std.io.sync()
                 result = result + join_status(io, std.thread.Handle.{ id: first })
                 result = result + join_status(io, std.thread.Handle.{ id: second })
-                completed :: @atomicLoad(^state.completed, .acquire)
+                completed :: @atomicLoad(^state^.completed, .acquire)
+                alloc.free(state)
                 match completed == 2 {
                     true => { return result }
                     false => { return 99 }

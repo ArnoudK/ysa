@@ -16,6 +16,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         module: &'m Module<'ctx>,
         mir: &'mir MirModule,
         target: Target,
+        kernel_allocators: bool,
     ) -> Self {
         let mut struct_types = HashMap::new();
         for (decl_id, shape) in mir.structs.iter() {
@@ -28,6 +29,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             module,
             mir,
             target,
+            kernel_allocators,
             target_data: TargetData::create(&module.get_data_layout().as_str().to_string_lossy()),
             debug,
             debug_aggregate_types: RefCell::new(HashMap::new()),

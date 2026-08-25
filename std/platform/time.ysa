@@ -16,7 +16,3 @@ pub clock_gettime :: proc(clock_id: i32, time: ^mut Timespec) i32 {
 pub nanosleep :: proc(request: ^Timespec, remaining: ^mut Timespec) i32 {
     return backend.nanosleep(request, remaining)
 }
-
-pub errno :: proc() i32 {
-    return backend.errno()
-}

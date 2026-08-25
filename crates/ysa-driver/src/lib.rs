@@ -29,7 +29,7 @@ pub use compile::{compile_path, compile_path_for_target, compile_text};
 pub use config::{resolve_project_manifest, write_project_lockfile};
 pub use toolchain::{host_target, parse_backend_name, parse_profile_name, parse_target_name};
 pub use types::{
-    BackendKind, BuildProfile, CompileMetrics, CompileOutput, NativeBuildArtifact,
+    BackendKind, BuildProfile, CompileMetrics, CompileOutput, LinkMode, NativeBuildArtifact,
     NativeBuildDefaults, NativeBuildError, NativeBuildMetrics, NativeBuildOptions,
     NativeLibraryArtifact, NativeLibraryKind, NativeLlvmOptions, NativeRunOptions, NativeRunner,
     NativeToolchain, NativeToolchainOptions, ProjectDependency, ProjectDependencySource,

@@ -6,6 +6,25 @@ use ysa_target::Target;
 
 use crate::BackendError;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Entry-shim emission switches for one compilation.
+pub struct EntryOptions {
+    /// Whether the `ysa_main_entry` host-entry wrapper should be emitted.
+    ///
+    /// Freestanding executables define their own `_start` and must not
+    /// reference the wrapper or the runtime registration it performs.
+    pub wrapper: bool,
+    /// Whether a kernel-direct `_start` should be emitted.
+    ///
+    /// Kernel-direct executables link without libc start files; the emitted
+    /// `_start` calls the entry wrapper and terminates through the
+    /// `exit_group` syscall instead of returning to the C runtime.
+    pub kernel_start: bool,
+    /// Whether non-GC allocation calls should target the kernel-direct
+    /// allocator symbols instead of the libc-backed runtime archive.
+    pub kernel_allocators: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Complete code-generation configuration.
 pub struct CodegenOptions {
@@ -15,11 +34,8 @@ pub struct CodegenOptions {
     pub emit_ir: bool,
     /// Whether LLVM optimization should be enabled.
     pub optimize: bool,
-    /// Whether the `ysa_main_entry` host-entry wrapper should be emitted.
-    ///
-    /// Freestanding executables define their own `_start` and must not
-    /// reference the wrapper or the runtime registration it performs.
-    pub emit_entry_wrapper: bool,
+    /// Which host-entry shims code generation should emit.
+    pub entry: EntryOptions,
     /// LLVM-specific target configuration.
     pub llvm: LlvmTargetOptions,
 }
@@ -105,7 +121,11 @@ impl Default for CodegenOptions {
             target: Target::LINUX_X86_64,
             emit_ir: false,
             optimize: false,
-            emit_entry_wrapper: true,
+            entry: EntryOptions {
+                wrapper: true,
+                kernel_start: false,
+                kernel_allocators: false,
+            },
             llvm: LlvmTargetOptions::default(),
         }
     }

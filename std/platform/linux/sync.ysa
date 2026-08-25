@@ -1,97 +1,131 @@
+pub sys :: @import("./arch.ysa").sys
+types :: @import("./types.ysa")
+
 pub Mutex :: opaque
 pub Condition :: opaque
 MutexAttributes :: opaque
 ConditionAttributes :: opaque
 
-MutexStorage :: struct {
+; Futex-based primitives replace pthreads: a mutex is one word where zero is
+; unlocked, one is locked without waiters, and two is locked with waiters; a
+; condition variable is one sequence word that futex sleepers compare against.
+
+MUTEX_UNLOCKED :: 0
+MUTEX_LOCKED :: 1
+MUTEX_CONTENDED :: 2
+
+FUTEX_WAIT_PRIVATE :: 128
+FUTEX_WAKE_PRIVATE :: 129
+
+pub MutexStorage :: struct {
     words : [6]u64,
 }
 
-ConditionStorage :: struct {
+pub ConditionStorage :: struct {
     words : [6]u64,
 }
 
-pthread_mutex_init :: @extern(.c, "pthread_mutex_init", proc(mutex: ^mut MutexStorage, attributes: ^MutexAttributes) i32)
-pthread_mutex_destroy :: @extern(.c, "pthread_mutex_destroy", proc(mutex: ^mut MutexStorage) i32)
-pthread_mutex_lock :: @extern(.c, "pthread_mutex_lock", proc(mutex: ^mut MutexStorage) i32)
-pthread_mutex_unlock :: @extern(.c, "pthread_mutex_unlock", proc(mutex: ^mut MutexStorage) i32)
+mutex_word :: proc(storage: ^mut MutexStorage) ^mut types.AtomicU32 {
+    bytes : [*]mut u8 = @ptrCast([*]mut u8, storage)
+    raw : ^mut u8 = @ptrCast(^mut u8, ^bytes[0])
+    return @ptrCast(^mut types.AtomicU32, raw)
+}
 
-pthread_cond_init :: @extern(.c, "pthread_cond_init", proc(condition: ^mut ConditionStorage, attributes: ^ConditionAttributes) i32)
-pthread_cond_destroy :: @extern(.c, "pthread_cond_destroy", proc(condition: ^mut ConditionStorage) i32)
-pthread_cond_wait :: @extern(.c, "pthread_cond_wait", proc(condition: ^mut ConditionStorage, mutex: ^mut MutexStorage) i32)
-pthread_cond_signal :: @extern(.c, "pthread_cond_signal", proc(condition: ^mut ConditionStorage) i32)
-pthread_cond_broadcast :: @extern(.c, "pthread_cond_broadcast", proc(condition: ^mut ConditionStorage) i32)
+condition_word :: proc(storage: ^mut ConditionStorage) ^mut types.AtomicU32 {
+    bytes : [*]mut u8 = @ptrCast([*]mut u8, storage)
+    raw : ^mut u8 = @ptrCast(^mut u8, ^bytes[0])
+    return @ptrCast(^mut types.AtomicU32, raw)
+}
+
+futex_wait :: proc(word: ^mut types.AtomicU32, expected: u32) i32 {
+    return sys.futex(word, FUTEX_WAIT_PRIVATE, expected)
+}
+
+futex_wake :: proc(word: ^mut types.AtomicU32, count: u32) i32 {
+    return sys.futex(word, FUTEX_WAKE_PRIVATE, count)
+}
 
 pub mutex_create :: proc(alloc: Allocator, out: ^mut ^mut Mutex) i32 {
     storage : mut ^mut MutexStorage = alloc.create(MutexStorage)
     storage^.words = [0, 0, 0, 0, 0, 0]
-    result :: pthread_mutex_init(storage, @null(^MutexAttributes))
-    match result == 0 {
-        true => {
-            out^ = @ptrCast(^mut Mutex, @ptrCast([*]mut u8, storage))
-        }
-        false => {
-            alloc.free(storage)
-        }
-    }
-    return result
+    out^ = @ptrCast(^mut Mutex, @ptrCast([*]mut u8, storage))
+    return 0
 }
 
 pub mutex_destroy :: proc(alloc: Allocator, mutex: ^mut Mutex) i32 {
     storage : mut ^mut MutexStorage = @ptrCast(^mut MutexStorage, @ptrCast([*]mut u8, mutex))
-    result :: pthread_mutex_destroy(storage)
-    match result == 0 {
-        true => {
-            alloc.free(storage)
-        }
-        false => {}
-    }
-    return result
+    alloc.free(storage)
+    return 0
 }
 
 pub mutex_lock :: proc(mutex: ^mut Mutex) i32 {
-    return pthread_mutex_lock(@ptrCast(^mut MutexStorage, @ptrCast([*]mut u8, mutex)))
+    storage : mut ^mut MutexStorage = @ptrCast(^mut MutexStorage, @ptrCast([*]mut u8, mutex))
+    word := mutex_word(storage)
+    acquiring : bool = true
+    while acquiring {
+        observed : u32 = @atomicCompareExchange(^word^.value, MUTEX_LOCKED, MUTEX_UNLOCKED, .acquire, .relaxed)
+        match observed == MUTEX_UNLOCKED {
+            true => { acquiring = false }
+            false => {}
+        }
+        match acquiring {
+            false => {}
+            true => {
+                @atomicStore(^word^.value, MUTEX_CONTENDED, .release)
+                _ = futex_wait(word, MUTEX_CONTENDED)
+            }
+        }
+    }
+    return 0
 }
 
 pub mutex_unlock :: proc(mutex: ^mut Mutex) i32 {
-    return pthread_mutex_unlock(@ptrCast(^mut MutexStorage, @ptrCast([*]mut u8, mutex)))
+    storage : mut ^mut MutexStorage = @ptrCast(^mut MutexStorage, @ptrCast([*]mut u8, mutex))
+    word := mutex_word(storage)
+    previous : u32 = @atomicExchange(^word^.value, MUTEX_UNLOCKED, .release)
+    match previous == MUTEX_CONTENDED {
+        true => { _ = futex_wake(word, 1) }
+        false => {}
+    }
+    return 0
 }
 
 pub condition_create :: proc(alloc: Allocator, out: ^mut ^mut Condition) i32 {
     storage : mut ^mut ConditionStorage = alloc.create(ConditionStorage)
     storage^.words = [0, 0, 0, 0, 0, 0]
-    result :: pthread_cond_init(storage, @null(^ConditionAttributes))
-    match result == 0 {
-        true => {
-            out^ = @ptrCast(^mut Condition, @ptrCast([*]mut u8, storage))
-        }
-        false => {
-            alloc.free(storage)
-        }
-    }
-    return result
+    out^ = @ptrCast(^mut Condition, @ptrCast([*]mut u8, storage))
+    return 0
 }
 
 pub condition_destroy :: proc(alloc: Allocator, condition: ^mut Condition) i32 {
     storage : mut ^mut ConditionStorage = @ptrCast(^mut ConditionStorage, @ptrCast([*]mut u8, condition))
-    result :: pthread_cond_destroy(storage)
-    match result == 0 {
-        true => {
-            alloc.free(storage)
-        }
-        false => {}
-    }
-    return result
+    alloc.free(storage)
+    return 0
 }
 
 pub condition_wait :: proc(condition: ^mut Condition, mutex: ^mut Mutex) i32 {
-    return pthread_cond_wait(@ptrCast(^mut ConditionStorage, @ptrCast([*]mut u8, condition)), @ptrCast(^mut MutexStorage, @ptrCast([*]mut u8, mutex)))
+    cond_storage : mut ^mut ConditionStorage = @ptrCast(^mut ConditionStorage, @ptrCast([*]mut u8, condition))
+    seq_word := condition_word(cond_storage)
+    sequence : u32 = @atomicLoad(^seq_word^.value, .acquire)
+
+    _ = mutex_unlock(mutex)
+    _ = futex_wait(seq_word, sequence)
+    _ = mutex_lock(mutex)
+    return 0
 }
 
 pub condition_signal :: proc(condition: ^mut Condition) i32 {
-    return pthread_cond_signal(@ptrCast(^mut ConditionStorage, @ptrCast([*]mut u8, condition)))
+    cond_storage : mut ^mut ConditionStorage = @ptrCast(^mut ConditionStorage, @ptrCast([*]mut u8, condition))
+    seq_word := condition_word(cond_storage)
+    _ = @atomicFetchAdd(^seq_word^.value, 1, .release)
+    _ = futex_wake(seq_word, 1)
+    return 0
 }
 
 pub condition_broadcast :: proc(condition: ^mut Condition) i32 {
-    return pthread_cond_broadcast(@ptrCast(^mut ConditionStorage, @ptrCast([*]mut u8, condition)))
+    cond_storage : mut ^mut ConditionStorage = @ptrCast(^mut ConditionStorage, @ptrCast([*]mut u8, condition))
+    seq_word := condition_word(cond_storage)
+    _ = @atomicFetchAdd(^seq_word^.value, 1, .release)
+    _ = futex_wake(seq_word, 2147483647)
+    return 0
 }

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax::{BuiltinKind, ExprSyntax, ItemSyntax, ModuleSyntax};
 
-use crate::{AbiKind, DeclHead, DeclId, ExportDecl, ParamMode};
+use crate::{AbiKind, DeclHead, DeclId, ExportDecl, GlobalAsmLine, ParamMode};
 
 /// Resolves explicit `@export(.c, "symbol", procedure)` directives by declaration identity.
 #[must_use]
@@ -162,4 +162,56 @@ fn expr_span(expr: &ExprSyntax) -> Span {
         ExprSyntax::Field(_, field) => field.span,
         ExprSyntax::Call(callee, _) => expr_span(callee),
     }
+}
+
+/// Collects `@globalAsm([...])` module-level assembly lines.
+#[must_use]
+pub fn collect_global_asm(module: &ModuleSyntax) -> (Vec<GlobalAsmLine>, Vec<Diagnostic>) {
+    let mut lines = Vec::new();
+    let mut diagnostics = Vec::new();
+    for item in &module.items {
+        let ItemSyntax::Directive(directive) = item else {
+            continue;
+        };
+        let ExprSyntax::Call(callee, args) = &directive.expr else {
+            continue;
+        };
+        let ExprSyntax::Builtin(builtin) = callee.as_ref() else {
+            continue;
+        };
+        if !matches!(builtin.kind, BuiltinKind::GlobalAsm) {
+            continue;
+        }
+        if args.len() != 1 {
+            diagnostics.push(Diagnostic::invalid_builtin_use(
+                "@globalAsm",
+                "expects one array of assembly-line strings",
+                Some(builtin.span),
+            ));
+            continue;
+        }
+        let ExprSyntax::ArrayValue(elements, _) = &args[0] else {
+            diagnostics.push(Diagnostic::invalid_builtin_use(
+                "@globalAsm",
+                "expects an array of assembly-line strings",
+                Some(expr_span(&args[0])),
+            ));
+            continue;
+        };
+        for element in elements {
+            let ExprSyntax::String(text, span) = element else {
+                diagnostics.push(Diagnostic::invalid_builtin_use(
+                    "@globalAsm",
+                    "assembly lines must be string literals",
+                    Some(expr_span(element)),
+                ));
+                continue;
+            };
+            lines.push(GlobalAsmLine {
+                text: text.clone(),
+                span: *span,
+            });
+        }
+    }
+    (lines, diagnostics)
 }

@@ -576,6 +576,7 @@ mod tests {
                 }],
                 return_type: Type::I32,
             }],
+            global_asm: Vec::new(),
         }
     }
 

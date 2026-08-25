@@ -11,31 +11,16 @@ pub Error :: error {
 
 pub resolve_ipv4 :: proc(io_value: io.Io, hostname: string) Error!u32 {
     io.check_canceled(io_value) catch |err| { return Error.canceled }
-    hints : mut platform.backend.AddrInfo = platform.backend.AddrInfo.{
-        flags: 0,
-        family: platform.backend.AF_INET,
-        socket_kind: platform.backend.SOCK_STREAM,
-        protocol_value: 0,
-        address_len: 0,
-        address: @null(^mut platform.backend.SockAddrIn),
-        canonical_name: @null([*]mut u8),
-        next: @null([*]mut u8),
+    shared : ^u8 = @ptrCast(^u8, hostname.ptr)
+    result : i64 = platform.backend.resolve_ipv4(shared, hostname.len)
+    match result < 0 {
+        true => { return error_from_status(@truncate(i32, result)) }
+        false => {}
     }
-    result : mut ^mut platform.backend.AddrInfo = @null(^mut platform.backend.AddrInfo)
-    service : string = "0"
-    status :: platform.backend.getaddrinfo(hostname.ptr, service.ptr, ^hints, ^result)
-    match status == 0 {
-        true => {
-            address :: platform.backend.ntohl(result^.address^.address)
-            platform.backend.freeaddrinfo(result)
-            return address
-        }
-        false => {
-            return error_from_status(status)
-        }
-    }
+    return @truncate(u32, @intCast(i64, result))
 }
 
+; The platform codes mirror the classic getaddrinfo statuses.
 error_from_status :: proc(status: i32) Error {
     match status == -2 {
         true => {
@@ -53,8 +38,7 @@ error_from_status :: proc(status: i32) Error {
         true => {
             return Error.unsupported
         }
-        false => {
-            return Error.unexpected
-        }
+        false => {}
     }
+    return Error.unexpected
 }

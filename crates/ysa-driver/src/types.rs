@@ -133,11 +133,23 @@ pub struct NativeBuildDefaults {
     pub profile: BuildProfile,
 }
 
+/// Which startup and linkage an executable uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkMode {
+    /// Link against the host C runtime through the generated entry shim.
+    #[default]
+    Libc,
+    /// Call the kernel directly: no libc, no start files, no dynamic loader.
+    Kernel,
+}
+
 #[derive(Clone, Debug)]
 /// Driver representation of `NativeBuildOptions`.
 pub struct NativeBuildOptions {
     /// The `target` component.
     pub target: Target,
+    /// The `link_mode` component.
+    pub link_mode: LinkMode,
     /// The `output_path` component.
     pub output_path: Option<PathBuf>,
     /// The `backend` component.
@@ -156,6 +168,7 @@ impl Default for NativeBuildOptions {
             target: crate::toolchain::host_target().unwrap_or_else(|error| {
                 panic!("default native build options require a supported host: {error}")
             }),
+            link_mode: LinkMode::Libc,
             output_path: None,
             backend: BackendKind::Llvm,
             profile: BuildProfile::Dev,

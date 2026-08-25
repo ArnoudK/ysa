@@ -1,0 +1,97 @@
+; Kernel-layout types shared by the direct-syscall modules.
+; These layouts mirror what the kernel writes, not what any libc exposes,
+; so they must only change together with the syscall wrappers.
+
+pub Timespec :: struct {
+    seconds : i64,
+    nanoseconds : i64,
+}
+
+pub StatBuffer :: struct {
+    slot0 : u64,
+    slot1 : u64,
+    slot2 : u64,
+    slot3 : u64,
+    slot4 : u64,
+    slot5 : u64,
+    slot6 : u64,
+    slot7 : u64,
+    slot8 : u64,
+    slot9 : u64,
+    slot10 : u64,
+    slot11 : u64,
+    slot12 : u64,
+    slot13 : u64,
+    slot14 : u64,
+    slot15 : u64,
+    slot16 : u64,
+    slot17 : u64,
+    slot18 : u64,
+    slot19 : u64,
+    slot20 : u64,
+    slot21 : u64,
+    slot22 : u64,
+    slot23 : u64,
+    slot24 : u64,
+    slot25 : u64,
+    slot26 : u64,
+    slot27 : u64,
+    slot28 : u64,
+    slot29 : u64,
+    slot30 : u64,
+    slot31 : u64,
+}
+
+pub AtomicU32 :: struct {
+    value : @atomic(u32),
+}
+
+pub IoUringSqOffset :: struct {
+    head : u32,
+    tail : u32,
+    ring_mask : u32,
+    ring_entries : u32,
+    flags : u32,
+    dropped : u32,
+    array : u32,
+    resv1 : u32,
+    user_addr : u64,
+}
+
+pub IoUringCqOffset :: struct {
+    head : u32,
+    tail : u32,
+    ring_mask : u32,
+    ring_entries : u32,
+    overflow : u32,
+    cqes : u32,
+    flags : u32,
+    resv1 : u32,
+    user_addr : u64,
+}
+
+pub IoUringParams :: struct {
+    sq_entries : u32,
+    cq_entries : u32,
+    flags : u32,
+    sq_thread_cpu : u32,
+    sq_thread_idle : u32,
+    features : u32,
+    wq_fd : u32,
+    resv : [3]u32,
+    sq_off : IoUringSqOffset,
+    cq_off : IoUringCqOffset,
+}
+
+pub SockAddrIn :: struct {
+    family : u16,
+    port : u16,
+    address : u32,
+    zero : [8]u8,
+}
+
+pub PollFd :: struct {
+    fd : i32,
+    events : i16,
+    returned_events : i16,
+}

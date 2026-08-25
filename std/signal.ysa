@@ -1,4 +1,5 @@
 pub platform :: @import("./platform/signal.ysa")
+pub linux :: @import("./platform/linux.ysa")
 io :: @import("./io.ysa")
 
 pub interrupt :: 2
@@ -11,12 +12,27 @@ pub Error :: error {
     unexpected,
 }
 
+pub install_handler :: proc(signal_number: i32, handler: proc(signal: i32) void) Error!void {
+    result :: platform.backend.install_handler(signal_number, handler)
+    match result == 0 {
+        true => { return }
+        false => { return Error.unexpected }
+    }
+}
+
 pub raise :: proc(io_value: io.Io, signal: i32) Error!void {
     io.check_canceled(io_value) catch |err| { return Error.canceled }
-    result :: platform.backend.raise(signal)
-    match result {
-        0 => { return }
-        22 => { return Error.invalid_signal }
-        _ => { return Error.unexpected }
+    ; Directed at this process; the kernel reports failure as -errno.
+    pid : i32 = linux.sys.getpid()
+    result : i32 = platform.backend.kill(pid, signal)
+    match result == 0 {
+        true => { return }
+        false => {
+            code : i32 = 0 - result
+            match code == 22 {
+                true => { return Error.invalid_signal }
+                false => { return Error.unexpected }
+            }
+        }
     }
 }

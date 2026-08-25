@@ -66,6 +66,7 @@ fn links_gc_runtime_for_gc_enabled_procs_without_allocations() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
 
     assert!(module_uses_alloc_runtime(&module));
@@ -111,6 +112,7 @@ fn links_alloc_runtime_for_realloc() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
 
     assert!(module_uses_alloc_runtime(&module));
@@ -163,6 +165,7 @@ fn links_alloc_runtime_for_runtime_allocator_values() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
 
     assert!(module_uses_alloc_runtime(&module));
@@ -625,6 +628,15 @@ fn project_native_build_reuses_content_addressed_objects() {
         second.metrics.object_cache_hits,
         second.metrics.object_count
     );
+    let kernel = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            link_mode: LinkMode::Kernel,
+            ..options.clone()
+        },
+    )
+    .required();
+    assert_eq!(kernel.metrics.object_cache_hits, 0);
     assert!(temp_dir.join(".ysa/cache/objects").is_dir());
 }
 #[test]
@@ -1665,4 +1677,409 @@ fn builds_and_runs_imported_std_file_directory_iteration() {
         .required();
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
+}
+#[test]
+fn builds_and_runs_kernel_direct_executable() {
+    let temp_dir = unique_temp_dir("ysa-driver-kernel-direct-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc() u8 {
+                    data : mut [14]u8 = [107, 101, 114, 110, 101, 108, 32, 100, 105, 114, 101, 99, 116, 10]
+                    written : i64 = std.platform.linux.file.write(1, @ptrCast([*]u8, ^data), 14)
+                    match written == 14 {
+                        true => { return 7 }
+                        false => { return 1 }
+                    }
+                }
+            "#,
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            link_mode: LinkMode::Kernel,
+            output_path: Some(temp_dir.join("kernel_demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(output.stdout, b"kernel direct\n");
+}
+#[test]
+fn builds_and_runs_kernel_direct_allocation() {
+    let temp_dir = unique_temp_dir("ysa-driver-kernel-alloc-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+                format :: std.format
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    scratch := alloc.alloc(u8, 8192)
+                    scratch[0] = 91
+                    scratch = alloc.realloc(scratch, 1)
+                    match scratch[0] == 91 {
+                        true => {}
+                        false => { return 4 }
+                    }
+                    out : mut std.buffer.Buffer = std.buffer.init(alloc)
+                    values : mut std.vec.Vec(u64) = std.vec.Vec(u64).init(alloc)
+                    index : u64 = 0
+                    while index < 100 {
+                        values.append(index)
+                        index = index + 1
+                    }
+                    total : u64 = 0
+                    inner : u64 = 0
+                    while inner < values.len {
+                        match values.get(inner) {
+                            Some(item) => { total = total + item }
+                            None => { return 3 }
+                        }
+                        inner = inner + 1
+                    }
+                    format.append_u64(^out, total)
+                    out.append_byte(10)
+                    io_value :: std.io.sync()
+                    target : mut std.file.File = std.file.process().stdout
+                    written : u64 = target.write(io_value, out.bytes()) catch {
+                        return 1
+                    }
+                    values.deinit()
+                    out.deinit()
+                    match written == 5 {
+                        true => { return 7 }
+                        false => { return 2 }
+                    }
+                }
+            "#,
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            link_mode: LinkMode::Kernel,
+            output_path: Some(temp_dir.join("kernel_alloc")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(output.stdout, b"4950\n");
+}
+#[test]
+fn builds_and_runs_kernel_direct_io_uring_write() {
+    let temp_dir = unique_temp_dir("ysa-driver-kernel-iouring-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+                format :: std.format
+
+                ring :: std.platform.linux.iouring
+
+                main :: proc() u8 {
+                    r : mut ring.Ring = ring.zero()
+                    setup := ring.init(4, ^r)
+                    match setup == 0 {
+                        true => {}
+                        false => { return 1 }
+                    }
+                    alloc :: @createAlloc(.c_alloc)
+                    out : mut std.buffer.Buffer = std.buffer.init(alloc)
+                    format.append_u64(^out, 4950)
+                    out.append_byte(10)
+                    r.prep_write(1, out.bytes(), 0, 2002)
+                    submitted := r.submit()
+                    match submitted == 1 {
+                        true => {}
+                        false => { return 2 }
+                    }
+                    completion : ?ring.Cqe = r.wait_one()
+                    match completion {
+                        Some(cqe) => {
+                            match cqe.user_data == 2002 {
+                                true => {}
+                                false => { return 3 }
+                            }
+                            match cqe.result == @truncate(i32, out.bytes().len) {
+                                true => {}
+                                false => { return 4 }
+                            }
+                        }
+                        None => { return 5 }
+                    }
+                    r.advance()
+                    r.deinit()
+                    out.deinit()
+                    return 7
+                }
+            "#,
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            link_mode: LinkMode::Kernel,
+            output_path: Some(temp_dir.join("kernel_iouring")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(output.stdout, b"4950\n");
+}
+#[test]
+fn builds_and_runs_kernel_direct_tcp_echo() {
+    let temp_dir = unique_temp_dir("ysa-driver-kernel-net-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                net :: std.net
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.sync()
+                    listener : mut net.TcpListener = net.listen_tcp(io_value, net.loopback_ipv4, 0, 4) catch {
+                        return 1
+                    }
+                    port : u16 = listener.local_port(io_value) catch {
+                        return 2
+                    }
+                    stream_client : mut net.TcpStream = net.connect_tcp(io_value, net.loopback_ipv4, port) catch {
+                        return 3
+                    }
+                    accepted : mut net.TcpStream = listener.accept(io_value) catch {
+                        return 4
+                    }
+                    payload : mut std.buffer.Buffer = std.buffer.init(alloc)
+                    payload.append_byte(104)
+                    payload.append_byte(105)
+                    sent : u64 = stream_client.write(io_value, payload.bytes()) catch {
+                        return 5
+                    }
+                    match sent == 2 {
+                        true => {}
+                        false => { return 6 }
+                    }
+                    scratch : []mut u8 = alloc.alloc(u8, 64)
+                    received : u64 = accepted.read(io_value, scratch) catch {
+                        return 7
+                    }
+                    match received == 2 {
+                        true => {}
+                        false => { return 8 }
+                    }
+                    match scratch[0] == 104 {
+                        true => {}
+                        false => { return 9 }
+                    }
+                    stream_client.close(io_value) catch { return 10 }
+                    accepted.close(io_value) catch { return 11 }
+                    listener.close(io_value) catch { return 12 }
+                    return 20
+                }
+            "#,
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            link_mode: LinkMode::Kernel,
+            output_path: Some(temp_dir.join("kernel_net")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(20));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn builds_and_runs_kernel_direct_process_spawn() {
+    let temp_dir = unique_temp_dir("ysa-driver-kernel-process-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc() u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.sync()
+                    exited : std.process.Exit = std.process.run_shell(io_value, "exit 42") catch {
+                        return 1
+                    }
+                    code : ?u8 = exited.code()
+                    match code {
+                        Some(value) => {
+                            match value == 42 {
+                                true => { return 7 }
+                                false => { return value }
+                            }
+                        }
+                        None => { return 3 }
+                    }
+                }
+            "#,
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            link_mode: LinkMode::Kernel,
+            output_path: Some(temp_dir.join("kernel_spawn")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(7));
+}
+#[test]
+fn builds_and_runs_kernel_direct_dns_hosts_lookup() {
+    let temp_dir = unique_temp_dir("ysa-driver-kernel-dns-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc() u8 {
+                    io_value :: std.io.sync()
+                    address : u32 = std.dns.resolve_ipv4(io_value, "localhost") catch {
+                        return 1
+                    }
+                    match address == 2130706433 {
+                        true => { return 7 }
+                        false => { return 2 }
+                    }
+                }
+            "#,
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            link_mode: LinkMode::Kernel,
+            output_path: Some(temp_dir.join("kernel_dns")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(7));
+}
+#[test]
+fn builds_and_runs_kernel_direct_main_with_arguments() {
+    let temp_dir = unique_temp_dir("ysa-driver-kernel-args-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+                format :: std.format
+
+                main :: proc(arguments: []string) u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    out : mut std.buffer.Buffer = std.buffer.init(alloc)
+                    format.append_u64(^out, @intCast(u64, arguments.len))
+                    out.append_byte(58)
+                    index : u64 = 0
+                    while index < arguments.len {
+                        format.append_u64(^out, @intCast(u64, arguments[index].len))
+                        out.append_byte(32)
+                        index = index + 1
+                    }
+                    out.append_byte(10)
+                    target : mut std.file.File = std.file.process().stdout
+                    io_value :: std.io.sync()
+                    written : u64 = target.write(io_value, out.bytes()) catch {
+                        return 2
+                    }
+                    match written > 0 {
+                        true => { return 7 }
+                        false => { return 3 }
+                    }
+                }
+            "#,
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            link_mode: LinkMode::Kernel,
+            output_path: Some(temp_dir.join("kernel_args")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .args(["alpha", "beta", "gamma"])
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(output.stdout, b"3:5 4 5 \n");
 }

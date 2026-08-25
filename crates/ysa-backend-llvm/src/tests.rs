@@ -9,8 +9,8 @@ use ysa_sema::{AggregateType, BinaryOp, CanonicalPath, DeclId, ModuleKey, Type, 
 use ysa_syntax::parse;
 
 use super::{
-    CodegenOptions, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel, Target, emit_llvm_ir,
-    emit_object, llvm_index,
+    CodegenOptions, EntryOptions, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel, Target,
+    emit_llvm_ir, emit_object, llvm_index,
 };
 
 fn aggregate(name: &str) -> Type {
@@ -135,6 +135,40 @@ fn emits_llvm_ir_for_direct_call_and_checked_add() {
 }
 
 #[test]
+fn emits_module_level_assembly() {
+    let mut module = demo_module();
+    module.global_asm = vec![
+        ".text".to_string(),
+        ".weak ysa_test_assembly".to_string(),
+        "ysa_test_assembly:".to_string(),
+        "ret".to_string(),
+    ];
+
+    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
+
+    assert!(ir.contains("module asm"), "{ir}");
+    assert!(ir.contains("ysa_test_assembly"), "{ir}");
+}
+
+#[test]
+fn aarch64_kernel_start_locates_environment_after_argv() {
+    let options = CodegenOptions {
+        target: Target::LINUX_AARCH64,
+        entry: EntryOptions {
+            wrapper: true,
+            kernel_start: true,
+            kernel_allocators: true,
+        },
+        ..CodegenOptions::default()
+    };
+
+    let ir = emit_llvm_ir(&demo_module(), &options).required();
+
+    assert!(ir.contains("add x2, x1, x0, lsl #3"), "{ir}");
+    assert!(ir.contains("add x2, x2, 8"), "{ir}");
+}
+
+#[test]
 fn emits_a_runtime_guard_for_dynamic_shift_counts() {
     let source = r"
             shift :: proc(value: u8, count: u8) u8 {
@@ -182,11 +216,7 @@ fn emits_llvm_ir_for_gc_allocations_across_calls() {
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
     let mir = lower_to_mir(&analysis.module).required();
-    let options = CodegenOptions {
-        optimize: true,
-        ..CodegenOptions::default()
-    };
-    let ir = emit_llvm_ir(&mir, &options).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
     let statepoint_count = ir.matches("llvm.experimental.gc.statepoint").count()
         + ir.matches("llvm.gc.statepoint").count();
 
@@ -290,11 +320,7 @@ fn leaves_non_gc_calls_out_of_statepoint_rewrite() {
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
     let mir = lower_to_mir(&analysis.module).required();
-    let options = CodegenOptions {
-        optimize: true,
-        ..CodegenOptions::default()
-    };
-    let ir = emit_llvm_ir(&mir, &options).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
 
     assert!(ir.contains("\"gc-leaf-function\""), "{ir}");
     assert!(
@@ -414,11 +440,7 @@ fn emits_llvm_ir_for_gc_collect_calls() {
     let parsed = parse(source);
     let analysis = analyze(&parsed.module);
     let mir = lower_to_mir(&analysis.module).required();
-    let options = CodegenOptions {
-        optimize: true,
-        ..CodegenOptions::default()
-    };
-    let ir = emit_llvm_ir(&mir, &options).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
 
     assert!(ir.contains("declare i64 @ysa_gc_collect(ptr)"), "{ir}");
     assert!(ir.contains("@ysa_gc_collect"), "{ir}");
@@ -590,6 +612,7 @@ fn emits_gc_trace_helpers_for_nested_gc_fields() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
 
@@ -637,6 +660,7 @@ fn emits_llvm_ir_with_function_signature_debug_types() {
             }],
             return_type: Type::Bool,
         }],
+        global_asm: Vec::new(),
     };
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DISubprogram(name: \"flag\""));
@@ -672,6 +696,7 @@ fn emits_llvm_ir_with_lexical_block_for_local_scope() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("distinct !DILexicalBlock(scope: !"));
@@ -751,6 +776,7 @@ fn source_less_blocks_do_not_inherit_another_functions_debug_scope() {
         line_starts: vec![0, 8],
         structs: MirStructTable::new(),
         functions: vec![first, second],
+        global_asm: Vec::new(),
     };
 
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
@@ -883,6 +909,7 @@ fn demo_module() -> MirModule {
                 return_type: Type::I32,
             },
         ],
+        global_asm: Vec::new(),
     }
 }
 
@@ -970,6 +997,7 @@ fn string_match_module() -> MirModule {
             ],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     }
 }
 
@@ -1040,6 +1068,7 @@ fn switch_module() -> MirModule {
             ],
             return_type: Type::I64,
         }],
+        global_asm: Vec::new(),
     }
 }
 
@@ -1134,6 +1163,7 @@ fn emits_llvm_ir_for_structs() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("%Vec2 = type { i32, i32 }"));
@@ -1189,6 +1219,7 @@ fn emits_llvm_ir_with_tag_debug_field_metadata() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"MyTag\""));
@@ -1224,6 +1255,7 @@ fn emits_llvm_ir_with_option_debug_field_metadata() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"?i32\""));
@@ -1280,6 +1312,7 @@ fn emits_llvm_ir_with_error_union_debug_field_metadata() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"MyError!i32\""));
@@ -1316,6 +1349,7 @@ fn emits_llvm_ir_with_string_debug_field_metadata() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"string\""));
@@ -1357,6 +1391,7 @@ fn emits_llvm_ir_with_slice_debug_field_metadata() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"[]i32\""));
@@ -1479,7 +1514,11 @@ fn freestanding_options_omit_the_entry_wrapper() {
         "hosted codegen must define the entry wrapper"
     );
     let options = CodegenOptions {
-        emit_entry_wrapper: false,
+        entry: EntryOptions {
+            wrapper: false,
+            kernel_start: false,
+            kernel_allocators: false,
+        },
         ..CodegenOptions::default()
     };
     let freestanding = emit_llvm_ir(&mir, &options).required();

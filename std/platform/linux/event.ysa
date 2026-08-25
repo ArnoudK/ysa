@@ -1,3 +1,4 @@
+pub sys :: @import("./arch.ysa").sys
 pub POLLIN :: 1
 pub POLLPRI :: 2
 pub POLLOUT :: 4
@@ -11,4 +12,9 @@ pub PollFd :: struct {
     revents : i16,
 }
 
-pub poll :: @extern(.c, "poll", proc(fds: [*]mut PollFd, count: u64, timeout_ms: i32) i32)
+pub Event :: PollFd
+
+pub poll :: proc(fds: [*]mut PollFd, count: u64, timeout_ms: i32) i32 {
+    kernel_fds : ^mut u8 = @ptrCast(^mut u8, fds)
+    return sys.poll(kernel_fds, count, timeout_ms)
+}

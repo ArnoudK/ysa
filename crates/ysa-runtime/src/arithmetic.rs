@@ -397,6 +397,7 @@ mod tests {
             line_starts: vec![0],
             structs: MirStructTable::new(),
             functions: vec![],
+            global_asm: Vec::new(),
         };
         let span = Span::new(3, 9);
         let error = eval_binary(

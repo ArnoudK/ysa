@@ -56,7 +56,9 @@ pub Command :: struct {
         }
         match child == 0 {
             true => {
-                _ = platform.backend.execv(self.executable.ptr, argument_pointers.ptr)
+                argument_bytes : ^mut u8 = @ptrCast(^mut u8, argument_pointers.ptr)
+                argument_head : ^mut platform.backend.ArgumentPointer = @ptrCast(^mut platform.backend.ArgumentPointer, argument_bytes)
+                _ = platform.backend.execv(self.executable.ptr, argument_head)
                 platform.backend.child_exit(127)
             }
             false => {}
@@ -64,16 +66,23 @@ pub Command :: struct {
 
         status : mut i32 = 0
         waited : i32 = platform.backend.waitpid(child, ^status, 0)
-        while waited < 0 {
-            match platform.backend.errno() == 4 {
+        retrying : bool = true
+        while retrying {
+            match waited < 0 {
                 true => {
-                    try check_canceled(io_value)
-                    waited = platform.backend.waitpid(child, ^status, 0)
+                    interrupted :: 0 - waited == platform.backend.EINTR
+                    match interrupted {
+                        true => {
+                            try check_canceled(io_value)
+                            waited = platform.backend.waitpid(child, ^status, 0)
+                        }
+                        false => {
+                            alloc.free(argument_pointers)
+                            return Error.launch_failed
+                        }
+                    }
                 }
-                false => {
-                    alloc.free(argument_pointers)
-                    return Error.launch_failed
-                }
+                false => { retrying = false }
             }
         }
         alloc.free(argument_pointers)

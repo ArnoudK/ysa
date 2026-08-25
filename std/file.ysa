@@ -162,7 +162,7 @@ pub File :: struct {
             zero : i64 : 0
             match result < zero {
                 true => {
-                    err :: error_from_errno()
+                    err :: error_from_result(@truncate(i32, result))
                     match err {
                         .interrupted => { try io.check_canceled(io_value) }
                         _ => { return err }
@@ -195,7 +195,7 @@ pub File :: struct {
             zero : i64 : 0
             match result < zero {
                 true => {
-                    err :: error_from_errno()
+                    err :: error_from_result(@truncate(i32, result))
                     match err {
                         .interrupted => { try io.check_canceled(io_value) }
                         _ => { return err }
@@ -226,7 +226,7 @@ pub File :: struct {
         zero : i32 : 0
         match result < zero {
             true => {
-                return error_from_errno()
+                return error_from_result(result)
             }
             false => {
                 return
@@ -251,7 +251,7 @@ pub File :: struct {
         zero : i64 : 0
         match result < zero {
             true => {
-                return error_from_errno()
+                return error_from_result(@truncate(i32, result))
             }
             false => {
                 return
@@ -276,7 +276,7 @@ pub File :: struct {
         zero : i64 : 0
         match result < zero {
             true => {
-                return error_from_errno()
+                return error_from_result(@truncate(i32, result))
             }
             false => {
                 return
@@ -302,7 +302,7 @@ pub File :: struct {
         zero : i32 : 0
         match result < zero {
             true => {
-                return error_from_errno()
+                return error_from_result(result)
             }
             false => {
                 return stat_from_platform(raw)
@@ -320,7 +320,7 @@ pub File :: struct {
                 zero : i32 : 0
                 match result < zero {
                     true => {
-                        return error_from_errno()
+                        return error_from_result(result)
                     }
                     false => {}
                 }
@@ -340,7 +340,7 @@ pub Dir :: struct {
         zero : i32 : 0
         match fd < zero {
             true => {
-                return error_from_errno()
+                return error_from_result(fd)
             }
             false => {
                 return File.{
@@ -358,7 +358,7 @@ pub Dir :: struct {
         zero : i32 : 0
         match fd < zero {
             true => {
-                return error_from_errno()
+                return error_from_result(fd)
             }
             false => {
                 return File.{
@@ -376,14 +376,14 @@ pub Dir :: struct {
         zero : i32 : 0
         match fd < zero {
             true => {
-                return error_from_errno()
+                return error_from_result(fd)
             }
             false => {
                 raw : mut file_platform.StatBuffer = empty_stat_buffer()
                 result :: file_platform.fstat(fd, ^raw)
                 match result < zero {
                     true => {
-                        failure :: error_from_errno()
+                        failure :: error_from_result(result)
                         _ = file_platform.close(fd)
                         return failure
                     }
@@ -416,7 +416,7 @@ pub Dir :: struct {
         zero : i32 : 0
         match result < zero {
             true => {
-                return error_from_errno()
+                return error_from_result(result)
             }
             false => {
                 return
@@ -429,7 +429,7 @@ pub Dir :: struct {
         result :: file_platform.unlinkat(self^.handle.fd, path.ptr, 0)
         zero : i32 : 0
         match result < zero {
-            true => { return error_from_errno() }
+            true => { return error_from_result(result) }
             false => { return }
         }
     }
@@ -439,7 +439,7 @@ pub Dir :: struct {
         result :: file_platform.unlinkat(self^.handle.fd, path.ptr, file_platform.AT_REMOVEDIR)
         zero : i32 : 0
         match result < zero {
-            true => { return error_from_errno() }
+            true => { return error_from_result(result) }
             false => { return }
         }
     }
@@ -449,7 +449,7 @@ pub Dir :: struct {
         result :: file_platform.renameat(self^.handle.fd, old_path.ptr, destination^.handle.fd, new_path.ptr)
         zero : i32 : 0
         match result < zero {
-            true => { return error_from_errno() }
+            true => { return error_from_result(result) }
             false => { return }
         }
     }
@@ -466,7 +466,7 @@ pub Dir :: struct {
         zero : i32 : 0
         match result < zero {
             true => {
-                return error_from_errno()
+                return error_from_result(result)
             }
             false => {
                 return stat_from_platform(raw)
@@ -489,7 +489,7 @@ pub Dir :: struct {
                         zero : i32 : 0
                         match result < zero {
                             true => {
-                                return error_from_errno()
+                                return error_from_result(result)
                             }
                             false => {}
                         }
@@ -685,8 +685,8 @@ pub linux_dirent_kind :: proc(kind: u8) StatKind {
     return StatKind.other{}
 }
 
-error_from_errno :: proc() Error {
-    err :: file_platform.errno()
+error_from_result :: proc(result: i32) Error {
+    err :: file_platform.errno_of(result)
     match err == file_platform.EINTR {
         true => {
             return Error.interrupted
@@ -739,7 +739,7 @@ read_entries :: proc(io_value: io.Io, fd: i32, buffer: []mut u8) Error!i64 {
         result :: file_platform.getdents64(fd, buffer.ptr, buffer.len)
         match result < 0 {
             true => {
-                err :: error_from_errno()
+                err :: error_from_result(@truncate(i32, result))
                 match err {
                     .interrupted => {}
                     _ => { return err }

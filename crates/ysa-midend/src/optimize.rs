@@ -69,6 +69,7 @@ pub fn optimize(module: MirModule) -> Result<MirModule, MirOptimizationError> {
         line_starts,
         structs,
         functions,
+        global_asm,
     } = module;
     let mut optimized_functions = Vec::with_capacity(functions.len());
     for function in functions {
@@ -81,6 +82,7 @@ pub fn optimize(module: MirModule) -> Result<MirModule, MirOptimizationError> {
         }
     }
     let optimized = MirModule {
+        global_asm,
         source_path,
         line_starts,
         structs,

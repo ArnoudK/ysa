@@ -310,7 +310,12 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         let usize_ty = self.pointer_sized_int_type()?;
         let ptr_ty = self.context.ptr_type(AddressSpace::default());
         let fn_type = ptr_ty.fn_type(&[usize_ty.into(), usize_ty.into()], false);
-        self.declare_cached_function("ysa_arena_alloc_raw", fn_type, true);
+        let name = if self.kernel_allocators {
+            "ysa_kernel_arena_alloc_raw"
+        } else {
+            "ysa_arena_alloc_raw"
+        };
+        self.declare_cached_function(name, fn_type, true);
         Ok(())
     }
 
@@ -318,14 +323,24 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         let usize_ty = self.pointer_sized_int_type()?;
         let ptr_ty = self.context.ptr_type(AddressSpace::default());
         let fn_type = ptr_ty.fn_type(&[usize_ty.into(), usize_ty.into()], false);
-        self.declare_cached_function("calloc", fn_type, true);
+        let name = if self.kernel_allocators {
+            "ysa_kernel_calloc_raw"
+        } else {
+            "calloc"
+        };
+        self.declare_cached_function(name, fn_type, true);
         Ok(())
     }
 
     pub(super) fn declare_libc_free(&mut self) {
         let ptr_ty = self.context.ptr_type(AddressSpace::default());
         let fn_type = self.context.void_type().fn_type(&[ptr_ty.into()], false);
-        self.declare_cached_function("free", fn_type, true);
+        let name = if self.kernel_allocators {
+            "ysa_kernel_free"
+        } else {
+            "free"
+        };
+        self.declare_cached_function(name, fn_type, true);
     }
 
     pub(super) fn declare_runtime_c_realloc_raw(&mut self) -> Result<(), BackendError> {
@@ -340,7 +355,12 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             ],
             false,
         );
-        self.declare_cached_function("ysa_c_realloc_raw", fn_type, true);
+        let name = if self.kernel_allocators {
+            "ysa_kernel_realloc_raw"
+        } else {
+            "ysa_c_realloc_raw"
+        };
+        self.declare_cached_function(name, fn_type, true);
         Ok(())
     }
 

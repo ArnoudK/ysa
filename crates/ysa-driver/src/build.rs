@@ -4,7 +4,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use ysa_backend_llvm::{CodegenOptions, LlvmRelocationModel, emit_object};
+use ysa_backend_llvm::{CodegenOptions, EntryOptions, LlvmRelocationModel, emit_object};
 use ysa_target::Target;
 
 use crate::{
@@ -29,6 +29,7 @@ use crate::{
         build_execution_plan, host_target, parse_backend_name, parse_profile_name,
         parse_target_name, resolve_toolchain,
     },
+    types::LinkMode,
     types::{
         BackendKind, BuildProfile, CompileOutput, NativeBuildArtifact, NativeBuildDefaults,
         NativeBuildError, NativeBuildMetrics, NativeBuildOptions, NativeLibraryArtifact,
@@ -119,6 +120,12 @@ fn build_native_executable_impl(
     // owns process startup, so no host entry shim, entry wrapper, or YSA
     // runtime archive is linked.
     let freestanding = freestanding_start(main_mir).is_some();
+    // Kernel link mode keeps the entry wrapper but replaces the C runtime with
+    // a generated kernel-direct `_start`. Non-GC allocation resolves against
+    // the backend-emitted kernel allocator; reaching for the GC runtime then
+    // surfaces a linker error naming its symbols because that runtime still
+    // needs libc.
+    let kernel_direct = options.link_mode == LinkMode::Kernel && !freestanding;
     if let Some(start) = freestanding_start(main_mir) {
         validate_freestanding_entry(start)?;
     } else {
@@ -137,7 +144,7 @@ fn build_native_executable_impl(
     let temp_dir = unique_temp_dir("ysa-native")?;
     fs::create_dir_all(&temp_dir)?;
     let shim_path = temp_dir.join("entry.c");
-    if !freestanding {
+    if !freestanding && !kernel_direct {
         let main = main_mir
             .functions
             .iter()
@@ -148,7 +155,7 @@ fn build_native_executable_impl(
         let shim_source = build_entry_shim(main)?;
         fs::write(&shim_path, shim_source)?;
     }
-    let alloc_runtime_archive = if freestanding {
+    let alloc_runtime_archive = if freestanding || kernel_direct {
         None
     } else {
         build_alloc_runtime_for_output(&output, options)?
@@ -162,7 +169,13 @@ fn build_native_executable_impl(
         &object_path,
         &temp_dir,
         cache_dir.as_deref(),
-        freestanding,
+        if freestanding {
+            StartupMode::Freestanding
+        } else if kernel_direct {
+            StartupMode::Kernel
+        } else {
+            StartupMode::Host
+        },
     )?;
     let object_emission_duration = object_emission_started.elapsed();
 
@@ -173,7 +186,7 @@ fn build_native_executable_impl(
         &link_inputs,
         alloc_runtime_archive.as_deref(),
         &shim_path,
-        freestanding,
+        freestanding || kernel_direct,
         &executable_path,
     )?;
     let link_duration = link_started.elapsed();
@@ -271,6 +284,11 @@ pub fn build_native_library(
     kind: NativeLibraryKind,
     options: &NativeBuildOptions,
 ) -> Result<NativeLibraryArtifact, NativeBuildError> {
+    if options.link_mode == LinkMode::Kernel {
+        return Err(NativeBuildError::Unsupported(
+            "kernel-direct linkage is only supported for executables".to_string(),
+        ));
+    }
     let PreparedNativeModules {
         output,
         mut llvm,
@@ -300,7 +318,7 @@ pub fn build_native_library(
         &root_object_path,
         &temp_dir,
         cache_dir.as_deref(),
-        false,
+        StartupMode::Host,
     )?;
     let object_emission_duration = object_emission_started.elapsed();
     let runtime_archive = if matches!(kind, NativeLibraryKind::Shared) {
@@ -345,6 +363,17 @@ pub fn build_native_library(
     })
 }
 
+/// Which host-startup strategy object emission should target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartupMode {
+    /// The libc entry shim and runtime archive are linked in.
+    Host,
+    /// The program exports `_start` and owns every runtime symbol.
+    Freestanding,
+    /// A generated kernel-direct `_start` replaces the C runtime.
+    Kernel,
+}
+
 fn emit_native_objects(
     output: &CompileOutput,
     options: &NativeBuildOptions,
@@ -352,12 +381,13 @@ fn emit_native_objects(
     root_object_path: &Path,
     temp_dir: &Path,
     cache_dir: Option<&Path>,
-    freestanding: bool,
+    startup_mode: StartupMode,
 ) -> Result<(Vec<PathBuf>, usize), NativeBuildError> {
+    let kernel_direct = startup_mode == StartupMode::Kernel;
     let object_extension = native_object_extension(options.target)?;
     let mut object_paths = Vec::with_capacity(output.source_ids.len());
     let mut cache_hits = 0;
-    let build_key = native_build_cache_key(output, options, llvm, freestanding);
+    let build_key = native_build_cache_key(output, options, llvm, startup_mode);
     if let Some(cache_dir) = cache_dir {
         fs::create_dir_all(cache_dir)?;
     }
@@ -398,7 +428,11 @@ fn emit_native_objects(
                     target: options.target,
                     emit_ir: false,
                     optimize: matches!(options.profile, BuildProfile::Release),
-                    emit_entry_wrapper: !freestanding,
+                    entry: EntryOptions {
+                        wrapper: startup_mode != StartupMode::Freestanding,
+                        kernel_start: kernel_direct,
+                        kernel_allocators: kernel_direct,
+                    },
                     llvm: resolve_llvm_target_options(llvm),
                 },
             )
@@ -430,14 +464,15 @@ fn native_build_cache_key(
     output: &CompileOutput,
     options: &NativeBuildOptions,
     llvm: &NativeLlvmOptions,
-    freestanding: bool,
+    startup_mode: StartupMode,
 ) -> u64 {
     let mut bytes = format!(
-        "ysa={} target={:?} backend={:?} profile={:?} freestanding={freestanding} llvm={llvm:?}",
+        "ysa={} target={:?} backend={:?} profile={:?} link={:?} startup={startup_mode:?} llvm={llvm:?}",
         env!("CARGO_PKG_VERSION"),
         options.target,
         options.backend,
-        options.profile
+        options.profile,
+        options.link_mode,
     )
     .into_bytes();
     let mut sources = output

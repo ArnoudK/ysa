@@ -13,11 +13,11 @@ use std::{
 
 use ysa_diagnostics::Diagnostic;
 use ysa_driver::{
-    BuildProfile, NativeBuildError, NativeBuildOptions, NativeLibraryKind, NativeLlvmOptions,
-    NativeToolchainOptions, alloc_metrics::CountingAllocator, build_defaults_for_input,
-    build_native_executable, build_native_executable_from_source, build_native_library,
-    compile_path_for_target, compile_text, host_target, parse_backend_name, parse_profile_name,
-    parse_target_name, resolve_project_manifest, write_project_lockfile,
+    BuildProfile, LinkMode, NativeBuildError, NativeBuildOptions, NativeLibraryKind,
+    NativeLlvmOptions, NativeToolchainOptions, alloc_metrics::CountingAllocator,
+    build_defaults_for_input, build_native_executable, build_native_executable_from_source,
+    build_native_library, compile_path_for_target, compile_text, host_target, parse_backend_name,
+    parse_profile_name, parse_target_name, resolve_project_manifest, write_project_lockfile,
 };
 use ysa_format::{FormatError, format_source};
 use ysa_syntax::{ItemSyntax, TestSyntax, parse};
@@ -847,7 +847,7 @@ fn print_usage() {
     eprintln!("  ysa test [project] [--filter <substring>]");
     eprintln!("  ysa doc [file.ysa|project] [--bin <name>] [-o <directory>]");
     eprintln!(
-        "    flags: [--target <triple>] [--backend <name>] [--profile <name>|--release] [--runner <cmd...>] [-o <path>]"
+        "    flags: [--target <triple>] [--backend <name>] [--profile <name>|--release] [--nolibc] [--runner <cmd...>] [-o <path>]"
     );
     eprintln!("    build outputs: [--emit <executable|object|static|shared>]");
     eprintln!(
@@ -1100,6 +1100,7 @@ fn parse_native_options(
     let mut target = defaults.target;
     let mut backend = defaults.backend;
     let mut profile = defaults.profile;
+    let mut link_mode = LinkMode::default();
     let mut output_path = None;
     let mut toolchain = NativeToolchainOptions::default();
     let mut program_args = Vec::new();
@@ -1119,6 +1120,9 @@ fn parse_native_options(
             }
             "--release" => {
                 profile = BuildProfile::Release;
+            }
+            "--nolibc" => {
+                link_mode = LinkMode::Kernel;
             }
             "-o" | "--output" if allow_output => {
                 let value = next_option_value(&mut iter, &arg)?;
@@ -1156,6 +1160,7 @@ fn parse_native_options(
     Ok((
         NativeBuildOptions {
             target,
+            link_mode,
             output_path,
             backend,
             profile,

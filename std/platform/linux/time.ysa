@@ -1,4 +1,6 @@
-pub errno_backend :: @import("./errno.ysa")
+pub sys :: @import("./arch.ysa").sys
+
+pub Timespec :: @import("./types.ysa").Timespec
 
 pub CLOCK_REALTIME :: 0
 pub CLOCK_MONOTONIC :: 1
@@ -6,14 +8,10 @@ pub CLOCK_PROCESS_CPUTIME_ID :: 2
 pub CLOCK_THREAD_CPUTIME_ID :: 3
 pub CLOCK_BOOTTIME :: 7
 
-pub Timespec :: struct {
-    seconds : i64,
-    nanoseconds : i64,
+pub clock_gettime :: proc(clock_id: i32, time: ^mut Timespec) i32 {
+    return sys.clock_gettime(clock_id, time)
 }
 
-pub clock_gettime :: @extern(.c, "clock_gettime", proc(clock_id: i32, time: ^mut Timespec) i32)
-pub nanosleep :: @extern(.c, "nanosleep", proc(request: ^Timespec, remaining: ^mut Timespec) i32)
-
-pub errno :: proc() i32 {
-    return errno_backend.errno()
+pub nanosleep :: proc(request: ^Timespec, remaining: ^mut Timespec) i32 {
+    return sys.nanosleep(request, remaining)
 }

@@ -8,7 +8,9 @@ use inkwell::{
 use ysa_mir::{MirAsmDirection, MirAsmOperand, Place};
 use ysa_sema::Type;
 
-use super::{BackendError, FunctionLowerer, TargetArch, gc_address_space, operand_type};
+use super::{
+    AttributeLoc, BackendError, FunctionLowerer, TargetArch, gc_address_space, operand_type,
+};
 
 /// Returns whether `name` is a pointer-width general-purpose register on `arch`.
 fn is_valid_register(arch: TargetArch, name: &str) -> bool {
@@ -211,6 +213,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .builder
             .build_indirect_call(fn_type, asm_fn, &args, "asm")
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        // Assembly never touches managed references, so statepoint rewriting
+        // must leave these calls alone.
+        call.add_attribute(
+            AttributeLoc::Function,
+            self.module
+                .context
+                .create_string_attribute("gc-leaf-function", ""),
+        );
 
         let mut out_values: Vec<IntValue<'ctx>> = Vec::new();
         if outputs.len() == 1 {

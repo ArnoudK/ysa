@@ -678,6 +678,7 @@ fn struct_projection_test_module() -> MirModule {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     }
 }
 
@@ -854,6 +855,7 @@ fn run_main_reports_allocator_kind_mismatch_for_runtime_allocator_value() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
 
     let error = run_main(&module).required_error();
@@ -982,6 +984,7 @@ fn run_main_errors_on_extern_call() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
 
     let error = run_main(&module).required_error();

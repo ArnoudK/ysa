@@ -15,7 +15,7 @@ pub TcpListener :: struct {
         result :: platform.backend.getsockname(self^.fd, ^address, ^length)
         match result < 0 {
             true => {
-                return io_errors.from_errno()
+                return io_errors.from_result(result)
             }
             false => {
                 return platform.backend.ntohs(address.port)
@@ -32,7 +32,7 @@ pub TcpListener :: struct {
             fd :: platform.backend.accept(self^.fd, ^address, ^length)
             match fd < 0 {
                 true => {
-                    err :: io_errors.from_errno()
+                    err :: io_errors.from_result(fd)
                     match err {
                         .interrupted => {}
                         _ => { return err }
@@ -61,7 +61,7 @@ pub TcpListener :: struct {
                 return
             }
             false => {
-                return io_errors.from_errno()
+                return io_errors.from_result(result)
             }
         }
     }
@@ -77,7 +77,7 @@ pub TcpStream :: struct {
             result :: platform.backend.recv(self^.fd, out.ptr, out.len, 0)
             match result < 0 {
                 true => {
-                    err :: io_errors.from_errno()
+                    err :: io_errors.from_result(@truncate(i32, result))
                     match err {
                         .interrupted => {}
                         _ => { return err }
@@ -102,7 +102,7 @@ pub TcpStream :: struct {
             result :: platform.backend.send(self^.fd, bytes.ptr, bytes.len, 0)
             match result < 0 {
                 true => {
-                    err :: io_errors.from_errno()
+                    err :: io_errors.from_result(@truncate(i32, result))
                     match err {
                         .interrupted => {}
                         _ => { return err }
@@ -141,7 +141,7 @@ pub TcpStream :: struct {
                 return
             }
             false => {
-                return io_errors.from_errno()
+                return io_errors.from_result(result)
             }
         }
     }
@@ -163,7 +163,7 @@ pub UdpSocket :: struct {
         result :: platform.backend.getsockname(self^.fd, ^address, ^length)
         match result < 0 {
             true => {
-                return io_errors.from_errno()
+                return io_errors.from_result(result)
             }
             false => {
                 return platform.backend.ntohs(address.port)
@@ -180,7 +180,7 @@ pub UdpSocket :: struct {
             result :: platform.backend.recvfrom(self^.fd, out.ptr, out.len, 0, ^address, ^length)
             match result < 0 {
                 true => {
-                    err :: io_errors.from_errno()
+                    err :: io_errors.from_result(@truncate(i32, result))
                     match err {
                         .interrupted => {}
                         _ => { return err }
@@ -212,7 +212,7 @@ pub UdpSocket :: struct {
             result :: platform.backend.sendto(self^.fd, bytes.ptr, bytes.len, 0, ^socket_address, 16)
             match result < 0 {
                 true => {
-                    err :: io_errors.from_errno()
+                    err :: io_errors.from_result(@truncate(i32, result))
                     match err {
                         .interrupted => {}
                         _ => { return err }
@@ -251,7 +251,7 @@ pub UdpSocket :: struct {
                 return
             }
             false => {
-                return io_errors.from_errno()
+                return io_errors.from_result(result)
             }
         }
     }
@@ -262,7 +262,7 @@ pub listen_tcp :: proc(io: io_module.Io, address: u32, port: u16, backlog: i32) 
     fd :: platform.backend.socket(platform.backend.AF_INET, platform.backend.SOCK_STREAM, 0)
     match fd < 0 {
         true => {
-                return io_errors.from_errno()
+                return io_errors.from_result(fd)
         }
         false => {}
     }
@@ -270,7 +270,7 @@ pub listen_tcp :: proc(io: io_module.Io, address: u32, port: u16, backlog: i32) 
     result : i32 = platform.backend.bind(fd, ^socket_address, 16)
     match result < 0 {
         true => {
-            failure :: io_errors.from_errno()
+            failure :: io_errors.from_result(result)
             _ = platform.backend.close(fd)
             return failure
         }
@@ -279,7 +279,7 @@ pub listen_tcp :: proc(io: io_module.Io, address: u32, port: u16, backlog: i32) 
     result = platform.backend.listen(fd, backlog)
     match result < 0 {
         true => {
-            failure :: io_errors.from_errno()
+            failure :: io_errors.from_result(result)
             _ = platform.backend.close(fd)
             return failure
         }
@@ -294,7 +294,7 @@ pub connect_tcp :: proc(io: io_module.Io, address: u32, port: u16) io_module.Err
     fd :: platform.backend.socket(platform.backend.AF_INET, platform.backend.SOCK_STREAM, 0)
     match fd < 0 {
         true => {
-                return io_errors.from_errno()
+                return io_errors.from_result(fd)
         }
         false => {}
     }
@@ -302,7 +302,7 @@ pub connect_tcp :: proc(io: io_module.Io, address: u32, port: u16) io_module.Err
     result :: platform.backend.connect(fd, ^socket_address, 16)
     match result < 0 {
         true => {
-            failure :: io_errors.from_errno()
+            failure :: io_errors.from_result(result)
             _ = platform.backend.close(fd)
             return failure
         }
@@ -317,7 +317,7 @@ pub bind_udp :: proc(io: io_module.Io, address: u32, port: u16) io_module.Error!
     fd :: platform.backend.socket(platform.backend.AF_INET, platform.backend.SOCK_DGRAM, 0)
     match fd < 0 {
         true => {
-                return io_errors.from_errno()
+                return io_errors.from_result(fd)
         }
         false => {}
     }
@@ -325,7 +325,7 @@ pub bind_udp :: proc(io: io_module.Io, address: u32, port: u16) io_module.Error!
     result :: platform.backend.bind(fd, ^socket_address, 16)
     match result < 0 {
         true => {
-            failure :: io_errors.from_errno()
+            failure :: io_errors.from_result(result)
             _ = platform.backend.close(fd)
             return failure
         }
@@ -347,7 +347,7 @@ wait_for :: proc(io: io_module.Io, fd: i32, events: i16, timeout_ms: i32) io_mod
         result :: platform.backend.poll(^descriptor, 1, timeout_ms)
         match result < 0 {
             true => {
-                err :: io_errors.from_errno()
+                err :: io_errors.from_result(result)
                 match err {
                     .interrupted => {}
                     _ => { return err }
@@ -364,7 +364,7 @@ set_nonblocking_fd :: proc(io: io_module.Io, fd: i32, enabled: bool) io_module.E
     flags :: platform.backend.fcntl(fd, platform.backend.F_GETFL)
     match flags < 0 {
         true => {
-                return io_errors.from_errno()
+                return io_errors.from_result(flags)
         }
         false => {}
     }
@@ -380,7 +380,7 @@ set_nonblocking_fd :: proc(io: io_module.Io, fd: i32, enabled: bool) io_module.E
     result :: platform.backend.fcntl(fd, platform.backend.F_SETFL, @cVarArg(updated))
     match result < 0 {
         true => {
-                return io_errors.from_errno()
+                return io_errors.from_result(result)
         }
         false => {
             return

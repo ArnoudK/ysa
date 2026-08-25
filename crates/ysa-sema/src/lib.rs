@@ -35,7 +35,7 @@ pub use elaboration::{
     elaborate_declared_module_with_requests, elaborated_containers, register_generated_container,
     register_generated_decl,
 };
-pub use exports::collect_export_decls;
+pub use exports::{collect_export_decls, collect_global_asm};
 pub use layout::{
     collect_struct_table_from_heads, collect_struct_table_from_heads_with_imports,
     default_target_layout, elaborated_heads, extend_struct_table_from_decls, layout_of_type,

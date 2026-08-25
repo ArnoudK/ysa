@@ -43,6 +43,7 @@ fn rejects_malformed_mir_before_optimization() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
 
     let Err(error) = optimize(module) else {
@@ -136,6 +137,7 @@ fn removes_dead_pure_assignments_and_compacts_locals() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
 
     let optimized = optimize_required(module);
@@ -213,6 +215,7 @@ fn keeps_calls_assigned_to_dead_locals() {
                 return_type: Type::I32,
             },
         ],
+        global_asm: Vec::new(),
     };
 
     let optimized = optimize_required(module);
@@ -279,6 +282,7 @@ fn keeps_dead_gc_alloc_assignments() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
 
     let optimized = optimize_required(module);
@@ -371,6 +375,7 @@ fn keeps_locals_used_only_in_index_projections() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
 
     let optimized = optimize_required(module);
@@ -451,6 +456,7 @@ fn preserves_deref_projections_when_compacting_locals() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
 
     let optimized = optimize_required(module);
@@ -554,6 +560,7 @@ fn keeps_pointer_bindings_used_only_through_projection_targets() {
             }],
             return_type: Type::I32,
         }],
+        global_asm: Vec::new(),
     };
 
     let optimized = optimize_required(module);

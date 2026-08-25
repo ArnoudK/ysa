@@ -118,8 +118,10 @@ pub fn lower_to_mir_with_imports<'a>(
         ysa_sema::ModuleKey::SourcePath(path) => Some(path.to_string()),
         _ => None,
     };
-    let (struct_info, procs) =
-        collect_mir_lowering_inputs(std::iter::once(module).chain(imported_modules))?;
+    let imported_module_list: Vec<&SemanticModule> = imported_modules.into_iter().collect();
+    let (struct_info, procs) = collect_mir_lowering_inputs(
+        std::iter::once(module).chain(imported_module_list.iter().copied()),
+    )?;
     let function_ids = collect_function_ids(&procs, source_path.as_deref())?;
     let gc_enabled_procs = collect_gc_enabled_procs(&procs, &function_ids);
     let runtime_proc_param_types = collect_runtime_proc_param_types(&procs);
@@ -141,6 +143,13 @@ pub fn lower_to_mir_with_imports<'a>(
         line_starts: vec![0],
         structs: build_struct_shapes(struct_info),
         functions,
+        // Each source module is emitted as its own object. Copying imported
+        // assembly here would define the same symbols in every object.
+        global_asm: module
+            .global_asm
+            .iter()
+            .map(|line| line.text.clone())
+            .collect(),
     })
 }
 

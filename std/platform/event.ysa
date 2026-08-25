@@ -8,17 +8,9 @@ pub POLLERR :: backend.POLLERR
 pub POLLHUP :: backend.POLLHUP
 pub POLLNVAL :: backend.POLLNVAL
 
-pub Event :: struct {
-    fd : i32,
-    events : i16,
-    revents : i16,
-}
+pub Event :: backend.Event
 
-pub PollFd :: struct {
-    fd : i32,
-    events : i16,
-    revents : i16,
-}
+pub PollFd :: backend.PollFd
 
 pub poll :: proc(events: []mut Event, timeout_ms: i32) i32 {
     return backend.poll(events.ptr, events.len, timeout_ms)

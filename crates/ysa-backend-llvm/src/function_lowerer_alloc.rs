@@ -413,7 +413,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         let free = self
             .module
             .symbol_function_values
-            .get("free")
+            .get(if self.module.kernel_allocators {
+                "ysa_kernel_free"
+            } else {
+                "free"
+            })
             .copied()
             .ok_or_else(|| {
                 BackendError::InvalidMir("missing declared callee `free`".to_string())
@@ -595,7 +599,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         let realloc = self
             .module
             .symbol_function_values
-            .get("ysa_c_realloc_raw")
+            .get(if self.module.kernel_allocators {
+                "ysa_kernel_realloc_raw"
+            } else {
+                "ysa_c_realloc_raw"
+            })
             .copied()
             .ok_or_else(|| {
                 BackendError::InvalidMir("missing declared callee `ysa_c_realloc_raw`".to_string())
@@ -883,7 +891,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             let arena_alloc = self
                 .module
                 .symbol_function_values
-                .get("ysa_arena_alloc_raw")
+                .get(if self.module.kernel_allocators {
+                    "ysa_kernel_arena_alloc_raw"
+                } else {
+                    "ysa_arena_alloc_raw"
+                })
                 .copied()
                 .ok_or_else(|| {
                     BackendError::InvalidMir(
@@ -913,7 +925,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             let calloc = self
                 .module
                 .symbol_function_values
-                .get("calloc")
+                .get(if self.module.kernel_allocators {
+                    "ysa_kernel_calloc_raw"
+                } else {
+                    "calloc"
+                })
                 .copied()
                 .ok_or_else(|| {
                     BackendError::InvalidMir("missing declared callee `calloc`".to_string())

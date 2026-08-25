@@ -1,4 +1,7 @@
-pub errno_backend :: @import("./errno.ysa")
+pub sys :: @import("./arch.ysa").sys
+
+pub Timespec :: @import("./types.ysa").Timespec
+pub StatBuffer :: @import("./types.ysa").StatBuffer
 
 pub AT_FDCWD :: -100
 pub AT_REMOVEDIR :: 512
@@ -31,44 +34,60 @@ pub EPIPE :: 32
 pub ETIMEDOUT :: 110
 pub ECANCELED :: 125
 
-pub Timespec :: struct {
-    seconds : i64,
-    nanoseconds : i64,
+pub is_error :: proc(result: i64) bool {
+    return sys.is_error(result)
 }
 
-pub StatBuffer :: struct {
-    slot0 : u64,
-    slot1 : u64,
-    slot2 : u64,
-    slot3 : u64,
-    slot4 : u64,
-    slot5 : u64,
-    slot6 : u64,
-    slot7 : u64,
-    slot8 : u64,
-    slot9 : u64,
-    slot10 : u64,
-    slot11 : u64,
-    slot12 : u64,
-    slot13 : u64,
-    slot14 : u64,
-    slot15 : u64,
-    slot16 : u64,
-    slot17 : u64,
-    slot18 : u64,
-    slot19 : u64,
-    slot20 : u64,
-    slot21 : u64,
-    slot22 : u64,
-    slot23 : u64,
-    slot24 : u64,
-    slot25 : u64,
-    slot26 : u64,
-    slot27 : u64,
-    slot28 : u64,
-    slot29 : u64,
-    slot30 : u64,
-    slot31 : u64,
+pub errno_of :: proc(result: i32) i32 {
+    return sys.errno_of(@intCast(i64, result))
+}
+
+pub openat :: proc(dirfd: i32, path: [*]u8, flags: i32, mode: i32) i32 {
+    return sys.openat(dirfd, @ptrCast(^u8, path), flags, mode)
+}
+
+pub read :: proc(fd: i32, buf: [*]mut u8, count: u64) i64 {
+    return sys.read(fd, @ptrCast(^mut u8, buf), count)
+}
+
+pub write :: proc(fd: i32, buf: [*]u8, count: u64) i64 {
+    return sys.write(fd, @ptrCast(^u8, buf), count)
+}
+
+pub close :: proc(fd: i32) i32 {
+    return sys.close(fd)
+}
+
+pub fsync :: proc(fd: i32) i32 {
+    return sys.fsync(fd)
+}
+
+pub lseek :: proc(fd: i32, offset: i64, whence: i32) i64 {
+    return sys.lseek(fd, offset, whence)
+}
+
+pub fstat :: proc(fd: i32, buf: ^mut StatBuffer) i32 {
+    return sys.fstat(fd, buf)
+}
+
+pub fstatat :: proc(dirfd: i32, path: [*]u8, buf: ^mut StatBuffer, flags: i32) i32 {
+    return sys.fstatat(dirfd, @ptrCast(^u8, path), buf, flags)
+}
+
+pub mkdirat :: proc(dirfd: i32, path: [*]u8, mode: i32) i32 {
+    return sys.mkdirat(dirfd, @ptrCast(^u8, path), mode)
+}
+
+pub unlinkat :: proc(dirfd: i32, path: [*]u8, flags: i32) i32 {
+    return sys.unlinkat(dirfd, @ptrCast(^u8, path), flags)
+}
+
+pub renameat :: proc(old_dirfd: i32, old_path: [*]u8, new_dirfd: i32, new_path: [*]u8) i32 {
+    return sys.renameat(old_dirfd, @ptrCast(^u8, old_path), new_dirfd, @ptrCast(^u8, new_path))
+}
+
+pub getdents64 :: proc(fd: i32, buf: [*]mut u8, count: u64) i64 {
+    return sys.getdents64(fd, @ptrCast(^mut u8, buf), count)
 }
 
 pub stat_mode :: proc(raw: StatBuffer) u32 {
@@ -111,19 +130,32 @@ pub stat_mode_is_known :: proc(mode: u32) bool {
     return false
 }
 
-pub openat :: @extern(.c, "openat", proc(dirfd: i32, path: [*]u8, flags: i32, mode: i32) i32)
-pub read :: @extern(.c, "read", proc(fd: i32, buf: [*]mut u8, count: u64) i64)
-pub write :: @extern(.c, "write", proc(fd: i32, buf: [*]u8, count: u64) i64)
-pub close :: @extern(.c, "close", proc(fd: i32) i32)
-pub fsync :: @extern(.c, "fsync", proc(fd: i32) i32)
-pub lseek :: @extern(.c, "lseek", proc(fd: i32, offset: i64, whence: i32) i64)
-pub fstat :: @extern(.c, "fstat", proc(fd: i32, buf: ^mut StatBuffer) i32)
-pub fstatat :: @extern(.c, "fstatat", proc(dirfd: i32, path: [*]u8, buf: ^mut StatBuffer, flags: i32) i32)
-pub mkdirat :: @extern(.c, "mkdirat", proc(dirfd: i32, path: [*]u8, mode: i32) i32)
-pub unlinkat :: @extern(.c, "unlinkat", proc(dirfd: i32, path: [*]u8, flags: i32) i32)
-pub renameat :: @extern(.c, "renameat", proc(old_dirfd: i32, old_path: [*]u8, new_dirfd: i32, new_path: [*]u8) i32)
-pub libc_getdents64 :: @extern(.c, "getdents64", proc(fd: i32, buf: [*]mut u8, count: u64) i64)
-
-pub errno :: proc() i32 {
-    return errno_backend.errno()
+; Writes every byte, retrying partial writes and interruptions; returns 0 on
+; success or the negative errno that stopped the loop.
+pub write_all :: proc(fd: i32, bytes: []u8) i32 {
+    written : u64 = 0
+    writing : bool = true
+    while writing {
+        remaining : []u8 = bytes[written..bytes.len]
+        shared : ^u8 = @ptrCast(^u8, remaining.ptr)
+        result := sys.write(fd, shared, remaining.len)
+        match sys.is_error(result) {
+            true => {
+                code := errno_of(@truncate(i32, result))
+                match code == EINTR {
+                    true => {}
+                    false => { return 0 - code }
+                }
+            }
+            false => {
+                moved : u64 = @intCast(u64, result)
+                written = written + moved
+                match written == bytes.len {
+                    true => { writing = false }
+                    false => {}
+                }
+            }
+        }
+    }
+    return 0
 }

@@ -267,3 +267,95 @@ fn rejects_overlapping_mutable_call_arguments() {
         analyzed.diagnostics
     );
 }
+
+#[test]
+fn allows_returning_a_pointer_minted_by_inline_assembly() {
+    let analyzed = analyze(
+        &parse(
+            r#"
+            mint :: proc(bits: i64) ^mut u8 {
+                result : mut ^mut u8 = @null(^mut u8)
+                @asm(
+                    ["movq $$1, $$0"],
+                    out ("rax") result,
+                    in ("rdi") bits,
+                )
+                return result
+            }
+        "#,
+        )
+        .module,
+    );
+
+    assert!(
+        !analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic.kind,
+            DiagnosticKind::InvalidReferenceLifetime { .. }
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn match_arm_invalidation_does_not_leak_from_a_returning_arm() {
+    let analyzed = analyze(
+        &parse(
+            r"
+            main :: proc(fail: bool) i32 {
+                alloc :: @createAlloc(.c_alloc)
+                value := alloc.create(i32)
+                match fail {
+                    true => {
+                        alloc.free(value)
+                        return 1
+                    }
+                    false => {}
+                }
+                value^ = 2
+                alloc.free(value)
+                return 0
+            }
+        ",
+        )
+        .module,
+    );
+
+    assert!(
+        !analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic.kind,
+            DiagnosticKind::UseAfterInvalidation { .. }
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn match_arm_invalidation_reaches_code_after_the_match() {
+    let analyzed = analyze(
+        &parse(
+            r"
+            main :: proc(free_value: bool) i32 {
+                alloc :: @createAlloc(.c_alloc)
+                value := alloc.create(i32)
+                match free_value {
+                    true => { alloc.free(value) }
+                    false => {}
+                }
+                return value^
+            }
+        ",
+        )
+        .module,
+    );
+
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic.kind,
+            DiagnosticKind::UseAfterInvalidation { .. }
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}

@@ -499,6 +499,7 @@ fn module_with_reachable_proc_bodies<'a>(
         containers: module.containers.clone(),
         decls,
         exports: module.exports.clone(),
+        global_asm: module.global_asm.clone(),
     }
 }
 
