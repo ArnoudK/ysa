@@ -26,6 +26,11 @@ The [VS Code extension](editors/vscode/) connects the editor to `ysa lsp`.
 
 ## Develop
 
+Install LLVM 22.1 with `llvm-config` and the shared LLVM libraries.
+YSA uses Inkwell 0.9.0. YSA supports LLVM 22.1.x. We validated LLVM 22.1.8.
+
+Make sure that `llvm-config` is on `PATH`. If LLVM uses a different prefix, set `LLVM_SYS_221_PREFIX` before you build YSA.
+
 Run the workspace checks:
 
 ```text

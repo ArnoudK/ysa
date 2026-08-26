@@ -4,6 +4,7 @@ use std::path::Path;
 
 use ysa_mir::MirAggregateKind;
 
+use inkwell::llvm_sys::debuginfo::LLVMDIBuilderInsertDeclareRecordBefore;
 use inkwell::{
     AddressSpace,
     debug_info::{
@@ -14,7 +15,6 @@ use inkwell::{
     types::{AnyType, StructType},
     values::{AsValueRef, InstructionValue, PointerValue},
 };
-use llvm_sys::debuginfo::LLVMDIBuilderInsertDeclareRecordBefore;
 
 use super::{
     Arc, BackendError, Context, DILexicalBlock, DISubprogram, HashMap, MirFunction, MirModule,
