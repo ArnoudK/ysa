@@ -1986,6 +1986,133 @@ fn builds_and_runs_kernel_direct_process_spawn() {
         .required();
     assert_eq!(output.status.code(), Some(7));
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the kernel environment case covers mutation and host-only child inheritance"
+)]
+fn kernel_direct_environment_lookup_and_spawn_inherit_envp() {
+    let temp_dir = unique_temp_dir("ysa-driver-kernel-environment-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                main :: proc(arguments: []string) u8 {
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.sync()
+                    loaded :: std.env.get(io_value, alloc, "YSA_KERNEL_ENV_TEST") catch {
+                        return 1
+                    }
+                    match loaded {
+                        .found |bytes| => {
+                            match bytes.len == 7 {
+                                true => {}
+                                false => { alloc.free(bytes) return 2 }
+                            }
+                            alloc.free(bytes)
+                        }
+                        .missing => { return 3 }
+                    }
+                    std.env.set(io_value, "YSA_KERNEL_ENV_TEST", "ignored", false) catch {
+                        return 4
+                    }
+                    unchanged :: std.env.get(io_value, alloc, "YSA_KERNEL_ENV_TEST") catch {
+                        return 5
+                    }
+                    match unchanged {
+                        .found |bytes| => {
+                            match bytes.len == 7 {
+                                true => {}
+                                false => { alloc.free(bytes) return 6 }
+                            }
+                            alloc.free(bytes)
+                        }
+                        .missing => { return 8 }
+                    }
+                    std.env.set(io_value, "YSA_KERNEL_ENV_TEST", "changed", true) catch {
+                        return 9
+                    }
+                    match arguments.len > 0 {
+                        true => {
+                            exited : std.process.Exit = std.process.run_shell(io_value, "test \"$YSA_KERNEL_ENV_TEST\" = changed") catch {
+                                return 10
+                            }
+                            match exited.code() {
+                                Some(code) => {
+                                    match code == 0 {
+                                        true => {}
+                                        false => { return 11 }
+                                    }
+                                }
+                                None => { return 12 }
+                            }
+                        }
+                        false => {}
+                    }
+                    std.env.unset(io_value, "YSA_KERNEL_ENV_TEST") catch {
+                        return 13
+                    }
+                    removed :: std.env.get(io_value, alloc, "YSA_KERNEL_ENV_TEST") catch {
+                        return 14
+                    }
+                    match removed {
+                        .found |bytes| => {
+                            alloc.free(bytes)
+                            return 15
+                        }
+                        .missing => {}
+                    }
+                    match arguments.len > 0 {
+                        true => {
+                            absent : std.process.Exit = std.process.run_shell(io_value, "test -z \"${YSA_KERNEL_ENV_TEST+x}\"") catch {
+                                return 16
+                            }
+                            match absent.code() {
+                                Some(code) => {
+                                    match code == 0 {
+                                        true => {}
+                                        false => { return 17 }
+                                    }
+                                }
+                                None => { return 18 }
+                            }
+                        }
+                        false => {}
+                    }
+                    return 7
+                }
+            "#,
+    )
+    .required();
+
+    let target = native_e2e_target();
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target,
+            link_mode: LinkMode::Kernel,
+            output_path: Some(temp_dir.join("kernel_environment")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let mut command = Command::new(&artifact.execution_plan.program);
+    command.args(&artifact.execution_plan.args);
+    if target == Target::LINUX_X86_64 {
+        command.arg("check-child-inheritance");
+    }
+    let output = command
+        .env("YSA_KERNEL_ENV_TEST", "present")
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(7));
+}
+
 #[test]
 fn builds_and_runs_kernel_direct_dns_hosts_lookup() {
     let temp_dir = unique_temp_dir("ysa-driver-kernel-dns-test").required();

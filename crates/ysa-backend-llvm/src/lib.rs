@@ -237,6 +237,9 @@ fn lower_module<'ctx>(
         lowerer
             .define_kernel_allocators()
             .map_err(|error| capture_failure(error, &llvm_module))?;
+        lowerer
+            .define_environment_accessor(options.entry.kernel_start)
+            .map_err(|error| capture_failure(error, &llvm_module))?;
         if options.entry.kernel_start {
             lowerer
                 .define_kernel_strlen()

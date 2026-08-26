@@ -50,7 +50,7 @@ pub tcgetattr :: proc(fd: i32, settings: ^mut Termios) i32 {
 
 ; Applies pending terminal changes. Only TCSANOW is supported; any other
 ; action reports an invalid argument.
-pub tcsetattr :: proc(fd: i32, action: i32, settings: ^Termios) i32 {
+pub tcsetattr :: proc(fd: i32, action: i32, settings: ^mut Termios) i32 {
     match action == TCSANOW {
         true => {
             return ioctl(fd, TCSETS, @ptrCast(^mut u8, settings))
@@ -61,11 +61,7 @@ pub tcsetattr :: proc(fd: i32, action: i32, settings: ^Termios) i32 {
     }
 }
 
-ioctl :: proc(fd: i32, request: u64, settings: [*]mut u8) i32 {
-    return sys.ioctl(fd, request, settings)
-}
-
-pub ioctl :: proc(fd: i32, request: u64, settings: [*]mut u8) i32 {
+pub ioctl :: proc(fd: i32, request: u64, settings: ^mut u8) i32 {
     return sys.ioctl(fd, request, settings)
 }
 

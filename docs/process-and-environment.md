@@ -1,10 +1,11 @@
 # Process, Environment, Signals, And Terminals
 
-`std.env` receives `std.io.Io` and mutates the process environment through
-`string` names and values.
-Their backing storage is zero-terminated at this C boundary. `set` and `unset`
-report system failure. `get(allocator, name)` returns `.missing` or an owned
-`.found` byte slice that the caller frees.
+`std.env` receives `std.io.Io` and accesses the process environment through
+`string` names and values. `get(allocator, name)` scans the environment table.
+It returns `.missing` or an owned `.found` byte slice that the caller frees.
+The `set` and `unset` operations replace a locked copy-on-write snapshot.
+Hosted and kernel-direct programs use the same implementation. Child processes
+inherit the current snapshot.
 
 `std.process.id` and `parent_id` receive `Io` and expose Linux process
 identities. `run_shell` receives `Io`, invokes the platform shell, and returns a typed `Exit` containing the

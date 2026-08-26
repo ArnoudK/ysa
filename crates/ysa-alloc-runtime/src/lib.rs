@@ -16,7 +16,6 @@ use std::thread::{self, JoinHandle};
 
 mod allocation;
 mod ffi;
-mod platform;
 mod stack_maps;
 mod thread_spawn;
 use allocation::{AllocationAddressIndex, AllocationRecord, deallocate, deallocate_all};

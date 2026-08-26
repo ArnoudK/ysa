@@ -1,14 +1,21 @@
 pub sys :: @import("./arch.ysa").sys
+environment :: @import("./environment.ysa")
 
 pub ArgumentPointer :: struct {
     value : [*]u8,
 }
 
-; Environment storage stays on the libc runtime until kernel-direct startup
-; captures envp; everything process-control here talks straight to the kernel.
-pub setenv :: @extern(.c, "setenv", proc(name: [*]u8, value: [*]u8, overwrite: i32) i32)
-pub unsetenv :: @extern(.c, "unsetenv", proc(name: [*]u8) i32)
-pub environment_get :: @extern(.c, "ysa_linux_environment_get", proc(name: [*]u8, name_len: u64, output: [*]mut u8, output_len: u64, required: ^mut u64) i32)
+pub environment_get :: proc(name: [*]u8, name_len: u64, output: [*]mut u8, output_len: u64, required: ^mut u64) i32 {
+    return environment.environment_get(name, name_len, output, output_len, required)
+}
+
+pub environment_set :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: u64, overwrite: bool) i32 {
+    return environment.environment_set(name, name_len, value, value_len, overwrite)
+}
+
+pub environment_unset :: proc(name: [*]u8, name_len: u64) i32 {
+    return environment.environment_unset(name, name_len)
+}
 
 pub getpid :: proc() i32 {
     return sys.getpid()
@@ -19,15 +26,20 @@ pub getppid :: proc() i32 {
 }
 
 pub fork :: proc() i32 {
-    return sys.fork()
+    environment.environment_lock()
+    child :: sys.fork()
+    environment.environment_unlock()
+    return child
 }
 
 pub execv :: proc(path: [*]u8, arguments: ^mut ArgumentPointer) i32 {
     shared_path : ^u8 = @ptrCast(^u8, path)
     argument_bytes : ^mut u8 = @ptrCast(^mut u8, arguments)
-    empty : mut ArgumentPointer = ArgumentPointer.{value: @null([*]u8)}
-    environment : ^mut u8 = @ptrCast(^mut u8, ^empty)
-    return sys.execve(shared_path, argument_bytes, environment)
+    environment.environment_lock()
+    environment_base : ^mut u8 = environment.environment_base()
+    result :: sys.execve(shared_path, argument_bytes, environment_base)
+    environment.environment_unlock()
+    return result
 }
 
 pub waitpid :: proc(pid: i32, status: ^mut i32, options: i32) i32 {
@@ -62,17 +74,18 @@ pub system :: proc(command: [*]u8) i32 {
         command_pointer,
         @null(^u8),
     ]
-    env_storage : mut [1]^u8 = [@null(^u8)]
     argv : ^mut u8 = @ptrCast(^mut u8, ^argv_storage)
-    environment : ^mut u8 = @ptrCast(^mut u8, ^env_storage)
+    environment.environment_lock()
+    environment_base : ^mut u8 = environment.environment_base()
     child : i32 = sys.fork()
+    environment.environment_unlock()
     match child < 0 {
         true => { return -1 }
         false => {}
     }
     match child == 0 {
         true => {
-            _ = sys.execve(sh_pointer, argv, environment)
+            _ = sys.execve(sh_pointer, argv, environment_base)
             sys.exit_group(127)
         }
         false => {}

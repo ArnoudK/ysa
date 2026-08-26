@@ -50,8 +50,9 @@ Layering, bottom-up:
   mutexes and condition variables are futex-based; signal handlers install
   through rt_sigaction with an x86_64 sigreturn trampoline; DNS resolves via
   /etc/hosts first and then a UDP stub query parsed from the response wire
-  format. Threads and the environment table still call libc (threads route
-  through the GC runtime).
+  format. Environment operations use a locked copy-on-write table without
+  libc. Child processes inherit the current table. Threads route through the
+  GC runtime.
 - `std/platform/linux/iouring.ysa` maps the submission and completion rings
   directly and supports NOP, READ, and WRITE operations with release/acquire
   tail publication; it reads ring masks and entry counts from mapped memory,
@@ -66,16 +67,11 @@ Layering, bottom-up:
 Remaining work:
 
 - Move thread creation onto clone3/clone so std.thread stops routing through
-  the GC runtime archive, and capture envp at kernel-direct startup so the
-  environment table can drop its libc setenv/getenv dependency.
+  the GC runtime archive.
 - Make the garbage-collected runtime libc-free (mmap growth, futex waiters,
   clone-based threads, unwind-free stack maps) so GC programs can use
   `--nolibc`; today that combination reports a linker error naming the
   missing runtime symbols.
-- Kernel-direct startup supports both `main()` and `main(args: []string)`;
-  the assembly stub forwards argc/argv/envp into `ysa_kernel_main`, which
-  builds the slice through the kernel allocator and records the environment
-  base in `ysa_kernel_environ` for future environment support.
 
 ## Release Gate
 
