@@ -92,7 +92,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             )),
             Rvalue::InitGc { .. } => self.lower_gc_allocator_value(),
             Rvalue::GcAllocator { gc, .. } => self.lower_operand_with_type(gc, Some(&Type::Gc)),
-            Rvalue::GcSpawn { .. } => self.lower_gc_thread_rvalue(rvalue),
+            Rvalue::GcSpawn { .. } | Rvalue::GcJoin { .. } => self.lower_gc_thread_rvalue(rvalue),
             Rvalue::Collect { source, gc } => self.lower_collect(gc, source),
             Rvalue::Realloc {
                 allocator_value,

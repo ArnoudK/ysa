@@ -1,9 +1,6 @@
-pub ThreadHandle :: struct {
-    id : u64,
-}
 pub ThreadAttributes :: opaque
 
-pub pthread_create :: @extern(.c, "pthread_create", proc(thread: ^mut u64, attr: ^ThreadAttributes, start: proc(arg: [*]mut u8) [*]mut u8, arg: [*]mut u8) i32, @callbackRetained("start", "arg"))
-pub pthread_join :: @extern(.c, "pthread_join", proc(thread: u64, result: ^mut [*]mut u8) i32)
-pub pthread_self :: @extern(.c, "pthread_self", proc() u64)
-pub pthread_equal :: @extern(.c, "pthread_equal", proc(left: u64, right: u64) i32)
+pub create :: @extern(.c, "pthread_create", proc(thread: ^mut u64, attr: ^ThreadAttributes, start: proc(arg: [*]mut u8) [*]mut u8, arg: [*]mut u8) i32, @callbackRetained("start", "arg"))
+pub join :: @extern(.c, "pthread_join", proc(thread: u64, result: ^mut [*]mut u8) i32)
+pub self :: @extern(.c, "pthread_self", proc() u64)
+pub equal :: @extern(.c, "pthread_equal", proc(left: u64, right: u64) i32)

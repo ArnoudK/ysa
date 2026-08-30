@@ -737,6 +737,8 @@ pub enum BuiltinKind {
     GcCollect,
     /// Spawns a native thread registered with this garbage collector.
     GcSpawn,
+    /// Joins a native thread owned by this garbage collector.
+    GcJoin,
     /// Represents create alloc syntax.
     CreateAlloc,
     /// Represents null syntax.
@@ -847,6 +849,7 @@ impl BuiltinKind {
             "$gc.allocator" => Self::GcAllocator,
             "$gc.collect" => Self::GcCollect,
             "$gc.spawn" => Self::GcSpawn,
+            "$gc.join" => Self::GcJoin,
             "createAlloc" => Self::CreateAlloc,
             "null" => Self::Null,
             "compileError" => Self::CompileError,
@@ -908,6 +911,7 @@ impl BuiltinKind {
             Self::GcAllocator => "$gc.allocator",
             Self::GcCollect => "$gc.collect",
             Self::GcSpawn => "$gc.spawn",
+            Self::GcJoin => "$gc.join",
             Self::CreateAlloc => "createAlloc",
             Self::Null => "null",
             Self::CompileError => "compileError",

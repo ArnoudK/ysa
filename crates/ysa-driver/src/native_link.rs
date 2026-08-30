@@ -16,7 +16,7 @@ use ysa_sema::{
 use ysa_target::{Target, TargetOs};
 
 use crate::{
-    alloc_runtime_usage::module_uses_alloc_runtime,
+    alloc_runtime_usage::{module_uses_alloc_runtime, module_uses_gc_runtime},
     config::resolve_project_manifest_if_present,
     native_validation::validated_mir,
     source::normalize_path,
@@ -145,14 +145,23 @@ fn run_native_output_command(command: &mut Command) -> Result<(), NativeBuildErr
 pub(crate) fn build_alloc_runtime_for_output(
     output: &CompileOutput,
     options: &NativeBuildOptions,
+    kernel_direct: bool,
 ) -> Result<Option<PathBuf>, NativeBuildError> {
     let mut uses_alloc_runtime = false;
     for source_id in &output.source_ids {
         let mir = validated_mir(&output.db, *source_id)?;
-        uses_alloc_runtime |= module_uses_alloc_runtime(&mir);
+        uses_alloc_runtime |= if kernel_direct {
+            module_uses_gc_runtime(&mir)
+        } else {
+            module_uses_alloc_runtime(&mir)
+        };
     }
     if uses_alloc_runtime {
-        build_alloc_runtime_staticlib(options.target, options.profile).map(Some)
+        if kernel_direct {
+            build_kernel_gc_runtime_staticlib(options.target, options.profile).map(Some)
+        } else {
+            build_alloc_runtime_staticlib(options.target, options.profile).map(Some)
+        }
     } else {
         Ok(None)
     }
@@ -191,6 +200,10 @@ pub(crate) fn link_native_executable(
     command.args(&link_inputs.library_files);
     if let Some(gc_runtime_archive) = gc_runtime_archive {
         command.arg(gc_runtime_archive);
+    }
+    if freestanding && gc_runtime_archive.is_some() {
+        command.arg("-Wl,-T");
+        command.arg(kernel_gc_linker_script()?);
     }
     for library in &link_inputs.system_libraries {
         command.arg(format!("-l{library}"));
@@ -419,6 +432,78 @@ fn build_alloc_runtime_staticlib(
         });
     }
     Ok(archive)
+}
+
+fn build_kernel_gc_runtime_staticlib(
+    target: Target,
+    profile: BuildProfile,
+) -> Result<PathBuf, NativeBuildError> {
+    let target_triple = native_target_triple(target)?;
+    let workspace_root = workspace_root()?;
+    let runtime_root = workspace_root.join("crates/ysa-kernel-gc-runtime");
+    let output_dir = workspace_root
+        .join("target/kernel-gc-runtime")
+        .join(target_triple)
+        .join(match profile {
+            BuildProfile::Dev => "debug",
+            BuildProfile::Release => "release",
+        });
+    fs::create_dir_all(&output_dir)?;
+    let archive = output_dir.join("libysa_kernel_gc_runtime.a");
+    let temporary_dir = output_dir.join(format!(
+        ".build-{}-{}",
+        std::process::id(),
+        KERNEL_GC_BUILD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&temporary_dir)?;
+    let temporary_archive = temporary_dir.join("libysa_kernel_gc_runtime.a");
+    let source = runtime_root.join("src/lib.rs");
+    let mut command = Command::new("rustc");
+    command
+        .arg(&source)
+        .arg("--crate-name")
+        .arg("ysa_kernel_gc_runtime")
+        .arg("--crate-type")
+        .arg("staticlib")
+        .arg("--edition")
+        .arg("2024")
+        .arg("--target")
+        .arg(target_triple)
+        .arg("-C")
+        .arg("panic=abort")
+        .arg("-C")
+        .arg(if matches!(profile, BuildProfile::Release) {
+            "opt-level=3"
+        } else {
+            "opt-level=1"
+        })
+        .arg("-D")
+        .arg("warnings")
+        .arg("-o")
+        .arg(&temporary_archive);
+    let result = run_native_output_command(&mut command)
+        .and_then(|()| fs::rename(&temporary_archive, &archive).map_err(NativeBuildError::from));
+    let cleanup = fs::remove_dir_all(&temporary_dir);
+    if let Err(error) = result {
+        Err(error)
+    } else {
+        cleanup?;
+        Ok(archive)
+    }
+}
+
+static KERNEL_GC_BUILD_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn kernel_gc_linker_script() -> Result<PathBuf, NativeBuildError> {
+    let script = workspace_root()?.join("crates/ysa-kernel-gc-runtime/stackmaps.ld");
+    if script.is_file() {
+        Ok(script)
+    } else {
+        Err(NativeBuildError::Config(format!(
+            "kernel GC linker script `{}` is missing",
+            script.display()
+        )))
+    }
 }
 
 fn workspace_root() -> Result<PathBuf, NativeBuildError> {

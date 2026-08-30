@@ -3,7 +3,9 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
@@ -386,11 +388,12 @@ fn run_execution_case(
         )
     })?;
 
-    let output = Command::new(&artifact.execution_plan.program)
+    let mut command = Command::new(&artifact.execution_plan.program);
+    command
         .args(&artifact.execution_plan.args)
-        .args(&case.expectation.args)
-        .output()
-        .map_err(|error| {
+        .args(&case.expectation.args);
+    let output =
+        command_output_with_timeout(&mut command, Duration::from_mins(1)).map_err(|error| {
             format!(
                 "case `{}/{}` failed to run {}: {error}",
                 case.suite, case.name, artifact.execution_plan.program
@@ -419,6 +422,36 @@ fn run_execution_case(
         ));
     }
     Ok(())
+}
+
+fn command_output_with_timeout(command: &mut Command, timeout: Duration) -> Result<Output, String> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if child
+            .try_wait()
+            .map_err(|error| error.to_string())?
+            .is_some()
+        {
+            return child.wait_with_output().map_err(|error| error.to_string());
+        }
+        if Instant::now() >= deadline {
+            if let Err(error) = child.kill()
+                && error.kind() != std::io::ErrorKind::InvalidInput
+            {
+                return Err(format!("failed to terminate timed-out process: {error}"));
+            }
+            child
+                .wait_with_output()
+                .map_err(|error| format!("failed to reap timed-out process: {error}"))?;
+            return Err(format!("timed out after {timeout:?}"));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn run_interpreter_case(case: &E2eCase, target: Target) -> Result<(), String> {

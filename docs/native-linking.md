@@ -69,3 +69,68 @@ by YSA source, environment escape hatches, or arbitrary compiler flags.
 
 The C ABI is the current foreign boundary. YSA will add a checked Fil-C ABI in
 the future. Unsupported ABIs produce a located compile error.
+
+## Kernel-direct executables
+
+Use `ysa build --nolibc` to build a static Linux executable without libc.
+This mode supports x86-64 and AArch64. The compiler selects the kernel runtime
+at compile time and exposes it as `builtin.runtime`.
+
+The kernel runtime provides process startup, allocation, files, time,
+networking, processes, signals, synchronization, threaded I/O, and io_uring.
+The standard library sends system calls through architecture-specific modules.
+System call failures use negative Linux error numbers inside the platform layer.
+
+GC builds link a separate `no_std` kernel runtime. It uses `mmap` for storage,
+futexes for synchronization, and `clone` for registered workers. A retained
+linker section exposes LLVM stack maps without `/proc` or executable-file I/O.
+Collection walks generated frame-pointer chains on x86-64 and AArch64.
+
+### Kernel workers
+
+`gc.spawn` creates a worker that is registered with the garbage collector. Use
+it for every callback that allocates, collects, or keeps managed pointers.
+`gc.join(handle)` claims and joins that worker. It returns `22` (`EINVAL`) when
+the handle was not issued by the same collector or was already claimed. The
+runtime therefore rejects forged, concurrent, and repeated joins without
+dereferencing the supplied integer.
+
+`std.platform.thread.worker` is a low-level native worker backend. Its callback
+runs with an empty thread-local-storage base and cannot use the managed garbage
+collector. `join` waits for the worker, writes the callback result when the
+result pointer is not null, and releases the worker stack mapping.
+
+### io_uring
+
+The Linux io_uring wrapper queues NOP, READ, and WRITE operations. A queued
+buffer must remain live until its completion is consumed. `peek` and `wait_one`
+do not release a completion. Call `advance` exactly once after consuming it.
+
+```ysa
+std :: @import("std")
+ring :: std.platform.linux.iouring
+
+main :: proc() u8 {
+    queue : mut ring.Ring = ring.zero()
+    match ring.init(4, ^queue) == 0 {
+        true => {}
+        false => { return 1 }
+    }
+    match queue.prep_nop(42) == 0 {
+        true => {}
+        false => { return 2 }
+    }
+    match queue.submit() == 1 {
+        true => {}
+        false => { return 3 }
+    }
+    completion : mut ring.Cqe = ring.Cqe.{user_data: 0, result: 0, flags: 0}
+    match queue.wait_one(^completion) == 0 {
+        true => {}
+        false => { return 4 }
+    }
+    queue.advance()
+    queue.deinit()
+    return 0
+}
+```

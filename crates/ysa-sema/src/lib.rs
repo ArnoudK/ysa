@@ -21,9 +21,10 @@ pub mod syntax_visit;
 mod typecheck;
 
 pub use builtins::{
-    builtin_module_path, builtin_module_registry, builtin_module_source, decl_table_from_decls,
-    extend_decl_table_from_decls, package_source_path, source_module_decl_table,
-    source_module_info, source_module_info_with_imports, standard_library_source_path,
+    BuiltinRuntime, builtin_module_path, builtin_module_registry, builtin_module_source,
+    builtin_module_source_for_runtime, decl_table_from_decls, extend_decl_table_from_decls,
+    package_source_path, source_module_decl_table, source_module_info,
+    source_module_info_with_imports, standard_library_source_path,
 };
 pub use comptime::{
     ComptimeModuleInput, collect_link_directives_with_modules, collect_registration_requests,

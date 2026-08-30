@@ -29,17 +29,17 @@ use ysa_diagnostics::{Diagnostic, ProcSyntaxAction, SourceFile, Span};
 use ysa_midend::optimize;
 use ysa_mir::{MirModule, lower_to_mir_with_imports};
 use ysa_sema::{
-    CanonicalPath, ComptimeModuleInput, Decl, DeclHead, DeclaredModule, ElaboratedModule,
-    ElaborationResult, Expr, ExprFact, GeneratedDeclSyntax, ModuleId, ModuleKey, ModuleRegistry,
-    ParamMode, ProcBodyAnalysisContext, ProcBodyResult, ProcHead, RequestCollectionResult, Type,
-    TypeReference, TypedModule, Value, analyze_proc_body, analyze_proc_body_with_context,
-    build_declared_module, builtin_module_path, builtin_module_source,
-    collect_registration_requests_with_modules, collect_struct_table_from_heads,
-    collect_type_references_with_heads, elaborate_declared_module_with_requests, elaborated_heads,
-    extend_struct_table_from_decls, package_source_path, source_module_decl_table,
-    standard_library_source_path, struct_table_from_decls_with_imports, syntax_visit,
-    typecheck_elaborated_module, typecheck_elaborated_module_headers, validate_reference_safety,
-    validate_semantic_module,
+    BuiltinRuntime, CanonicalPath, ComptimeModuleInput, Decl, DeclHead, DeclaredModule,
+    ElaboratedModule, ElaborationResult, Expr, ExprFact, GeneratedDeclSyntax, ModuleId, ModuleKey,
+    ModuleRegistry, ParamMode, ProcBodyAnalysisContext, ProcBodyResult, ProcHead,
+    RequestCollectionResult, Type, TypeReference, TypedModule, Value, analyze_proc_body,
+    analyze_proc_body_with_context, build_declared_module, builtin_module_path,
+    builtin_module_source_for_runtime, collect_registration_requests_with_modules,
+    collect_struct_table_from_heads, collect_type_references_with_heads,
+    elaborate_declared_module_with_requests, elaborated_heads, extend_struct_table_from_decls,
+    package_source_path, source_module_decl_table, standard_library_source_path,
+    struct_table_from_decls_with_imports, syntax_visit, typecheck_elaborated_module,
+    typecheck_elaborated_module_headers, validate_reference_safety, validate_semantic_module,
 };
 use ysa_sema::{sema_visit::SemaVisitor, syntax_visit::SyntaxVisitor};
 use ysa_syntax::{ModuleSyntax, ParseResult, parse};
@@ -854,6 +854,7 @@ pub struct Database {
     source_catalog: Option<SourceCatalog>,
     source_programs: SourcePrograms,
     target: Option<Target>,
+    runtime: BuiltinRuntime,
 }
 
 impl Default for Database {
@@ -864,6 +865,7 @@ impl Default for Database {
             source_catalog: None,
             source_programs: SourcePrograms::default(),
             target: None,
+            runtime: BuiltinRuntime::default(),
         };
         db.source_catalog = Some(SourceCatalog::new(&db, db.source_catalog_generation));
         db
@@ -918,11 +920,24 @@ impl Database {
     /// Performs the database `set_target` operation.
     pub fn set_target(&mut self, target: Target) {
         self.target = Some(target);
-        let source = builtin_module_source(target);
+        let source = builtin_module_source_for_runtime(target, self.runtime);
         if let Some(source_id) = self.source_id_for_path(builtin_module_path()) {
             self.update_source(source_id, source);
         } else {
             self.insert_source(builtin_module_path(), source);
+        }
+    }
+
+    /// Selects the runtime represented by the compiler-generated builtin module.
+    pub fn set_runtime(&mut self, runtime: BuiltinRuntime) {
+        self.runtime = runtime;
+        if let Some(target) = self.target {
+            let source = builtin_module_source_for_runtime(target, runtime);
+            if let Some(source_id) = self.source_id_for_path(builtin_module_path()) {
+                self.update_source(source_id, source);
+            } else {
+                self.insert_source(builtin_module_path(), source);
+            }
         }
     }
 
@@ -1124,7 +1139,7 @@ impl Database {
             let target = self.target.ok_or_else(|| {
                 io::Error::other("the builtin module requires an explicit compilation target")
             })?;
-            builtin_module_source(target)
+            builtin_module_source_for_runtime(target, self.runtime)
         } else {
             fs::read_to_string(path).map_err(|error| {
                 io::Error::new(

@@ -1,0 +1,16 @@
+[package]
+name = "ysa-kernel-gc-runtime"
+version = "0.1.0"
+edition = "2024"
+license = "0BSD"
+
+[lib]
+crate-type = ["staticlib"]
+test = false
+doctest = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

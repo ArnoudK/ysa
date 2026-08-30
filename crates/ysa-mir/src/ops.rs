@@ -411,6 +411,15 @@ pub enum Rvalue {
         /// Pointer receiving the native thread handle.
         out: Operand,
     },
+    /// Joins a native thread owned by a GC runtime.
+    GcJoin {
+        /// Source location of the join operation.
+        source: SourceInfo,
+        /// GC value whose runtime owns the thread.
+        gc: Operand,
+        /// Runtime-issued thread handle to claim and join.
+        handle: Operand,
+    },
     /// The `Alloc` alternative.
     Alloc {
         /// The `source` operand.
@@ -554,6 +563,7 @@ impl Rvalue {
             | Self::InitGc { source }
             | Self::GcAllocator { source, .. }
             | Self::GcSpawn { source, .. }
+            | Self::GcJoin { source, .. }
             | Self::Alloc { source, .. }
             | Self::Collect { source, .. }
             | Self::Realloc { source, .. }
@@ -600,7 +610,7 @@ impl Rvalue {
             Self::InitGc { .. } => Type::Gc,
             Self::GcAllocator { .. } => Type::Allocator,
             Self::Collect { .. } => Type::U64,
-            Self::GcSpawn { .. } => Type::I32,
+            Self::GcSpawn { .. } | Self::GcJoin { .. } => Type::I32,
         }
     }
 }

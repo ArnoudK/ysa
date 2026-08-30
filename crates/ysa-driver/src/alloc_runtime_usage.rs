@@ -26,6 +26,35 @@ pub(crate) fn module_uses_alloc_runtime(module: &MirModule) -> bool {
     })
 }
 
+pub(crate) fn module_uses_gc_runtime(module: &MirModule) -> bool {
+    module.functions.iter().any(|function| {
+        function.gc_enabled
+            || function.return_type.uses_gc_managed_refs()
+            || function
+                .locals
+                .iter()
+                .any(|local| local.ty.uses_gc_managed_refs())
+            || function.blocks.iter().any(|block| {
+                block.statements.iter().any(|statement| {
+                    let value = match statement {
+                        Statement::Assign { value, .. } | Statement::Eval { value, .. } => value,
+                        Statement::Asm { .. } => return false,
+                    };
+                    value.result_type().uses_gc_managed_refs()
+                        || matches!(
+                            value,
+                            Rvalue::GcEnable { .. }
+                                | Rvalue::InitGc { .. }
+                                | Rvalue::GcAllocator { .. }
+                                | Rvalue::GcSpawn { .. }
+                                | Rvalue::GcJoin { .. }
+                                | Rvalue::Collect { .. }
+                        )
+                })
+            })
+    })
+}
+
 fn terminator_uses_alloc_runtime(terminator: &Terminator) -> bool {
     match terminator {
         Terminator::Return { value, .. } => value.as_ref().is_some_and(operand_uses_alloc_runtime),
@@ -79,6 +108,7 @@ fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
         Rvalue::GcEnable { .. }
         | Rvalue::InitGc { .. }
         | Rvalue::GcSpawn { .. }
+        | Rvalue::GcJoin { .. }
         | Rvalue::Realloc { .. } => true,
         Rvalue::GcAllocator { gc, .. } | Rvalue::Collect { gc, .. } => {
             operand_uses_alloc_runtime(gc)

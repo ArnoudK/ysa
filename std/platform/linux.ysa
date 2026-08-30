@@ -1,7 +1,6 @@
 pub file :: @import("./linux/file.ysa")
 pub time :: @import("./linux/time.ysa")
 pub event :: @import("./linux/event.ysa")
-pub thread :: @import("./linux/thread.ysa")
 pub process :: @import("./linux/process.ysa")
 pub net :: @import("./linux/net.ysa")
 pub dns :: @import("./linux/dns.ysa")

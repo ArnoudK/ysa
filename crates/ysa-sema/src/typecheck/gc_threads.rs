@@ -20,7 +20,13 @@ pub(super) fn evaluate_gc_spawn(
         return (Type::Unknown, None, None);
     }
 
-    let mut valid = expect_type(&args[0], &Type::Gc, "a `GC` receiver", diagnostics);
+    let mut valid = expect_type(
+        "gc.spawn",
+        &args[0],
+        &Type::Gc,
+        "a `GC` receiver",
+        diagnostics,
+    );
     valid &= expect_thread_start(&args[1], diagnostics);
     valid &= expect_raw_mut_pointer(
         &args[2],
@@ -35,6 +41,39 @@ pub(super) fn evaluate_gc_spawn(
         diagnostics,
     );
 
+    if valid {
+        (Type::I32, None, None)
+    } else {
+        (Type::Unknown, None, None)
+    }
+}
+
+pub(super) fn evaluate_gc_join(
+    callee_span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if args.len() != 2 {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "gc.join",
+            "1 argument",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let valid = expect_type(
+        "gc.join",
+        &args[0],
+        &Type::Gc,
+        "a `GC` receiver",
+        diagnostics,
+    ) && expect_type(
+        "gc.join",
+        &args[1],
+        &Type::U64,
+        "a `u64` thread handle",
+        diagnostics,
+    );
     if valid {
         (Type::I32, None, None)
     } else {
@@ -99,6 +138,7 @@ fn expect_raw_mut_pointer(
 }
 
 fn expect_type(
+    builtin: &'static str,
     expr: &Expr,
     expected: &Type,
     expectation: &str,
@@ -108,7 +148,7 @@ fn expect_type(
         return true;
     }
     diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
-        "gc.spawn",
+        builtin,
         expectation,
         Some(expr.span),
     ));

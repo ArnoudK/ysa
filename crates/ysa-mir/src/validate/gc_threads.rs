@@ -77,6 +77,28 @@ pub(super) fn validate_gc_spawn(
     Ok(())
 }
 
+pub(super) fn validate_gc_join(
+    module: &MirModule,
+    function: &MirFunction,
+    block: BasicBlockId,
+    value: &Rvalue,
+    span: Option<Span>,
+) -> Result<(), MirValidationError> {
+    let Rvalue::GcJoin { gc, handle, .. } = value else {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "non-join rvalue reached GC thread validation",
+        ));
+    };
+    validate_operand(module, function, block, gc, span)?;
+    validate_operand_has_type(module, function, block, gc, &Type::Gc, span)?;
+    validate_operand(module, function, block, handle, span)?;
+    validate_operand_has_type(module, function, block, handle, &Type::U64, span)
+}
+
 fn validate_raw_mut_pointer(
     module: &MirModule,
     function: &MirFunction,
@@ -123,7 +145,7 @@ mod tests {
     use ysa_sema::analyze;
     use ysa_syntax::parse;
 
-    use crate::{Rvalue, Statement, lower_to_mir, validate_mir};
+    use crate::{Constant, Operand, Rvalue, Statement, lower_to_mir, validate_mir};
 
     const SOURCE: &str = r"
         worker :: proc(arg: ^mut u8) ^mut u8 {
@@ -179,6 +201,46 @@ mod tests {
             error
                 .message
                 .contains("must use its owning garbage collector")
+        );
+        assert!(error.span.is_some());
+    }
+
+    #[test]
+    fn rejects_a_gc_join_with_a_non_u64_handle() {
+        let analyzed = analyze(
+            &parse(
+                r"
+                    main :: proc() i32 {
+                        gc :: @createGC()
+                        handle : u64 = 1
+                        return gc.join(handle)
+                    }
+                ",
+            )
+            .module,
+        );
+        let mut mir = lower_to_mir(&analyzed.module).unwrap_or_else(|error| panic!("{error}"));
+        let join = mir
+            .functions
+            .iter_mut()
+            .flat_map(|function| &mut function.blocks)
+            .flat_map(|block| &mut block.statements)
+            .find_map(|statement| match statement {
+                Statement::Assign {
+                    value: Rvalue::GcJoin { handle, .. },
+                    ..
+                } => Some(handle),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing GC join rvalue"));
+        *join = Operand::Const(Constant::Bool(true));
+        let Err(error) = validate_mir(&mir) else {
+            panic!("non-u64 GC join handle must be rejected");
+        };
+        assert!(
+            error
+                .message
+                .contains("operand expects `u64`, but has type `bool`")
         );
         assert!(error.span.is_some());
     }

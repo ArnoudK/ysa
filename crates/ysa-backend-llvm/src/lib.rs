@@ -32,7 +32,7 @@ use ysa_mir::{
     CallAbi, CallTarget, Constant, FunctionId, MirAggregateKind, MirFunction, MirModule, Operand,
     Rvalue, SourceInfo, Statement, Terminator,
 };
-use ysa_sema::{AggregateKey, AggregateType, AllocatorKind, BinaryOp, Type};
+use ysa_sema::{AggregateKey, AggregateType, AllocatorKind, BinaryOp, ModuleKey, Type};
 pub use ysa_target::{Target, TargetArch, TargetKind, TargetOs};
 
 #[cfg(test)]
@@ -72,7 +72,7 @@ use lowering_helpers::{
     projected_field_type,
 };
 pub use target::{
-    CodegenOptions, ENTRY_WRAPPER_NAME, EntryOptions, ExecutionPlan, LlvmCodeModel,
+    CodegenOptions, ENTRY_WRAPPER_NAME, EntryOptions, ExecutionPlan, KernelRuntime, LlvmCodeModel,
     LlvmRelocationModel, LlvmTargetOptions,
 };
 use target::{create_target_machine, initialize_llvm};
@@ -100,9 +100,18 @@ pub enum BackendError {
     Located {
         /// The wrapped backend error.
         error: Box<BackendError>,
-        /// Source range of the MIR statement that failed to lower.
-        span: Span,
+        /// Source location of the MIR statement that failed to lower.
+        source: Box<BackendSource>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Source location attached to a backend error.
+pub struct BackendSource {
+    /// Source file containing the MIR statement, when known.
+    pub source_path: Option<String>,
+    /// Source range of the MIR statement.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +148,13 @@ impl BackendFailure {
             llvm_ir: None,
         }
     }
+
+    fn with_source_path(mut self, source_path: Option<&str>) -> Self {
+        if self.source_path.is_none() {
+            self.source_path = source_path.map(str::to_owned);
+        }
+        self
+    }
 }
 
 /// Validates MIR and emits textual LLVM IR.
@@ -154,9 +170,12 @@ pub fn emit_llvm_ir(
     initialize_llvm();
     let context = Context::create();
     let target_machine = create_target_machine(options.target, options.optimize, &options.llvm)
-        .map_err(BackendFailure::from)?;
-    let llvm_module = lower_module(&context, module, &target_machine, options.target, options)?;
-    verify_module(&llvm_module)?;
+        .map_err(BackendFailure::from)
+        .map_err(|failure| failure.with_source_path(module.source_path.as_deref()))?;
+    let llvm_module = lower_module(&context, module, &target_machine, options.target, options)
+        .map_err(|failure| failure.with_source_path(module.source_path.as_deref()))?;
+    verify_module(&llvm_module)
+        .map_err(|failure| failure.with_source_path(module.source_path.as_deref()))?;
     Ok(llvm_module.print_to_string().to_string())
 }
 
@@ -174,12 +193,16 @@ pub fn emit_object(
     initialize_llvm();
     let context = Context::create();
     let target_machine = create_target_machine(options.target, options.optimize, &options.llvm)
-        .map_err(BackendFailure::from)?;
-    let llvm_module = lower_module(&context, module, &target_machine, options.target, options)?;
-    verify_module(&llvm_module)?;
+        .map_err(BackendFailure::from)
+        .map_err(|failure| failure.with_source_path(module.source_path.as_deref()))?;
+    let llvm_module = lower_module(&context, module, &target_machine, options.target, options)
+        .map_err(|failure| failure.with_source_path(module.source_path.as_deref()))?;
+    verify_module(&llvm_module)
+        .map_err(|failure| failure.with_source_path(module.source_path.as_deref()))?;
     let buffer = target_machine
         .write_to_memory_buffer(&llvm_module, FileType::Object)
-        .map_err(|error| capture_failure(BackendError::Llvm(error.to_string()), &llvm_module))?;
+        .map_err(|error| capture_failure(BackendError::Llvm(error.to_string()), &llvm_module))
+        .map_err(|failure| failure.with_source_path(module.source_path.as_deref()))?;
     Ok(buffer.as_slice().to_vec())
 }
 
@@ -213,7 +236,7 @@ fn lower_module<'ctx>(
             &llvm_module,
             mir,
             target,
-            options.entry.kernel_allocators,
+            options.entry.kernel_runtime.uses_kernel_allocators(),
         );
         lowerer
             .define_structs()
@@ -235,7 +258,7 @@ fn lower_module<'ctx>(
             }
         }
         lowerer
-            .define_kernel_allocators()
+            .define_kernel_allocators(options.entry.kernel_runtime.defines_runtime())
             .map_err(|error| capture_failure(error, &llvm_module))?;
         lowerer
             .define_environment_accessor(options.entry.kernel_start)
@@ -276,9 +299,9 @@ fn lower_module<'ctx>(
         // rewriting can fold relocated base pointers into derived pointers and erase their
         // `gc-live` entries, producing an empty stack map for a genuinely live allocation.
         let pipeline = if optimize {
-            "default<O2>,function(place-safepoints),module(rewrite-statepoints-for-gc)"
+            "function(place-safepoints),default<O2>,module(rewrite-statepoints-for-gc)"
         } else {
-            "function(mem2reg),function(place-safepoints),module(rewrite-statepoints-for-gc)"
+            "function(place-safepoints),function(mem2reg),function(instcombine),module(rewrite-statepoints-for-gc)"
         };
         llvm_module
             .run_passes(pipeline, target_machine, PassBuilderOptions::create())
@@ -296,15 +319,22 @@ fn verify_module(module: &Module<'_>) -> Result<(), BackendFailure> {
 }
 
 fn capture_failure(error: BackendError, module: &Module<'_>) -> BackendFailure {
-    let (span, error) = match error {
-        BackendError::Located { error, span } => (Some(span), *error),
-        other => (None, other),
+    let (source_path, span, error) = match error {
+        BackendError::Located { error, source } => (source.source_path, Some(source.span), *error),
+        other => (None, None, other),
     };
     BackendFailure {
         error,
-        source_path: None,
+        source_path,
         span,
         llvm_ir: Some(module.print_to_string().to_string()),
+    }
+}
+
+fn function_source_path(function: &MirFunction) -> Option<&str> {
+    match &function.canonical_path.module {
+        ModuleKey::SourcePath(path) => Some(path),
+        ModuleKey::Builtin(_) | ModuleKey::Synthetic(_) => None,
     }
 }
 
@@ -402,6 +432,15 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             false,
         );
         self.declare_cached_function("ysa_gc_spawn_thread", fn_type, false);
+    }
+
+    fn declare_runtime_gc_join_thread(&mut self) {
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let fn_type = self
+            .context
+            .i32_type()
+            .fn_type(&[ptr_ty.into(), self.context.i64_type().into()], false);
+        self.declare_cached_function("ysa_gc_join_thread", fn_type, false);
     }
 
     fn declare_runtime_gc_runtime_create(&mut self) {

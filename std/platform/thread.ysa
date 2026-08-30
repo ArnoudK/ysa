@@ -1,5 +1,8 @@
-pub current :: @import("./current.ysa")
-pub backend :: current.thread
+current :: @import("./current.ysa")
+backend :: current.thread
+; Low-level native workers do not register a managed GC thread. Callbacks that
+; allocate or collect through the GC must be started with gc.spawn instead.
+pub worker :: current.worker_thread
 
 pub ThreadHandle :: struct {
     id : u64,
@@ -7,21 +10,18 @@ pub ThreadHandle :: struct {
 
 pub self :: proc() ThreadHandle {
     return ThreadHandle.{
-        id: backend.pthread_self(),
+        id: backend.self(),
     }
 }
 
 pub equal :: proc(left: ThreadHandle, right: ThreadHandle) bool {
-    match backend.pthread_equal(left.id, right.id) == 0 {
-        true => {
-            return false
-        }
-        false => {
-            return true
-        }
+    match backend.equal(left.id, right.id) == 0 {
+        true => { return false }
+        false => { return true }
     }
 }
 
 pub join :: proc(handle: ThreadHandle) i32 {
-    return backend.pthread_join(handle.id, @null(^mut [*]mut u8))
+    gc :: @createGC()
+    return gc.join(handle.id)
 }

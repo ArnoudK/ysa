@@ -9,6 +9,40 @@
 
 types :: @import("./types.ysa")
 
+; Linux AArch64 uses the asm-generic kernel `struct stat` layout.
+pub StatBuffer :: struct {
+    device : u64,
+    inode : u64,
+    mode : u32,
+    links : u32,
+    uid : u32,
+    gid : u32,
+    rdevice : u64,
+    padding1 : u64,
+    size : i64,
+    block_size : i32,
+    padding2 : i32,
+    blocks : i64,
+    access_seconds : i64,
+    access_nanoseconds : u64,
+    modify_seconds : i64,
+    modify_nanoseconds : u64,
+    change_seconds : i64,
+    change_nanoseconds : u64,
+    unused : [2]u32,
+}
+
+pub zero_stat :: proc() StatBuffer {
+    return StatBuffer.{
+        device: 0, inode: 0, mode: 0, links: 0, uid: 0, gid: 0,
+        rdevice: 0, padding1: 0, size: 0, block_size: 0, padding2: 0,
+        blocks: 0, access_seconds: 0, access_nanoseconds: 0,
+        modify_seconds: 0, modify_nanoseconds: 0,
+        change_seconds: 0, change_nanoseconds: 0,
+        unused: [0, 0],
+    }
+}
+
 pub SYS_read :: 63
 pub SYS_write :: 64
 pub SYS_close :: 57
@@ -27,6 +61,7 @@ pub SYS_fstatat :: 79
 pub SYS_fsync :: 82
 pub SYS_ppoll :: 73
 pub SYS_mmap :: 222
+pub SYS_mprotect :: 226
 pub SYS_munmap :: 215
 pub SYS_getpid :: 172
 pub SYS_getppid :: 173
@@ -48,7 +83,8 @@ pub SYS_getsockopt :: 209
 pub SYS_shutdown :: 210
 pub SYS_fcntl :: 25
 pub SYS_kill :: 129
-pub SYS_fork :: 220
+pub SYS_clone :: 220
+pub SYS_sigreturn :: 139
 pub SYS_execve :: 221
 pub SYS_wait4 :: 260
 pub SYS_rt_sigaction :: 134
@@ -156,7 +192,7 @@ pub lseek :: proc(fd: i32, offset: i64, whence: i32) i64 {
     return first
 }
 
-pub fstat :: proc(fd: i32, buf: ^mut types.StatBuffer) i32 {
+pub fstat :: proc(fd: i32, buf: ^mut StatBuffer) i32 {
     first : mut i64 = @intCast(i64, fd)
     @asm(
         ["svc #0"],
@@ -168,7 +204,7 @@ pub fstat :: proc(fd: i32, buf: ^mut types.StatBuffer) i32 {
     return @truncate(i32, first)
 }
 
-pub fstatat :: proc(dirfd: i32, path: ^u8, buf: ^mut types.StatBuffer, flags: i32) i32 {
+pub fstatat :: proc(dirfd: i32, path: ^u8, buf: ^mut StatBuffer, flags: i32) i32 {
     first : mut i64 = @intCast(i64, dirfd)
     @asm(
         ["svc #0"],
@@ -335,7 +371,7 @@ pub mmap :: proc(address: ^mut u8, length: u64, prot: i32, flags: i32, fd: i32, 
 pub int_to_pointer :: proc(value: i64) ^mut u8 {
     result : mut ^mut u8 = @null(^mut u8)
     @asm(
-        ["mov $1, $0"],
+        ["mov $0, $1"],
         out ("x0") result,
         in ("x1") value,
     )
@@ -345,7 +381,7 @@ pub int_to_pointer :: proc(value: i64) ^mut u8 {
 pub pointer_to_int :: proc(pointer: ^u8) i64 {
     value : mut i64 = 0
     @asm(
-        ["mov $1, $0"],
+        ["mov $0, $1"],
         out ("x0") value,
         in ("x1") pointer,
     )
@@ -361,6 +397,21 @@ pub munmap :: proc(address: ^mut u8, length: u64) i32 {
         in ("x1") @intCast(i64, length),
         out ("x7") result,
         in ("x8") SYS_munmap,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub mprotect :: proc(address: ^mut u8, length: u64, prot: i32) i32 {
+    first : mut ^mut u8 = address
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, length),
+        in ("x2") @intCast(i64, prot),
+        out ("x7") result,
+        in ("x8") SYS_mprotect,
         clobber ("memory"),
     )
     return @truncate(i32, result)
@@ -460,6 +511,41 @@ pub io_uring_register :: proc(fd: i32, opcode: u32, argument: ^mut u8, count: u3
         clobber ("memory"),
     )
     return @truncate(i32, result)
+}
+
+; Spawns a CLONE_VM|CLONE_THREAD kernel thread. The caller pre-seeded the
+; child stack with control block, callback, and argument; the child loads
+; them, calls the callback, and exits the single thread with the exit
+; syscall so CLONE_CHILD_CLEARTID wakes the joiner.
+pub spawn_thread :: proc(flags: u64, child_stack: ^mut u8, child_tid: ^mut types.AtomicU32) i32 {
+    first : mut i64 = @intCast(i64, flags)
+    @asm(
+        [
+            "svc #0",
+            "cbnz w0, 7f",
+            "mov x29, xzr",
+            "ldr x19, [sp]",
+            "ldr x1, [sp, 8]",
+            "ldr x0, [sp, 16]",
+            "add sp, sp, 32",
+            "blr x1",
+            "str x0, [x19, 8]",
+            "mov w0, 93",
+            "mov x8, x0",
+            "mov x0, xzr",
+            "svc #0",
+            "7:",
+        ],
+        inout ("x0") first,
+        in ("x1") child_stack,
+        in ("x2") @null(^mut u8),
+        in ("x3") @intCast(i64, 0),
+        in ("x4") child_tid,
+        in ("x8") SYS_clone,
+        clobber ("x19"),
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
 }
 
 pub socket :: proc(domain: i32, socket_kind: i32, protocol_value: i32) i32 {
@@ -675,12 +761,21 @@ pub kill :: proc(pid: i32, signal_number: i32) i32 {
     return @truncate(i32, result)
 }
 
+; AArch64 has no fork syscall; clone with SIGCHLD and null stack/tls/tids
+; reproduces fork semantics for the calling thread.
 pub fork :: proc() i32 {
+    first : mut i64 = 17
     result : mut i64 = 0
     @asm(
         ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, 0),
+        in ("x2") @intCast(i64, 0),
+        in ("x3") @intCast(i64, 0),
+        in ("x4") @intCast(i64, 0),
+        in ("x5") @intCast(i64, 0),
         out ("x7") result,
-        in ("x8") SYS_fork,
+        in ("x8") SYS_clone,
         clobber ("memory"),
     )
     return @truncate(i32, result)

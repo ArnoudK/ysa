@@ -15,8 +15,9 @@ use ysa_mir::{
 use ysa_sema::Type;
 
 use super::{
-    BackendError, FunctionLowerer, ModuleLowerer, debug_subroutine_type, debug_type_for,
-    function_debug_line, insert_debug_declare, lexical_scope_for_span, mir_struct_shape,
+    BackendError, BackendSource, FunctionLowerer, ModuleLowerer, debug_subroutine_type,
+    debug_type_for, function_debug_line, function_source_path, insert_debug_declare,
+    lexical_scope_for_span, mir_struct_shape,
 };
 
 fn create_function_debug_scope<'ctx>(
@@ -236,7 +237,10 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             .map_err(|error| match source {
                 Some(span) => BackendError::Located {
                     error: Box::new(error),
-                    span,
+                    source: Box::new(BackendSource {
+                        source_path: function_source_path(self.function).map(str::to_owned),
+                        span,
+                    }),
                 },
                 None => error,
             })
@@ -251,12 +255,19 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 self.store_value(ptr, &target_ty, value)
             }
             Statement::Asm {
-                source: _,
+                source,
                 template,
                 operands,
                 clobbers,
                 noreturn,
-            } => self.lower_asm_statement(template, operands, clobbers, *noreturn),
+            } => {
+                self.begin_native_call(source, false)?;
+                self.lower_asm_statement(template, operands, clobbers, *noreturn)?;
+                if !noreturn {
+                    self.end_native_call(false)?;
+                }
+                Ok(())
+            }
             Statement::Eval { value, .. } => match value {
                 Rvalue::GcEnable { .. } => Ok(()),
                 Rvalue::Call {

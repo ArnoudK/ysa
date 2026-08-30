@@ -6,6 +6,10 @@ pub linux_time :: @import("./linux/time.ysa")
 
 pub linux_thread :: @import("./linux/thread.ysa")
 
+pub linux_kernel_thread_identity :: @import("./linux/thread_identity_kernel.ysa")
+
+pub linux_kernel_thread :: @import("./linux/thread_kernel.ysa")
+
 pub linux_sync :: @import("./linux/sync.ysa")
 
 pub linux_event :: @import("./linux/event.ysa")
@@ -45,10 +49,27 @@ pub time_for_target :: comptime proc() type {
 pub thread_for_target :: comptime proc() type {
     match builtin.target.os {
         .linux => {
-            return linux_thread
+            match builtin.runtime {
+                .hosted => { return linux_thread }
+                .kernel => { return linux_kernel_thread_identity }
+            }
         }
         _ => {
             @compileError("std.platform.thread is not implemented for this target")
+        }
+    }
+}
+
+pub worker_thread_for_target :: comptime proc() type {
+    match builtin.target.os {
+        .linux => {
+            match builtin.runtime {
+                .hosted => { return linux_thread }
+                .kernel => { return linux_kernel_thread }
+            }
+        }
+        _ => {
+            @compileError("std.platform.thread.worker is not implemented for this target")
         }
     }
 }
@@ -135,6 +156,8 @@ pub file :: file_for_target()
 pub time :: time_for_target()
 
 pub thread :: thread_for_target()
+
+pub worker_thread :: worker_thread_for_target()
 
 pub sync :: sync_for_target()
 

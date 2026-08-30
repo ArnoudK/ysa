@@ -1,7 +1,7 @@
 pub sys :: @import("./arch.ysa").sys
 
 pub Timespec :: @import("./types.ysa").Timespec
-pub StatBuffer :: @import("./types.ysa").StatBuffer
+pub StatBuffer :: sys.StatBuffer
 
 pub AT_FDCWD :: -100
 pub AT_REMOVEDIR :: 512
@@ -27,6 +27,7 @@ pub S_IFDIR :: 16384
 pub S_IFLNK :: 40960
 
 pub EINTR :: 4
+pub EIO :: 5
 pub EBADF :: 9
 pub EAGAIN :: 11
 pub ENOMEM :: 12
@@ -91,43 +92,15 @@ pub getdents64 :: proc(fd: i32, buf: [*]mut u8, count: u64) i64 {
 }
 
 pub stat_mode :: proc(raw: StatBuffer) u32 {
-    x86_64_mode :: @truncate(u32, raw.slot3)
-    match stat_mode_is_known(x86_64_mode) {
-        true => {
-            return x86_64_mode
-        }
-        false => {
-            return @truncate(u32, raw.slot2)
-        }
-    }
+    return raw.mode
 }
 
 pub stat_size :: proc(raw: StatBuffer) i64 {
-    return @intCast(i64, raw.slot6)
+    return raw.size
 }
 
-pub stat_mode_is_known :: proc(mode: u32) bool {
-    permission_bits :: mode % 4096
-    kind_bits :: mode - permission_bits
-    match kind_bits == S_IFREG {
-        true => {
-            return true
-        }
-        false => {}
-    }
-    match kind_bits == S_IFDIR {
-        true => {
-            return true
-        }
-        false => {}
-    }
-    match kind_bits == S_IFLNK {
-        true => {
-            return true
-        }
-        false => {}
-    }
-    return false
+pub zero_stat :: proc() StatBuffer {
+    return sys.zero_stat()
 }
 
 ; Writes every byte, retrying partial writes and interruptions; returns 0 on
@@ -149,6 +122,10 @@ pub write_all :: proc(fd: i32, bytes: []u8) i32 {
             }
             false => {
                 moved : u64 = @intCast(u64, result)
+                match moved == 0 {
+                    true => { return 0 - EIO }
+                    false => {}
+                }
                 written = written + moved
                 match written == bytes.len {
                     true => { writing = false }

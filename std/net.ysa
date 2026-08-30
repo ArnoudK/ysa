@@ -361,10 +361,10 @@ wait_for :: proc(io: io_module.Io, fd: i32, events: i16, timeout_ms: i32) io_mod
 
 set_nonblocking_fd :: proc(io: io_module.Io, fd: i32, enabled: bool) io_module.Error!void {
     try io_module.check_canceled(io)
-    flags :: platform.backend.fcntl(fd, platform.backend.F_GETFL)
+    flags :: platform.backend.fcntl_getfl(fd)
     match flags < 0 {
         true => {
-                return io_errors.from_result(flags)
+            return io_errors.from_result(flags)
         }
         false => {}
     }
@@ -377,10 +377,10 @@ set_nonblocking_fd :: proc(io: io_module.Io, fd: i32, enabled: bool) io_module.E
             updated = flags bAnd -2049
         }
     }
-    result :: platform.backend.fcntl(fd, platform.backend.F_SETFL, @cVarArg(updated))
+    result :: platform.backend.fcntl_setfl(fd, updated)
     match result < 0 {
         true => {
-                return io_errors.from_result(result)
+            return io_errors.from_result(result)
         }
         false => {
             return

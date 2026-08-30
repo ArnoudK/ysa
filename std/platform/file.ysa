@@ -52,6 +52,10 @@ pub ECANCELED :: 125
 pub StatBuffer :: backend.StatBuffer
 pub Timespec :: backend.Timespec
 
+pub zero_stat :: proc() StatBuffer {
+    return backend.zero_stat()
+}
+
 pub openat :: proc(dirfd: i32, path: [*]u8, flags: i32, mode: i32) i32 {
     return backend.openat(dirfd, path, flags, mode)
 }

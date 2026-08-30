@@ -10,6 +10,7 @@ pub from_code :: proc(code: i32) model.Error {
         11 => { return model.Error.would_block }
         12 => { return model.Error.out_of_memory }
         32 => { return model.Error.broken_pipe }
+        95 => { return model.Error.unsupported }
         110 => { return model.Error.timeout }
         125 => { return model.Error.canceled }
         _ => { return model.Error.unexpected }

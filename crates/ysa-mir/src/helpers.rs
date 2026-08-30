@@ -362,7 +362,8 @@ pub(super) fn builtin_call_uses_gc_directly(callee: &Expr, args: &[Expr]) -> boo
         | ysa_syntax::BuiltinKind::CreateGc
         | ysa_syntax::BuiltinKind::GcAllocator
         | ysa_syntax::BuiltinKind::GcCollect
-        | ysa_syntax::BuiltinKind::GcSpawn => true,
+        | ysa_syntax::BuiltinKind::GcSpawn
+        | ysa_syntax::BuiltinKind::GcJoin => true,
         ysa_syntax::BuiltinKind::AllocatorCreate
         | ysa_syntax::BuiltinKind::AllocatorAlloc
         | ysa_syntax::BuiltinKind::AllocatorRealloc => args
@@ -394,6 +395,7 @@ pub(super) fn value_source_span(value: &Rvalue) -> Span {
         | Rvalue::InitGc { source }
         | Rvalue::GcAllocator { source, .. }
         | Rvalue::GcSpawn { source, .. }
+        | Rvalue::GcJoin { source, .. }
         | Rvalue::Alloc { source, .. }
         | Rvalue::Collect { source, .. }
         | Rvalue::Realloc { source, .. }

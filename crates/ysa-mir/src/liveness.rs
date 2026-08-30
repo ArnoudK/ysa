@@ -194,6 +194,10 @@ fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
             mark_operand(arg, live);
             mark_operand(out, live);
         }
+        Rvalue::GcJoin { gc, handle, .. } => {
+            mark_operand(gc, live);
+            mark_operand(handle, live);
+        }
         Rvalue::AtomicStore { .. }
         | Rvalue::AtomicRmw { .. }
         | Rvalue::AtomicCompareExchange { .. } => mark_atomic_rvalue_uses(value, live),

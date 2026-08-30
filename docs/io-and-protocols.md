@@ -110,6 +110,12 @@ caller-owned `std.buffer.Buffer`. An absolute right path replaces the left path.
 `std.io.threaded(alloc)` assigns each asynchronous task to a platform thread.
 Each task receives a child `Io` value.
 
+Threaded task callbacks use the low-level native worker ABI. They must not use
+the managed garbage collector or retain managed pointers. Use `gc.spawn` for a
+managed callback. Every threaded future must be passed to `await`,
+`await_value`, `cancel`, or `cancel_value`. Every threaded task group must be
+passed to `group_wait`. The wait releases the worker stack and task storage.
+
 Use `async` when immediate completion is acceptable.
 Use `concurrent` when the caller must continue before the task completes.
 The synchronous mode returns `Error.concurrency_unavailable` for `concurrent`.

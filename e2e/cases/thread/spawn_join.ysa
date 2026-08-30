@@ -8,6 +8,26 @@ worker :: proc(arg: ^mut u8) ^mut u8 {
     return @null(^mut u8)
 }
 
+SelfJoinState :: struct {
+    handle: u64,
+    ready: @atomic(bool),
+    status: @atomic(i32),
+}
+
+self_join_worker :: proc(arg: ^mut u8) ^mut u8 {
+    gc :: @createGC()
+    state : mut ^mut SelfJoinState = @ptrCast(^mut SelfJoinState, arg)
+    waiting : bool = true
+    while waiting {
+        match @atomicLoad(^state^.ready, .acquire) {
+            true => { waiting = false }
+            false => {}
+        }
+    }
+    @atomicStore(^state^.status, gc.join(state^.handle), .release)
+    return @null(^mut u8)
+}
+
 pub main :: proc() i32 {
     gc :: @createGC()
     io :: std.io.sync()
@@ -20,8 +40,55 @@ pub main :: proc() i32 {
             return 1
         }
     }
+    match gc.join(handle_id + 8) == 22 {
+        true => {}
+        false => { return 2 }
+    }
     std.thread.join(io, std.thread.Handle.{id: handle_id}) catch |err| {
-        return 2
+        return 3
+    }
+    match gc.join(handle_id) == 22 {
+        true => {}
+        false => { return 4 }
+    }
+    second_value : mut i32 = 0
+    second_handle : mut u64 = 0
+    match gc.spawn(worker, @ptrCast(^mut u8, ^second_value), ^second_handle) == 0 {
+        true => {}
+        false => { return 5 }
+    }
+    match gc.join(handle_id) == 22 {
+        true => {}
+        false => { return 6 }
+    }
+    match gc.join(second_handle) == 0 {
+        true => {}
+        false => { return 7 }
+    }
+    self_state : mut SelfJoinState = SelfJoinState.{
+        handle: 0,
+        ready: @atomicInit(bool, false),
+        status: @atomicInit(i32, 0),
+    }
+    match gc.spawn(self_join_worker, @ptrCast(^mut u8, ^self_state), ^self_state.handle) == 0 {
+        true => {}
+        false => { return 8 }
+    }
+    @atomicStore(^self_state.ready, true, .release)
+    waiting_for_self_join : bool = true
+    while waiting_for_self_join {
+        match @atomicLoad(^self_state.status, .acquire) == 0 {
+            true => {}
+            false => { waiting_for_self_join = false }
+        }
+    }
+    match gc.join(self_state.handle) == 0 {
+        true => {}
+        false => { return 9 }
+    }
+    match @atomicLoad(^self_state.status, .acquire) == 35 {
+        true => {}
+        false => { return 10 }
     }
     return value
 }

@@ -112,9 +112,12 @@ pub await_value :: proc(io: Io, T: type, future: ^mut Future(T)) Error!T {
                 false => {
                     match state^.threaded {
                         true => {
-                            result :: thread_platform.join(thread_platform.ThreadHandle.{id: state^.handle})
+                            result :: thread_platform.worker.join(state^.handle, @null(^mut [*]mut u8))
                             match result == 0 {
-                                true => { state^.joined = true }
+                                true => {
+                                    io.release_worker(state)
+                                    state^.joined = true
+                                }
                                 false => { return io_errors.from_code(result) }
                             }
                         }
@@ -171,9 +174,9 @@ pub cancel_value :: proc(io: Io, T: type, future: ^mut Future(T)) Error!T {
 
 pending_future :: proc(T: type, state: ^mut context.FutureState) Future(T) {
     return Future(T).{
-        done: state^.done,
-        canceled: @atomicLoad(^state^.canceled, .acquire),
-        failed: state^.failed,
+        done: false,
+        canceled: false,
+        failed: false,
         failure_code: None,
         value: None,
         state: Some(state),

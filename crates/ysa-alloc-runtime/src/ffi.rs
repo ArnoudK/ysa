@@ -35,6 +35,10 @@ pub extern "C" fn ysa_gc_runtime_create() -> *mut c_void {
 
 #[unsafe(no_mangle)]
 /// Stops and destroys a garbage-collector runtime returned by [`ysa_gc_runtime_create`].
+///
+/// # Panics
+///
+/// Panics when a spawned thread owned by the runtime has not been joined.
 pub extern "C" fn ysa_gc_runtime_destroy(runtime: *mut c_void) {
     if runtime.is_null() {
         return;
@@ -43,6 +47,15 @@ pub extern "C" fn ysa_gc_runtime_destroy(runtime: *mut c_void) {
     // SAFETY: the handle was produced by `Arc::into_raw` in `ysa_gc_runtime_create` and is
     // destroyed only after generated code unregisters the current thread and stops using it.
     let runtime = unsafe { Arc::from_raw(runtime) };
+    let spawned = match runtime.spawned_threads.lock() {
+        Ok(spawned) => spawned,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    assert!(
+        spawned.is_empty(),
+        "ysa GC runtime destroyed with unjoined spawned threads"
+    );
+    drop(spawned);
     stop_background_worker(&runtime);
 }
 
@@ -463,10 +476,12 @@ pub(super) extern "C" fn ysa_gc_collect_impl(context: *const SafepointContext) -
 
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn ysa_gc_safepoint_poll_impl(context: *const SafepointContext) {
-    let runtime = current_thread_runtime();
-    let Some(thread_id) = current_thread_id() else {
-        panic!("ysa GC safepoint poll reached on an unregistered thread");
+    let Some(thread) = current_thread() else {
+        // Raw native workers cannot own managed roots and do not participate in collection.
+        return;
     };
+    let runtime = runtime_from_handle(thread.runtime);
+    let thread_id = thread.thread_id;
     let context = unsafe { context.as_ref() }
         .copied()
         .unwrap_or_else(|| panic!("ysa GC poll received a null safepoint context"));

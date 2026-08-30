@@ -474,6 +474,10 @@ fn builds_and_runs_imported_std_io_threaded_future_task() {
                 }
 
                 main :: proc() u8 {
+                    match std.platform.thread.join(std.thread.self()) == 22 {
+                        true => {}
+                        false => { return 3 }
+                    }
                     alloc :: @createAlloc(.c_alloc)
                     io_value :: std.io.threaded(alloc)
                     future : mut std.io.TaskFuture = io_value.async(noop) catch |err| {

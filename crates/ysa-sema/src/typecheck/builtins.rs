@@ -77,6 +77,9 @@ pub(crate) fn evaluate_builtin_call(
         ExprKind::Builtin(BuiltinKind::GcSpawn) => {
             super::gc_threads::evaluate_gc_spawn(callee.span, args, diagnostics)
         }
+        ExprKind::Builtin(BuiltinKind::GcJoin) => {
+            super::gc_threads::evaluate_gc_join(callee.span, args, diagnostics)
+        }
         ExprKind::Builtin(BuiltinKind::AllocatorRealloc) => {
             evaluate_allocator_realloc(callee.span, args, diagnostics)
         }
@@ -306,6 +309,7 @@ pub(crate) fn builtin_method_name_for_receiver(
         (Type::Gc, "allocator") => Some(syntax::BuiltinKind::GcAllocator),
         (Type::Gc, "collect") => Some(syntax::BuiltinKind::GcCollect),
         (Type::Gc, "spawn") => Some(syntax::BuiltinKind::GcSpawn),
+        (Type::Gc, "join") => Some(syntax::BuiltinKind::GcJoin),
         _ => None,
     }
 }

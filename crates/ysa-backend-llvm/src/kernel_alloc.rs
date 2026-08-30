@@ -9,7 +9,7 @@
 //! mappings arrive zero-filled, which satisfies the zeroing contracts of the
 //! C and arena allocator policies.
 
-use inkwell::{IntPredicate, module::Linkage, values::BasicMetadataValueEnum};
+use inkwell::{IntPredicate, values::BasicMetadataValueEnum};
 
 use super::{AddressSpace, BackendError, BinaryOp, Builder, ModuleLowerer, TargetArch, Type};
 
@@ -28,8 +28,11 @@ const MUNMAP_AARCH64: u64 = 215;
 
 impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
     /// Declares and defines every kernel-allocator symbol the module needs.
-    pub(super) fn define_kernel_allocators(&mut self) -> Result<(), BackendError> {
-        if !self.kernel_allocators {
+    pub(super) fn define_kernel_allocators(
+        &mut self,
+        define_runtime: bool,
+    ) -> Result<(), BackendError> {
+        if !self.kernel_allocators || !define_runtime {
             return Ok(());
         }
         self.define_kernel_mmap()?;
@@ -39,6 +42,24 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         self.define_kernel_calloc(realloc)?;
         self.define_kernel_arena(realloc)?;
         self.define_kernel_memset()?;
+        // GC optimization runs before statepoint rewriting. Keep syscall-backed allocator
+        // assembly behind leaf calls so LLVM never tries to turn inline assembly into a
+        // statepoint after inlining it into managed code.
+        if self.module_uses_gc() {
+            for symbol in [
+                "ysa_kernel_mmap",
+                "ysa_kernel_munmap",
+                KERNEL_REALLOC_SYMBOL,
+                KERNEL_FREE_SYMBOL,
+                KERNEL_CALLOC_SYMBOL,
+                KERNEL_ARENA_SYMBOL,
+                "memset",
+            ] {
+                if let Some(function) = self.module.get_function(symbol) {
+                    self.set_noinline_attribute(function);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -53,7 +74,6 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             pointer_ty.fn_type(&[pointer_ty.into(), i32_ty.into(), i64_ty.into()], false),
             None,
         );
-        function.set_linkage(Linkage::LinkOnceODR);
         let entry = self.context.append_basic_block(function, "entry");
         let builder = self.context.create_builder();
         builder.position_at_end(entry);
@@ -112,20 +132,24 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         let pointer_ty = self.context.ptr_type(AddressSpace::default());
         let i64_ty = self.context.i64_type();
         let usize_ty = self.pointer_sized_int_type()?;
-        let function = self.module.add_function(
-            KERNEL_REALLOC_SYMBOL,
-            pointer_ty.fn_type(
-                &[
-                    pointer_ty.into(),
-                    usize_ty.into(),
-                    usize_ty.into(),
-                    usize_ty.into(),
-                ],
-                false,
-            ),
-            None,
-        );
-        function.set_linkage(Linkage::LinkOnceODR);
+        let function = self
+            .module
+            .get_function(KERNEL_REALLOC_SYMBOL)
+            .unwrap_or_else(|| {
+                self.module.add_function(
+                    KERNEL_REALLOC_SYMBOL,
+                    pointer_ty.fn_type(
+                        &[
+                            pointer_ty.into(),
+                            usize_ty.into(),
+                            usize_ty.into(),
+                            usize_ty.into(),
+                        ],
+                        false,
+                    ),
+                    None,
+                )
+            });
         let entry = self.context.append_basic_block(function, "entry");
         let builder = self.context.create_builder();
         builder.position_at_end(entry);
@@ -252,14 +276,18 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
 
     fn define_kernel_free(&mut self) -> Result<(), BackendError> {
         let pointer_ty = self.context.ptr_type(AddressSpace::default());
-        let function = self.module.add_function(
-            KERNEL_FREE_SYMBOL,
-            self.context
-                .void_type()
-                .fn_type(&[pointer_ty.into()], false),
-            None,
-        );
-        function.set_linkage(Linkage::LinkOnceODR);
+        let function = self
+            .module
+            .get_function(KERNEL_FREE_SYMBOL)
+            .unwrap_or_else(|| {
+                self.module.add_function(
+                    KERNEL_FREE_SYMBOL,
+                    self.context
+                        .void_type()
+                        .fn_type(&[pointer_ty.into()], false),
+                    None,
+                )
+            });
         let entry = self.context.append_basic_block(function, "entry");
         let builder = self.context.create_builder();
         builder.position_at_end(entry);
@@ -298,12 +326,16 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         let pointer_ty = self.context.ptr_type(AddressSpace::default());
         let i64_ty = self.context.i64_type();
         let usize_ty = self.pointer_sized_int_type()?;
-        let function = self.module.add_function(
-            KERNEL_CALLOC_SYMBOL,
-            pointer_ty.fn_type(&[usize_ty.into(), usize_ty.into()], false),
-            None,
-        );
-        function.set_linkage(Linkage::LinkOnceODR);
+        let function = self
+            .module
+            .get_function(KERNEL_CALLOC_SYMBOL)
+            .unwrap_or_else(|| {
+                self.module.add_function(
+                    KERNEL_CALLOC_SYMBOL,
+                    pointer_ty.fn_type(&[usize_ty.into(), usize_ty.into()], false),
+                    None,
+                )
+            });
         let entry = self.context.append_basic_block(function, "entry");
         let builder = self.context.create_builder();
         builder.position_at_end(entry);
@@ -357,12 +389,16 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         let pointer_ty = self.context.ptr_type(AddressSpace::default());
         let i64_ty = self.context.i64_type();
         let usize_ty = self.pointer_sized_int_type()?;
-        let function = self.module.add_function(
-            KERNEL_ARENA_SYMBOL,
-            pointer_ty.fn_type(&[usize_ty.into(), usize_ty.into()], false),
-            None,
-        );
-        function.set_linkage(Linkage::LinkOnceODR);
+        let function = self
+            .module
+            .get_function(KERNEL_ARENA_SYMBOL)
+            .unwrap_or_else(|| {
+                self.module.add_function(
+                    KERNEL_ARENA_SYMBOL,
+                    pointer_ty.fn_type(&[usize_ty.into(), usize_ty.into()], false),
+                    None,
+                )
+            });
         let entry = self.context.append_basic_block(function, "entry");
         let builder = self.context.create_builder();
         builder.position_at_end(entry);
@@ -398,7 +434,6 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             i64_ty.fn_type(&[i64_ty.into()], false),
             None,
         );
-        function.set_linkage(Linkage::LinkOnceODR);
         let entry = self.context.append_basic_block(function, "entry");
         let builder = self.context.create_builder();
         builder.position_at_end(entry);
@@ -427,25 +462,16 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         let prot = i64_ty.const_int(PROT_READ_WRITE, false);
         let flags = i64_ty.const_int(MAP_PRIVATE_ANONYMOUS, false);
         let number_value = i64_ty.const_int(number, false);
-        let arguments: Vec<BasicMetadataValueEnum<'_>> = match self.target.arch() {
-            TargetArch::X86_64 => vec![
-                zero.into(),
-                length.into(),
-                prot.into(),
-                flags.into(),
-                negative_one.into(),
-                zero.into(),
-                number_value.into(),
-            ],
-            _ => vec![
-                length.into(),
-                prot.into(),
-                flags.into(),
-                negative_one.into(),
-                zero.into(),
-                number_value.into(),
-            ],
-        };
+        // Both architectures take (hint, length, prot, flags, fd, offset, nr).
+        let arguments: Vec<BasicMetadataValueEnum<'_>> = vec![
+            zero.into(),
+            length.into(),
+            prot.into(),
+            flags.into(),
+            negative_one.into(),
+            zero.into(),
+            number_value.into(),
+        ];
         let argument_types: Vec<BasicMetadataTypeEnum<'_>> = vec![i64_ty.into(); arguments.len()];
         let call = builder
             .build_indirect_call(
@@ -478,7 +504,6 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 .fn_type(&[pointer_ty.into(), i64_ty.into()], false),
             None,
         );
-        function.set_linkage(Linkage::LinkOnceODR);
         let entry = self.context.append_basic_block(function, "entry");
         let builder = self.context.create_builder();
         builder.position_at_end(entry);
@@ -656,6 +681,10 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
     }
 
     fn build_mmap_asm_aarch64(&self, i64_ty: inkwell::types::IntType<'ctx>) -> PointerValue<'ctx> {
+        // Operands: $0 result, $1 address hint (always zero), $2..$6 the five
+        // remaining mmap arguments, $7 the syscall number. The hint travels
+        // through x6 and moves into x0 explicitly so the kernel never sees an
+        // uninitialized address.
         self.context.create_inline_asm(
             i64_ty.fn_type(
                 &[
@@ -669,8 +698,8 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 ],
                 false,
             ),
-            "svc #0\n\tmov $0, x0".to_string(),
-            "=r,{x1},{x2},{x3},{x4},{x5},{x8},~{x0},~{memory}".to_string(),
+            "mov x0, $1\n\tsvc #0\n\tmov $0, x0".to_string(),
+            "=r,{x6},{x1},{x2},{x3},{x4},{x5},{x8},~{x0},~{memory}".to_string(),
             true,
             false,
             None,
@@ -891,7 +920,6 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             i64_ty.fn_type(&[pointer_ty.into()], false),
             None,
         );
-        function.set_linkage(Linkage::LinkOnceODR);
         let entry = self.context.append_basic_block(function, "entry");
         let builder = self.context.create_builder();
         builder.position_at_end(entry);

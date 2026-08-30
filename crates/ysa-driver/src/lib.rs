@@ -9,6 +9,7 @@ mod config;
 mod entry;
 mod native_link;
 mod native_validation;
+mod object_cache;
 mod source;
 mod toolchain;
 mod types;

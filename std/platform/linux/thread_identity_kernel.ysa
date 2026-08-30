@@ -1,0 +1,15 @@
+sys :: @import("./arch.ysa").sys
+
+; Kernel-direct identity handles are thread IDs. They do not own a thread and
+; cannot be joined. Joinable worker threads use the separate worker backend.
+pub self :: proc() u64 {
+    tid : u64 = @intCast(u64, sys.gettid())
+    return tid bShl 1 bOr 1
+}
+
+pub equal :: proc(left: u64, right: u64) i32 {
+    match left == right {
+        true => { return 1 }
+        false => { return 0 }
+    }
+}

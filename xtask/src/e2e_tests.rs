@@ -1,10 +1,31 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, process::Command, time::Duration};
 
 use ysa_diagnostics::{Diagnostic, DiagnosticKind, Severity};
 
 use super::{
-    E2eCase, E2eExpectation, contains_error_diagnostic, discover_repository_cases, select_cases,
+    E2eCase, E2eExpectation, command_output_with_timeout, contains_error_diagnostic,
+    discover_repository_cases, select_cases,
 };
+
+#[test]
+fn command_timeout_preserves_completed_output() {
+    let mut command = Command::new("sh");
+    command.args(["-c", "printf ysa"]);
+    let output = command_output_with_timeout(&mut command, Duration::from_secs(1))
+        .unwrap_or_else(|error| panic!("completed command failed: {error}"));
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"ysa");
+}
+
+#[test]
+fn command_timeout_terminates_a_stuck_process() {
+    let mut command = Command::new("sleep");
+    command.arg("10");
+    let Err(error) = command_output_with_timeout(&mut command, Duration::from_millis(10)) else {
+        panic!("sleep must exceed the command timeout");
+    };
+    assert!(error.contains("timed out after 10ms"));
+}
 
 #[test]
 fn compile_error_cases_require_error_severity() {

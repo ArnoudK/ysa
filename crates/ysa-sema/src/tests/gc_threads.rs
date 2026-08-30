@@ -49,3 +49,43 @@ fn gc_spawn_requires_a_named_native_thread_entry() {
         rejected.diagnostics
     );
 }
+
+#[test]
+fn gc_join_requires_a_u64_runtime_handle() {
+    let accepted = analyze(
+        &parse(
+            r"
+                main :: proc() i32 {
+                    gc :: @createGC()
+                    return gc.join(@intCast(u64, 1))
+                }
+            ",
+        )
+        .module,
+    );
+    assert!(
+        accepted.diagnostics.is_empty(),
+        "{:?}",
+        accepted.diagnostics
+    );
+
+    let rejected = analyze(
+        &parse(
+            r"
+                main :: proc() i32 {
+                    gc :: @createGC()
+                    return gc.join(true)
+                }
+            ",
+        )
+        .module,
+    );
+    assert!(
+        rejected
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("a `u64` thread handle")),
+        "{:?}",
+        rejected.diagnostics
+    );
+}

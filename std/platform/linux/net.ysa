@@ -83,11 +83,8 @@ pub sendto :: proc(fd: i32, bytes: [*]u8, length: u64, flags: i32, address: ^Soc
 
 pub poll :: proc(fds: ^mut PollFd, count: u64, timeout_ms: i32) i32 {
     raw : ^mut u8 = @ptrCast(^mut u8, fds)
-    kernel_fds : [*]mut types.PollFd = @ptrCast([*]mut types.PollFd, raw)
-    return sys.poll(kernel_fds, count, timeout_ms)
+    return sys.poll(raw, count, timeout_ms)
 }
-
-types :: @import("./types.ysa")
 
 pub fcntl_getfl :: proc(fd: i32) i32 {
     return sys.fcntl_getfl(fd)

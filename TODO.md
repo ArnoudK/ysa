@@ -51,8 +51,8 @@ Layering, bottom-up:
   through rt_sigaction with an x86_64 sigreturn trampoline; DNS resolves via
   /etc/hosts first and then a UDP stub query parsed from the response wire
   format. Environment operations use a locked copy-on-write table without
-  libc. Child processes inherit the current table. Threads route through the
-  GC runtime.
+  libc. Child processes inherit the current table. Threaded I/O uses pthreads
+  in hosted builds and guarded clone threads in kernel-direct builds.
 - `std/platform/linux/iouring.ysa` maps the submission and completion rings
   directly and supports NOP, READ, and WRITE operations with release/acquire
   tail publication; it reads ring masks and entry counts from mapped memory,
@@ -63,15 +63,9 @@ Layering, bottom-up:
 - Non-GC allocation works without libc: kernel mode emits mmap-backed
   allocator symbols (`ysa_kernel_*`) from the backend, so `@createAlloc`
   policies need no runtime archive.
-
-Remaining work:
-
-- Move thread creation onto clone3/clone so std.thread stops routing through
-  the GC runtime archive.
-- Make the garbage-collected runtime libc-free (mmap growth, futex waiters,
-  clone-based threads, unwind-free stack maps) so GC programs can use
-  `--nolibc`; today that combination reports a linker error naming the
-  missing runtime symbols.
+- GC allocation works without libc. The kernel GC uses mmap-backed allocation,
+  futex-based stop-the-world coordination, clone-based registered threads, and
+  frame-pointer stack walks over a retained LLVM stack-map section.
 
 ## Release Gate
 
@@ -79,9 +73,13 @@ Run these commands before an alpha release:
 
 ```text
 cargo fmt --all -- --check
+cargo fmt --manifest-path crates/ysa-kernel-gc-runtime/Cargo.toml -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --manifest-path crates/ysa-kernel-gc-runtime/Cargo.toml --target x86_64-unknown-linux-gnu -- -D warnings
+cargo clippy --manifest-path crates/ysa-kernel-gc-runtime/Cargo.toml --target aarch64-unknown-linux-gnu -- -D warnings
 cargo run -p xtask -- test-all-platforms
-cargo run -p xtask -- e2e-matrix --target x86_64-linux --target aarch64-linux --release
+cargo run -p xtask -- e2e-matrix --target x86_64-linux --release
+cargo run -p xtask -- e2e-matrix --target aarch64-linux --release
 cargo run -p xtask -- fuzz-front-end
 cargo run -p xtask -- fuzz-mir
 cargo run -p xtask -- gc-stress --target x86_64-linux

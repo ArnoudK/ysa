@@ -497,6 +497,10 @@ impl MirStats {
                 self.count_operand(arg);
                 self.count_operand(out);
             }
+            Rvalue::GcJoin { gc, handle, .. } => {
+                self.count_operand(gc);
+                self.count_operand(handle);
+            }
             Rvalue::Alloc {
                 allocator_value,
                 count,

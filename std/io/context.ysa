@@ -17,7 +17,6 @@ ThreadTask :: struct {
     task : proc(io: Io) Error!void,
     io : Io,
     state : ^mut FutureState,
-    alloc : Allocator,
 }
 
 ThreadValueTask :: comptime proc(T: type) type {
@@ -25,7 +24,7 @@ ThreadValueTask :: comptime proc(T: type) type {
         task : proc(io: Io) Error!T,
         io : Io,
         state : ^mut FutureState,
-        alloc : Allocator,
+        output : ^mut T,
     }
 }
 
@@ -36,13 +35,11 @@ thread_start :: proc(arg: [*]mut u8) [*]mut u8 {
         state^.failed = true
         state^.failure = Some(err)
         state^.done = true
-        thread_task^.alloc.free(thread_task)
         return @ptrCast([*]mut u8, state)
     }
     state^.failed = false
     state^.failure = None
     state^.done = true
-    thread_task^.alloc.free(thread_task)
     return @ptrCast([*]mut u8, state)
 }
 
@@ -53,16 +50,12 @@ thread_value_start :: proc(T: type, arg: [*]mut u8) [*]mut u8 {
         state^.failed = true
         state^.failure = Some(err)
         state^.done = true
-        value_task^.alloc.free(value_task)
         return @ptrCast([*]mut u8, state)
     }
-    value_ptr : mut ^mut T = value_task^.alloc.create(T)
-    value_ptr^ = value
-    state^.value = Some(@ptrCast([*]mut u8, value_ptr))
+    value_task^.output^ = value
     state^.failed = false
     state^.failure = None
     state^.done = true
-    value_task^.alloc.free(value_task)
     return @ptrCast([*]mut u8, state)
 }
 
@@ -250,9 +243,9 @@ pub Io :: struct {
                         false => {
                             match state^.threaded {
                                 true => {
-                                    join_result :: thread_platform.join(thread_platform.ThreadHandle.{id: state^.handle})
+                                    join_result :: thread_platform.worker.join(state^.handle, @null(^mut [*]mut u8))
                                     match join_result == 0 {
-                                        true => {}
+                                        true => { self.release_worker(state) }
                                         false => {
                                             return errors.from_code(join_result)
                                         }
@@ -385,9 +378,9 @@ pub Io :: struct {
                             false => {
                                 match state^.threaded {
                                     true => {
-                                        join_result :: thread_platform.join(thread_platform.ThreadHandle.{id: state^.handle})
+                                        join_result :: thread_platform.worker.join(state^.handle, @null(^mut [*]mut u8))
                                         match join_result == 0 {
-                                            true => {}
+                                            true => { self.release_worker(state) }
                                             false => {
                                                 return errors.from_code(join_result)
                                             }
@@ -490,23 +483,22 @@ pub Io :: struct {
             state^.joined = false
             state^.threaded = true
             state^.handle = 0
+            state^.worker = None
             state^.next = None
     
             thread_task : mut ^mut ThreadTask = self.alloc.create(ThreadTask)
             thread_task^.task = task
             thread_task^.io = self.child_io(state)
             thread_task^.state = state
-            thread_task^.alloc = self.alloc
+            state^.worker = Some(@ptrCast([*]mut u8, thread_task))
     
-            result :: thread_platform.backend.pthread_create(^state^.handle, @null(^thread_platform.backend.ThreadAttributes), thread_start, @ptrCast([*]mut u8, thread_task))
+            result :: thread_platform.worker.create(^state^.handle, @null(^thread_platform.worker.ThreadAttributes), thread_start, @ptrCast([*]mut u8, thread_task))
             match result == 0 {
                 true => {}
                 false => {
                     self.alloc.free(thread_task)
-                    state^.done = true
-                    state^.failed = true
-                    state^.joined = true
-                    state^.failure = Some(errors.from_code(result))
+                    self.alloc.free(state)
+                    return errors.from_code(result)
                 }
             }
             return state
@@ -522,26 +514,40 @@ pub Io :: struct {
             state^.joined = false
             state^.threaded = true
             state^.handle = 0
+            state^.worker = None
             state^.next = None
     
             value_task : mut ^mut ThreadValueTask(T) = self.alloc.create(ThreadValueTask(T))
             value_task^.task = task
             value_task^.io = self.child_io(state)
             value_task^.state = state
-            value_task^.alloc = self.alloc
+            value_ptr : mut ^mut T = self.alloc.create(T)
+            value_task^.output = value_ptr
+            state^.value = Some(@ptrCast([*]mut u8, value_ptr))
+            state^.worker = Some(@ptrCast([*]mut u8, value_task))
     
-            result :: thread_platform.backend.pthread_create(^state^.handle, @null(^thread_platform.backend.ThreadAttributes), thread_value_start(T), @ptrCast([*]mut u8, value_task))
+            result :: thread_platform.worker.create(^state^.handle, @null(^thread_platform.worker.ThreadAttributes), thread_value_start(T), @ptrCast([*]mut u8, value_task))
             match result == 0 {
                 true => {}
                 false => {
                     self.alloc.free(value_task)
-                    state^.done = true
-                    state^.failed = true
-                    state^.joined = true
-                    state^.failure = Some(errors.from_code(result))
+                    self.alloc.free(value_ptr)
+                    self.alloc.free(state)
+                    return errors.from_code(result)
                 }
             }
             return state
+        }
+
+    release_worker :: proc(self: Io, state: ^mut FutureState) void {
+            match state^.worker {
+                Some(worker) => {
+                    self.alloc.free(@ptrCast(^mut u8, worker))
+                    state^.worker = None
+                }
+                None => {}
+            }
+            return
         }
 
     child_io :: proc(self: Io, state: ^mut FutureState) Io {

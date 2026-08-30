@@ -20,6 +20,7 @@ use ysa_mir::{MirModule, Rvalue};
 use ysa_sema::{AllocatorKind, Type};
 pub(super) fn eval_rvalue(
     module: &MirModule,
+    function_source_path: Option<&str>,
     value: &Rvalue,
     frame: RuntimeFrameId,
     expected_ty: Option<&Type>,
@@ -79,7 +80,8 @@ pub(super) fn eval_rvalue(
             })
         }
         Rvalue::ProtocolObject { .. } => eval_protocol_object(module, value, frame, state),
-        Rvalue::GcSpawn { .. } => gc_threads::eval_gc_spawn(module, value),
+        Rvalue::GcSpawn { .. } => gc_threads::eval_gc_spawn(function_source_path, value),
+        Rvalue::GcJoin { .. } => gc_threads::eval_gc_join(function_source_path, value),
         Rvalue::SliceIndex { .. } | Rvalue::SliceRange { .. } => {
             eval_slice_rvalue(module, value, frame, expected_ty, state)
         }

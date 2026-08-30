@@ -67,6 +67,23 @@ cargo run -p xtask -- gc-stress --iterations 1000
 
 Native CI runs this gate independently on x86_64 and AArch64 runners.
 
+## AArch64 Kernel-Direct Smoke Test
+
+Boot one kernel-direct program as an AArch64 init process under a full-system
+QEMU Linux kernel. The optional second argument is the expected process status
+and defaults to zero:
+
+```sh
+scripts/arm-qemu-test.sh path/to/program.ysa [expected-status]
+```
+
+The script requires `curl`, `cpio`, `gzip`, `sha256sum`, GNU `timeout`, and
+`qemu-system-aarch64`. It builds the YSA CLI and downloads a checksum-pinned
+Alpine AArch64 kernel on first use. Linux reports the init process status and
+then remains halted, so the script accepts the QEMU timeout only after it finds
+the exact expected kernel `exitcode` report. Build failures, early QEMU
+failures, checksum mismatches, and unexpected statuses fail the smoke test.
+
 ## Malformed MIR Fuzzing
 
 Exercise deterministic malformed-MIR mutations through validation,

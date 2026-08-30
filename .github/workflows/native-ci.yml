@@ -28,15 +28,21 @@ jobs:
         include:
           - runner: '["self-hosted", "linux", "x64", "ysa"]'
             target: x86_64-linux
+            rust_target: x86_64-unknown-linux-gnu
           - runner: '["self-hosted", "linux", "arm64", "ysa"]'
             target: aarch64-linux
+            rust_target: aarch64-unknown-linux-gnu
     runs-on: ${{ fromJSON(matrix.runner) }}
     steps:
       - uses: actions/checkout@v4
       - name: Format
-        run: cargo fmt --all -- --check
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path crates/ysa-kernel-gc-runtime/Cargo.toml -- --check
       - name: Lints
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          CARGO_TARGET_DIR=target/kernel-gc-runtime-cargo cargo clippy --manifest-path crates/ysa-kernel-gc-runtime/Cargo.toml --target "${{ matrix.rust_target }}" -- -D warnings
       - name: Workspace tests
         run: cargo test --workspace
       - name: Front-end fuzz smoke

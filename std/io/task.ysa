@@ -5,10 +5,10 @@ TaskFuture :: model.TaskFuture
 
 pub state_future :: proc(state: ^mut FutureState) TaskFuture {
     return TaskFuture.{
-        done: state^.done,
-        canceled: @atomicLoad(^state^.canceled, .acquire),
-        failed: state^.failed,
-        failure: state^.failure,
+        done: false,
+        canceled: false,
+        failed: false,
+        failure: None,
         state: Some(state),
     }
 }

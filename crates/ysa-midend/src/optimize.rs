@@ -299,6 +299,10 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
             collect_operand_uses(arg, locals);
             collect_operand_uses(out, locals);
         }
+        Rvalue::GcJoin { gc, handle, .. } => {
+            collect_operand_uses(gc, locals);
+            collect_operand_uses(handle, locals);
+        }
         Rvalue::AtomicStore { .. }
         | Rvalue::AtomicRmw { .. }
         | Rvalue::AtomicCompareExchange { .. } => collect_atomic_rvalue_uses(value, locals),
@@ -435,6 +439,7 @@ fn rvalue_is_pure(value: &Rvalue) -> bool {
             | Rvalue::Realloc { .. }
             | Rvalue::Free { .. }
             | Rvalue::GcSpawn { .. }
+            | Rvalue::GcJoin { .. }
     )
 }
 
@@ -463,6 +468,7 @@ fn rvalue_span(value: &Rvalue) -> Span {
         | Rvalue::InitGc { source }
         | Rvalue::GcAllocator { source, .. }
         | Rvalue::GcSpawn { source, .. }
+        | Rvalue::GcJoin { source, .. }
         | Rvalue::Alloc { source, .. }
         | Rvalue::Collect { source, .. }
         | Rvalue::Realloc { source, .. }
@@ -617,6 +623,7 @@ fn remap_rvalue(
         | Rvalue::InitGc { .. }
         | Rvalue::GcAllocator { .. }
         | Rvalue::GcSpawn { .. }
+        | Rvalue::GcJoin { .. }
         | Rvalue::Alloc { .. }
         | Rvalue::Collect { .. }
         | Rvalue::Realloc { .. }
@@ -800,6 +807,11 @@ fn remap_allocation_rvalue(
             function,
             arg: remap_operand(arg, remap, function_name, span)?,
             out: remap_operand(out, remap, function_name, span)?,
+        },
+        Rvalue::GcJoin { source, gc, handle } => Rvalue::GcJoin {
+            source,
+            gc: remap_operand(gc, remap, function_name, span)?,
+            handle: remap_operand(handle, remap, function_name, span)?,
         },
         Rvalue::Alloc {
             source,

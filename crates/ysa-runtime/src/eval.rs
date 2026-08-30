@@ -20,6 +20,7 @@ use ysa_mir::{
     BasicBlockId, FunctionId, FunctionLiveness, LocalId, MirFunction, MirModule, Statement,
     Terminator,
 };
+use ysa_sema::ModuleKey;
 
 use crate::{
     heap::{RuntimeLocals, RuntimeState},
@@ -89,6 +90,10 @@ fn execute_function(
             None,
         )
     })?;
+    let function_source_path = match &function.canonical_path.module {
+        ModuleKey::SourcePath(path) => Some(path.as_ref()),
+        ModuleKey::Builtin(_) | ModuleKey::Synthetic(_) => module.source_path.as_deref(),
+    };
     let locals = initialize_function_locals(module, function, args)?;
     let frame = state.push_frame(locals, function.gc_enabled, function_id)?;
     let mut current = BasicBlockId(0);
@@ -115,7 +120,14 @@ fn execute_function(
                         None
                     };
 
-                    let value = eval_rvalue(module, value, frame, expected_ty, state)?;
+                    let value = eval_rvalue(
+                        module,
+                        function_source_path,
+                        value,
+                        frame,
+                        expected_ty,
+                        state,
+                    )?;
                     assign_place(
                         module,
                         target,
@@ -130,7 +142,7 @@ fn execute_function(
                     )?;
                 }
                 Statement::Eval { value, .. } => {
-                    let _ = eval_rvalue(module, value, frame, None, state)?;
+                    let _ = eval_rvalue(module, function_source_path, value, frame, None, state)?;
                 }
                 Statement::Asm { source, .. } => {
                     return Err(RuntimeError::message(

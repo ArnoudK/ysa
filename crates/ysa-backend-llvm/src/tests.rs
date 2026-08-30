@@ -9,8 +9,8 @@ use ysa_sema::{AggregateType, BinaryOp, CanonicalPath, DeclId, ModuleKey, Type, 
 use ysa_syntax::parse;
 
 use super::{
-    CodegenOptions, EntryOptions, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel, Target,
-    emit_llvm_ir, emit_object, llvm_index,
+    CodegenOptions, EntryOptions, ExecutionPlan, KernelRuntime, LlvmCodeModel, LlvmRelocationModel,
+    Target, emit_llvm_ir, emit_object, llvm_index,
 };
 
 fn aggregate(name: &str) -> Type {
@@ -157,7 +157,7 @@ fn aarch64_kernel_start_locates_environment_after_argv() {
         entry: EntryOptions {
             wrapper: true,
             kernel_start: true,
-            kernel_allocators: true,
+            kernel_runtime: KernelRuntime::Defined,
         },
         ..CodegenOptions::default()
     };
@@ -293,7 +293,7 @@ fn keeps_loop_carried_gc_slice_live_across_allocations() {
 }
 
 #[test]
-fn marks_non_gc_functions_as_gc_leaf() {
+fn gc_modules_keep_stack_maps_for_non_gc_call_frames() {
     let source = r"
             bump :: proc() i32 {
                 return 1
@@ -317,11 +317,15 @@ fn marks_non_gc_functions_as_gc_leaf() {
     };
     let ir = emit_llvm_ir(&mir, &options).required();
 
-    assert!(ir.contains("\"gc-leaf-function\""), "{ir}");
     assert!(
         ir.contains("define noundef i32 @\"<memory>::bump\"()"),
         "{ir}"
     );
+    let bump = ir
+        .lines()
+        .find(|line| line.contains("define noundef i32 @\"<memory>::bump\"()"))
+        .unwrap_or_else(|| panic!("missing bump definition:\n{ir}"));
+    assert!(bump.contains("gc \"statepoint-example\""), "{bump}");
     assert!(
         ir.contains("call void @ysa_gc_register_current_thread(ptr %gc_runtime_create)"),
         "{ir}"
@@ -363,6 +367,38 @@ fn gc_functions_exit_around_native_calls() {
         ir.matches("llvm.experimental.gc.statepoint").count() >= 2,
         "{ir}"
     );
+}
+
+#[test]
+fn gc_modules_exit_managed_execution_around_inline_assembly() {
+    let source = r#"
+            passthrough :: proc(value: i64) i64 {
+                result : mut i64 = 0
+                @asm(
+                    ["movq %rdi, %rax"],
+                    in ("rdi") value,
+                    out ("rax") result,
+                )
+                return result
+            }
+
+            main :: proc() i32 {
+                @withGC()
+                return @truncate(i32, passthrough(7))
+            }
+        "#;
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+
+    assert!(ir.contains("call void @ysa_gc_exit_managed()"), "{ir}");
+    assert!(ir.contains("call void @ysa_gc_enter_managed()"), "{ir}");
 }
 
 #[test]
@@ -516,6 +552,35 @@ fn optimized_gc_collect_preserves_live_slice_root_metadata() {
 }
 
 #[test]
+fn gc_realloc_result_remains_live_across_a_nested_safepoint() {
+    let source = r"
+            inner :: proc() u64 {
+                @withGC()
+                gc :: @createGC()
+                return gc.collect()
+            }
+
+            main :: proc() i32 {
+                @withGC()
+                gc :: @createGC()
+                values := gc.allocator().alloc(i32, 2)
+                values = gc.allocator().realloc(values, 4)
+                _ = inner()
+                return values[0]
+            }
+        ";
+    let parsed = parse(source);
+    let analysis = analyze(&parsed.module);
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    assert!(
+        ir.lines()
+            .any(|line| line.contains("@\"<memory>::inner\"") && line.contains("gc-live")),
+        "{ir}"
+    );
+}
+
+#[test]
 fn lowers_gc_enabled_functions_without_gc_allocations() {
     let source = r"
             main :: proc() i32 {
@@ -620,7 +685,7 @@ fn emits_gc_trace_helpers_for_nested_gc_fields() {
     );
     assert!(ir.contains("define void @ysa_gc_trace_"), "{ir}");
     assert!(ir.contains("call void @ysa_gc_mark_edge"), "{ir}");
-    assert!(ir.contains("ptr @ysa_gc_trace_"), "{ir}");
+    assert!(ir.contains("ptr nonnull @ysa_gc_trace_"), "{ir}");
 }
 
 #[test]
@@ -1480,7 +1545,12 @@ fn asm_operand_registers_must_exist_on_the_target_architecture() {
             analysis.diagnostics.is_empty(),
             "{register}: front-end diagnostics must stay empty"
         );
-        let mir = lower_to_mir(&analysis.module).required();
+        let mut mir = lower_to_mir(&analysis.module).required();
+        mir.source_path = Some("asm-register.ysa".to_string());
+        if !valid {
+            mir.functions[0].canonical_path.module =
+                ModuleKey::SourcePath(Arc::from("imported-asm-register.ysa"));
+        }
         let options = CodegenOptions {
             target,
             ..CodegenOptions::default()
@@ -1493,6 +1563,12 @@ fn asm_operand_registers_must_exist_on_the_target_architecture() {
             target.name(),
             if valid { "acceptance" } else { "rejection" }
         );
+        if let Err(failure) = result {
+            assert_eq!(
+                failure.source_path.as_deref(),
+                Some("imported-asm-register.ysa")
+            );
+        }
     }
 }
 
@@ -1515,7 +1591,7 @@ fn freestanding_options_omit_the_entry_wrapper() {
         entry: EntryOptions {
             wrapper: false,
             kernel_start: false,
-            kernel_allocators: false,
+            kernel_runtime: KernelRuntime::Disabled,
         },
         ..CodegenOptions::default()
     };

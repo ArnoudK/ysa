@@ -87,7 +87,10 @@ fn rvalue_uses_gc(value: &Rvalue) -> bool {
         Rvalue::AddressOf { ty, .. } => ty.uses_gc_managed_refs(),
         Rvalue::Cast { ty, value, .. } => ty.uses_gc_managed_refs() || operand_uses_gc(value),
         Rvalue::Not { operand, .. } => operand_uses_gc(operand),
-        Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } | Rvalue::GcSpawn { .. } => true,
+        Rvalue::GcEnable { .. }
+        | Rvalue::InitGc { .. }
+        | Rvalue::GcSpawn { .. }
+        | Rvalue::GcJoin { .. } => true,
         Rvalue::GcAllocator { gc, .. } | Rvalue::Collect { gc, .. } => operand_uses_gc(gc),
         Rvalue::Alloc {
             allocator_value,
@@ -143,6 +146,12 @@ fn rvalue_uses_gc(value: &Rvalue) -> bool {
         } => {
             ty.uses_gc_managed_refs() || operand_uses_gc(object) || args.iter().any(operand_uses_gc)
         }
+        Rvalue::SliceIndex { .. } | Rvalue::SliceRange { .. } => slice_rvalue_uses_gc(value),
+    }
+}
+
+fn slice_rvalue_uses_gc(value: &Rvalue) -> bool {
+    match value {
         Rvalue::SliceIndex {
             element_ty,
             slice,
@@ -161,6 +170,7 @@ fn rvalue_uses_gc(value: &Rvalue) -> bool {
                 || operand_uses_gc(start)
                 || end.as_ref().is_some_and(operand_uses_gc)
         }
+        _ => false,
     }
 }
 

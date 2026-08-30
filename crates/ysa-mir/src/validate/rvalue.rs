@@ -150,6 +150,9 @@ pub(crate) fn validate_rvalue(
         Rvalue::GcSpawn { .. } => {
             gc_threads::validate_gc_spawn(module, function, block, value, span)?;
         }
+        Rvalue::GcJoin { .. } => {
+            gc_threads::validate_gc_join(module, function, block, value, span)?;
+        }
         Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
     }
     Ok(())

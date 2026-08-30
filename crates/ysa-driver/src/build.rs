@@ -4,14 +4,17 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use ysa_backend_llvm::{CodegenOptions, EntryOptions, LlvmRelocationModel, emit_object};
+use ysa_backend_llvm::{
+    CodegenOptions, EntryOptions, KernelRuntime, LlvmRelocationModel, emit_object,
+};
+use ysa_sema::BuiltinRuntime;
 use ysa_target::Target;
 
 use crate::{
     compile::compile_path_source_with_target,
     config::{
         load_project_config_for_input, merge_llvm_options, merge_toolchain_options,
-        resolve_llvm_target_options, resolve_project_manifest_if_present, target_config_key,
+        resolve_llvm_target_options, target_config_key,
     },
     entry::{
         build_entry_shim, freestanding_start, validate_freestanding_entry, validate_native_entry,
@@ -25,6 +28,7 @@ use crate::{
     native_validation::{
         persist_backend_failure, validate_native_c_extern_signatures, validated_mir,
     },
+    object_cache::{native_build_cache_key, native_object_cache_dir, stable_hash_bytes},
     toolchain::{
         build_execution_plan, host_target, parse_backend_name, parse_profile_name,
         parse_target_name, resolve_toolchain,
@@ -121,10 +125,7 @@ fn build_native_executable_impl(
     // runtime archive is linked.
     let freestanding = freestanding_start(main_mir).is_some();
     // Kernel link mode keeps the entry wrapper but replaces the C runtime with
-    // a generated kernel-direct `_start`. Non-GC allocation resolves against
-    // the backend-emitted kernel allocator; reaching for the GC runtime then
-    // surfaces a linker error naming its symbols because that runtime still
-    // needs libc.
+    // a generated kernel-direct `_start` and kernel runtime providers.
     let kernel_direct = options.link_mode == LinkMode::Kernel && !freestanding;
     if let Some(start) = freestanding_start(main_mir) {
         validate_freestanding_entry(start)?;
@@ -141,67 +142,67 @@ fn build_native_executable_impl(
         fs::create_dir_all(parent)?;
     }
 
-    let temp_dir = unique_temp_dir("ysa-native")?;
-    fs::create_dir_all(&temp_dir)?;
-    let shim_path = temp_dir.join("entry.c");
-    if !freestanding && !kernel_direct {
-        let main = main_mir
-            .functions
-            .iter()
-            .find(|function| function.name == "main")
-            .ok_or_else(|| {
-                NativeBuildError::Unsupported("no `main` procedure found".to_string())
-            })?;
-        let shim_source = build_entry_shim(main)?;
-        fs::write(&shim_path, shim_source)?;
-    }
-    let alloc_runtime_archive = if freestanding || kernel_direct {
-        None
-    } else {
-        build_alloc_runtime_for_output(&output, options)?
-    };
-    let object_emission_started = Instant::now();
-    let cache_dir = native_object_cache_dir(input_path)?;
-    let (object_paths, object_cache_hits) = emit_native_objects(
-        &output,
-        options,
-        &merged_llvm,
-        &object_path,
-        &temp_dir,
-        cache_dir.as_deref(),
-        if freestanding {
-            StartupMode::Freestanding
-        } else if kernel_direct {
-            StartupMode::Kernel
+    with_unique_temp_dir("ysa-native", |temp_dir| {
+        let shim_path = temp_dir.join("entry.c");
+        if !freestanding && !kernel_direct {
+            let main = main_mir
+                .functions
+                .iter()
+                .find(|function| function.name == "main")
+                .ok_or_else(|| {
+                    NativeBuildError::Unsupported("no `main` procedure found".to_string())
+                })?;
+            let shim_source = build_entry_shim(main)?;
+            fs::write(&shim_path, shim_source)?;
+        }
+        let alloc_runtime_archive = if freestanding {
+            None
         } else {
-            StartupMode::Host
-        },
-    )?;
-    let object_emission_duration = object_emission_started.elapsed();
+            build_alloc_runtime_for_output(&output, options, kernel_direct)?
+        };
+        let object_emission_started = Instant::now();
+        let cache_dir = native_object_cache_dir(input_path)?;
+        let (object_paths, object_cache_hits) = emit_native_objects(
+            &output,
+            options,
+            &merged_llvm,
+            &object_path,
+            temp_dir,
+            cache_dir.as_deref(),
+            if freestanding {
+                StartupMode::Freestanding
+            } else if kernel_direct {
+                StartupMode::Kernel
+            } else {
+                StartupMode::Host
+            },
+        )?;
+        let object_emission_duration = object_emission_started.elapsed();
 
-    let link_started = Instant::now();
-    link_native_executable(
-        &toolchain,
-        &object_paths,
-        &link_inputs,
-        alloc_runtime_archive.as_deref(),
-        &shim_path,
-        freestanding || kernel_direct,
-        &executable_path,
-    )?;
-    let link_duration = link_started.elapsed();
+        let link_started = Instant::now();
+        link_native_executable(
+            &toolchain,
+            &object_paths,
+            &link_inputs,
+            alloc_runtime_archive.as_deref(),
+            &shim_path,
+            freestanding || kernel_direct,
+            &executable_path,
+        )?;
+        let link_duration = link_started.elapsed();
 
-    Ok(NativeBuildArtifact {
-        execution_plan: build_execution_plan(&toolchain, &executable_path),
-        executable_path,
-        object_path,
-        metrics: NativeBuildMetrics {
-            compile: output.metrics,
-            object_emission_duration,
-            link_duration,
-            object_count: object_paths.len(),
-            object_cache_hits,
-        },
+        Ok(NativeBuildArtifact {
+            execution_plan: build_execution_plan(&toolchain, &executable_path),
+            executable_path,
+            object_path,
+            metrics: NativeBuildMetrics {
+                compile: output.metrics,
+                object_emission_duration,
+                link_duration,
+                object_count: object_paths.len(),
+                object_cache_hits,
+            },
+        })
     })
 }
 
@@ -238,7 +239,12 @@ fn prepare_native_modules(
     let merged_toolchain = merge_toolchain_options(project_target, &options.toolchain);
     let merged_llvm = merge_llvm_options(project_target, &options.llvm)?;
     let toolchain = resolve_toolchain(options.target, &merged_toolchain)?;
-    let output = compile_path_source_with_target(input_path, root_source, Some(options.target))?;
+    let runtime = match options.link_mode {
+        LinkMode::Libc => BuiltinRuntime::Hosted,
+        LinkMode::Kernel => BuiltinRuntime::Kernel,
+    };
+    let output =
+        compile_path_source_with_target(input_path, root_source, Some(options.target), runtime)?;
     if !output.diagnostics.is_empty() {
         return Err(NativeBuildError::Diagnostics(output.diagnostics));
     }
@@ -265,12 +271,6 @@ fn prepare_native_modules(
         toolchain,
         link_inputs,
     })
-}
-
-fn native_object_cache_dir(input_path: &str) -> Result<Option<PathBuf>, NativeBuildError> {
-    Ok(resolve_project_manifest_if_present(Path::new(input_path))?
-        .and_then(|project| project.manifest_path.parent().map(Path::to_path_buf))
-        .map(|project_dir| project_dir.join(".ysa/cache/objects")))
 }
 
 /// Builds a relocatable object, static archive, or shared object without requiring `main`.
@@ -305,67 +305,67 @@ pub fn build_native_library(
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temp_dir = unique_temp_dir("ysa-native-library")?;
-    fs::create_dir_all(&temp_dir)?;
-    let root_object_path =
-        temp_dir.join(format!("root.{}", native_object_extension(options.target)?));
-    let object_emission_started = Instant::now();
-    let cache_dir = native_object_cache_dir(input_path)?;
-    let (object_paths, object_cache_hits) = emit_native_objects(
-        &output,
-        options,
-        &llvm,
-        &root_object_path,
-        &temp_dir,
-        cache_dir.as_deref(),
-        StartupMode::Host,
-    )?;
-    let object_emission_duration = object_emission_started.elapsed();
-    let runtime_archive = if matches!(kind, NativeLibraryKind::Shared) {
-        build_alloc_runtime_for_output(&output, options)?
-    } else {
-        None
-    };
-    let link_started = Instant::now();
-    match kind {
-        NativeLibraryKind::Object => {
-            ensure_no_library_file_inputs(kind, &link_inputs.library_files)?;
-            let mut inputs = object_paths.clone();
-            inputs.extend(link_inputs.object_files.iter().cloned());
-            link_relocatable_object(&toolchain, &inputs, &output_path)?;
+    with_unique_temp_dir("ysa-native-library", |temp_dir| {
+        let root_object_path =
+            temp_dir.join(format!("root.{}", native_object_extension(options.target)?));
+        let object_emission_started = Instant::now();
+        let cache_dir = native_object_cache_dir(input_path)?;
+        let (object_paths, object_cache_hits) = emit_native_objects(
+            &output,
+            options,
+            &llvm,
+            &root_object_path,
+            temp_dir,
+            cache_dir.as_deref(),
+            StartupMode::Host,
+        )?;
+        let object_emission_duration = object_emission_started.elapsed();
+        let runtime_archive = if matches!(kind, NativeLibraryKind::Shared) {
+            build_alloc_runtime_for_output(&output, options, false)?
+        } else {
+            None
+        };
+        let link_started = Instant::now();
+        match kind {
+            NativeLibraryKind::Object => {
+                ensure_no_library_file_inputs(kind, &link_inputs.library_files)?;
+                let mut inputs = object_paths.clone();
+                inputs.extend(link_inputs.object_files.iter().cloned());
+                link_relocatable_object(&toolchain, &inputs, &output_path)?;
+            }
+            NativeLibraryKind::Static => {
+                ensure_no_library_file_inputs(kind, &link_inputs.library_files)?;
+                let mut inputs = object_paths.clone();
+                inputs.extend(link_inputs.object_files.iter().cloned());
+                archive_static_library(&inputs, &output_path)?;
+            }
+            NativeLibraryKind::Shared => link_shared_library(
+                &toolchain,
+                &object_paths,
+                &link_inputs.object_files,
+                &link_inputs.library_files,
+                runtime_archive.as_deref(),
+                &link_inputs.system_libraries,
+                &output_path,
+            )?,
         }
-        NativeLibraryKind::Static => {
-            ensure_no_library_file_inputs(kind, &link_inputs.library_files)?;
-            let mut inputs = object_paths.clone();
-            inputs.extend(link_inputs.object_files.iter().cloned());
-            archive_static_library(&inputs, &output_path)?;
-        }
-        NativeLibraryKind::Shared => link_shared_library(
-            &toolchain,
-            &object_paths,
-            &link_inputs.object_files,
-            &link_inputs.library_files,
-            runtime_archive.as_deref(),
-            &link_inputs.system_libraries,
-            &output_path,
-        )?,
-    }
-    let link_duration = link_started.elapsed();
-    Ok(NativeLibraryArtifact {
-        output_path,
-        metrics: NativeBuildMetrics {
-            compile: output.metrics,
-            object_emission_duration,
-            link_duration,
-            object_count: object_paths.len(),
-            object_cache_hits,
-        },
+        let link_duration = link_started.elapsed();
+        Ok(NativeLibraryArtifact {
+            output_path,
+            metrics: NativeBuildMetrics {
+                compile: output.metrics,
+                object_emission_duration,
+                link_duration,
+                object_count: object_paths.len(),
+                object_cache_hits,
+            },
+        })
     })
 }
 
 /// Which host-startup strategy object emission should target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StartupMode {
+pub(crate) enum StartupMode {
     /// The libc entry shim and runtime archive are linked in.
     Host,
     /// The program exports `_start` and owns every runtime symbol.
@@ -391,22 +391,21 @@ fn emit_native_objects(
     if let Some(cache_dir) = cache_dir {
         fs::create_dir_all(cache_dir)?;
     }
-    for source_id in &output.source_ids {
+    for (source_index, source_id) in output.source_ids.iter().enumerate() {
+        let is_root = *source_id == output.source_id;
         let mir = validated_mir(&output.db, *source_id)?;
         let source_path = &output.db.source(*source_id).path;
+        let source_key = stable_hash_bytes(source_path.as_bytes());
         let object_output_path = if *source_id == output.source_id {
             root_object_path.to_path_buf()
         } else {
-            let stem = Path::new(source_path)
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or("module");
-            temp_dir.join(stem).with_extension(object_extension)
+            temp_dir
+                .join(format!("module-{source_index}"))
+                .with_extension(object_extension)
         };
         let cache_path = cache_dir.map(|cache_dir| {
-            let source_key = stable_hash_bytes(source_path.as_bytes());
             cache_dir.join(format!(
-                "{build_key:016x}-{source_key:016x}.{object_extension}"
+                "{build_key:032x}-{source_key:032x}.{object_extension}"
             ))
         });
         if let Some(cache_path) = cache_path.as_ref()
@@ -429,9 +428,13 @@ fn emit_native_objects(
                     emit_ir: false,
                     optimize: matches!(options.profile, BuildProfile::Release),
                     entry: EntryOptions {
-                        wrapper: startup_mode != StartupMode::Freestanding,
-                        kernel_start: kernel_direct,
-                        kernel_allocators: kernel_direct,
+                        wrapper: startup_mode != StartupMode::Freestanding && is_root,
+                        kernel_start: kernel_direct && is_root,
+                        kernel_runtime: match (kernel_direct, is_root) {
+                            (false, _) => KernelRuntime::Disabled,
+                            (true, false) => KernelRuntime::Referenced,
+                            (true, true) => KernelRuntime::Defined,
+                        },
                     },
                     llvm: resolve_llvm_target_options(llvm),
                 },
@@ -440,12 +443,12 @@ fn emit_native_objects(
         };
         if let Some(cache_path) = cache_path {
             let temporary = cache_path.with_extension(format!(
-                "{}.{}.tmp",
+                "{}.{}.{}.tmp",
                 object_extension,
-                std::process::id()
+                std::process::id(),
+                OBJECT_CACHE_WRITE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ));
-            fs::write(&temporary, &object)?;
-            fs::rename(&temporary, &cache_path)?;
+            publish_cached_object(&temporary, &cache_path, &object)?;
             if *source_id == output.source_id {
                 fs::copy(&cache_path, &object_output_path)?;
                 object_paths.push(object_output_path);
@@ -460,40 +463,18 @@ fn emit_native_objects(
     Ok((object_paths, cache_hits))
 }
 
-fn native_build_cache_key(
-    output: &CompileOutput,
-    options: &NativeBuildOptions,
-    llvm: &NativeLlvmOptions,
-    startup_mode: StartupMode,
-) -> u64 {
-    let mut bytes = format!(
-        "ysa={} target={:?} backend={:?} profile={:?} link={:?} startup={startup_mode:?} llvm={llvm:?}",
-        env!("CARGO_PKG_VERSION"),
-        options.target,
-        options.backend,
-        options.profile,
-        options.link_mode,
-    )
-    .into_bytes();
-    let mut sources = output
-        .source_ids
-        .iter()
-        .map(|source_id| output.db.source(*source_id))
-        .collect::<Vec<_>>();
-    sources.sort_by(|left, right| left.path.cmp(&right.path));
-    for source in sources {
-        bytes.extend_from_slice(source.path.as_bytes());
-        bytes.push(0);
-        bytes.extend_from_slice(source.text.as_bytes());
-        bytes.push(0xff);
-    }
-    stable_hash_bytes(&bytes)
-}
+static OBJECT_CACHE_WRITE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn stable_hash_bytes(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+fn publish_cached_object(
+    temporary: &Path,
+    cache_path: &Path,
+    object: &[u8],
+) -> Result<(), NativeBuildError> {
+    let result = fs::write(temporary, object).and_then(|()| fs::rename(temporary, cache_path));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result.map_err(NativeBuildError::from)
 }
 
 pub(crate) fn default_output_path(
@@ -541,4 +522,21 @@ pub(crate) fn unique_temp_dir(prefix: &str) -> Result<PathBuf, NativeBuildError>
         .as_nanos();
     path.push(format!("{prefix}-{}-{nanos}", std::process::id()));
     Ok(path)
+}
+
+fn with_unique_temp_dir<T>(
+    prefix: &str,
+    action: impl FnOnce(&Path) -> Result<T, NativeBuildError>,
+) -> Result<T, NativeBuildError> {
+    let path = unique_temp_dir(prefix)?;
+    fs::create_dir_all(&path)?;
+    let result = action(&path);
+    let cleanup = fs::remove_dir_all(path);
+    match result {
+        Err(error) => Err(error),
+        Ok(value) => {
+            cleanup?;
+            Ok(value)
+        }
+    }
 }

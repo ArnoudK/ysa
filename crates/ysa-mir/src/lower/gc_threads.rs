@@ -10,6 +10,26 @@ use super::{
 };
 
 impl<'a> FunctionLowerer<'a, '_> {
+    pub(super) fn lower_gc_join(
+        &mut self,
+        expr: &'a Expr,
+        args: &'a [Expr],
+        current: &mut BasicBlockId,
+        local_ids: &LocalIds,
+    ) -> Result<Rvalue, MirLowerError> {
+        let [gc, handle] = args else {
+            return Err(self.error(
+                Some(expr.span),
+                "validated gc.join call does not have a receiver and handle",
+            ));
+        };
+        Ok(Rvalue::GcJoin {
+            source: SourceInfo { span: expr.span },
+            gc: self.lower_expr_operand(gc, current, local_ids)?,
+            handle: self.lower_expr_operand(handle, current, local_ids)?,
+        })
+    }
+
     pub(super) fn lower_gc_spawn(
         &mut self,
         expr: &'a Expr,

@@ -151,12 +151,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             };
             let symbol_name = self.function_symbol_name(function);
             let llvm_function = self.module.add_function(&symbol_name, fn_type, None);
-            if self.module_uses_gc() || function_uses_gc(function) {
-                llvm_function.set_gc("statepoint-example");
-                self.set_gc_stack_walk_attributes(llvm_function);
-            } else {
-                self.set_gc_leaf_attribute(llvm_function, true);
-            }
+            self.configure_mir_function(function, llvm_function);
             self.mir_function_values.push(llvm_function);
         }
         for function in &self.mir.functions {
@@ -209,6 +204,9 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                     if matches!(value, Rvalue::GcSpawn { .. }) {
                         self.declare_runtime_gc_spawn_thread();
                     }
+                    if matches!(value, Rvalue::GcJoin { .. }) {
+                        self.declare_runtime_gc_join_thread();
+                    }
                     self.declare_missing_call_target(function, value)?;
                 }
             }
@@ -228,6 +226,30 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             self.declare_runtime_gc_current_thread_is_registered();
         }
         Ok(())
+    }
+
+    fn configure_mir_function(
+        &self,
+        function: &ysa_mir::MirFunction,
+        llvm_function: inkwell::values::FunctionValue<'ctx>,
+    ) {
+        let requires_gc = function_requires_gc_statepoints(function) || function_uses_gc(function);
+        let has_inline_asm = function_contains_inline_asm(function);
+        if self.module_uses_gc() || requires_gc {
+            llvm_function.set_gc("statepoint-example");
+            self.set_gc_stack_walk_attributes(llvm_function);
+            if has_inline_asm {
+                self.set_noinline_attribute(llvm_function);
+            }
+        } else {
+            self.set_gc_leaf_attribute(llvm_function, true);
+            if self.module_uses_gc() || has_inline_asm {
+                self.set_gc_stack_walk_attributes(llvm_function);
+            }
+            if has_inline_asm {
+                self.set_noinline_attribute(llvm_function);
+            }
+        }
     }
 
     pub(super) fn define_structs(&mut self) -> Result<(), BackendError> {
@@ -275,4 +297,43 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         }
         Ok(())
     }
+}
+
+fn function_contains_inline_asm(function: &ysa_mir::MirFunction) -> bool {
+    function.blocks.iter().any(|block| {
+        block
+            .statements
+            .iter()
+            .any(|statement| matches!(statement, Statement::Asm { .. }))
+    })
+}
+
+fn function_requires_gc_statepoints(function: &ysa_mir::MirFunction) -> bool {
+    function.return_type.uses_gc_managed_refs()
+        || function
+            .locals
+            .iter()
+            .any(|local| local.ty.uses_gc_managed_refs())
+        || function.blocks.iter().any(|block| {
+            block.statements.iter().any(|statement| {
+                let value = match statement {
+                    Statement::Assign { value, .. } | Statement::Eval { value, .. } => value,
+                    Statement::Asm { .. } => return false,
+                };
+                value.result_type().uses_gc_managed_refs()
+                    || matches!(
+                        value,
+                        Rvalue::GcEnable { .. }
+                            | Rvalue::InitGc { .. }
+                            | Rvalue::GcAllocator { .. }
+                            | Rvalue::GcSpawn { .. }
+                            | Rvalue::GcJoin { .. }
+                            | Rvalue::Collect { .. }
+                            | Rvalue::Call {
+                                safepoint: true,
+                                ..
+                            }
+                    )
+            })
+        })
 }

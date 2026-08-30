@@ -54,12 +54,38 @@ pub const fn builtin_module_path() -> &'static str {
 /// Generates the builtin module for one compilation target.
 #[must_use]
 pub fn builtin_module_source(target: Target) -> String {
+    builtin_module_source_for_runtime(target, BuiltinRuntime::Hosted)
+}
+
+/// Runtime selected for compiler-generated standard-library configuration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BuiltinRuntime {
+    /// The executable uses the host C runtime.
+    #[default]
+    Hosted,
+    /// The executable calls the operating-system kernel directly.
+    Kernel,
+}
+
+impl BuiltinRuntime {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Hosted => "hosted",
+            Self::Kernel => "kernel",
+        }
+    }
+}
+
+/// Generates the builtin module for one target and runtime.
+#[must_use]
+pub fn builtin_module_source_for_runtime(target: Target, runtime: BuiltinRuntime) -> String {
     format!(
-        "pub Kind :: tag {{\n    native : void,\n    javascript : void,\n}}\n\npub Arch :: tag {{\n    none : void,\n    x86_64 : void,\n    aarch64 : void,\n}}\n\npub Os :: tag {{\n    none : void,\n    linux : void,\n}}\n\npub TargetInfo :: struct {{\n    kind : Kind,\n    arch : Arch,\n    os : Os,\n    triple : string,\n}}\n\npub target :: TargetInfo.{{\n    kind: Kind.{kind}{{}},\n    arch: Arch.{arch}{{}},\n    os: Os.{os}{{}},\n    triple: \"{triple}\",\n}}\n",
+        "pub Kind :: tag {{\n    native : void,\n    javascript : void,\n}}\n\npub Arch :: tag {{\n    none : void,\n    x86_64 : void,\n    aarch64 : void,\n}}\n\npub Os :: tag {{\n    none : void,\n    linux : void,\n}}\n\npub Runtime :: tag {{\n    hosted : void,\n    kernel : void,\n}}\n\npub TargetInfo :: struct {{\n    kind : Kind,\n    arch : Arch,\n    os : Os,\n    triple : string,\n}}\n\npub target :: TargetInfo.{{\n    kind: Kind.{kind}{{}},\n    arch: Arch.{arch}{{}},\n    os: Os.{os}{{}},\n    triple: \"{triple}\",\n}}\n\npub runtime :: Runtime.{runtime}{{}}\n",
         kind = target.kind_name(),
         arch = target.arch_name(),
         os = target.os_name(),
         triple = target.name(),
+        runtime = runtime.name(),
     )
 }
 

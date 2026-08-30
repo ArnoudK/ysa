@@ -7,41 +7,6 @@ pub Timespec :: struct {
     nanoseconds : i64,
 }
 
-pub StatBuffer :: struct {
-    slot0 : u64,
-    slot1 : u64,
-    slot2 : u64,
-    slot3 : u64,
-    slot4 : u64,
-    slot5 : u64,
-    slot6 : u64,
-    slot7 : u64,
-    slot8 : u64,
-    slot9 : u64,
-    slot10 : u64,
-    slot11 : u64,
-    slot12 : u64,
-    slot13 : u64,
-    slot14 : u64,
-    slot15 : u64,
-    slot16 : u64,
-    slot17 : u64,
-    slot18 : u64,
-    slot19 : u64,
-    slot20 : u64,
-    slot21 : u64,
-    slot22 : u64,
-    slot23 : u64,
-    slot24 : u64,
-    slot25 : u64,
-    slot26 : u64,
-    slot27 : u64,
-    slot28 : u64,
-    slot29 : u64,
-    slot30 : u64,
-    slot31 : u64,
-}
-
 pub AtomicU32 :: struct {
     value : @atomic(u32),
 }

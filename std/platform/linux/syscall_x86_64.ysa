@@ -8,6 +8,39 @@
 
 types :: @import("./types.ysa")
 
+; Linux x86-64 kernel `struct stat` layout used by fstat/fstatat.
+pub StatBuffer :: struct {
+    device : u64,
+    inode : u64,
+    links : u64,
+    mode : u32,
+    uid : u32,
+    gid : u32,
+    padding0 : u32,
+    rdevice : u64,
+    size : i64,
+    block_size : i64,
+    blocks : i64,
+    access_seconds : i64,
+    access_nanoseconds : u64,
+    modify_seconds : i64,
+    modify_nanoseconds : u64,
+    change_seconds : i64,
+    change_nanoseconds : u64,
+    unused : [3]i64,
+}
+
+pub zero_stat :: proc() StatBuffer {
+    return StatBuffer.{
+        device: 0, inode: 0, links: 0, mode: 0, uid: 0, gid: 0,
+        padding0: 0, rdevice: 0, size: 0, block_size: 0, blocks: 0,
+        access_seconds: 0, access_nanoseconds: 0,
+        modify_seconds: 0, modify_nanoseconds: 0,
+        change_seconds: 0, change_nanoseconds: 0,
+        unused: [0, 0, 0],
+    }
+}
+
 pub SYS_read :: 0
 pub SYS_write :: 1
 pub SYS_close :: 3
@@ -18,6 +51,8 @@ pub SYS_nanosleep :: 35
 pub SYS_getdents64 :: 217
 pub SYS_clock_gettime :: 228
 pub SYS_exit_group :: 231
+pub SYS_exit :: 60
+pub SYS_clone :: 56
 pub SYS_openat :: 257
 pub SYS_mkdirat :: 258
 pub SYS_unlinkat :: 263
@@ -26,6 +61,7 @@ pub SYS_fsync :: 74
 pub SYS_ppoll :: 271
 pub SYS_fstatat :: 262
 pub SYS_mmap :: 9
+pub SYS_mprotect :: 10
 pub SYS_munmap :: 11
 pub SYS_getpid :: 39
 pub SYS_getppid :: 110
@@ -167,7 +203,7 @@ pub lseek :: proc(fd: i32, offset: i64, whence: i32) i64 {
     return nr
 }
 
-pub fstat :: proc(fd: i32, buf: ^mut types.StatBuffer) i32 {
+pub fstat :: proc(fd: i32, buf: ^mut StatBuffer) i32 {
     nr : mut i64 = SYS_fstat
     @asm(
         ["syscall"],
@@ -181,7 +217,7 @@ pub fstat :: proc(fd: i32, buf: ^mut types.StatBuffer) i32 {
     return @truncate(i32, nr)
 }
 
-pub fstatat :: proc(dirfd: i32, path: ^u8, buf: ^mut types.StatBuffer, flags: i32) i32 {
+pub fstatat :: proc(dirfd: i32, path: ^u8, buf: ^mut StatBuffer, flags: i32) i32 {
     nr : mut i64 = SYS_fstatat
     @asm(
         ["syscall"],
@@ -391,6 +427,21 @@ pub munmap :: proc(address: ^mut u8, length: u64) i32 {
         inout ("rax") nr,
         in ("rdi") address,
         in ("rsi") @intCast(i64, length),
+        clobber ("rcx"),
+        clobber ("r11"),
+        clobber ("memory"),
+    )
+    return @truncate(i32, nr)
+}
+
+pub mprotect :: proc(address: ^mut u8, length: u64, prot: i32) i32 {
+    nr : mut i64 = SYS_mprotect
+    @asm(
+        ["syscall"],
+        inout ("rax") nr,
+        in ("rdi") address,
+        in ("rsi") @intCast(i64, length),
+        in ("rdx") @intCast(i64, prot),
         clobber ("rcx"),
         clobber ("r11"),
         clobber ("memory"),
@@ -783,4 +834,43 @@ pub trampoline_address :: proc() u64 {
         out ("rax") address,
     )
     return address
+}
+
+; Spawns a CLONE_VM|CLONE_THREAD kernel thread. The child continues inside
+; this template on its own stack: the caller pre-seeded that stack with the
+; control block, callback, and argument, so the child pops them, calls the
+; callback, and exits the single thread with the exit syscall so
+; CLONE_CHILD_CLEARTID wakes the joiner.
+pub spawn_thread :: proc(flags: u64, child_stack: ^mut u8, child_tid: ^mut types.AtomicU32) i32 {
+    nr : mut i64 = SYS_clone
+    @asm(
+        [
+            "syscall",
+            "testl %eax, %eax",
+            "jne 7f",
+            "xorl %ebp, %ebp",
+            "popq %rcx",
+            "movq %rcx, %r12",
+            "popq %rsi",
+            "popq %rdi",
+            "subq $$8, %rsp",
+            "callq *%rsi",
+            "movq %rax, 8(%r12)",
+            "xorl %edi, %edi",
+            "movl $$60, %eax",
+            "syscall",
+            "7:",
+        ],
+        inout ("rax") nr,
+        in ("rdi") @intCast(i64, flags),
+        in ("rsi") child_stack,
+        in ("rdx") @null(^mut u8),
+        in ("r10") child_tid,
+        in ("r8") @intCast(i64, 0),
+        clobber ("rcx"),
+        clobber ("r11"),
+        clobber ("r12"),
+        clobber ("memory"),
+    )
+    return @truncate(i32, nr)
 }

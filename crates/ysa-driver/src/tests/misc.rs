@@ -631,6 +631,7 @@ fn project_native_build_reuses_content_addressed_objects() {
     let kernel = build_native_executable(
         source_path.to_str().required(),
         &NativeBuildOptions {
+            target: native_e2e_target(),
             link_mode: LinkMode::Kernel,
             ..options.clone()
         },
@@ -639,6 +640,116 @@ fn project_native_build_reuses_content_addressed_objects() {
     assert_eq!(kernel.metrics.object_cache_hits, 0);
     assert!(temp_dir.join(".ysa/cache/objects").is_dir());
 }
+
+#[test]
+fn parallel_project_builds_publish_the_same_cache_entries_safely() {
+    let temp_dir = unique_temp_dir("ysa-driver-parallel-object-cache-test").required();
+    let source_dir = temp_dir.join("src");
+    fs::create_dir_all(&source_dir).required();
+    fs::write(
+        temp_dir.join("ysa.toml"),
+        r#"
+            [package]
+            name = "parallel_cache_test"
+        "#,
+    )
+    .required();
+    let source_path = source_dir.join("main.ysa");
+    fs::write(&source_path, "main :: proc() i32 { return 0 }").required();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let first_source = source_path.clone();
+    let first_barrier = Arc::clone(&barrier);
+    let first_output = temp_dir.join("out/first");
+    let first = std::thread::spawn(move || {
+        first_barrier.wait();
+        build_native_executable(
+            first_source.to_str().required(),
+            &NativeBuildOptions {
+                output_path: Some(first_output),
+                ..NativeBuildOptions::default()
+            },
+        )
+    });
+    let second_source = source_path.clone();
+    let second_output = temp_dir.join("out/second");
+    let second = std::thread::spawn(move || {
+        barrier.wait();
+        build_native_executable(
+            second_source.to_str().required(),
+            &NativeBuildOptions {
+                output_path: Some(second_output),
+                ..NativeBuildOptions::default()
+            },
+        )
+    });
+    match first.join() {
+        Ok(result) => {
+            result.required();
+        }
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+    match second.join() {
+        Ok(result) => {
+            result.required();
+        }
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+
+    let cached = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            output_path: Some(temp_dir.join("out/cached")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+    assert_eq!(
+        cached.metrics.object_cache_hits,
+        cached.metrics.object_count
+    );
+}
+
+#[test]
+fn native_build_keeps_imported_objects_with_duplicate_file_names_distinct() {
+    let temp_dir = unique_temp_dir("ysa-driver-duplicate-object-stem-test").required();
+    fs::create_dir_all(temp_dir.join("left")).required();
+    fs::create_dir_all(temp_dir.join("right")).required();
+    fs::write(
+        temp_dir.join("left/helper.ysa"),
+        "pub value :: proc() i32 { return 19 }",
+    )
+    .required();
+    fs::write(
+        temp_dir.join("right/helper.ysa"),
+        "pub value :: proc() i32 { return 23 }",
+    )
+    .required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+            left :: @import("./left/helper.ysa")
+            right :: @import("./right/helper.ysa")
+            main :: proc() i32 { return left.value() + right.value() }
+        "#,
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            output_path: Some(temp_dir.join("duplicate_object_stems")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(42), "{:?}", output.stderr);
+}
+
 #[test]
 fn builds_object_static_and_shared_library_outputs_without_main() {
     let temp_dir = unique_temp_dir("ysa-driver-library-output-test").required();
@@ -1223,7 +1334,7 @@ fn try_error_path_runs_defer_before_propagating() {
         .args(&artifact.execution_plan.args)
         .output()
         .required();
-    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(output.status.code(), Some(7), "{:?}", output.stderr);
     assert!(output.stdout.is_empty());
 }
 #[test]
@@ -1791,6 +1902,118 @@ fn builds_and_runs_kernel_direct_allocation() {
     assert_eq!(output.stdout, b"4950\n");
 }
 #[test]
+fn builds_and_runs_kernel_direct_threaded_io() {
+    let temp_dir = unique_temp_dir("ysa-driver-kernel-thread-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+                std :: @import("std")
+
+                produce :: proc(io: std.io.Io) std.io.Error!u8 {
+                    return 7
+                }
+
+                main :: proc() u8 {
+                    current :: std.thread.self()
+                    match std.thread.equal(current, std.thread.self()) {
+                        true => {}
+                        false => { return 3 }
+                    }
+                    match std.platform.thread.join(current) == 22 {
+                        true => {}
+                        false => { return 4 }
+                    }
+                    alloc :: @createAlloc(.c_alloc)
+                    io_value :: std.io.threaded(alloc)
+                    future : mut std.io.Future(u8) = std.io.concurrent_value(io_value, u8, produce) catch |err| {
+                        return 1
+                    }
+                    return std.io.await_value(io_value, u8, ^future) catch |err| {
+                        return 2
+                    }
+                }
+            "#,
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            link_mode: LinkMode::Kernel,
+            output_path: Some(temp_dir.join("kernel_thread")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(7), "{:?}", output.stderr);
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn builds_and_runs_kernel_direct_exact_gc() {
+    let temp_dir = unique_temp_dir("ysa-driver-kernel-gc-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r"
+            collect_inner :: proc() u64 {
+                @withGC()
+                gc :: @createGC()
+                alloc :: gc.allocator()
+                first := alloc.create(i32)
+                second :: alloc.create(i32)
+                first = second
+                return gc.collect()
+            }
+
+            main :: proc() i32 {
+                @withGC()
+                gc :: @createGC()
+                alloc :: gc.allocator()
+                keep :: alloc.create(i32)
+                keep^ = 39
+                values := alloc.alloc(i32, 2)
+                values[0] = 3
+                values = alloc.realloc(values, 4)
+                collected : u64 = collect_inner()
+                match collected {
+                    3 => { return keep^ + values[0] }
+                    _ => { return 91 }
+                }
+            }
+        ",
+    )
+    .required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            link_mode: LinkMode::Kernel,
+            output_path: Some(temp_dir.join("kernel_gc")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(42));
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+}
+#[test]
 fn builds_and_runs_kernel_direct_io_uring_write() {
     let temp_dir = unique_temp_dir("ysa-driver-kernel-iouring-test").required();
     fs::create_dir_all(&temp_dir).required();
@@ -1814,15 +2037,20 @@ fn builds_and_runs_kernel_direct_io_uring_write() {
                     out : mut std.buffer.Buffer = std.buffer.init(alloc)
                     format.append_u64(^out, 4950)
                     out.append_byte(10)
-                    r.prep_write(1, out.bytes(), 0, 2002)
+                    prepared := r.prep_write(1, out.bytes(), 0, 2002)
+                    match prepared == 0 {
+                        true => {}
+                        false => { return 6 }
+                    }
                     submitted := r.submit()
                     match submitted == 1 {
                         true => {}
                         false => { return 2 }
                     }
-                    completion : ?ring.Cqe = r.wait_one()
-                    match completion {
-                        Some(cqe) => {
+                    cqe : mut ring.Cqe = ring.Cqe.{user_data: 0, result: 0, flags: 0}
+                    completed := r.wait_one(^cqe)
+                    match completed == 0 {
+                        true => {
                             match cqe.user_data == 2002 {
                                 true => {}
                                 false => { return 3 }
@@ -1832,9 +2060,20 @@ fn builds_and_runs_kernel_direct_io_uring_write() {
                                 false => { return 4 }
                             }
                         }
-                        None => { return 5 }
+                        false => { return 5 }
                     }
                     r.advance()
+                    queued : u32 = 0
+                    while queued < 4 {
+                        match r.prep_nop(@intCast(u64, queued)) == 0 {
+                            true => { queued = queued + 1 }
+                            false => { return 13 }
+                        }
+                    }
+                    match r.prep_nop(99) == -11 {
+                        true => {}
+                        false => { return 14 }
+                    }
                     r.deinit()
                     out.deinit()
                     return 7

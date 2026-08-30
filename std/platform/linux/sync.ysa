@@ -61,19 +61,20 @@ pub mutex_destroy :: proc(alloc: Allocator, mutex: ^mut Mutex) i32 {
 pub mutex_lock :: proc(mutex: ^mut Mutex) i32 {
     storage : mut ^mut MutexStorage = @ptrCast(^mut MutexStorage, @ptrCast([*]mut u8, mutex))
     word := mutex_word(storage)
+    observed : u32 = @atomicCompareExchange(^word^.value, MUTEX_UNLOCKED, MUTEX_LOCKED, .acquire, .relaxed)
+    match observed == MUTEX_UNLOCKED {
+        true => { return 0 }
+        false => {}
+    }
+
+    ; Contended owners retain state two. This guarantees that every unlock
+    ; performs a wake while another waiter can still be asleep.
     acquiring : bool = true
     while acquiring {
-        observed : u32 = @atomicCompareExchange(^word^.value, MUTEX_LOCKED, MUTEX_UNLOCKED, .acquire, .relaxed)
-        match observed == MUTEX_UNLOCKED {
+        previous : u32 = @atomicExchange(^word^.value, MUTEX_CONTENDED, .acquire)
+        match previous == MUTEX_UNLOCKED {
             true => { acquiring = false }
-            false => {}
-        }
-        match acquiring {
-            false => {}
-            true => {
-                @atomicStore(^word^.value, MUTEX_CONTENDED, .release)
-                _ = futex_wait(word, MUTEX_CONTENDED)
-            }
+            false => { _ = futex_wait(word, MUTEX_CONTENDED) }
         }
     }
     return 0
@@ -83,6 +84,10 @@ pub mutex_unlock :: proc(mutex: ^mut Mutex) i32 {
     storage : mut ^mut MutexStorage = @ptrCast(^mut MutexStorage, @ptrCast([*]mut u8, mutex))
     word := mutex_word(storage)
     previous : u32 = @atomicExchange(^word^.value, MUTEX_UNLOCKED, .release)
+    match previous == MUTEX_UNLOCKED {
+        true => { return -22 }
+        false => {}
+    }
     match previous == MUTEX_CONTENDED {
         true => { _ = futex_wake(word, 1) }
         false => {}

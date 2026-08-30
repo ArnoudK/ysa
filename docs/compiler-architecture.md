@@ -50,6 +50,7 @@ becomes a structured error with source information when a source span exists.
 - `ysa-diagnostics` owns source locations and diagnostic records.
 - `ysa-target` owns target descriptions.
 - `ysa-alloc-runtime` implements the native GC and allocation shims.
+- `ysa-kernel-gc-runtime` implements the libc-free Linux GC provider.
 - `ysa-cli` exposes the compiler commands.
 
 ## IDE Queries

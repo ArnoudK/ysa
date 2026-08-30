@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["crates/ysa-kernel-gc-runtime"]
 members = [
     "apps/ysa-cli",
     "crates/ysa-backend-llvm",

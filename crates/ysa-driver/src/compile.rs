@@ -3,6 +3,7 @@
 use std::{collections::HashSet, path::Path, time::Instant};
 
 use ysa_db::Database;
+use ysa_sema::BuiltinRuntime;
 use ysa_sema::package_source_path;
 use ysa_target::Target;
 
@@ -96,13 +97,14 @@ fn compile_path_with_target(
             std::env::consts::OS
         ))
     })?;
-    compile_path_source_with_target(&path, None, Some(target))
+    compile_path_source_with_target(&path, None, Some(target), BuiltinRuntime::Hosted)
 }
 
 pub(crate) fn compile_path_source_with_target(
     path: &str,
     root_source: Option<&str>,
     target: Option<Target>,
+    runtime: BuiltinRuntime,
 ) -> Result<CompileOutput, std::io::Error> {
     let allocation_started = allocation_metrics();
     let root_path = normalize_path(Path::new(&path));
@@ -110,6 +112,7 @@ pub(crate) fn compile_path_source_with_target(
     if let Some(target) = target {
         db.set_target(target);
     }
+    db.set_runtime(runtime);
     let mut visited = HashSet::new();
     if let Some(project) = resolve_project_manifest_if_present(Path::new(&root_path))
         .map_err(|error| native_build_error_as_io(&error))?

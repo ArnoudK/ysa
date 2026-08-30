@@ -1,4 +1,4 @@
-pub current :: @import("./platform/current.ysa")
+current :: @import("./platform/current.ysa")
 pub file :: @import("./platform/file.ysa")
 pub event :: @import("./platform/event.ysa")
 pub linux :: @import("./platform/linux.ysa")

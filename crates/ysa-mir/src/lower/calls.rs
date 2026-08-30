@@ -55,6 +55,9 @@ impl<'a> FunctionLowerer<'a, '_> {
             ExprKind::Builtin(BuiltinKind::GcSpawn) => {
                 self.lower_gc_spawn(expr, args, current, local_ids)
             }
+            ExprKind::Builtin(BuiltinKind::GcJoin) => {
+                self.lower_gc_join(expr, args, current, local_ids)
+            }
             ExprKind::Builtin(BuiltinKind::AllocatorRealloc) => {
                 self.lower_allocator_realloc_call(expr, args, current, local_ids)
             }

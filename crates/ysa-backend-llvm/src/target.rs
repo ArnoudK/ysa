@@ -20,9 +20,34 @@ pub struct EntryOptions {
     /// `_start` calls the entry wrapper and terminates through the
     /// `exit_group` syscall instead of returning to the C runtime.
     pub kernel_start: bool,
-    /// Whether non-GC allocation calls should target the kernel-direct
-    /// allocator symbols instead of the libc-backed runtime archive.
-    pub kernel_allocators: bool,
+    /// Kernel runtime relationship for this object.
+    pub kernel_runtime: KernelRuntime,
+}
+
+/// Kernel runtime relationship for one generated object.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KernelRuntime {
+    /// The object uses the hosted runtime.
+    #[default]
+    Disabled,
+    /// The object references the kernel runtime owned by another object.
+    Referenced,
+    /// The object defines the kernel runtime for the executable.
+    Defined,
+}
+
+impl KernelRuntime {
+    /// Reports whether allocation must use kernel runtime symbols.
+    #[must_use]
+    pub const fn uses_kernel_allocators(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    /// Reports whether this object owns the runtime definitions.
+    #[must_use]
+    pub const fn defines_runtime(self) -> bool {
+        matches!(self, Self::Defined)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,7 +149,7 @@ impl Default for CodegenOptions {
             entry: EntryOptions {
                 wrapper: true,
                 kernel_start: false,
-                kernel_allocators: false,
+                kernel_runtime: KernelRuntime::Disabled,
             },
             llvm: LlvmTargetOptions::default(),
         }
