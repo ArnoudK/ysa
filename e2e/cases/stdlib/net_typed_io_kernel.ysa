@@ -1,0 +1,5 @@
+shared :: @import("./net_typed_io_shared.ysa")
+
+pub main :: proc() i32 {
+    return shared.run()
+}

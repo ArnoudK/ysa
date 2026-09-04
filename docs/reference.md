@@ -183,12 +183,13 @@ runs active deferred blocks. YSA has no exceptions and no implicit unwinding.
 All paths that consume an option or error union must handle or propagate the
 failure case. The compiler reports an unhandled value at its source use.
 
-Public standard-library operations translate platform return codes and
-thread-local error state immediately into typed error unions. Ambient helpers
-such as `last_error`, `clear_error`, and raw integer error conversion are not
-part of the supported facade. The explicit `std.platform` layer owns raw C ABI
-bindings; higher layers must capture an operation's error before performing
-cleanup that could overwrite platform state.
+Public standard-library operations translate platform return codes immediately
+into typed error unions. Ambient helpers such as `last_error`, `clear_error`,
+and raw integer error conversion are not part of the supported facade. Raw
+Linux syscall veneers own register ABI details. The file platform boundary
+accepts slices and returns typed byte counts. Higher layers must capture an
+operation's error before performing cleanup that could overwrite platform
+state.
 
 ## Matching
 
@@ -400,9 +401,9 @@ mutex)` and `condition_create(alloc, ^out)` / `condition_destroy(alloc,
 condition)`. Mutex lock/unlock and condition wait/signal/broadcast receive an
 `Io` value and return `std.io.Error!void`. A successful condition wait atomically releases
 the supplied mutex while blocked and reacquires it before returning; callers
-must test their predicate in a loop because wakeups can be spurious. Native
-storage is private to the Linux platform module, so initialized pthread objects
-cannot be copied as YSA values.
+must test their predicate in a loop because wakeups can be spurious. The Linux
+platform stores each mutex and condition variable in private futex words behind
+an opaque handle, so callers cannot copy initialized synchronization state.
 
 GC-aware native threads are started directly from their owning collector:
 
@@ -475,13 +476,6 @@ modules may use `^Handle` in typed pointer and C FFI signatures, but cannot
 construct `Handle`, access fields, use it by value, or cast its pointers. The
 defining module may cast its pointers to implement a native wrapper.
 
-C-variadic imports are written as an extern procedure type whose final marker
-is `..`, for example `proc(format: [*]u8, ..) i32`. Every argument after the
-fixed parameters must be wrapped in `@cVarArg(value)`. That conversion applies
-the C default argument promotions (small integers and booleans to `i32`, and
-`f32` to `f64`) explicitly in MIR and native lowering. YSA procedure
-definitions cannot be variadic.
-
 Native C exports are explicit top-level directives:
 
 ```ysa
@@ -498,14 +492,49 @@ procedures must be unique across the package. Export references participate in
 definition, reference, rename, and semantic-token queries, and an exported
 library procedure remains reachable without a `main` procedure.
 
-An exported definition must be non-comptime, non-variadic, and use only the
-C ABI types implemented for definitions on the selected target: `void`, booleans,
-fixed-width integers, floats, raw pointers, unknown-length pointer arrays, and
-noncapturing C-compatible procedure values. By-value aggregates are rejected
-until definition-side aggregate ABI lowering is implemented. Exported bodies
-cannot enable or expose the YSA garbage collector. Every rejected export is
-reported at its source directive; YSA declaration names and unexported layouts
-are not a stable C ABI.
+An optional fourth argument controls the native symbol:
+
+```ysa
+@export(.c, "ysa_add", add, [
+    .weak,
+    .hidden,
+    .section(".text.ysa_add"),
+    .alias("ysa_add_compat"),
+])
+```
+
+`.weak` lets a strong definition replace the symbol at link time. `.hidden`
+prevents dynamic export outside the linked object or image. `.section("name")`
+places the procedure body in the named object section. `.alias("symbol")`
+adds another native name for the same procedure. Aliases inherit the primary
+symbol's linkage and visibility. Each control can occur once, except `.alias`,
+which can occur once per unique alias name.
+
+An exported definition must be non-comptime. Its parameters can use `void`,
+booleans, fixed-width integers, floats, raw pointers, unknown-length pointer
+arrays, and noncapturing C-compatible procedure values. Aggregate parameters on
+exported definitions are not supported. The return type can also be a by-value
+struct with a supported C layout. Exported bodies cannot enable or expose the
+YSA garbage collector. Every rejected export is reported at its source
+directive. YSA declaration names and unexported layouts are not a stable C ABI.
+
+Extern C declarations and exported definitions support by-value struct returns
+on Linux x86_64 and AArch64. On x86_64, structs up to 16 bytes return in the
+register classes required by the System V ABI. Larger structs use a hidden
+result pointer. On AArch64, homogeneous structs of one to four `f32` or `f64`
+members return in floating-point registers. Other structs up to 16 bytes return
+in integer registers. Larger structs use a hidden result pointer. Empty structs
+and fields without a supported C layout are rejected with a source diagnostic.
+
+```ysa
+Pair :: struct { left: i32, right: i32 }
+
+@export(.c, "ysa_make_pair", make_pair)
+
+make_pair :: proc() Pair {
+    return Pair.{left: 20, right: 22}
+}
+```
 
 ### Freestanding executables
 
@@ -517,6 +546,13 @@ currently takes no parameters and returns nothing; startup state such as
 argc, argv, envp, and auxv is read from the initial stack through inline
 assembly. Any missing runtime symbols (allocator or garbage-collector calls)
 are link errors, so freestanding code must provide its own replacements.
+
+`ysa build --nolibc` is separate from a source-defined freestanding entry. It
+keeps an ordinary `main` procedure and emits the YSA CRT `_start`. The default
+output is static. `--dynamic-linker <absolute-target-path>` emits a dynamic PIE
+with that path in `PT_INTERP`, while retaining the YSA CRT and omitting libc and
+platform start files. The configured loader is an external target component;
+YSA does not bundle or choose one implicitly.
 
 ```ysa
 @export(.c, "_start", start)
@@ -534,6 +570,31 @@ start :: proc() void {
     )
 }
 ```
+
+## Global assembly
+
+`@globalAsm` adds assembly lines to the current source module. The directive
+accepts one array of string literals and is valid only at the top level.
+
+```ysa
+@globalAsm([
+    ".text",
+    ".globl ysa_answer",
+    "ysa_answer:",
+    "movl $42, %eax",
+    "ret",
+])
+
+answer :: @extern(.c, "ysa_answer", proc() i32)
+```
+
+The compiler joins the strings with newlines and passes the result to the LLVM
+target assembler. The assembly is architecture-specific and is emitted only in
+the object for the source module that declares it. Imported assembly is not
+copied into an importing module. The MIR runtime cannot execute or validate
+global assembly, so programs that depend on it require a native build. Invalid
+instructions, duplicate symbols, and unresolved references are assembler or
+linker errors.
 
 ## Inline assembly
 

@@ -78,8 +78,8 @@ declare native libraries, object files, and library files.
 
 The C ABI is the current foreign boundary. A checked Fil-C ABI is planned.
 
-YSA supports noncapturing C callbacks, explicit callback lifetimes, C-variadic
-imports, opaque handles, and explicit C exports. The compiler rejects an ABI
+YSA supports noncapturing C callbacks, explicit callback lifetimes, opaque
+handles, and explicit C exports. The compiler rejects an ABI
 shape that the selected target cannot lower.
 
 See [Native Linking](native-linking.md) for build inputs and target selection.

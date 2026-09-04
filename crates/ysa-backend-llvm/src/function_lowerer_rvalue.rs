@@ -11,7 +11,7 @@ use ysa_mir::{CallAbi, CallOperands, CallTarget, Operand, Rvalue, SourceInfo};
 use ysa_sema::{AllocatorKind, Type};
 
 use super::{
-    BackendError, ExternAbiKind, ExternParamAbi, FunctionLowerer, allocator_tag,
+    BackendError, ExternAbiKind, ExternParamAbi, ExternReturnAbi, FunctionLowerer, allocator_tag,
     lower_variant_value, mir_struct_shape, operand_type,
 };
 
@@ -120,8 +120,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 callee,
                 abi,
                 safepoint,
-                c_variadic: _,
-                fixed_param_count: _,
                 args,
             } => self.lower_direct_call_rvalue(source, ty, callee, *abi, *safepoint, args),
             Rvalue::CallPtr { .. } => self.lower_indirect_call_rvalue(rvalue),
@@ -702,9 +700,27 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         }
         let callee_symbol = self.module.call_target_display(callee)?;
         let function = self.module.call_target_function(callee)?;
-        let llvm_args = self.lower_call_arguments(callee, function, abi, args, &callee_symbol)?;
+        let mut llvm_args =
+            self.lower_call_arguments(callee, function, abi, args, &callee_symbol)?;
         let native_call = matches!(abi, CallAbi::NativeC | CallAbi::NativeCUnsafe);
         let native_unsafe = matches!(abi, CallAbi::NativeCUnsafe);
+        let native_return = native_call
+            .then(|| {
+                self.module
+                    .lower_extern_return_abi(ExternAbiKind::NativeC, ty)
+            })
+            .transpose()?;
+        let sret_slot = if let Some(ExternReturnAbi::Indirect { aggregate_ty, .. }) = native_return
+        {
+            let slot = self
+                .builder
+                .build_alloca(aggregate_ty, "c_sret_result")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            llvm_args.insert(0, slot.into());
+            Some(slot)
+        } else {
+            None
+        };
         if native_call {
             self.begin_native_call(source, native_unsafe)?;
         }
@@ -712,12 +728,27 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .builder
             .build_call(function, &llvm_args, "call")
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        if let Some(ExternReturnAbi::Indirect {
+            aggregate_ty,
+            align,
+        }) = native_return
+        {
+            self.module
+                .apply_sret_call_attributes(call, aggregate_ty, align)?;
+        }
         if safepoint {
             self.module
                 .annotate_safepoint_callsite(call, self.function, source, &callee_symbol);
         }
         if native_call {
             self.end_native_call(native_unsafe)?;
+        }
+        if let Some(slot) = sret_slot {
+            let semantic_ty = self.module.lower_basic_type(ty)?;
+            return self
+                .builder
+                .build_load(semantic_ty, slot, "c_sret_load")
+                .map_err(|error| BackendError::Llvm(error.to_string()));
         }
         let value = call.try_as_basic_value().basic().ok_or_else(|| {
             BackendError::InvalidMir(format!(
@@ -748,6 +779,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             return Ok(callable.into());
         }
         let expected_ty = self.module.lower_basic_type(ty)?;
+        if native_call && matches!(ty, Type::Aggregate(_)) {
+            return self.module.reinterpret_aggregate_prefix(
+                self.builder,
+                value,
+                expected_ty,
+                "c_return_decode",
+            );
+        }
         self.coerce_value_to_llvm_type(value, expected_ty)
     }
 

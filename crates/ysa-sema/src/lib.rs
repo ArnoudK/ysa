@@ -45,9 +45,11 @@ pub use layout::{
 };
 pub use model::*;
 pub use native_c_abi::{
-    NativeCAbiRegisterKind, NativeCAggregatePassMode, classify_native_c_aggregate_fields_pass_mode,
-    classify_native_c_aggregate_pass_mode, native_c_extern_proc_uses_gc,
-    validate_native_c_extern_proc_signature, validate_native_c_extern_type_support,
+    NativeCAbiRegisterKind, NativeCAggregatePassMode, NativeCAggregateReturnMode,
+    classify_native_c_aggregate_fields_pass_mode, classify_native_c_aggregate_fields_return_mode,
+    classify_native_c_aggregate_pass_mode, classify_native_c_aggregate_return_mode,
+    native_c_extern_proc_uses_gc, validate_native_c_extern_proc_signature,
+    validate_native_c_extern_type_support,
 };
 pub use reference_safety::validate_reference_safety;
 pub use specialization::{

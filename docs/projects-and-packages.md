@@ -44,7 +44,11 @@ path = "server/main.ysa"
 
 [library]
 path = "lib.ysa"
+soname = "libtools.so.1"
 ```
+
+`soname` is optional and applies only to shared output. Shared output otherwise
+uses its output filename as the ELF SONAME.
 
 Select among multiple executables with `--bin`:
 
@@ -110,12 +114,16 @@ profile = "dev"
 [targets."x86_64-linux".llvm]
 cpu = "generic"
 features = []
+
+[targets."x86_64-linux".link]
+dynamic_linker = "/lib64/ld-linux-x86-64.so.2"
 ```
 
 Command-line target and profile flags override matching manifest build settings.
 Native libraries and objects are declared in YSA source with `@link(...)`;
 arbitrary linker paths and arguments are intentionally not package or CLI
-configuration.
+configuration. `dynamic_linker` is the target-visible ELF interpreter used only
+by `--nolibc` dynamic executables.
 
 ## Formatting
 

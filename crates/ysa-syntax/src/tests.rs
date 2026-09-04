@@ -71,31 +71,20 @@ fn parses_public_opaque_handle_with_note() {
 }
 
 #[test]
-fn parses_c_variadic_proc_types_but_rejects_variadic_definitions() {
-    let extern_result = parse(r#"printf :: @extern(.c, "printf", proc(format: ^u8, ..) i32)"#);
-    assert!(
-        extern_result.diagnostics.is_empty(),
-        "{:?}",
-        extern_result.diagnostics
-    );
-    let ItemSyntax::Const(item) = &extern_result.module.items[0] else {
-        panic!("expected extern constant");
-    };
-    let super::ExprSyntax::Call(_, args) = &item.value else {
-        panic!("expected extern call");
-    };
-    let super::ExprSyntax::Type(super::TypeSyntax::Proc { c_variadic, .. }) = &args[2] else {
-        panic!("expected procedure type argument");
-    };
-    assert!(*c_variadic);
-
-    let definition = parse("bad :: proc(first: i32, ..) i32 { return first }");
-    assert!(definition.diagnostics.iter().any(|diagnostic| {
-        diagnostic
-            .message
-            .contains("YSA procedure definitions cannot be C-variadic")
-            && diagnostic.span.is_some()
-    }));
+fn rejects_dot_dot_in_proc_parameters_at_its_source_span() {
+    for source in [
+        r#"printf :: @extern(.c, "printf", proc(format: ^u8, ..) i32)"#,
+        "bad :: proc(first: i32, ..) i32 { return first }",
+    ] {
+        let result = parse(source);
+        let Some(dot_dot) = source.find("..") else {
+            panic!("test source contains `..`");
+        };
+        assert!(result.diagnostics.iter().any(|diagnostic| {
+            diagnostic.message.contains("expected parameter name")
+                && diagnostic.span == Some(ysa_diagnostics::Span::new(dot_dot, dot_dot + 2))
+        }));
+    }
 }
 
 #[test]

@@ -181,8 +181,11 @@ fn loads_nearest_project_runtime_config() {
     fs::write(
         project_dir.join("ysa.toml"),
         r#"
-                [targets."aarch64-linux".runtime]
-                runner = ["qemu-aarch64"]
+            [targets."aarch64-linux".runtime]
+            runner = ["qemu-aarch64"]
+
+            [targets."aarch64-linux".link]
+            dynamic_linker = "/lib/ld-linux-aarch64.so.1"
             "#,
     )
     .required();
@@ -195,6 +198,10 @@ fn loads_nearest_project_runtime_config() {
     assert_eq!(
         target.runtime.runner.as_ref().required(),
         &vec!["qemu-aarch64".to_string()]
+    );
+    assert_eq!(
+        target.link.dynamic_linker.as_deref(),
+        Some(std::path::Path::new("/lib/ld-linux-aarch64.so.1"))
     );
 }
 #[test]
@@ -263,6 +270,27 @@ fn namespaced_target_runtime_config_merges_with_runtime_override() {
     assert_eq!(
         merged.runner,
         Some(vec!["cli-runner".to_string(), "--flag".to_string()])
+    );
+}
+#[test]
+fn namespaced_target_link_config_merges_with_cli_override() {
+    let project = ProjectTargetConfig {
+        link: ProjectLinkConfig {
+            dynamic_linker: Some("/project/loader".into()),
+        },
+        ..Default::default()
+    };
+    let merged = merge_link_options(
+        Some(&project),
+        &NativeLinkOptions {
+            dynamic_linker: Some("/cli/loader".into()),
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(
+        merged.dynamic_linker.as_deref(),
+        Some(std::path::Path::new("/cli/loader"))
     );
 }
 #[test]
@@ -392,6 +420,7 @@ fn resolves_project_targets_and_path_dependencies() {
 
             [library]
             path = "lib.ysa"
+            soname = "libysa_answer.so.1"
 
             [dependencies.math]
             path = "../math"
@@ -424,6 +453,10 @@ fn resolves_project_targets_and_path_dependencies() {
     assert_eq!(
         project.library.as_ref().required().path,
         project_dir.join("sources/lib.ysa")
+    );
+    assert_eq!(
+        project.library.as_ref().required().soname.as_deref(),
+        Some("libysa_answer.so.1")
     );
     let dependency = project.dependencies.get("math").required();
     assert_eq!(dependency.package_name, "math");
@@ -762,6 +795,7 @@ fn builds_object_static_and_shared_library_outputs_without_main() {
 
             [library]
             path = "lib.ysa"
+            soname = "libysa_answer.so.1"
         "#,
     )
     .required();
@@ -785,7 +819,154 @@ fn builds_object_static_and_shared_library_outputs_without_main() {
         .required();
         assert_eq!(artifact.output_path, output_path);
         assert!(artifact.output_path.is_file());
+        if matches!(kind, NativeLibraryKind::Shared) {
+            let dynamic = Command::new("readelf")
+                .args(["-dW", output_path.to_str().required()])
+                .output()
+                .required();
+            assert!(dynamic.status.success(), "{:?}", dynamic.stderr);
+            let dynamic = String::from_utf8_lossy(&dynamic.stdout);
+            assert!(dynamic.contains("Library soname: [libysa_answer.so.1]"));
+        }
     }
+}
+
+#[test]
+fn builds_and_runs_dynamic_kernel_executable_with_requested_interpreter() {
+    let target = native_e2e_target();
+    let dynamic_linker = match target {
+        Target::LINUX_X86_64 => "/lib64/ld-linux-x86-64.so.2",
+        Target::LINUX_AARCH64 => "/lib/ld-linux-aarch64.so.1",
+        _ => panic!("dynamic kernel executable test requires a native Linux target"),
+    };
+    let temp_dir = unique_temp_dir("ysa-driver-dynamic-kernel-link-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(&source_path, "main :: proc() bool { return true }").required();
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target,
+            link_mode: LinkMode::Kernel,
+            output_path: Some(temp_dir.join("dynamic-kernel")),
+            link: NativeLinkOptions {
+                dynamic_linker: Some(dynamic_linker.into()),
+                ..Default::default()
+            },
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let headers = Command::new("readelf")
+        .args(["-hlW", artifact.executable_path.to_str().required()])
+        .output()
+        .required();
+    assert!(headers.status.success(), "{:?}", headers.stderr);
+    let headers = String::from_utf8_lossy(&headers.stdout);
+    assert!(headers.contains("Type:                              DYN"));
+    assert!(headers.contains(&format!("Requesting program interpreter: {dynamic_linker}")));
+
+    let dynamic = Command::new("readelf")
+        .args(["-dW", artifact.executable_path.to_str().required()])
+        .output()
+        .required();
+    assert!(dynamic.status.success(), "{:?}", dynamic.stderr);
+    assert!(!String::from_utf8_lossy(&dynamic.stdout).contains("(NEEDED)"));
+
+    let undefined = Command::new("nm")
+        .args(["-u", artifact.executable_path.to_str().required()])
+        .output()
+        .required();
+    assert!(undefined.status.success(), "{:?}", undefined.stderr);
+    assert!(undefined.stdout.is_empty(), "{:?}", undefined.stdout);
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(0), "{:?}", output.stderr);
+}
+
+#[test]
+fn kernel_direct_static_executable_has_no_elf_interpreter() {
+    let temp_dir = unique_temp_dir("ysa-driver-static-kernel-link-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(&source_path, "main :: proc() i32 { return 0 }").required();
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            link_mode: LinkMode::Kernel,
+            output_path: Some(temp_dir.join("static-kernel")),
+            ..Default::default()
+        },
+    )
+    .required();
+
+    let headers = Command::new("readelf")
+        .args(["-hlW", artifact.executable_path.to_str().required()])
+        .output()
+        .required();
+    assert!(headers.status.success(), "{:?}", headers.stderr);
+    let headers = String::from_utf8_lossy(&headers.stdout);
+    assert!(headers.contains("Type:                              EXEC"));
+    assert!(!headers.contains("Requesting program interpreter"));
+}
+
+#[test]
+fn native_link_options_reject_incompatible_artifact_kinds() {
+    let temp_dir = unique_temp_dir("ysa-driver-invalid-native-link-options-test").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(&source_path, "main :: proc() i32 { return 0 }").required();
+
+    let executable_soname = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            link: NativeLinkOptions {
+                soname: Some("libinvalid.so".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        executable_soname,
+        Err(NativeBuildError::Config(message)) if message.contains("shared-library output")
+    ));
+
+    let hosted_dynamic_linker = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            link: NativeLinkOptions {
+                dynamic_linker: Some("/target/loader.so".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        hosted_dynamic_linker,
+        Err(NativeBuildError::Config(message)) if message.contains("--nolibc")
+    ));
+
+    let static_soname = build_native_library(
+        source_path.to_str().required(),
+        NativeLibraryKind::Static,
+        &NativeBuildOptions {
+            link: NativeLinkOptions {
+                soname: Some("libinvalid.so".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        static_soname,
+        Err(NativeBuildError::Config(message)) if message.contains("shared-library output")
+    ));
 }
 
 #[test]
@@ -1800,11 +1981,16 @@ fn builds_and_runs_kernel_direct_executable() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    data : mut [14]u8 = [107, 101, 114, 110, 101, 108, 32, 100, 105, 114, 101, 99, 116, 10]
-                    written : i64 = std.platform.linux.file.write(1, @ptrCast([*]u8, ^data), 14)
-                    match written == 14 {
-                        true => { return 7 }
-                        false => { return 1 }
+                    data : string = "kernel direct\n"
+                    written : std.io.Error!u64 = std.platform.linux.file.write(1, data)
+                    match written {
+                        .ok |count| => {
+                            match count == 14 {
+                                true => { return 7 }
+                                false => { return 1 }
+                            }
+                        }
+                        .err |_| => { return 1 }
                     }
                 }
             "#,
@@ -2190,7 +2376,7 @@ fn builds_and_runs_kernel_direct_process_spawn() {
                 main :: proc() u8 {
                     alloc :: @createAlloc(.c_alloc)
                     io_value :: std.io.sync()
-                    exited : std.process.Exit = std.process.run_shell(io_value, "exit 42") catch {
+                    exited : std.process.Exit = std.process.run_shell(io_value, alloc, "exit 42") catch {
                         return 1
                     }
                     code : ?u8 = exited.code()
@@ -2277,7 +2463,7 @@ fn kernel_direct_environment_lookup_and_spawn_inherit_envp() {
                     }
                     match arguments.len > 0 {
                         true => {
-                            exited : std.process.Exit = std.process.run_shell(io_value, "test \"$YSA_KERNEL_ENV_TEST\" = changed") catch {
+                            exited : std.process.Exit = std.process.run_shell(io_value, alloc, "test \"$YSA_KERNEL_ENV_TEST\" = changed") catch {
                                 return 10
                             }
                             match exited.code() {
@@ -2307,7 +2493,7 @@ fn kernel_direct_environment_lookup_and_spawn_inherit_envp() {
                     }
                     match arguments.len > 0 {
                         true => {
-                            absent : std.process.Exit = std.process.run_shell(io_value, "test -z \"${YSA_KERNEL_ENV_TEST+x}\"") catch {
+                            absent : std.process.Exit = std.process.run_shell(io_value, alloc, "test -z \"${YSA_KERNEL_ENV_TEST+x}\"") catch {
                                 return 16
                             }
                             match absent.code() {

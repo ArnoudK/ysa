@@ -601,7 +601,6 @@ impl Analyzer {
                         ty: param.binding.ty.clone(),
                     })
                     .collect(),
-                c_variadic: false,
                 return_type: Arc::new(method.return_type.clone()),
             },
             const_value: None,
@@ -825,7 +824,6 @@ impl Analyzer {
         let Type::Proc {
             params,
             return_type,
-            c_variadic,
         } = extern_ty
         else {
             self.diagnostics.push(Diagnostic::compile_error(
@@ -860,7 +858,7 @@ impl Analyzer {
             let expr = std::mem::replace(arg, placeholder_expr(site.expr_id, arg.span));
             *arg = self.contextualize_expr_type(expr, &param.ty);
         }
-        if !*c_variadic && args.len() != params.len() {
+        if args.len() != params.len() {
             self.diagnostics
                 .push(Diagnostic::call_argument_count_mismatch(
                     ysa_diagnostics::CallableKind::ExternProc,

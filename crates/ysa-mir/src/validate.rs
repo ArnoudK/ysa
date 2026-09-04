@@ -380,17 +380,14 @@ fn mir_types_compatible(expected: &Type, actual: &Type) -> bool {
         (
             Type::Proc {
                 params: expected_params,
-                c_variadic: expected_variadic,
                 return_type: expected_return,
             },
             Type::Proc {
                 params: actual_params,
-                c_variadic: actual_variadic,
                 return_type: actual_return,
             },
         ) => {
-            expected_variadic == actual_variadic
-                && expected_params.len() == actual_params.len()
+            expected_params.len() == actual_params.len()
                 && expected_params
                     .iter()
                     .zip(actual_params.iter())
@@ -604,39 +601,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_c_variadic_call_with_ysa_abi() {
-        let span = Span::new(4, 12);
-        let mut module = module_with_terminator(Terminator::Return {
-            source: Some(SourceInfo { span }),
-            value: Some(Operand::Const(Constant::Int(0))),
-        });
-        module.functions[0].blocks[0]
-            .statements
-            .push(Statement::Eval {
-                source: SourceInfo { span },
-                value: Rvalue::Call {
-                    source: SourceInfo { span },
-                    ty: Type::I32,
-                    callee: CallTarget::Extern("invalid".to_string()),
-                    abi: crate::CallAbi::Ysa,
-                    safepoint: false,
-                    c_variadic: true,
-                    fixed_param_count: 0,
-                    args: Box::default(),
-                },
-            });
-        let Err(error) = validate_mir(&module) else {
-            panic!("expected C-variadic ABI validation error");
-        };
-        assert!(
-            error
-                .message
-                .contains("C-variadic call uses the YSA calling convention")
-        );
-        assert_eq!(error.span, Some(span));
-    }
-
-    #[test]
     fn rejects_closure_with_unknown_code_identity_at_source_location() {
         let span = Span::new(12, 31);
         let mut module = module_with_terminator(Terminator::Return {
@@ -662,7 +626,6 @@ mod tests {
                     source: SourceInfo { span },
                     ty: Type::Proc {
                         params: Arc::from([]),
-                        c_variadic: false,
                         return_type: Arc::new(Type::I32),
                     },
                     function: crate::FunctionId(9),

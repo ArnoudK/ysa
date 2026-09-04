@@ -41,16 +41,10 @@ pub S_IFREG :: 32768
 pub S_IFDIR :: 16384
 pub S_IFLNK :: 40960
 
-pub EINTR :: 4
-pub EBADF :: 9
-pub EAGAIN :: 11
-pub ENOMEM :: 12
-pub EPIPE :: 32
-pub ETIMEDOUT :: 110
-pub ECANCELED :: 125
-
 pub StatBuffer :: backend.StatBuffer
 pub Timespec :: backend.Timespec
+
+pub Error :: backend.Error
 
 pub zero_stat :: proc() StatBuffer {
     return backend.zero_stat()
@@ -60,12 +54,12 @@ pub openat :: proc(dirfd: i32, path: [*]u8, flags: i32, mode: i32) i32 {
     return backend.openat(dirfd, path, flags, mode)
 }
 
-pub read :: proc(fd: i32, buf: [*]mut u8, count: u64) i64 {
-    return backend.read(fd, buf, count)
+pub read :: proc(fd: i32, out: []mut u8) Error!u64 {
+    return backend.read(fd, out)
 }
 
-pub write :: proc(fd: i32, buf: [*]u8, count: u64) i64 {
-    return backend.write(fd, buf, count)
+pub write :: proc(fd: i32, bytes: []u8) Error!u64 {
+    return backend.write(fd, bytes)
 }
 
 pub close :: proc(fd: i32) i32 {
@@ -104,12 +98,8 @@ pub getdents64 :: proc(fd: i32, buf: [*]mut u8, count: u64) i64 {
     return backend.getdents64(fd, buf, count)
 }
 
-pub errno_of :: proc(result: i32) i32 {
-    return backend.errno_of(result)
-}
-
-pub is_error :: proc(result: i64) bool {
-    return backend.is_error(result)
+pub error_from_result :: proc(result: i32) Error {
+    return backend.error_from_result(result)
 }
 
 pub stat_mode :: proc(raw: StatBuffer) u32 {

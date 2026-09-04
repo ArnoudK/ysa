@@ -62,12 +62,20 @@ fn formats_public_opaque_handles() {
 }
 
 #[test]
-fn formats_c_variadic_proc_types() {
-    let formatted =
-        format_source(r#"printf::@extern(.c,"printf",proc(format:^u8,..)i32)"#).required();
+fn formats_global_assembly_directives() {
+    let formatted = format_source("@globalAsm([\".text\",\"ysa_entry:\",])\n").required();
+    assert_eq!(formatted, "@globalAsm([\".text\", \"ysa_entry:\"])\n");
+}
+
+#[test]
+fn formats_native_export_symbol_controls() {
+    let formatted = format_source(
+        "@export(.c,\"ysa_value\",value,[.weak,.hidden,.section(\".text.value\"),.alias(\"ysa_alias\")])\n",
+    )
+    .required();
     assert_eq!(
         formatted,
-        "printf :: @extern(.c, \"printf\", proc(format: ^u8, ..) i32)\n"
+        "@export(.c, \"ysa_value\", value, [.weak, .hidden, .section(\".text.value\"), .alias(\"ysa_alias\")])\n"
     );
 }
 

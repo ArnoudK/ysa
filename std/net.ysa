@@ -74,21 +74,16 @@ pub TcpStream :: struct {
         reading : bool = true
         while reading {
             try io_module.check_canceled(io)
-            result :: platform.backend.recv(self^.fd, out.ptr, out.len, 0)
-            match result < 0 {
-                true => {
-                    err :: io_errors.from_result(@truncate(i32, result))
+            result : platform.Error!u64 = platform.recv(self^.fd, out)
+            match result {
+                .err |err| => {
                     match err {
                         .interrupted => {}
                         _ => { return err }
                     }
                 }
-                false => {
-                    count :: @intCast(u64, result)
-                    match count > out.len {
-                        true => { return io_module.Error.unexpected }
-                        false => { return count }
-                    }
+                .ok |count| => {
+                    return count
                 }
             }
         }
@@ -99,21 +94,16 @@ pub TcpStream :: struct {
         writing : bool = true
         while writing {
             try io_module.check_canceled(io)
-            result :: platform.backend.send(self^.fd, bytes.ptr, bytes.len, 0)
-            match result < 0 {
-                true => {
-                    err :: io_errors.from_result(@truncate(i32, result))
+            result : platform.Error!u64 = platform.send(self^.fd, bytes)
+            match result {
+                .err |err| => {
                     match err {
                         .interrupted => {}
                         _ => { return err }
                     }
                 }
-                false => {
-                    count :: @intCast(u64, result)
-                    match count > bytes.len {
-                        true => { return io_module.Error.unexpected }
-                        false => { return count }
-                    }
+                .ok |count| => {
+                    return count
                 }
             }
         }
@@ -147,11 +137,7 @@ pub TcpStream :: struct {
     }
 }
 
-pub UdpReceive :: struct {
-    count : u64,
-    address : u32,
-    port : u16,
-}
+pub UdpReceive :: platform.Datagram
 
 pub UdpSocket :: struct {
     fd : i32,
@@ -172,32 +158,19 @@ pub UdpSocket :: struct {
     }
 
     pub receive_from :: proc(self: ^mut UdpSocket, io: io_module.Io, out: []mut u8) io_module.Error!UdpReceive {
-        address : mut platform.backend.SockAddrIn = empty_address()
-        length : mut u32 = 16
         receiving : bool = true
         while receiving {
             try io_module.check_canceled(io)
-            result :: platform.backend.recvfrom(self^.fd, out.ptr, out.len, 0, ^address, ^length)
-            match result < 0 {
-                true => {
-                    err :: io_errors.from_result(@truncate(i32, result))
+            result : platform.Error!platform.Datagram = platform.receive_from(self^.fd, out)
+            match result {
+                .err |err| => {
                     match err {
                         .interrupted => {}
                         _ => { return err }
                     }
                 }
-                false => {
-                    count :: @intCast(u64, result)
-                    match count > out.len {
-                        true => { return io_module.Error.unexpected }
-                        false => {
-                            return UdpReceive.{
-                                count: count,
-                                address: platform.backend.ntohl(address.address),
-                                port: platform.backend.ntohs(address.port),
-                            }
-                        }
-                    }
+                .ok |datagram| => {
+                    return datagram
                 }
             }
         }
@@ -205,25 +178,19 @@ pub UdpSocket :: struct {
     }
 
     pub send_to :: proc(self: ^mut UdpSocket, io: io_module.Io, address: u32, port: u16, bytes: []u8) io_module.Error!u64 {
-        socket_address :: address_ipv4(address, port)
         sending : bool = true
         while sending {
             try io_module.check_canceled(io)
-            result :: platform.backend.sendto(self^.fd, bytes.ptr, bytes.len, 0, ^socket_address, 16)
-            match result < 0 {
-                true => {
-                    err :: io_errors.from_result(@truncate(i32, result))
+            result : platform.Error!u64 = platform.send_to(self^.fd, address, port, bytes)
+            match result {
+                .err |err| => {
                     match err {
                         .interrupted => {}
                         _ => { return err }
                     }
                 }
-                false => {
-                    count :: @intCast(u64, result)
-                    match count > bytes.len {
-                        true => { return io_module.Error.unexpected }
-                        false => { return count }
-                    }
+                .ok |count| => {
+                    return count
                 }
             }
         }

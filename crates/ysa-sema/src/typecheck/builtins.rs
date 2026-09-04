@@ -88,7 +88,6 @@ pub(crate) fn evaluate_builtin_call(
         }
         ExprKind::Builtin(
             kind @ (BuiltinKind::Extern
-            | BuiltinKind::CVarArg
             | BuiltinKind::CallbackBorrowed
             | BuiltinKind::CallbackRetained),
         ) => evaluate_ffi_builtin(kind, callee.span, args, diagnostics),
@@ -114,6 +113,7 @@ pub(crate) fn evaluate_builtin_call(
         ExprKind::Builtin(BuiltinKind::Import) => {
             evaluate_import_builtin(callee.span, args, ctx, diagnostics)
         }
+        ExprKind::Builtin(BuiltinKind::GlobalAsm) => reject_global_asm(callee.span, diagnostics),
         ExprKind::Builtin(
             kind @ (BuiltinKind::AtomicInit
             | BuiltinKind::AtomicLoad

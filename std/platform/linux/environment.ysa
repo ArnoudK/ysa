@@ -1,59 +1,98 @@
 pub sys :: @import("./arch.ysa").sys
 
-pub ArgumentPointer :: struct {
+linux_result :: @import("./result.ysa")
+
+pub Error :: linux_result.Error
+
+pub Value :: tag {
+    missing : void,
+    found : []mut u8,
+}
+
+ArgumentPointer :: struct {
     value : [*]u8,
 }
 
 ; The backend exposes the environment captured by hosted or kernel-direct
 ; startup. This module owns lookup and locked copy-on-write mutation.
-pub environment_base :: @extern(.c, "ysa_environment_base", proc() ^mut u8)
-pub environment_lock :: @extern(.c, "ysa_environment_lock", proc() void)
-pub environment_unlock :: @extern(.c, "ysa_environment_unlock", proc() void)
+environment_base :: @extern(.c, "ysa_environment_base", proc() ^mut u8)
+
+environment_lock :: @extern(.c, "ysa_environment_lock", proc() void)
+
+environment_unlock :: @extern(.c, "ysa_environment_unlock", proc() void)
+
 environment_commit :: @extern(.c, "ysa_environment_commit", proc(replacement: ^mut u8) void)
 
 MAX_TABLE_ENTRIES :: 2305843009213693950
 
-valid_name :: proc(name: [*]u8, name_len: u64) bool {
+MUTATE_OUT_OF_MEMORY :: -2
+
+valid_name :: proc(
+    name: [*]u8,
+    name_len: u64,
+) bool {
     match name_len == 0 {
-        true => { return false }
-        false => {}
+        true => {
+            return false
+        }
+        false => {
+        }
     }
     name_pointer : ^u8 = @ptrCast(^u8, name)
     match sys.pointer_to_int(name_pointer) == 0 {
-        true => { return false }
-        false => {}
+        true => {
+            return false
+        }
+        false => {
+        }
     }
     index : u64 = 0
     while index < name_len {
         match name[index] == 0 {
-            true => { return false }
-            false => {}
+            true => {
+                return false
+            }
+            false => {
+            }
         }
         match name[index] == 61 {
-            true => { return false }
-            false => {}
+            true => {
+                return false
+            }
+            false => {
+            }
         }
         index = index + 1
     }
     return true
 }
 
-valid_value :: proc(value: [*]u8, value_len: u64) bool {
+valid_value :: proc(
+    value: [*]u8,
+    value_len: u64,
+) bool {
     match value_len > 0 {
         true => {
             value_pointer : ^u8 = @ptrCast(^u8, value)
             match sys.pointer_to_int(value_pointer) == 0 {
-                true => { return false }
-                false => {}
+                true => {
+                    return false
+                }
+                false => {
+                }
             }
         }
-        false => {}
+        false => {
+        }
     }
     index : u64 = 0
     while index < value_len {
         match value[index] == 0 {
-            true => { return false }
-            false => {}
+            true => {
+                return false
+            }
+            false => {
+            }
         }
         index = index + 1
     }
@@ -70,32 +109,51 @@ entry_length :: proc(entry: [*]u8) u64 {
     return length
 }
 
-entry_matches :: proc(entry: [*]u8, name: [*]u8, name_len: u64) bool {
+entry_matches :: proc(
+    entry: [*]u8,
+    name: [*]u8,
+    name_len: u64,
+) bool {
     index : u64 = 0
     while index < name_len {
         entry_byte : u8 = entry[index]
         match entry_byte == 0 {
-            true => { return false }
-            false => {}
+            true => {
+                return false
+            }
+            false => {
+            }
         }
         match entry_byte == 61 {
-            true => { return false }
-            false => {}
+            true => {
+                return false
+            }
+            false => {
+            }
         }
         match entry_byte == name[index] {
-            true => {}
-            false => { return false }
+            true => {
+            }
+            false => {
+                return false
+            }
         }
         index = index + 1
     }
     return entry[name_len] == 61
 }
 
-checked_add :: proc(left: u64, right: u64, result: ^mut u64) bool {
+checked_add :: proc(
+    left: u64,
+    right: u64,
+    result: ^mut u64,
+) bool {
     maximum : u64 = 1844674407370955161
     maximum = maximum * 10 + 5
     match right > maximum - left {
-        true => { return false }
+        true => {
+            return false
+        }
         false => {
             result^ = left + right
             return true
@@ -103,7 +161,12 @@ checked_add :: proc(left: u64, right: u64, result: ^mut u64) bool {
     }
 }
 
-copy_entry :: proc(source: [*]u8, length: u64, destination: [*]mut u8, offset: u64) void {
+copy_entry :: proc(
+    source: [*]u8,
+    length: u64,
+    destination: [*]mut u8,
+    offset: u64,
+) void {
     index : u64 = 0
     while index < length + 1 {
         destination[offset + index] = source[index]
@@ -111,21 +174,34 @@ copy_entry :: proc(source: [*]u8, length: u64, destination: [*]mut u8, offset: u
     }
 }
 
-environment_mutate :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: u64, setting: bool, overwrite: bool) i32 {
+environment_mutate :: proc(
+    name: [*]u8,
+    name_len: u64,
+    value: [*]u8,
+    value_len: u64,
+    setting: bool,
+    overwrite: bool,
+) i32 {
     match valid_name(name, name_len) {
-        true => {}
-        false => { return -1 }
+        true => {
+        }
+        false => {
+            return -1
+        }
     }
     match setting {
         true => {
             match valid_value(value, value_len) {
-                true => {}
-                false => { return -1 }
+                true => {
+                }
+                false => {
+                    return -1
+                }
             }
         }
-        false => {}
+        false => {
+        }
     }
-
     environment_lock()
     raw_base : ^mut u8 = environment_base()
     entries : [*]mut ArgumentPointer = @ptrCast([*]mut ArgumentPointer, raw_base)
@@ -138,22 +214,30 @@ environment_mutate :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: 
         entry : [*]u8 = entries[entry_index].value
         entry_pointer : ^u8 = @ptrCast(^u8, entry)
         match sys.pointer_to_int(entry_pointer) == 0 {
-            true => { scanning = false }
+            true => {
+                scanning = false
+            }
             false => {
                 length :: entry_length(entry)
                 match entry_matches(entry, name, name_len) {
-                    true => { found = true }
+                    true => {
+                        found = true
+                    }
                     false => {
                         match retained_count == MAX_TABLE_ENTRIES {
                             true => {
                                 environment_unlock()
                                 return -1
                             }
-                            false => { retained_count = retained_count + 1 }
+                            false => {
+                                retained_count = retained_count + 1
+                            }
                         }
                         next_bytes : mut u64 = 0
                         match checked_add(retained_bytes, length + 1, ^next_bytes) {
-                            true => { retained_bytes = next_bytes }
+                            true => {
+                                retained_bytes = next_bytes
+                            }
                             false => {
                                 environment_unlock()
                                 return -1
@@ -165,31 +249,35 @@ environment_mutate :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: 
             }
         }
     }
-
     match setting {
         true => {
             match found {
                 true => {
                     match overwrite {
-                        true => {}
+                        true => {
+                        }
                         false => {
                             environment_unlock()
                             return 0
                         }
                     }
                 }
-                false => {}
+                false => {
+                }
             }
             match retained_count == MAX_TABLE_ENTRIES {
                 true => {
                     environment_unlock()
                     return -1
                 }
-                false => { retained_count = retained_count + 1 }
+                false => {
+                    retained_count = retained_count + 1
+                }
             }
             name_and_separator : mut u64 = 0
             match checked_add(name_len, 1, ^name_and_separator) {
-                true => {}
+                true => {
+                }
                 false => {
                     environment_unlock()
                     return -1
@@ -197,7 +285,8 @@ environment_mutate :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: 
             }
             replacement_length : mut u64 = 0
             match checked_add(name_and_separator, value_len, ^replacement_length) {
-                true => {}
+                true => {
+                }
                 false => {
                     environment_unlock()
                     return -1
@@ -205,7 +294,8 @@ environment_mutate :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: 
             }
             replacement_bytes : mut u64 = 0
             match checked_add(replacement_length, 1, ^replacement_bytes) {
-                true => {}
+                true => {
+                }
                 false => {
                     environment_unlock()
                     return -1
@@ -213,7 +303,9 @@ environment_mutate :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: 
             }
             next_bytes : mut u64 = 0
             match checked_add(retained_bytes, replacement_bytes, ^next_bytes) {
-                true => { retained_bytes = next_bytes }
+                true => {
+                    retained_bytes = next_bytes
+                }
                 false => {
                     environment_unlock()
                     return -1
@@ -222,7 +314,8 @@ environment_mutate :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: 
         }
         false => {
             match found {
-                true => {}
+                true => {
+                }
                 false => {
                     environment_unlock()
                     return 0
@@ -230,12 +323,12 @@ environment_mutate :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: 
             }
         }
     }
-
     pointer_count : u64 = retained_count + 1
     table_bytes : u64 = pointer_count * 8
     allocation_bytes : mut u64 = 0
     match checked_add(table_bytes, retained_bytes, ^allocation_bytes) {
-        true => {}
+        true => {
+        }
         false => {
             environment_unlock()
             return -1
@@ -248,9 +341,10 @@ environment_mutate :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: 
     match sys.pointer_to_int(storage_pointer) == 0 {
         true => {
             environment_unlock()
-            return -1
+            return MUTATE_OUT_OF_MEMORY
         }
-        false => {}
+        false => {
+        }
     }
     table : [*]mut ArgumentPointer = @ptrCast([*]mut ArgumentPointer, storage_base)
     bytes : [*]mut u8 = storage.ptr
@@ -262,11 +356,14 @@ environment_mutate :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: 
         entry : [*]u8 = entries[entry_index].value
         entry_pointer : ^u8 = @ptrCast(^u8, entry)
         match sys.pointer_to_int(entry_pointer) == 0 {
-            true => { scanning = false }
+            true => {
+                scanning = false
+            }
             false => {
                 length :: entry_length(entry)
                 match entry_matches(entry, name, name_len) {
-                    true => {}
+                    true => {
+                    }
                     false => {
                         table[write_index].value = @ptrCast([*]u8, ^bytes[write_offset])
                         copy_entry(entry, length, bytes, write_offset)
@@ -298,7 +395,8 @@ environment_mutate :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: 
             bytes[write_offset] = 0
             write_index = write_index + 1
         }
-        false => {}
+        false => {
+        }
     }
     table[write_index].value = @null([*]u8)
     environment_commit(storage_base)
@@ -306,34 +404,89 @@ environment_mutate :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: 
     return 0
 }
 
-pub environment_set :: proc(name: [*]u8, name_len: u64, value: [*]u8, value_len: u64, overwrite: bool) i32 {
-    return environment_mutate(name, name_len, value, value_len, true, overwrite)
+pub set :: proc(
+    name: string,
+    value: string,
+    overwrite: bool,
+) Error!void {
+    match valid_name(name.ptr, name.len) {
+        true => {
+        }
+        false => {
+            return Error.invalid_argument
+        }
+    }
+    match valid_value(value.ptr, value.len) {
+        true => {
+        }
+        false => {
+            return Error.invalid_argument
+        }
+    }
+    result :: environment_mutate(name.ptr, name.len, value.ptr, value.len, true, overwrite)
+    match result == 0 {
+        true => {
+            return
+        }
+        false => {
+            match result == MUTATE_OUT_OF_MEMORY {
+                true => {
+                    return Error.out_of_memory
+                }
+                false => {
+                    return Error.unexpected
+                }
+            }
+        }
+    }
 }
 
-pub environment_unset :: proc(name: [*]u8, name_len: u64) i32 {
-    return environment_mutate(name, name_len, @null([*]u8), 0, false, false)
+pub unset :: proc(name: string) Error!void {
+    match valid_name(name.ptr, name.len) {
+        true => {
+        }
+        false => {
+            return Error.invalid_argument
+        }
+    }
+    result :: environment_mutate(name.ptr, name.len, @null([*]u8), 0, false, false)
+    match result == 0 {
+        true => {
+            return
+        }
+        false => {
+            match result == MUTATE_OUT_OF_MEMORY {
+                true => {
+                    return Error.out_of_memory
+                }
+                false => {
+                    return Error.unexpected
+                }
+            }
+        }
+    }
 }
 
-pub environment_get :: proc(name: [*]u8, name_len: u64, output: [*]mut u8, output_len: u64, required: ^mut u64) i32 {
-    required_bits : ^u8 = @ptrCast(^u8, required)
-    match sys.pointer_to_int(required_bits) == 0 {
-        true => { return -1 }
-        false => {}
+pub get :: proc(
+    alloc: Allocator,
+    name: string,
+) Error!Value {
+    match valid_name(name.ptr, name.len) {
+        true => {
+        }
+        false => {
+            return Error.invalid_argument
+        }
     }
-    match valid_name(name, name_len) {
-        true => {}
-        false => { return -1 }
-    }
-
     environment_lock()
     raw_base : ^mut u8 = environment_base()
     match sys.pointer_to_int(raw_base) == 0 {
         true => {
-            required^ = 0
             environment_unlock()
-            return 1
+            return Value.missing{}
         }
-        false => {}
+        false => {
+        }
     }
     entries : [*]mut ArgumentPointer = @ptrCast([*]mut ArgumentPointer, raw_base)
     entry_index : u64 = 0
@@ -342,81 +495,87 @@ pub environment_get :: proc(name: [*]u8, name_len: u64, output: [*]mut u8, outpu
         entry_pointer : [*]u8 = entries[entry_index].value
         shared_entry : ^u8 = @ptrCast(^u8, entry_pointer)
         match sys.pointer_to_int(shared_entry) == 0 {
-            true => { searching = false }
+            true => {
+                searching = false
+            }
             false => {
-                matches_name : bool = true
-                name_index : u64 = 0
-                while name_index < name_len {
-                    entry_byte : u8 = entry_pointer[name_index]
-                    match entry_byte == 0 {
-                        true => {
-                            matches_name = false
-                            name_index = name_len
+                match entry_matches(entry_pointer, name.ptr, name.len) {
+                    true => {
+                        value_start : u64 = name.len + 1
+                        value_len : u64 = 0
+                        value_done : bool = entry_pointer[value_start + value_len] == 0
+                        while value_done == false {
+                            value_len = value_len + 1
+                            value_done = entry_pointer[value_start + value_len] == 0
                         }
-                        false => {
-                            match entry_byte == 61 {
-                                true => {
-                                    matches_name = false
-                                    name_index = name_len
-                                }
-                                false => {
-                                    match entry_byte == name[name_index] {
-                                        true => { name_index = name_index + 1 }
-                                        false => {
-                                            matches_name = false
-                                            name_index = name_len
-                                        }
-                                    }
-                                }
+                        capacity : u64 = value_len
+                        match capacity == 0 {
+                            true => {
+                                capacity = 1
+                            }
+                            false => {
                             }
                         }
+                        storage : mut []mut u8 = alloc.alloc(u8, capacity)
+                        storage_pointer : ^u8 = @ptrCast(^u8, storage.ptr)
+                        match sys.pointer_to_int(storage_pointer) == 0 {
+                            true => {
+                                environment_unlock()
+                                return Error.out_of_memory
+                            }
+                            false => {
+                            }
+                        }
+                        copy_index : u64 = 0
+                        while copy_index < value_len {
+                            storage[copy_index] = entry_pointer[value_start + copy_index]
+                            copy_index = copy_index + 1
+                        }
+                        environment_unlock()
+                        return Value.found{storage[0..value_len]}
+                    }
+                    false => {
                     }
                 }
-                match matches_name {
+                match entry_index == MAX_TABLE_ENTRIES {
                     true => {
-                        match entry_pointer[name_len] == 61 {
-                            true => {
-                                value_start : u64 = name_len + 1
-                                value_len : u64 = 0
-                                value_done : bool = entry_pointer[value_start + value_len] == 0
-                                while value_done == false {
-                                    value_len = value_len + 1
-                                    value_done = entry_pointer[value_start + value_len] == 0
-                                }
-                                required^ = value_len
-                                output_pointer : ^u8 = @ptrCast(^u8, output)
-                                match sys.pointer_to_int(output_pointer) == 0 {
-                                    true => {
-                                        environment_unlock()
-                                        return 2
-                                    }
-                                    false => {}
-                                }
-                                match output_len < value_len {
-                                    true => {
-                                        environment_unlock()
-                                        return 2
-                                    }
-                                    false => {}
-                                }
-                                copy_index : u64 = 0
-                                while copy_index < value_len {
-                                    output[copy_index] = entry_pointer[value_start + copy_index]
-                                    copy_index = copy_index + 1
-                                }
-                                environment_unlock()
-                                return 0
-                            }
-                            false => {}
-                        }
+                        environment_unlock()
+                        return Error.unexpected
                     }
-                    false => {}
+                    false => {
+                    }
                 }
                 entry_index = entry_index + 1
             }
         }
     }
-    required^ = 0
     environment_unlock()
-    return 1
+    return Value.missing{}
+}
+
+pub fork_execve :: proc(
+    path: ^u8,
+    arguments: ^mut u8,
+) Error!u32 {
+    environment_lock()
+    base : ^mut u8 = environment_base()
+    raw :: sys.fork()
+    match raw == 0 {
+        true => {
+            _ = sys.execve(path, arguments, base)
+            sys.exit_group(127)
+            return Error.unexpected
+        }
+        false => {
+        }
+    }
+    environment_unlock()
+    match raw < 0 {
+        true => {
+            return linux_result.from_result(@intCast(i64, raw))
+        }
+        false => {
+            return @intCast(u32, raw)
+        }
+    }
 }

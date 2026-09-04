@@ -327,11 +327,9 @@ impl TypeScopeLowerer<'_> {
             } => self.lower_pointer(pointee, allocator.as_deref(), *mutable),
             syntax::TypeSyntax::Proc {
                 params,
-                c_variadic,
                 return_type,
                 ..
             } => Type::Proc {
-                c_variadic: *c_variadic,
                 params: params
                     .iter()
                     .map(|param| ProcTypeParam {

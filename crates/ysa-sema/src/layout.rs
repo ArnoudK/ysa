@@ -5,7 +5,7 @@ use crate::{
     StructDecl, StructInfo, StructLayout, StructTable, TargetLayout, Type, TypeLayout,
     normalize_decl_heads,
 };
-use ysa_diagnostics::Diagnostic;
+use ysa_diagnostics::{Diagnostic, Span};
 
 /// Public collect struct table from heads semantic operation.
 pub fn collect_struct_table_from_heads<'a>(
@@ -317,6 +317,22 @@ fn compute_struct_layout(
         layouts.insert(key.clone(), layout.clone());
         return Ok(layout);
     }
+    if matches!(decl.kind, AggregateKind::Union) && decl.fields.is_empty() {
+        return Err(LayoutError::EmptyUnion {
+            union_name: decl.name.to_string(),
+            span: decl.source_name.span,
+        });
+    }
+    if let Some(field) = decl.fields.iter().find(|field| {
+        matches!(decl.kind, AggregateKind::Union) && !is_supported_union_member(&field.ty)
+    }) {
+        return Err(LayoutError::UnsupportedUnionMember {
+            union_name: decl.name.to_string(),
+            field_name: field.name.clone(),
+            member_type: field.ty.display(),
+            span: field.definition_span,
+        });
+    }
     visiting.push(key.clone());
 
     let mut offset = 0u64;
@@ -357,14 +373,22 @@ fn compute_struct_layout(
                 });
             }
         };
-        offset = align_to(offset, field_layout.align);
+        let field_offset = if matches!(decl.kind, AggregateKind::Union) {
+            0
+        } else {
+            align_to(offset, field_layout.align)
+        };
         field_layouts.push(FieldLayout {
             name: field.name.clone(),
-            offset,
+            offset: field_offset,
             size: field_layout.size,
             align: field_layout.align,
         });
-        offset += field_layout.size;
+        offset = if matches!(decl.kind, AggregateKind::Union) {
+            offset.max(field_layout.size)
+        } else {
+            field_offset + field_layout.size
+        };
         max_align = max_align.max(field_layout.align);
     }
 
@@ -378,6 +402,26 @@ fn compute_struct_layout(
     };
     layouts.insert(key.clone(), layout.clone());
     Ok(layout)
+}
+
+fn is_supported_union_member(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Bool
+            | Type::I8
+            | Type::U8
+            | Type::I16
+            | Type::U16
+            | Type::I32
+            | Type::U32
+            | Type::I64
+            | Type::U64
+            | Type::USize
+            | Type::ISize
+            | Type::F32
+            | Type::F64
+            | Type::Flags { .. }
+    )
 }
 
 fn compute_type_layout_from_decls(
@@ -511,6 +555,16 @@ enum LayoutError {
         opaque_name: String,
         field_name: String,
     },
+    EmptyUnion {
+        union_name: String,
+        span: Span,
+    },
+    UnsupportedUnionMember {
+        union_name: String,
+        field_name: String,
+        member_type: String,
+        span: Span,
+    },
 }
 
 impl LayoutError {
@@ -545,6 +599,23 @@ impl LayoutError {
                     .find(|field| field.name == field_name)
                     .map(|field| field.definition_span)
                     .or(Some(decl.source_name.span)),
+            ),
+            LayoutError::EmptyUnion { union_name, span } => Diagnostic::invalid_union(
+                union_name,
+                "a union requires at least one member",
+                Some(span),
+            ),
+            LayoutError::UnsupportedUnionMember {
+                union_name,
+                field_name,
+                member_type,
+                span,
+            } => Diagnostic::invalid_union(
+                union_name,
+                format!(
+                    "member `{field_name}` has unsupported type `{member_type}`; union members must be scalar booleans, integers, floats, or flags"
+                ),
+                Some(span),
             ),
         }
     }

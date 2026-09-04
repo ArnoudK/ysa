@@ -28,6 +28,22 @@ pub enum NativeCAggregatePassMode {
     Split(Vec<NativeCAbiRegisterKind>),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Target-specific return convention for one native C aggregate.
+pub enum NativeCAggregateReturnMode {
+    /// Return through one or more explicit ABI register values.
+    Registers(NativeCAggregatePassMode),
+    /// Return the semantic aggregate directly, used for `AArch64` homogeneous float aggregates.
+    Aggregate,
+    /// Return through caller-provided storage passed as the target's hidden result pointer.
+    Indirect {
+        /// Aggregate size in bytes.
+        size: u64,
+        /// Aggregate ABI alignment in bytes.
+        align: u64,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RegisterClass {
     Integer,
@@ -79,6 +95,52 @@ where
     classify_sysv_x86_64_aggregate(aggregate.name.as_ref(), layout, &pieces, target)
 }
 
+/// Classifies how a native C aggregate is returned on the selected target.
+///
+/// # Errors
+///
+/// Returns an error when the aggregate layout is unavailable or unsupported by the target ABI.
+pub fn classify_native_c_aggregate_return_mode<'a, F>(
+    aggregate: &AggregateType,
+    target: Target,
+    lookup_fields: F,
+) -> Result<NativeCAggregateReturnMode, String>
+where
+    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+{
+    let mut pieces = Vec::new();
+    let layout = aggregate_layout(
+        &Type::Aggregate(aggregate.clone()),
+        0,
+        target,
+        lookup_fields,
+        &mut pieces,
+    )
+    .map_err(|message| format!("extern C aggregate ABI for `{}` {message}", aggregate.name))?;
+    if layout.size == 0 {
+        return Err(format!(
+            "for `{}` is not supported yet because empty extern C aggregates are not supported",
+            aggregate.name
+        ));
+    }
+    match target {
+        Target::LINUX_X86_64 if layout.size > 16 => Ok(NativeCAggregateReturnMode::Indirect {
+            size: layout.size,
+            align: layout.align,
+        }),
+        Target::LINUX_X86_64 => {
+            classify_sysv_x86_64_aggregate(aggregate.name.as_ref(), layout, &pieces, target)
+                .map(NativeCAggregateReturnMode::Registers)
+        }
+        Target::LINUX_AARCH64 => Ok(classify_aarch64_aggregate_return(layout, &pieces)),
+        _ => Err(format!(
+            "for `{}` is not supported yet on target `{}`",
+            aggregate.name,
+            target.name()
+        )),
+    }
+}
+
 /// Classifies native C aggregate fields without a declaration lookup.
 ///
 /// # Errors
@@ -93,6 +155,41 @@ pub fn classify_native_c_aggregate_fields_pass_mode(
     let layout = fields_layout(field_types, 0, target, |_aggregate| None, &mut pieces)
         .map_err(|message| format!("extern C aggregate ABI for `{aggregate_name}` {message}"))?;
     classify_sysv_x86_64_aggregate(aggregate_name, layout, &pieces, target)
+}
+
+/// Classifies a native C aggregate return from field types without a declaration lookup.
+///
+/// # Errors
+///
+/// Returns an error when a field layout or the resulting aggregate ABI is unsupported.
+pub fn classify_native_c_aggregate_fields_return_mode(
+    aggregate_name: &str,
+    field_types: &[Type],
+    target: Target,
+) -> Result<NativeCAggregateReturnMode, String> {
+    let mut pieces = Vec::new();
+    let layout = fields_layout(field_types, 0, target, |_aggregate| None, &mut pieces)
+        .map_err(|message| format!("extern C aggregate ABI for `{aggregate_name}` {message}"))?;
+    if layout.size == 0 {
+        return Err(format!(
+            "for `{aggregate_name}` is not supported yet because empty extern C aggregates are not supported"
+        ));
+    }
+    match target {
+        Target::LINUX_X86_64 if layout.size > 16 => Ok(NativeCAggregateReturnMode::Indirect {
+            size: layout.size,
+            align: layout.align,
+        }),
+        Target::LINUX_X86_64 => {
+            classify_sysv_x86_64_aggregate(aggregate_name, layout, &pieces, target)
+                .map(NativeCAggregateReturnMode::Registers)
+        }
+        Target::LINUX_AARCH64 => Ok(classify_aarch64_aggregate_return(layout, &pieces)),
+        _ => Err(format!(
+            "for `{aggregate_name}` is not supported yet on target `{}`",
+            target.name()
+        )),
+    }
 }
 
 /// Validates every type in a native C procedure signature.
@@ -120,7 +217,26 @@ where
     for ProcTypeParam { ty, .. } in params.iter() {
         validate_native_c_extern_type_support(ty, target, lookup_fields)?;
     }
-    validate_native_c_extern_type_support(return_type, target, lookup_fields)
+    validate_native_c_extern_return_type_support(return_type, target, lookup_fields)
+}
+
+fn validate_native_c_extern_return_type_support<'a, F>(
+    ty: &Type,
+    target: Target,
+    lookup_fields: F,
+) -> Result<(), String>
+where
+    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+{
+    match ty {
+        Type::Aggregate(aggregate) => {
+            classify_native_c_aggregate_return_mode(aggregate, target, lookup_fields).map(|_| ())
+        }
+        Type::FixedArray { .. } => {
+            Err("extern C procedures cannot return fixed arrays by value".to_string())
+        }
+        _ => validate_native_c_extern_type_support(ty, target, lookup_fields),
+    }
 }
 
 /// Returns whether an extern signature recursively exposes GC-managed storage.
@@ -276,6 +392,47 @@ fn classify_sysv_x86_64_aggregate(
     } else {
         NativeCAggregatePassMode::Split(regs)
     })
+}
+
+fn classify_aarch64_aggregate_return(
+    layout: Layout,
+    pieces: &[ScalarPiece],
+) -> NativeCAggregateReturnMode {
+    if is_aarch64_homogeneous_float_aggregate(pieces) {
+        return NativeCAggregateReturnMode::Aggregate;
+    }
+    if layout.size > 16 {
+        return NativeCAggregateReturnMode::Indirect {
+            size: layout.size,
+            align: layout.align,
+        };
+    }
+    let regs = (0..layout.size.div_ceil(8))
+        .map(|index| NativeCAbiRegisterKind::Integer {
+            size: if index == 0 && layout.size <= 8 {
+                layout.size
+            } else {
+                8
+            },
+        })
+        .collect::<Vec<_>>();
+    let mode = if regs.len() == 1 {
+        NativeCAggregatePassMode::Direct(regs[0])
+    } else {
+        NativeCAggregatePassMode::Split(regs)
+    };
+    NativeCAggregateReturnMode::Registers(mode)
+}
+
+fn is_aarch64_homogeneous_float_aggregate(pieces: &[ScalarPiece]) -> bool {
+    let Some(first) = pieces.first() else {
+        return false;
+    };
+    matches!(
+        first.kind,
+        ScalarPieceKind::Float32 | ScalarPieceKind::Float64
+    ) && (1..=4).contains(&pieces.len())
+        && pieces.iter().all(|piece| piece.kind == first.kind)
 }
 
 fn classify_eightbyte(

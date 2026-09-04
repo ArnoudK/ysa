@@ -384,7 +384,6 @@ fn insert_decl_info(table: &mut DeclTable, decl: &Decl, module_id: ModuleId) {
         }
         Decl::Proc(item) => {
             let ty = Type::Proc {
-                c_variadic: false,
                 params: item
                     .params
                     .iter()

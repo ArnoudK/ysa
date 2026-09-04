@@ -26,8 +26,8 @@ the optimized LLVM pipeline.
 
 ## Native ABI
 
-The backend lowers native calls, noncapturing C callbacks, C-variadic
-arguments, explicit exports, and supported scalar C definitions. Semantic and
+The backend lowers native calls, noncapturing C callbacks, explicit exports,
+and supported scalar C definitions. Semantic and
 MIR validation reject unsupported ABI shapes before object emission.
 
 The driver discovers the native linker, compiler, sysroot, runtime paths, and
@@ -58,6 +58,12 @@ is the only boundary that can depend on external memory and concurrency rules.
 `ysa-driver` links emitted objects with source-declared native inputs and the
 required YSA allocation runtime. Host binaries run directly. AArch64
 development runs can use an explicit runner or the discovered QEMU tool.
+
+Kernel-direct output uses one backend-generated CRT on both architectures. Its
+`_start` reads the initial stack and enters `ysa_kernel_main`. Static output has
+no ELF interpreter. Dynamic kernel-direct output uses PIC objects and a PIE
+link, embeds the configured target loader in `PT_INTERP`, and still links with
+`-nostdlib`. Shared outputs carry an explicit SONAME.
 
 Native checks run on matching x86_64 and AArch64 machines. QEMU is a
 supplemental AArch64 runner.

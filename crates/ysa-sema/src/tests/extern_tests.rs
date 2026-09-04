@@ -25,9 +25,46 @@ fn export_directive_resolves_a_local_runtime_procedure() {
     assert_eq!(export.symbol, "ysa_add");
     assert_eq!(export.decl_id, proc.decl_id);
     assert_eq!(export.canonical_path, proc.canonical_path);
+    assert!(export.aliases.is_empty());
+    assert!(!export.weak);
+    assert!(!export.hidden);
+    assert_eq!(export.section, None);
     assert_eq!(
         &source[export.reference_span.start..export.reference_span.end],
         "add"
+    );
+}
+
+#[test]
+fn export_directive_records_symbol_controls() {
+    let source = r#"
+        @export(.c, "ysa_value", value, [
+            .weak,
+            .hidden,
+            .section(".text.ysa_value"),
+            .alias("ysa_value_alias"),
+        ])
+        value :: proc() i32 { return 42 }
+    "#;
+    let analyzed = analyze(&parse(source).module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let [export] = analyzed.module.exports.as_slice() else {
+        panic!("expected exactly one native export");
+    };
+    assert!(export.weak);
+    assert!(export.hidden);
+    assert_eq!(export.section.as_deref(), Some(".text.ysa_value"));
+    let [alias] = export.aliases.as_slice() else {
+        panic!("expected exactly one native alias");
+    };
+    assert_eq!(alias.symbol, "ysa_value_alias");
+    assert_eq!(
+        &source[alias.span.start..alias.span.end],
+        "\"ysa_value_alias\""
     );
 }
 
@@ -39,6 +76,9 @@ fn invalid_export_directives_have_located_diagnostics() {
         "@export(.c, \"constant\", value) value :: 1",
         "@export(.c, \"main\", main) main :: proc() i32 { return 0 }",
         "@export(.c, \"generic\", helper) helper :: proc(T: type) void {}",
+        "@export(.c, \"bad_option\", helper, [.unknown]) helper :: proc() void {}",
+        "@export(.c, \"same\", helper, [.alias(\"same\")]) helper :: proc() void {}",
+        "@export(.c, \"duplicate\", helper, [.weak, .weak]) helper :: proc() void {}",
     ] {
         let analyzed = analyze(&parse(source).module);
         assert!(
@@ -79,6 +119,53 @@ fn duplicate_export_symbols_and_procedures_are_rejected() {
         })
         .count();
     assert_eq!(export_diagnostics, 2, "{:?}", analyzed.diagnostics);
+}
+
+#[test]
+fn global_assembly_directive_records_located_lines() {
+    let source = "@globalAsm([\".text\", \"ysa_entry:\"] )";
+    let analyzed = analyze(&parse(source).module);
+
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert_eq!(
+        analyzed
+            .module
+            .global_asm
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>(),
+        [".text", "ysa_entry:"]
+    );
+    assert_eq!(
+        &source[analyzed.module.global_asm[1].span.start..analyzed.module.global_asm[1].span.end],
+        "\"ysa_entry:\""
+    );
+}
+
+#[test]
+fn invalid_global_assembly_uses_have_located_diagnostics() {
+    for source in [
+        "@globalAsm()",
+        "@globalAsm(\"nop\")",
+        "@globalAsm([1])",
+        "main :: proc() void { @globalAsm([\"nop\"]) }",
+    ] {
+        let analyzed = analyze(&parse(source).module);
+        assert!(
+            analyzed.diagnostics.iter().any(|diagnostic| {
+                matches!(
+                    diagnostic.kind,
+                    ysa_diagnostics::DiagnosticKind::InvalidBuiltinUse { .. }
+                ) && diagnostic.span.is_some()
+            }),
+            "expected a located global assembly diagnostic for `{source}`: {:?}",
+            analyzed.diagnostics
+        );
+    }
 }
 
 #[test]
@@ -258,47 +345,6 @@ fn callback_lifetime_bindings_are_explicit_and_validate_userdata_storage() {
     );
 }
 
-#[test]
-fn c_variadic_calls_require_explicit_promotions() {
-    let accepted = analyze(
-        &parse(
-            r#"
-                printf :: @extern(.c, "printf", proc(format: ^u8, ..) i32)
-                main :: proc() i32 {
-                    return printf(@null(^u8), @cVarArg(7))
-                }
-            "#,
-        )
-        .module,
-    );
-    assert!(
-        accepted.diagnostics.is_empty(),
-        "{:?}",
-        accepted.diagnostics
-    );
-
-    let rejected = analyze(
-        &parse(
-            r#"
-                printf :: @extern(.c, "printf", proc(format: ^u8, ..) i32)
-                main :: proc() i32 {
-                    return printf(@null(^u8), 7)
-                }
-            "#,
-        )
-        .module,
-    );
-    assert!(
-        rejected.diagnostics.iter().any(|diagnostic| {
-            diagnostic
-                .message
-                .contains("every variadic argument wrapped in `@cVarArg(...)`")
-                && diagnostic.span.is_some()
-        }),
-        "{:?}",
-        rejected.diagnostics
-    );
-}
 #[test]
 fn extern_builtin_records_explicit_unsafe_gc_borrow() {
     let analyzed = analyze(

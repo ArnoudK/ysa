@@ -150,7 +150,6 @@ impl Database {
         let Type::Proc {
             params,
             return_type,
-            c_variadic,
         } = &fact.ty
         else {
             return None;
@@ -159,10 +158,7 @@ impl Database {
             .iter()
             .map(|param| format!("{}: {}", param.name, display_type(&param.ty)))
             .collect::<Vec<_>>();
-        let mut parameter_display = parameters.join(", ");
-        if *c_variadic {
-            parameter_display.push_str(", ..");
-        }
+        let parameter_display = parameters.join(", ");
         let label = format!("proc({}) {}", parameter_display, display_type(return_type));
         Some(SignatureHelp {
             label,

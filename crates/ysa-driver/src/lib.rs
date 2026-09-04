@@ -32,7 +32,7 @@ pub use toolchain::{host_target, parse_backend_name, parse_profile_name, parse_t
 pub use types::{
     BackendKind, BuildProfile, CompileMetrics, CompileOutput, LinkMode, NativeBuildArtifact,
     NativeBuildDefaults, NativeBuildError, NativeBuildMetrics, NativeBuildOptions,
-    NativeLibraryArtifact, NativeLibraryKind, NativeLlvmOptions, NativeRunOptions, NativeRunner,
-    NativeToolchain, NativeToolchainOptions, ProjectDependency, ProjectDependencySource,
-    ProjectExecutable, ProjectLibrary, ProjectManifest,
+    NativeLibraryArtifact, NativeLibraryKind, NativeLinkOptions, NativeLlvmOptions,
+    NativeRunOptions, NativeRunner, NativeToolchain, NativeToolchainOptions, ProjectDependency,
+    ProjectDependencySource, ProjectExecutable, ProjectLibrary, ProjectManifest,
 };

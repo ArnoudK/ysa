@@ -1284,3 +1284,146 @@ fn builds_and_runs_a_native_host_executable_with_mixed_float_plain_struct_abi() 
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
 }
+
+const C_AGGREGATE_RETURNS_SOURCE: &str = r"
+            #include <stdint.h>
+
+            typedef struct { uint8_t a, b, c; } Bytes3;
+            typedef struct { uint32_t a, b, c; } Triple;
+            typedef struct { float a, b, c, d; } Hfa4;
+            typedef struct { double scale; int32_t code; } Mixed;
+            typedef struct { uint64_t a, b, c; } Large;
+
+            Bytes3 c_make_bytes3(void) { return (Bytes3){1, 2, 3}; }
+            Triple c_make_triple(void) { return (Triple){10, 20, 30}; }
+            Hfa4 c_make_hfa4(void) { return (Hfa4){1.0f, 2.0f, 3.0f, 4.0f}; }
+            Mixed c_make_mixed(void) { return (Mixed){2.5, 9}; }
+            Large c_make_large(void) { return (Large){100, 200, 300}; }
+
+            extern Bytes3 ysa_make_bytes3(void);
+            extern Triple ysa_make_triple(void);
+            extern Hfa4 ysa_make_hfa4(void);
+            extern Mixed ysa_make_mixed(void);
+            extern Large ysa_make_large(void);
+
+            int validate_ysa_aggregate_returns(void) {
+                Bytes3 bytes = ysa_make_bytes3();
+                Triple triple = ysa_make_triple();
+                Hfa4 hfa = ysa_make_hfa4();
+                Mixed mixed = ysa_make_mixed();
+                Large large = ysa_make_large();
+
+                return bytes.a != 1 || bytes.b != 2 || bytes.c != 3
+                    || triple.a != 10 || triple.b != 20 || triple.c != 30
+                    || hfa.a != 1.0f || hfa.b != 2.0f || hfa.c != 3.0f || hfa.d != 4.0f
+                    || mixed.scale != 2.5 || mixed.code != 9
+                    || large.a != 100 || large.b != 200 || large.c != 300;
+            }
+        ";
+
+const YSA_AGGREGATE_RETURNS_SOURCE: &str = r#"
+            @link(@objectFile("./aggregate_returns.o"))
+
+            Bytes3 :: struct { a: u8, b: u8, c: u8 }
+            Triple :: struct { a: u32, b: u32, c: u32 }
+            Hfa4 :: struct { a: f32, b: f32, c: f32, d: f32 }
+            Mixed :: struct { scale: f64, code: i32 }
+            Large :: struct { a: u64, b: u64, c: u64 }
+
+            c_make_bytes3 :: @extern(.c, "c_make_bytes3", proc() Bytes3)
+            c_make_triple :: @extern(.c, "c_make_triple", proc() Triple)
+            c_make_hfa4 :: @extern(.c, "c_make_hfa4", proc() Hfa4)
+            c_make_mixed :: @extern(.c, "c_make_mixed", proc() Mixed)
+            c_make_large :: @extern(.c, "c_make_large", proc() Large)
+            validate_ysa_aggregate_returns :: @extern(.c, "validate_ysa_aggregate_returns", proc() i32)
+
+            @export(.c, "ysa_make_bytes3", make_bytes3)
+            @export(.c, "ysa_make_triple", make_triple)
+            @export(.c, "ysa_make_hfa4", make_hfa4)
+            @export(.c, "ysa_make_mixed", make_mixed)
+            @export(.c, "ysa_make_large", make_large)
+
+            make_bytes3 :: proc() Bytes3 {
+                return Bytes3.{a: 1, b: 2, c: 3}
+            }
+
+            make_triple :: proc() Triple {
+                return Triple.{a: 10, b: 20, c: 30}
+            }
+
+            make_hfa4 :: proc() Hfa4 {
+                return Hfa4.{a: 1.0, b: 2.0, c: 3.0, d: 4.0}
+            }
+
+            make_mixed :: proc() Mixed {
+                return Mixed.{scale: 2.5, code: 9}
+            }
+
+            make_large :: proc() Large {
+                return Large.{a: 100, b: 200, c: 300}
+            }
+
+            main :: proc() i32 {
+                bytes : Bytes3 : c_make_bytes3()
+                triple : Triple : c_make_triple()
+                hfa : Hfa4 : c_make_hfa4()
+                mixed : Mixed : c_make_mixed()
+                large : Large : c_make_large()
+
+                match hfa.a ==. 1.0 {
+                    true => {}
+                    false => { return 1 }
+                }
+                match hfa.b ==. 2.0 {
+                    true => {}
+                    false => { return 2 }
+                }
+                match hfa.c ==. 3.0 {
+                    true => {}
+                    false => { return 3 }
+                }
+                match hfa.d ==. 4.0 {
+                    true => {}
+                    false => { return 4 }
+                }
+                match mixed.scale ==. 2.5 {
+                    true => {}
+                    false => { return 5 }
+                }
+
+                sum : i32 = @intCast(i32, bytes.a) + @intCast(i32, bytes.b) + @intCast(i32, bytes.c) + @intCast(i32, triple.a) + @intCast(i32, triple.b) + @intCast(i32, triple.c) + mixed.code + @intCast(i32, large.a) + @intCast(i32, large.b) + @intCast(i32, large.c)
+                return sum - 675 + validate_ysa_aggregate_returns()
+            }
+        "#;
+
+#[test]
+fn builds_and_runs_bidirectional_native_c_aggregate_returns() {
+    let temp_dir = unique_temp_dir("ysa-driver-c-aggregate-return-abi-test").required();
+    fs::create_dir_all(&temp_dir).required();
+
+    let c_path = temp_dir.join("aggregate_returns.c");
+    let object_path = temp_dir.join("aggregate_returns.o");
+    fs::write(&c_path, C_AGGREGATE_RETURNS_SOURCE).required();
+    compile_c_object(&c_path, &object_path);
+
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(&source_path, YSA_AGGREGATE_RETURNS_SOURCE).required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(0), "{:?}", output.stderr);
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+}

@@ -688,6 +688,14 @@ pub struct MirFunction {
 pub struct MirExport {
     /// Exact native symbol name.
     pub symbol: String,
+    /// Additional native names for the same procedure.
+    pub aliases: Vec<String>,
+    /// Whether the symbol can be replaced by a strong definition at link time.
+    pub weak: bool,
+    /// Whether the symbol is hidden outside the linked object or image.
+    pub hidden: bool,
+    /// Optional native object section for the procedure body.
+    pub section: Option<String>,
     /// Export calling convention.
     pub abi: CallAbi,
     /// Source span of the export declaration.

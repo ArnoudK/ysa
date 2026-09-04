@@ -773,8 +773,6 @@ pub enum BuiltinKind {
     CallbackRetained,
     /// Declares an explicitly named native export.
     Export,
-    /// Promotes and marks one argument for a C-variadic call.
-    CVarArg,
     /// Constructs a callable from an environment-taking procedure and raw environment pointer.
     Closure,
     /// Returns the byte size of a fully laid-out type at compile time.
@@ -867,7 +865,6 @@ impl BuiltinKind {
             "callbackBorrowed" => Self::CallbackBorrowed,
             "callbackRetained" => Self::CallbackRetained,
             "export" => Self::Export,
-            "cVarArg" => Self::CVarArg,
             "closure" => Self::Closure,
             "sizeOf" => Self::SizeOf,
             "globalAsm" => Self::GlobalAsm,
@@ -929,7 +926,6 @@ impl BuiltinKind {
             Self::CallbackBorrowed => "callbackBorrowed",
             Self::CallbackRetained => "callbackRetained",
             Self::Export => "export",
-            Self::CVarArg => "cVarArg",
             Self::Closure => "closure",
             Self::SizeOf => "sizeOf",
             Self::GlobalAsm => "globalAsm",
@@ -1161,8 +1157,6 @@ pub enum TypeSyntax {
         params: Vec<ParamSyntax>,
         /// The `params_trailing_comma` component of this syntax form.
         params_trailing_comma: bool,
-        /// Whether this C procedure type accepts explicitly converted variadic arguments.
-        c_variadic: bool,
         /// The `return_type` component of this syntax form.
         return_type: Option<Box<TypeSyntax>>,
     },

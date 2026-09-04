@@ -1082,7 +1082,6 @@ fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
         }),
         Type::Proc {
             params,
-            c_variadic,
             return_type,
         } => Some(syntax::TypeSyntax::Proc {
             span,
@@ -1101,7 +1100,6 @@ fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
                 })
                 .collect(),
             params_trailing_comma: false,
-            c_variadic: *c_variadic,
             return_type: Some(Box::new(type_syntax_from_semantic_type(return_type)?)),
         }),
         Type::Aggregate(aggregate) => Some(type_syntax_from_aggregate_name(&aggregate.name, span)),

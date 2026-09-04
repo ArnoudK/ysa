@@ -1,2 +1,9 @@
-pub current :: @import("./current.ysa")
-pub backend :: current.dns
+current :: @import("./current.ysa")
+
+backend :: current.dns
+
+pub Error :: backend.Error
+
+pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
+    return backend.resolve_ipv4(hostname)
+}

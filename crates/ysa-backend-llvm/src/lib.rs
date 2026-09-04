@@ -57,6 +57,7 @@ mod kernel_alloc;
 mod lowering_helpers;
 mod module_setup;
 mod native_abi;
+mod native_exports;
 mod target;
 mod types_intrinsics;
 use debug_info::{
@@ -247,6 +248,9 @@ fn lower_module<'ctx>(
         lowerer
             .lower_functions()
             .map_err(|error| capture_failure(error, &llvm_module))?;
+        lowerer
+            .define_native_export_wrappers()
+            .map_err(|error| capture_failure(error, &llvm_module))?;
         if options.entry.wrapper {
             lowerer
                 .define_entry_wrapper()
@@ -261,7 +265,7 @@ fn lower_module<'ctx>(
             .define_kernel_allocators(options.entry.kernel_runtime.defines_runtime())
             .map_err(|error| capture_failure(error, &llvm_module))?;
         lowerer
-            .define_environment_accessor(options.entry.kernel_start)
+            .define_environment_accessor(options.entry.kernel_runtime.uses_kernel_allocators())
             .map_err(|error| capture_failure(error, &llvm_module))?;
         if options.entry.kernel_start {
             lowerer
@@ -373,6 +377,16 @@ enum ExternParamAbi<'ctx> {
     },
 }
 
+#[derive(Clone, Copy)]
+enum ExternReturnAbi<'ctx> {
+    Void,
+    Direct(BasicTypeEnum<'ctx>),
+    Indirect {
+        aggregate_ty: BasicTypeEnum<'ctx>,
+        align: u64,
+    },
+}
+
 struct FunctionLowerer<'ctx, 'a, 'mir, 'm> {
     module: &'a ModuleLowerer<'ctx, 'mir, 'm>,
     builder: &'a Builder<'ctx>,
@@ -466,8 +480,6 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             abi,
             safepoint,
             args,
-            c_variadic,
-            fixed_param_count,
             ..
         } = value
         else {
@@ -519,15 +531,25 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             return Ok(());
         }
 
+        self.declare_missing_native_c_call_target(function, ty, args, *safepoint, callee_symbol)
+    }
+
+    fn declare_missing_native_c_call_target(
+        &mut self,
+        function: &MirFunction,
+        return_type: &Type,
+        args: &[Operand],
+        safepoint: bool,
+        callee_symbol: String,
+    ) -> Result<(), BackendError> {
         let param_abi = args
             .iter()
-            .take(*fixed_param_count)
             .map(|operand| operand_type(function, operand, self.mir))
             .collect::<Result<Vec<_>, _>>()?
             .iter()
             .map(|ty| self.lower_extern_param_abi(ExternAbiKind::NativeC, ty))
             .collect::<Result<Vec<_>, _>>()?;
-        let param_types = param_abi
+        let mut param_types = param_abi
             .iter()
             .flat_map(|abi| match abi {
                 ExternParamAbi::Direct(ty) => vec![BasicMetadataTypeEnum::from(*ty)],
@@ -538,14 +560,33 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                     .collect(),
             })
             .collect::<Vec<_>>();
-        let fn_type = match self.lower_extern_return_type(ExternAbiKind::NativeC, ty)? {
-            Some(return_ty) => return_ty.fn_type(&param_types, *c_variadic),
-            None => self.context.void_type().fn_type(&param_types, *c_variadic),
+        let return_abi = self.lower_extern_return_abi(ExternAbiKind::NativeC, return_type)?;
+        if matches!(return_abi, ExternReturnAbi::Indirect { .. }) {
+            param_types.insert(
+                0,
+                self.context
+                    .ptr_type(AddressSpace::default())
+                    .as_basic_type_enum()
+                    .into(),
+            );
+        }
+        let fn_type = match return_abi {
+            ExternReturnAbi::Direct(return_ty) => return_ty.fn_type(&param_types, false),
+            ExternReturnAbi::Void | ExternReturnAbi::Indirect { .. } => {
+                self.context.void_type().fn_type(&param_types, false)
+            }
         };
         let llvm_function = self
             .module
             .add_function(callee_symbol.as_str(), fn_type, None);
-        self.set_gc_leaf_attribute(llvm_function, !*safepoint);
+        if let ExternReturnAbi::Indirect {
+            aggregate_ty,
+            align,
+        } = return_abi
+        {
+            self.apply_sret_function_attributes(llvm_function, aggregate_ty, align)?;
+        }
+        self.set_gc_leaf_attribute(llvm_function, !safepoint);
         self.symbol_function_values
             .insert(callee_symbol, llvm_function);
         Ok(())

@@ -195,8 +195,6 @@ fn keeps_calls_assigned_to_dead_locals() {
                             projections: PlaceProjections::new(),
                         },
                         value: Rvalue::Call {
-                            c_variadic: false,
-                            fixed_param_count: 0,
                             source: ysa_mir::SourceInfo {
                                 span: Span::new(0, 0),
                             },

@@ -25,7 +25,7 @@ test "std system wrappers expose process, terminal, and DNS behavior" {
     testing.assert(false)
     return
 }
-    testing.assert(process_id > 0)
+    testing.assert(process_id.value > 0)
     terminal_value :: terminal.is_terminal(io_value, -1) catch |_| {
     testing.assert(false)
     return

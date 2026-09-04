@@ -11,8 +11,8 @@ use std::{
 use serde::Deserialize;
 use ysa_diagnostics::Severity;
 use ysa_driver::{
-    BuildProfile, NativeBuildOptions, NativeToolchainOptions, build_native_executable,
-    compile_path, compile_path_for_target, host_target, parse_target_name,
+    BuildProfile, LinkMode, NativeBuildOptions, NativeLinkOptions, NativeToolchainOptions,
+    build_native_executable, compile_path, compile_path_for_target, host_target, parse_target_name,
 };
 use ysa_runtime::RuntimeValue;
 use ysa_target::Target;
@@ -95,6 +95,9 @@ struct E2eExpectation {
     args: Vec<String>,
     #[serde(default)]
     messages: Vec<String>,
+    #[serde(default)]
+    nolibc: bool,
+    dynamic_linker: Option<String>,
     interpreter: Option<bool>,
     interpreter_reason: Option<String>,
 }
@@ -357,6 +360,12 @@ fn run_execution_case(
     profile: BuildProfile,
     toolchain: &NativeToolchainOptions,
 ) -> Result<(), String> {
+    if case.expectation.dynamic_linker.is_some() && !case.expectation.nolibc {
+        return Err(format!(
+            "case `{}/{}` configures a dynamic linker without `nolibc = true`",
+            case.suite, case.name
+        ));
+    }
     if case.expectation.runs_in_interpreter() {
         run_interpreter_case(case, target)?;
     }
@@ -378,6 +387,19 @@ fn run_execution_case(
             output_path: Some(output_path),
             profile,
             toolchain: toolchain.clone(),
+            link_mode: if case.expectation.nolibc {
+                LinkMode::Kernel
+            } else {
+                LinkMode::Libc
+            },
+            link: NativeLinkOptions {
+                dynamic_linker: case
+                    .expectation
+                    .dynamic_linker
+                    .as_deref()
+                    .map(PathBuf::from),
+                ..NativeLinkOptions::default()
+            },
             ..NativeBuildOptions::default()
         },
     )

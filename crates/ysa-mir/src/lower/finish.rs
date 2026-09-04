@@ -39,6 +39,14 @@ pub(super) fn finish_lowered_function(
         canonical_path: proc.canonical_path.clone(),
         export: export.map(|export| crate::MirExport {
             symbol: export.symbol.clone(),
+            aliases: export
+                .aliases
+                .iter()
+                .map(|alias| alias.symbol.clone())
+                .collect(),
+            weak: export.weak,
+            hidden: export.hidden,
+            section: export.section.clone(),
             abi: crate::CallAbi::NativeC,
             span: export.span,
         }),

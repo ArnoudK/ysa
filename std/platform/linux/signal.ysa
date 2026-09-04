@@ -1,9 +1,66 @@
 pub sys :: @import("./arch.ysa").sys
 pub builtin :: @import("builtin")
 
+linux_result :: @import("./result.ysa")
+
+pub Error :: linux_result.Error
+
 pub SIGABRT :: 6
 
 pub SA_RESTORER :: 67108864
+KERNEL_SIGSET_BYTES :: 8
+
+pub Mask :: struct { bits : u64 }
+
+pub Change :: tag {
+    block : void,
+    unblock : void,
+    replace : void,
+}
+
+pub empty_mask :: proc() Mask { return Mask.{bits: 0} }
+
+signal_bit :: proc(signal_number: i32) Error!u64 {
+    match signal_number > 0 { false => { return Error.invalid_argument } true => {} }
+    match signal_number <= 64 { false => { return Error.invalid_argument } true => {} }
+    one : u64 = 1
+    return one bShl @intCast(u64, signal_number - 1)
+}
+
+pub mask_with :: proc(mask: Mask, signal_number: i32) Error!Mask {
+    bit := try signal_bit(signal_number)
+    return Mask.{bits: mask.bits bOr bit}
+}
+
+pub mask_without :: proc(mask: Mask, signal_number: i32) Error!Mask {
+    bit := try signal_bit(signal_number)
+    present : u64 = mask.bits bAnd bit
+    match present == bit {
+        true => { return Mask.{bits: mask.bits bXor bit} }
+        false => { return mask }
+    }
+}
+
+pub mask_contains :: proc(mask: Mask, signal_number: i32) Error!bool {
+    bit := try signal_bit(signal_number)
+    present : u64 = mask.bits bAnd bit
+    return present == bit
+}
+
+pub current_mask :: proc() Error!Mask {
+    old : mut u64 = 0
+    status : Error!void = linux_result.status(@intCast(i64, sys.rt_sigprocmask(0, @null(^u64), ^old, KERNEL_SIGSET_BYTES)))
+    match status { .err |err| => { return err } .ok => { return Mask.{bits: old} } }
+}
+
+pub update_mask :: proc(change: Change, mask: Mask) Error!Mask {
+    how : i32 = 0
+    match change { .block => { how = 0 } .unblock => { how = 1 } .replace => { how = 2 } }
+    requested : u64 = mask.bits
+    old : mut u64 = 0
+    status : Error!void = linux_result.status(@intCast(i64, sys.rt_sigprocmask(how, ^requested, ^old, KERNEL_SIGSET_BYTES)))
+    match status { .err |err| => { return err } .ok => { return Mask.{bits: old} } }
+}
 
 ; The x86_64 syscall ABI requires userspace to supply a restorer that calls
 ; rt_sigreturn when a handler finishes; other architectures use their vDSO.
@@ -22,7 +79,7 @@ install_handler_x86_64 :: proc(signal_number: i32, handler: proc(signal: i32) vo
         mask: 0,
     }
     raw : ^mut u8 = @ptrCast(^mut u8, ^action)
-    return sys.rt_sigaction(signal_number, raw, @null(^mut u8), 8)
+    return sys.rt_sigaction(signal_number, raw, @null(^mut u8), KERNEL_SIGSET_BYTES)
 }
 
 install_handler_generic :: proc(signal_number: i32, handler: proc(signal: i32) void) i32 {
@@ -33,11 +90,33 @@ install_handler_generic :: proc(signal_number: i32, handler: proc(signal: i32) v
         mask: 0,
     }
     raw : ^mut u8 = @ptrCast(^mut u8, ^action)
-    return sys.rt_sigaction(signal_number, raw, @null(^mut u8), 8)
+    return sys.rt_sigaction(signal_number, raw, @null(^mut u8), KERNEL_SIGSET_BYTES)
 }
 
-pub kill :: proc(pid: i32, signal_number: i32) i32 {
-    return sys.kill(pid, signal_number)
+pub raise :: proc(signal_number: i32) Error!void {
+    match signal_number > 0 {
+        false => {
+            return Error.invalid_argument
+        }
+        true => {
+        }
+    }
+    match signal_number <= 64 {
+        false => {
+            return Error.invalid_argument
+        }
+        true => {
+        }
+    }
+    pid : i32 = sys.getpid()
+    match pid > 0 {
+        false => {
+            return Error.unexpected
+        }
+        true => {
+        }
+    }
+    return linux_result.status(@intCast(i64, sys.kill(pid, signal_number)))
 }
 
 KernelSigAction :: struct {

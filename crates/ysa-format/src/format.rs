@@ -863,7 +863,6 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
         }
         TypeSyntax::Proc {
             params,
-            c_variadic,
             return_type,
             ..
         } => {
@@ -875,9 +874,6 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
                 out.push_str(&param.name);
                 out.push_str(": ");
                 format_type(out, &param.ty);
-            }
-            if *c_variadic {
-                out.push_str(", ..");
             }
             out.push(')');
             out.push(' ');

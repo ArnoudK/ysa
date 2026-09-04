@@ -928,7 +928,6 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         effects: &mut Vec<VmEffect>,
     ) -> Option<Type> {
         Some(Type::Proc {
-            c_variadic: false,
             params: params
                 .iter()
                 .map(|(name, ty)| {

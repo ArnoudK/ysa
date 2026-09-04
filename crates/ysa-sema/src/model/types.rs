@@ -109,8 +109,6 @@ pub enum Type {
     Proc {
         /// The `params` component of this semantic form.
         params: ProcTypeParams,
-        /// Whether an extern C procedure accepts additional `@cVarArg` arguments.
-        c_variadic: bool,
         /// The `return_type` component of this semantic form.
         return_type: Arc<Type>,
     },
@@ -324,9 +322,8 @@ impl Type {
             }
             Type::Proc {
                 params,
-                c_variadic,
                 return_type,
-            } => display_proc_type(params, *c_variadic, return_type),
+            } => display_proc_type(params, return_type),
             Type::DynamicProtocol(protocol) => format!("@protocol({})", protocol.name),
             Type::Aggregate(aggregate) | Type::Flags { aggregate, .. } => {
                 aggregate.name.to_string()
@@ -351,7 +348,7 @@ fn display_sequence_type(
     format!("{prefix}{allocator}{mutability}{}", element.display())
 }
 
-fn display_proc_type(params: &[ProcTypeParam], c_variadic: bool, return_type: &Type) -> String {
+fn display_proc_type(params: &[ProcTypeParam], return_type: &Type) -> String {
     let mut display = String::from("proc(");
     for (index, param) in params.iter().enumerate() {
         if index > 0 {
@@ -360,9 +357,6 @@ fn display_proc_type(params: &[ProcTypeParam], c_variadic: bool, return_type: &T
         display.push_str(&param.name);
         display.push_str(": ");
         display.push_str(&param.ty.display());
-    }
-    if c_variadic {
-        display.push_str(", ..");
     }
     display.push_str(") ");
     display.push_str(&return_type.display());

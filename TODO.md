@@ -32,15 +32,38 @@ executable example.
 
 The standard library is becoming a libc replacement that talks to the kernel
 directly through typed `@asm` syscall wrappers. Programs opt in per executable
-with `ysa build --nolibc`; the driver then links `-nostdlib -static`, skips the
-C entry shim, and emits a kernel-direct `_start` that calls the entry wrapper
-and terminates through `exit_group`.
+with `ysa build --nolibc`; the driver skips the C entry shim and emits a
+kernel-direct `_start` that calls the entry wrapper and terminates through
+`exit_group`. Output is static by default. An explicit target dynamic-linker
+path produces a PIE with the same YSA CRT and no implicit libc dependency.
 
 Layering, bottom-up:
 
 - `std/platform/linux/syscall_x86_64.ysa` and `syscall_aarch64.ysa` own every
   register choice and syscall number; failures are negative errno values in
-  the result register, so thread-local errno state is gone.
+  the result register, so thread-local errno state is gone. File reads and
+  writes and socket byte transfers validate and convert those results once at
+  the Linux platform boundary. They expose slices, host-order datagram
+  addresses, and typed `std.io.Error` results above it.
+- Current-process signal delivery validates signal numbers and converts the
+  zero-or-negative `kill` result at the Linux platform boundary; `std.signal`
+  no longer calls syscall veneers directly.
+- Signal masks use typed per-thread query and update operations over direct
+  `rt_sigprocmask`, returning the previous mask for explicit restoration.
+- Current and parent process identities are validated at the Linux boundary;
+  parent PID zero is represented as absence rather than a forged process ID.
+- Process creation stages owned NUL-terminated argv storage before `fork`,
+  keeps the child path to `execve` then `exit_group`, and waits for the exact
+  typed child identity. Shell execution uses this same implementation.
+- Environment lookup and mutation use a dedicated typed platform boundary.
+  Lookup allocates and copies from one locked snapshot; mutation remains
+  copy-on-write and invalid names or values return typed errors.
+- IPv4 DNS lookup accepts validated hostnames and returns typed resolver errors;
+  raw name pointers, status codes, query buffers, and DNS packet parsing remain
+  inside the Linux resolver boundary.
+- Clock reads and sleeps return typed platform results. Durations use monotonic
+  absolute deadlines, timestamps retain their clock identity, and
+  `clock_nanosleep` retries cannot accumulate relative-delay drift.
 - `std/platform/linux/arch.ysa` dispatches on the target architecture at
   compile time; upper layers see target-independent signatures.
 - `std/platform/linux/{file,time,terminal,event,net,process,sync,signal,dns}.ysa`
@@ -75,8 +98,8 @@ Run these commands before an alpha release:
 cargo fmt --all -- --check
 cargo fmt --manifest-path crates/ysa-kernel-gc-runtime/Cargo.toml -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --manifest-path crates/ysa-kernel-gc-runtime/Cargo.toml --target x86_64-unknown-linux-gnu -- -D warnings
-cargo clippy --manifest-path crates/ysa-kernel-gc-runtime/Cargo.toml --target aarch64-unknown-linux-gnu -- -D warnings
+cargo clippy --manifest-path crates/ysa-kernel-gc-runtime/Cargo.toml --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
+cargo clippy --manifest-path crates/ysa-kernel-gc-runtime/Cargo.toml --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
 cargo run -p xtask -- test-all-platforms
 cargo run -p xtask -- e2e-matrix --target x86_64-linux --release
 cargo run -p xtask -- e2e-matrix --target aarch64-linux --release

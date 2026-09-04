@@ -1,0 +1,6 @@
+status = 0
+stdout = ""
+stderr = ""
+nolibc = true
+interpreter = false
+interpreter_reason = "kernel-direct process identity syscalls are native-only"

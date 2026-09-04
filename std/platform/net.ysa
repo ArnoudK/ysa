@@ -1,2 +1,37 @@
 pub current :: @import("./current.ysa")
+
 pub backend :: current.net
+
+pub Error :: backend.Error
+
+pub Datagram :: backend.Datagram
+
+pub recv :: proc(
+    fd: i32,
+    out: []mut u8,
+) Error!u64 {
+    return backend.recv(fd, out)
+}
+
+pub send :: proc(
+    fd: i32,
+    bytes: []u8,
+) Error!u64 {
+    return backend.send(fd, bytes)
+}
+
+pub receive_from :: proc(
+    fd: i32,
+    out: []mut u8,
+) Error!Datagram {
+    return backend.receive_from(fd, out)
+}
+
+pub send_to :: proc(
+    fd: i32,
+    address: u32,
+    port: u16,
+    bytes: []u8,
+) Error!u64 {
+    return backend.send_to(fd, address, port, bytes)
+}

@@ -86,7 +86,6 @@ fn expect_thread_start(expr: &Expr, diagnostics: &mut Vec<Diagnostic>) -> bool {
         &expr.ty,
         Type::Proc {
             params,
-            c_variadic: false,
             return_type,
         } if params.len() == 1
             && raw_mut_pointer_to(&params[0], &Type::U8)

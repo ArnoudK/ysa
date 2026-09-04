@@ -151,6 +151,37 @@ fn emits_module_level_assembly() {
 }
 
 #[test]
+fn emits_native_symbol_controls() {
+    let source = r#"
+        @export(.c, "ysa_value", value, [
+            .weak,
+            .hidden,
+            .section(".text.ysa_value"),
+            .alias("ysa_value_alias"),
+        ])
+        value :: proc() i32 { return 42 }
+    "#;
+    let analysis = analyze(&parse(source).module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+
+    assert!(
+        ir.contains("define weak hidden i32 @ysa_value()")
+            && ir.contains("section \".text.ysa_value\""),
+        "{ir}"
+    );
+    assert!(
+        ir.contains("@ysa_value_alias = weak hidden alias i32 (), ptr @ysa_value"),
+        "{ir}"
+    );
+}
+
+#[test]
 fn aarch64_kernel_start_locates_environment_after_argv() {
     let options = CodegenOptions {
         target: Target::LINUX_AARCH64,
@@ -166,6 +197,46 @@ fn aarch64_kernel_start_locates_environment_after_argv() {
 
     assert!(ir.contains("add x2, x1, x0, lsl #3"), "{ir}");
     assert!(ir.contains("add x2, x2, 8"), "{ir}");
+}
+
+#[test]
+fn referenced_kernel_runtime_uses_kernel_environment_symbols() {
+    let source = r#"
+        environment_base :: @extern(.c, "ysa_environment_base", proc() ^mut u8)
+        environment_lock :: @extern(.c, "ysa_environment_lock", proc() void)
+        environment_unlock :: @extern(.c, "ysa_environment_unlock", proc() void)
+        environment_commit :: @extern(.c, "ysa_environment_commit", proc(replacement: ^mut u8) void)
+
+        main :: proc() i32 {
+            environment_lock()
+            base :: environment_base()
+            environment_commit(base)
+            environment_unlock()
+            return 0
+        }
+    "#;
+    let analysis = analyze(&parse(source).module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let options = CodegenOptions {
+        entry: EntryOptions {
+            wrapper: false,
+            kernel_start: false,
+            kernel_runtime: KernelRuntime::Referenced,
+        },
+        ..CodegenOptions::default()
+    };
+
+    let ir = emit_llvm_ir(&mir, &options).required();
+
+    assert!(ir.contains("@ysa_kernel_environ"), "{ir}");
+    assert!(ir.contains("@ysa_kernel_free"), "{ir}");
+    assert!(!ir.contains("@environ"), "{ir}");
+    assert!(!ir.contains("@free"), "{ir}");
 }
 
 #[test]
@@ -949,8 +1020,6 @@ fn demo_module() -> MirModule {
                             projections: PlaceProjections::new(),
                         },
                         value: Rvalue::Call {
-                            c_variadic: false,
-                            fixed_param_count: 0,
                             source: SourceInfo {
                                 span: ysa_diagnostics::Span::new(0, 0),
                             },

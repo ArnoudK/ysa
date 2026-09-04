@@ -1,6 +1,17 @@
 //! `ModuleLowerer` construction, declaration passes, and struct definition.
 
-use std::num::NonZeroU32;
+use std::{ffi::CString, num::NonZeroU32};
+
+use inkwell::{
+    GlobalVisibility,
+    llvm_sys::{
+        LLVMLinkage, LLVMVisibility,
+        core::{LLVMAddAlias2, LLVMSetLinkage, LLVMSetVisibility},
+    },
+    module::Linkage,
+    types::AsTypeRef,
+    values::AsValueRef,
+};
 
 use super::{
     AddressSpace, AggregateType, AllocatorKind, BackendError, BasicMetadataTypeEnum, BasicType,
@@ -101,7 +112,13 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
     pub(super) fn function_symbol_name(&self, function: &MirFunction) -> String {
         function.export.as_ref().map_or_else(
             || function.canonical_path.mangle(),
-            |export| export.symbol.clone(),
+            |export| {
+                if native_export_uses_direct_definition(export) {
+                    export.symbol.clone()
+                } else {
+                    function.canonical_path.mangle()
+                }
+            },
         )
     }
 
@@ -130,30 +147,8 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
 
     pub(super) fn declare_functions(&mut self) -> Result<(), BackendError> {
         self.mir_function_values.clear();
-        for function in &self.mir.functions {
-            let mut param_types = function
-                .locals
-                .iter()
-                .take(function.param_count)
-                .map(|local| self.lower_basic_type(&local.ty))
-                .collect::<Result<Vec<_>, _>>()?;
-            if self.function_uses_gc_hidden_param(function) {
-                param_types.push(self.context.ptr_type(AddressSpace::default()).into());
-            }
-            let param_types = param_types
-                .iter()
-                .copied()
-                .map(BasicMetadataTypeEnum::from)
-                .collect::<Vec<_>>();
-            let fn_type = match self.lower_return_type(&function.return_type)? {
-                Some(return_ty) => return_ty.fn_type(&param_types, false),
-                None => self.context.void_type().fn_type(&param_types, false),
-            };
-            let symbol_name = self.function_symbol_name(function);
-            let llvm_function = self.module.add_function(&symbol_name, fn_type, None);
-            self.configure_mir_function(function, llvm_function);
-            self.mir_function_values.push(llvm_function);
-        }
+        self.declare_mir_functions()?;
+        self.declare_native_export_wrappers()?;
         for function in &self.mir.functions {
             for block in &function.blocks {
                 for statement in &block.statements {
@@ -228,11 +223,76 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         Ok(())
     }
 
+    fn declare_mir_functions(&mut self) -> Result<(), BackendError> {
+        for function in &self.mir.functions {
+            let mut param_types = function
+                .locals
+                .iter()
+                .take(function.param_count)
+                .map(|local| self.lower_basic_type(&local.ty))
+                .collect::<Result<Vec<_>, _>>()?;
+            if self.function_uses_gc_hidden_param(function) {
+                param_types.push(self.context.ptr_type(AddressSpace::default()).into());
+            }
+            let param_types = param_types
+                .iter()
+                .copied()
+                .map(BasicMetadataTypeEnum::from)
+                .collect::<Vec<_>>();
+            let fn_type = match self.lower_return_type(&function.return_type)? {
+                Some(return_ty) => return_ty.fn_type(&param_types, false),
+                None => self.context.void_type().fn_type(&param_types, false),
+            };
+            let symbol_name = self.function_symbol_name(function);
+            let llvm_function = self.module.add_function(&symbol_name, fn_type, None);
+            self.configure_mir_function(function, llvm_function)?;
+            if function
+                .export
+                .as_ref()
+                .is_some_and(native_export_uses_direct_definition)
+            {
+                self.record_export_symbols(function, llvm_function);
+            }
+            self.mir_function_values.push(llvm_function);
+        }
+        Ok(())
+    }
+
+    pub(super) fn record_export_symbols(
+        &mut self,
+        function: &MirFunction,
+        llvm_function: FunctionValue<'ctx>,
+    ) {
+        let Some(export) = &function.export else {
+            return;
+        };
+        self.symbol_function_values
+            .insert(export.symbol.clone(), llvm_function);
+        for alias in &export.aliases {
+            self.symbol_function_values
+                .insert(alias.clone(), llvm_function);
+        }
+    }
+
     fn configure_mir_function(
         &self,
         function: &ysa_mir::MirFunction,
         llvm_function: inkwell::values::FunctionValue<'ctx>,
-    ) {
+    ) -> Result<(), BackendError> {
+        if function
+            .export
+            .as_ref()
+            .is_some_and(|export| !native_export_uses_direct_definition(export))
+        {
+            llvm_function.set_linkage(Linkage::Internal);
+        }
+        if let Some(export) = function
+            .export
+            .as_ref()
+            .filter(|export| native_export_uses_direct_definition(export))
+        {
+            self.configure_export_symbol(export, llvm_function)?;
+        }
         let requires_gc = function_requires_gc_statepoints(function) || function_uses_gc(function);
         let has_inline_asm = function_contains_inline_asm(function);
         if self.module_uses_gc() || requires_gc {
@@ -250,6 +310,63 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                 self.set_noinline_attribute(llvm_function);
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn configure_export_symbol(
+        &self,
+        export: &ysa_mir::MirExport,
+        llvm_function: FunctionValue<'ctx>,
+    ) -> Result<(), BackendError> {
+        if export.weak {
+            llvm_function.set_linkage(Linkage::WeakAny);
+        }
+        if export.hidden {
+            llvm_function
+                .as_global_value()
+                .set_visibility(GlobalVisibility::Hidden);
+        }
+        llvm_function.set_section(export.section.as_deref());
+        self.define_export_aliases(export, llvm_function)
+    }
+
+    fn define_export_aliases(
+        &self,
+        export: &ysa_mir::MirExport,
+        llvm_function: FunctionValue<'ctx>,
+    ) -> Result<(), BackendError> {
+        for alias in &export.aliases {
+            let alias_name = CString::new(alias.as_str()).map_err(|_| {
+                BackendError::InvalidMir(format!("native alias `{alias}` contains a null byte"))
+            })?;
+            // SAFETY: the module, function type, and aliasee belong to this LLVM
+            // context, and `alias_name` remains alive for the duration of the C call.
+            let llvm_alias = unsafe {
+                LLVMAddAlias2(
+                    self.module.as_mut_ptr(),
+                    llvm_function.get_type().as_type_ref(),
+                    0,
+                    llvm_function.as_value_ref(),
+                    alias_name.as_ptr(),
+                )
+            };
+            if llvm_alias.is_null() {
+                return Err(BackendError::Llvm(format!(
+                    "LLVM failed to create native alias `{alias}`"
+                )));
+            }
+            // SAFETY: `LLVMAddAlias2` returned a non-null global alias owned by
+            // this module; LLVM permits linkage and visibility on global aliases.
+            unsafe {
+                if export.weak {
+                    LLVMSetLinkage(llvm_alias, LLVMLinkage::LLVMWeakAnyLinkage);
+                }
+                if export.hidden {
+                    LLVMSetVisibility(llvm_alias, LLVMVisibility::LLVMHiddenVisibility);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn define_structs(&mut self) -> Result<(), BackendError> {
@@ -297,6 +414,10 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         }
         Ok(())
     }
+}
+
+pub(super) fn native_export_uses_direct_definition(export: &ysa_mir::MirExport) -> bool {
+    export.symbol == "_start" || export.aliases.iter().any(|alias| alias == "_start")
 }
 
 fn function_contains_inline_asm(function: &ysa_mir::MirFunction) -> bool {

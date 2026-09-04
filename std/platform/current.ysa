@@ -16,6 +16,8 @@ pub linux_event :: @import("./linux/event.ysa")
 
 pub linux_process :: @import("./linux/process.ysa")
 
+pub linux_environment :: @import("./linux/environment.ysa")
+
 pub linux_net :: @import("./linux/net.ysa")
 
 pub linux_dns :: @import("./linux/dns.ysa")
@@ -50,8 +52,12 @@ pub thread_for_target :: comptime proc() type {
     match builtin.target.os {
         .linux => {
             match builtin.runtime {
-                .hosted => { return linux_thread }
-                .kernel => { return linux_kernel_thread_identity }
+                .hosted => {
+                    return linux_thread
+                }
+                .kernel => {
+                    return linux_kernel_thread_identity
+                }
             }
         }
         _ => {
@@ -64,8 +70,12 @@ pub worker_thread_for_target :: comptime proc() type {
     match builtin.target.os {
         .linux => {
             match builtin.runtime {
-                .hosted => { return linux_thread }
-                .kernel => { return linux_kernel_thread }
+                .hosted => {
+                    return linux_thread
+                }
+                .kernel => {
+                    return linux_kernel_thread
+                }
             }
         }
         _ => {
@@ -103,6 +113,17 @@ pub process_for_target :: comptime proc() type {
         }
         _ => {
             @compileError("std.platform.process is not implemented for this target")
+        }
+    }
+}
+
+pub environment_for_target :: comptime proc() type {
+    match builtin.target.os {
+        .linux => {
+            return linux_environment
+        }
+        _ => {
+            @compileError("std.platform.environment is not implemented for this target")
         }
     }
 }
@@ -164,6 +185,8 @@ pub sync :: sync_for_target()
 pub event :: event_for_target()
 
 pub process :: process_for_target()
+
+pub environment :: environment_for_target()
 
 pub net :: net_for_target()
 

@@ -13,17 +13,15 @@ use ysa_target::Target;
 use crate::{
     compile::compile_path_source_with_target,
     config::{
-        load_project_config_for_input, merge_llvm_options, merge_toolchain_options,
-        resolve_llvm_target_options, target_config_key,
+        load_project_config_for_input, merge_link_options, merge_llvm_options,
+        merge_toolchain_options, resolve_llvm_target_options, target_config_key,
     },
-    entry::{
-        build_entry_shim, freestanding_start, validate_freestanding_entry, validate_native_entry,
-    },
+    entry::build_entry_shim,
     native_link::{
-        NativeLinkInputs, archive_static_library, build_alloc_runtime_for_output,
-        collect_link_directives, collect_native_link_inputs, default_library_output_path,
-        ensure_no_library_file_inputs, link_native_executable, link_relocatable_object,
-        link_shared_library,
+        NativeExecutableLink, NativeLinkInputs, archive_static_library,
+        build_alloc_runtime_for_output, collect_link_directives, collect_native_link_inputs,
+        default_library_output_path, ensure_no_library_file_inputs, link_native_executable,
+        link_relocatable_object, link_shared_library,
     },
     native_validation::{
         persist_backend_failure, validate_native_c_extern_signatures, validated_mir,
@@ -37,10 +35,13 @@ use crate::{
     types::{
         BackendKind, BuildProfile, CompileOutput, NativeBuildArtifact, NativeBuildDefaults,
         NativeBuildError, NativeBuildMetrics, NativeBuildOptions, NativeLibraryArtifact,
-        NativeLibraryKind, NativeLlvmOptions, NativeToolchain,
+        NativeLibraryKind, NativeLinkOptions, NativeLlvmOptions, NativeToolchain,
     },
 };
-
+mod link_policy;
+use link_policy::{
+    resolve_executable_startup, resolve_library_soname, validate_native_library_options,
+};
 /// Performs the driver `build_defaults_for_input` operation.
 ///
 /// # Errors
@@ -114,24 +115,16 @@ fn build_native_executable_impl(
         llvm: merged_llvm,
         toolchain,
         link_inputs,
+        link,
     } = prepare_native_modules(input_path, root_source, options)?;
     let main_mir = output.mir.as_ref().ok_or_else(|| {
         NativeBuildError::Unsupported(
             "compilation completed without diagnostics but produced no MIR".to_string(),
         )
     })?;
-    // A procedure exported as `_start` makes the executable freestanding: it
-    // owns process startup, so no host entry shim, entry wrapper, or YSA
-    // runtime archive is linked.
-    let freestanding = freestanding_start(main_mir).is_some();
-    // Kernel link mode keeps the entry wrapper but replaces the C runtime with
-    // a generated kernel-direct `_start` and kernel runtime providers.
-    let kernel_direct = options.link_mode == LinkMode::Kernel && !freestanding;
-    if let Some(start) = freestanding_start(main_mir) {
-        validate_freestanding_entry(start)?;
-    } else {
-        validate_native_entry(main_mir)?;
-    }
+    let startup = resolve_executable_startup(main_mir, options, &link)?;
+    let freestanding = startup.mode == StartupMode::Freestanding;
+    let kernel_direct = startup.mode == StartupMode::Kernel;
 
     let executable_path = match &options.output_path {
         Some(path) => path.clone(),
@@ -169,24 +162,31 @@ fn build_native_executable_impl(
             &object_path,
             temp_dir,
             cache_dir.as_deref(),
-            if freestanding {
-                StartupMode::Freestanding
-            } else if kernel_direct {
-                StartupMode::Kernel
-            } else {
-                StartupMode::Host
-            },
+            startup.mode,
         )?;
         let object_emission_duration = object_emission_started.elapsed();
 
         let link_started = Instant::now();
+        let executable_link = if freestanding {
+            NativeExecutableLink::StaticOwnedStartup
+        } else if kernel_direct {
+            match startup.dynamic_linker {
+                Some(dynamic_linker) => {
+                    NativeExecutableLink::DynamicOwnedStartup { dynamic_linker }
+                }
+                None => NativeExecutableLink::StaticOwnedStartup,
+            }
+        } else {
+            NativeExecutableLink::Hosted {
+                shim_path: &shim_path,
+            }
+        };
         link_native_executable(
             &toolchain,
             &object_paths,
             &link_inputs,
             alloc_runtime_archive.as_deref(),
-            &shim_path,
-            freestanding || kernel_direct,
+            executable_link,
             &executable_path,
         )?;
         let link_duration = link_started.elapsed();
@@ -211,6 +211,7 @@ struct PreparedNativeModules {
     llvm: NativeLlvmOptions,
     toolchain: NativeToolchain,
     link_inputs: NativeLinkInputs,
+    link: NativeLinkOptions,
 }
 
 fn prepare_native_modules(
@@ -237,7 +238,14 @@ fn prepare_native_modules(
         }
     }
     let merged_toolchain = merge_toolchain_options(project_target, &options.toolchain);
-    let merged_llvm = merge_llvm_options(project_target, &options.llvm)?;
+    let merged_link = merge_link_options(project_target, &options.link);
+    let mut merged_llvm = merge_llvm_options(project_target, &options.llvm)?;
+    if options.link_mode == LinkMode::Kernel
+        && merged_link.dynamic_linker.is_some()
+        && merged_llvm.reloc_model.is_none()
+    {
+        merged_llvm.reloc_model = Some(LlvmRelocationModel::Pic);
+    }
     let toolchain = resolve_toolchain(options.target, &merged_toolchain)?;
     let runtime = match options.link_mode {
         LinkMode::Libc => BuiltinRuntime::Hosted,
@@ -270,6 +278,7 @@ fn prepare_native_modules(
         llvm: merged_llvm,
         toolchain,
         link_inputs,
+        link: merged_link,
     })
 }
 
@@ -284,16 +293,13 @@ pub fn build_native_library(
     kind: NativeLibraryKind,
     options: &NativeBuildOptions,
 ) -> Result<NativeLibraryArtifact, NativeBuildError> {
-    if options.link_mode == LinkMode::Kernel {
-        return Err(NativeBuildError::Unsupported(
-            "kernel-direct linkage is only supported for executables".to_string(),
-        ));
-    }
+    validate_native_library_options(kind, options)?;
     let PreparedNativeModules {
         output,
         mut llvm,
         toolchain,
         link_inputs,
+        link,
     } = prepare_native_modules(input_path, None, options)?;
     if matches!(kind, NativeLibraryKind::Shared) && llvm.reloc_model.is_none() {
         llvm.reloc_model = Some(LlvmRelocationModel::Pic);
@@ -305,6 +311,7 @@ pub fn build_native_library(
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
     }
+    let soname = resolve_library_soname(input_path, kind, &link, &output_path)?;
     with_unique_temp_dir("ysa-native-library", |temp_dir| {
         let root_object_path =
             temp_dir.join(format!("root.{}", native_object_extension(options.target)?));
@@ -342,10 +349,11 @@ pub fn build_native_library(
             NativeLibraryKind::Shared => link_shared_library(
                 &toolchain,
                 &object_paths,
-                &link_inputs.object_files,
-                &link_inputs.library_files,
+                &link_inputs,
                 runtime_archive.as_deref(),
-                &link_inputs.system_libraries,
+                soname.as_deref().ok_or_else(|| {
+                    NativeBuildError::Config("shared output is missing its soname".to_string())
+                })?,
                 &output_path,
             )?,
         }

@@ -1,23 +1,30 @@
 pub platform :: @import("./platform/process.ysa")
+
 io :: @import("./io.ysa")
 
 pub Error :: error {
     canceled,
+    invalid_argument,
+    out_of_memory,
     launch_failed,
 }
 
+pub ProcessId :: platform.ProcessId
+
+pub ParentId :: platform.ParentId
+
 check_canceled :: proc(io_value: io.Io) Error!void {
-    io.check_canceled(io_value) catch |err| { return Error.canceled }
+    io.check_canceled(io_value) catch |err| {
+    return Error.canceled
+}
     return
 }
 
 pub Exit :: struct {
     raw_status : i32,
-
     pub exited :: proc(self: Exit) bool {
         return self.raw_status bAnd 127 == 0
     }
-
     pub code :: proc(self: Exit) ?u8 {
         match self.exited() {
             true => {
@@ -33,88 +40,107 @@ pub Exit :: struct {
 
 pub Command :: struct {
     executable : string,
-    arguments : []mut string,
-
-    pub run :: proc(self: Command, io_value: io.Io, alloc: Allocator) Error!Exit {
+    arguments : []string,
+    pub run :: proc(
+    self: Command,
+    io_value: io.Io,
+    alloc: Allocator,
+) Error!Exit {
         try check_canceled(io_value)
-        argument_pointers : mut []mut platform.backend.ArgumentPointer = alloc.alloc(platform.backend.ArgumentPointer, self.arguments.len + 2)
-        argument_pointers[0] = platform.backend.ArgumentPointer.{value: self.executable.ptr}
-        index : u64 = 0
-        while index < self.arguments.len {
-            argument_pointers[index + 1] = platform.backend.ArgumentPointer.{value: self.arguments[index].ptr}
-            index = index + 1
+        child := platform.spawn(self.executable, self.arguments, alloc) catch |err| {
+    match err {
+        .invalid_argument => {
+            return Error.invalid_argument
         }
-        argument_pointers[self.arguments.len + 1] = platform.backend.ArgumentPointer.{value: @null([*]u8)}
-
-        child :: platform.backend.fork()
-        match child < 0 {
-            true => {
-                alloc.free(argument_pointers)
-                return Error.launch_failed
-            }
-            false => {}
+        .out_of_memory => {
+            return Error.out_of_memory
         }
-        match child == 0 {
-            true => {
-                argument_bytes : ^mut u8 = @ptrCast(^mut u8, argument_pointers.ptr)
-                argument_head : ^mut platform.backend.ArgumentPointer = @ptrCast(^mut platform.backend.ArgumentPointer, argument_bytes)
-                _ = platform.backend.execv(self.executable.ptr, argument_head)
-                platform.backend.child_exit(127)
-            }
-            false => {}
+        _ => {
+            return Error.launch_failed
         }
-
+    }
+}
         status : mut i32 = 0
-        waited : i32 = platform.backend.waitpid(child, ^status, 0)
-        retrying : bool = true
-        while retrying {
-            match waited < 0 {
-                true => {
-                    interrupted :: 0 - waited == platform.backend.EINTR
-                    match interrupted {
-                        true => {
-                            try check_canceled(io_value)
-                            waited = platform.backend.waitpid(child, ^status, 0)
+        waiting : bool = true
+        canceled : bool = false
+        while waiting {
+            waited : platform.Error!platform.WaitResult = platform.wait(child)
+            match waited {
+                .err |err| => {
+                    match err {
+                        .interrupted => {
+                            cancellation : Error!void = check_canceled(io_value)
+                            match cancellation {
+                                .err |_| => {
+                                    canceled = true
+                                }
+                                .ok => {
+                                }
+                            }
                         }
-                        false => {
-                            alloc.free(argument_pointers)
+                        _ => {
                             return Error.launch_failed
                         }
                     }
                 }
-                false => { retrying = false }
+                .ok |completed| => {
+                    status = completed.raw_status
+                    waiting = false
+                }
             }
         }
-        alloc.free(argument_pointers)
-        return Exit.{raw_status: status}
+        match canceled {
+            true => {
+                return Error.canceled
+            }
+            false => {
+            }
+        }
+        return Exit.{
+    raw_status: status,
+}
     }
 }
 
-pub command :: proc(executable: string, arguments: []mut string) Command {
-    return Command.{executable: executable, arguments: arguments}
+pub command :: proc(
+    executable: string,
+    arguments: []string,
+) Command {
+    return Command.{
+    executable: executable,
+    arguments: arguments,
+}
 }
 
-pub id :: proc(io_value: io.Io) Error!i32 {
+pub id :: proc(io_value: io.Io) Error!ProcessId {
     try check_canceled(io_value)
-    return platform.backend.getpid()
+    return platform.id() catch |_| {
+    return Error.launch_failed
+}
 }
 
-pub parent_id :: proc(io_value: io.Io) Error!i32 {
+pub parent_id :: proc(io_value: io.Io) Error!ParentId {
     try check_canceled(io_value)
-    return platform.backend.getppid()
+    return platform.parent_id() catch |_| {
+    return Error.launch_failed
+}
 }
 
-pub run_shell :: proc(io_value: io.Io, command: string) Error!Exit {
-    try check_canceled(io_value)
-    status :: platform.backend.system(command.ptr)
-    match status == -1 {
-        true => {
-            return Error.launch_failed
-        }
-        false => {
-            return Exit.{raw_status: status}
-        }
-    }
+pub run_shell :: proc(
+    io_value: io.Io,
+    alloc: Allocator,
+    command_text: string,
+) Error!Exit {
+    arguments : mut []mut string = alloc.alloc(string, 2)
+    arguments[0] = "-c"
+    arguments[1] = command_text
+    shell :: command("/bin/sh", arguments)
+    result := shell.run(io_value, alloc) catch |err| {
+    alloc.free(arguments)
+    return err
+}
+    alloc.free(arguments)
+    return result
 }
 
 pub exit :: proc(status: u8) void {

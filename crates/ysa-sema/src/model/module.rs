@@ -45,6 +45,14 @@ pub struct ExportDecl {
     pub abi: AbiKind,
     /// Exact native symbol name.
     pub symbol: String,
+    /// Additional native names for the same procedure.
+    pub aliases: Vec<ExportAlias>,
+    /// Whether the symbol can be replaced by a strong definition at link time.
+    pub weak: bool,
+    /// Whether the symbol is hidden outside the linked object or image.
+    pub hidden: bool,
+    /// Optional native object section for the procedure body.
+    pub section: Option<String>,
     /// Procedure declaration identity.
     pub decl_id: DeclId,
     /// Canonical procedure identity.
@@ -52,6 +60,15 @@ pub struct ExportDecl {
     /// Span of the referenced procedure name in the export directive.
     pub reference_span: Span,
     /// Span of the complete export directive.
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// One validated native alias attached to an exported procedure.
+pub struct ExportAlias {
+    /// Exact native alias name.
+    pub symbol: String,
+    /// Source range of the alias string literal.
     pub span: Span,
 }
 

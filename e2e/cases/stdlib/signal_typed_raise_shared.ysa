@@ -1,0 +1,24 @@
+std :: @import("std")
+
+pub run :: proc() i32 {
+    io_value :: std.io.sync()
+    std.signal.raise(io_value, std.signal.resume) catch |_| {
+    return 1
+}
+    invalid : std.signal.Error!void = std.signal.raise(io_value, 0)
+    match invalid {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                    return 0
+                }
+                _ => {
+                    return 2
+                }
+            }
+        }
+        .ok => {
+            return 3
+        }
+    }
+}

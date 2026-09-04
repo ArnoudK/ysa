@@ -13,7 +13,7 @@ use ysa_sema::{
     ComptimeModuleInput, LinkDirective, LinkDirectiveKind, ModuleKey,
     collect_link_directives_with_modules,
 };
-use ysa_target::{Target, TargetOs};
+use ysa_target::Target;
 
 use crate::{
     alloc_runtime_usage::{module_uses_alloc_runtime, module_uses_gc_runtime},
@@ -25,6 +25,12 @@ use crate::{
         BuildProfile, CompileOutput, NativeBuildError, NativeBuildOptions, NativeLibraryKind,
         NativeToolchain,
     },
+};
+
+mod elf;
+pub(crate) use elf::{
+    NativeExecutableLink, link_native_executable, link_shared_library, shared_library_soname,
+    validate_dynamic_linker,
 };
 
 pub(crate) fn ensure_no_library_file_inputs(
@@ -86,31 +92,6 @@ pub(crate) fn archive_static_library(
     run_native_output_command(&mut command)
 }
 
-pub(crate) fn link_shared_library(
-    toolchain: &NativeToolchain,
-    object_paths: &[PathBuf],
-    declared_objects: &[PathBuf],
-    declared_libraries: &[PathBuf],
-    runtime_archive: Option<&Path>,
-    system_libraries: &[String],
-    output_path: &Path,
-) -> Result<(), NativeBuildError> {
-    let mut command = native_linker_command(toolchain)?;
-    command
-        .arg("-shared")
-        .args(object_paths)
-        .args(declared_objects)
-        .args(declared_libraries);
-    if let Some(runtime_archive) = runtime_archive {
-        command.arg(runtime_archive);
-    }
-    for library in system_libraries {
-        command.arg(format!("-l{library}"));
-    }
-    command.arg("-o").arg(output_path);
-    run_native_output_command(&mut command)
-}
-
 fn native_linker_command(toolchain: &NativeToolchain) -> Result<Command, NativeBuildError> {
     let mut command = Command::new(&toolchain.linker);
     if linker_accepts_clang_target_flag(&toolchain.linker) {
@@ -165,52 +146,6 @@ pub(crate) fn build_alloc_runtime_for_output(
     } else {
         Ok(None)
     }
-}
-
-pub(crate) fn link_native_executable(
-    toolchain: &NativeToolchain,
-    object_paths: &[PathBuf],
-    link_inputs: &NativeLinkInputs,
-    gc_runtime_archive: Option<&Path>,
-    shim_path: &Path,
-    freestanding: bool,
-    executable_path: &Path,
-) -> Result<(), NativeBuildError> {
-    let target_triple = native_target_triple(toolchain.target)?;
-    let mut command = Command::new(&toolchain.linker);
-    if linker_accepts_clang_target_flag(&toolchain.linker) {
-        command.arg(format!("--target={target_triple}"));
-    }
-    if let Some(sysroot) = toolchain.sysroot.as_deref() {
-        command.arg(format!("--sysroot={}", sysroot.display()));
-    }
-    if matches!(toolchain.target.os(), TargetOs::Linux) {
-        command.arg("-no-pie");
-    }
-    if freestanding {
-        // The program owns startup and every runtime symbol; nothing from the
-        // host libc or its start files may leak in.
-        command.arg("-nostdlib");
-        command.arg("-static");
-    } else {
-        command.arg(shim_path);
-    }
-    command.args(object_paths);
-    command.args(&link_inputs.object_files);
-    command.args(&link_inputs.library_files);
-    if let Some(gc_runtime_archive) = gc_runtime_archive {
-        command.arg(gc_runtime_archive);
-    }
-    if freestanding && gc_runtime_archive.is_some() {
-        command.arg("-Wl,-T");
-        command.arg(kernel_gc_linker_script()?);
-    }
-    for library in &link_inputs.system_libraries {
-        command.arg(format!("-l{library}"));
-    }
-    command.arg("-o");
-    command.arg(executable_path);
-    run_native_output_command(&mut command)
 }
 
 pub(crate) fn collect_link_directives(

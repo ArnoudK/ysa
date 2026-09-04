@@ -53,6 +53,12 @@ Create an IO capability with `std.io.sync()` or `std.io.threaded(alloc)`.
 File, network, timer, sleep, and wait operations receive this value.
 Allocation remains a separate explicit capability.
 
+`Io.now(clock)` returns a timestamp that retains its clock identity. Duration
+sleeps use `CLOCK_MONOTONIC`; zero completes immediately and negative durations
+return `invalid_argument`. Deadline sleeps use `clock_nanosleep` with an
+absolute real, awake, or boot timestamp. CPU-clock deadlines are rejected.
+Interrupted sleeps check cancellation and retry the same absolute deadline.
+
 ## Transfers And Buffers
 
 Reads and writes can complete short. A zero-byte read means EOF when the reader
@@ -141,9 +147,26 @@ Public platform modules select the Linux implementations for x86_64 and
 AArch64. Capability-specific modules contain file, time, thread, event, network,
 process, signal, and terminal declarations.
 
-Higher standard-library modules translate platform failures immediately.
-Cleanup cannot overwrite the error from the failed operation. The compiler
-does not contain an alternate IO implementation.
+The raw syscall veneers are the only file or socket byte-transfer layer that
+accepts a pointer and length. `std.platform.file.read` and `write` and
+`std.platform.net.recv`, `send`, `receive_from`, and `send_to` accept slices and
+return typed errors and byte counts. Datagram receives return the source IPv4
+address and port in host order instead of exposing mutable kernel address
+outputs. One Linux result decoder validates the kernel error range and each
+successful byte count. Cleanup cannot overwrite the error from the failed
+operation. The compiler does not contain an alternate IO implementation.
+
+Current-process signal delivery also crosses this boundary. The platform
+validates signal numbers and converts the zero-or-negative Linux status into a
+typed `std.io.Error!void` result.
+
+Signal-mask queries and updates expose nominal values and typed errors. Raw
+kernel mask pointers and the fixed eight-byte ABI size remain in the Linux
+syscall layer; masks apply to the calling thread.
+
+Clock reads return `Timespec` values and absolute sleeps return typed status at
+the platform boundary; mutable output pointers and raw errno integers remain in
+the architecture-specific syscall veneers.
 
 `std.sync` is separate from `std.io`. It exposes allocator-owned opaque mutex
 and condition handles. Lock, unlock, wait, signal, and broadcast receive `Io`.

@@ -1,10 +1,19 @@
-use inkwell::types::BasicTypeEnum;
+use std::num::NonZeroU32;
+
+use inkwell::{
+    attributes::{Attribute, AttributeLoc},
+    builder::Builder,
+    types::{AnyType, BasicTypeEnum},
+    values::{BasicValueEnum, CallSiteValue, FunctionValue},
+};
 use ysa_sema::{
-    AggregateType, NativeCAbiRegisterKind, NativeCAggregatePassMode, Type,
-    classify_native_c_aggregate_pass_mode,
+    AggregateType, NativeCAbiRegisterKind, NativeCAggregatePassMode, NativeCAggregateReturnMode,
+    Type, classify_native_c_aggregate_pass_mode, classify_native_c_aggregate_return_mode,
 };
 
-use crate::{BackendError, ExternAbiKind, ExternParamAbi, ModuleLowerer, mir_struct_shape};
+use crate::{
+    BackendError, ExternAbiKind, ExternParamAbi, ExternReturnAbi, ModuleLowerer, mir_struct_shape,
+};
 
 impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
     pub(super) fn lower_extern_param_abi(
@@ -17,15 +26,15 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         }
     }
 
-    pub(super) fn lower_extern_return_type(
+    pub(super) fn lower_extern_return_abi(
         &self,
         abi: ExternAbiKind,
         ty: &Type,
-    ) -> Result<Option<BasicTypeEnum<'ctx>>, BackendError> {
+    ) -> Result<ExternReturnAbi<'ctx>, BackendError> {
         match ty {
-            Type::Unit => Ok(None),
+            Type::Unit => Ok(ExternReturnAbi::Void),
             _ => match abi {
-                ExternAbiKind::NativeC => self.lower_native_c_return_abi_type(ty).map(Some),
+                ExternAbiKind::NativeC => self.lower_native_c_return_abi(ty),
             },
         }
     }
@@ -42,17 +51,15 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         }
     }
 
-    fn lower_native_c_return_abi_type(
-        &self,
-        ty: &Type,
-    ) -> Result<BasicTypeEnum<'ctx>, BackendError> {
+    fn lower_native_c_return_abi(&self, ty: &Type) -> Result<ExternReturnAbi<'ctx>, BackendError> {
         match ty {
-            Type::Aggregate(aggregate) => self.lower_native_c_aggregate_return_abi_type(aggregate),
-            Type::Proc { .. } => Ok(self
-                .context
-                .ptr_type(inkwell::AddressSpace::default())
-                .into()),
-            _ => self.lower_basic_type(ty),
+            Type::Aggregate(aggregate) => self.lower_native_c_aggregate_return_abi(aggregate),
+            Type::Proc { .. } => Ok(ExternReturnAbi::Direct(
+                self.context
+                    .ptr_type(inkwell::AddressSpace::default())
+                    .into(),
+            )),
+            _ => self.lower_basic_type(ty).map(ExternReturnAbi::Direct),
         }
     }
 
@@ -77,19 +84,30 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         }
     }
 
-    fn lower_native_c_aggregate_return_abi_type(
+    fn lower_native_c_aggregate_return_abi(
         &self,
         aggregate: &AggregateType,
-    ) -> Result<BasicTypeEnum<'ctx>, BackendError> {
-        match self.classify_native_c_aggregate_pass_mode(aggregate)? {
-            NativeCAggregatePassMode::Direct(reg) => self.register_abi_type(reg),
-            NativeCAggregatePassMode::Split(regs) => {
+    ) -> Result<ExternReturnAbi<'ctx>, BackendError> {
+        match self.classify_native_c_aggregate_return_mode(aggregate)? {
+            NativeCAggregateReturnMode::Registers(NativeCAggregatePassMode::Direct(reg)) => {
+                self.register_abi_type(reg).map(ExternReturnAbi::Direct)
+            }
+            NativeCAggregateReturnMode::Registers(NativeCAggregatePassMode::Split(regs)) => {
                 let field_types = regs
                     .into_iter()
                     .map(|reg| self.register_abi_type(reg))
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok(self.context.struct_type(&field_types, false).into())
+                Ok(ExternReturnAbi::Direct(
+                    self.context.struct_type(&field_types, false).into(),
+                ))
             }
+            NativeCAggregateReturnMode::Aggregate => self
+                .lower_basic_type(&Type::Aggregate(aggregate.clone()))
+                .map(ExternReturnAbi::Direct),
+            NativeCAggregateReturnMode::Indirect { align, .. } => Ok(ExternReturnAbi::Indirect {
+                aggregate_ty: self.lower_basic_type(&Type::Aggregate(aggregate.clone()))?,
+                align,
+            }),
         }
     }
 
@@ -103,16 +121,33 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         .map_err(BackendError::Unsupported)
     }
 
+    fn classify_native_c_aggregate_return_mode(
+        &self,
+        aggregate: &AggregateType,
+    ) -> Result<NativeCAggregateReturnMode, BackendError> {
+        classify_native_c_aggregate_return_mode(aggregate, self.target, |aggregate| {
+            mir_struct_shape(self.mir, aggregate).map(|shape| shape.field_types.as_slice())
+        })
+        .map_err(BackendError::Unsupported)
+    }
+
     fn integer_abi_type(&self, size: u64) -> Result<BasicTypeEnum<'ctx>, BackendError> {
-        match size {
-            1 => Ok(self.context.i8_type().into()),
-            2 => Ok(self.context.i16_type().into()),
-            4 => Ok(self.context.i32_type().into()),
-            8 => Ok(self.context.i64_type().into()),
-            _ => Err(BackendError::InvalidMir(format!(
-                "invalid integer ABI size `{size}`"
-            ))),
+        let bits = u32::try_from(size.checked_mul(8).ok_or_else(|| {
+            BackendError::InvalidMir(format!("integer ABI size `{size}` overflows"))
+        })?)
+        .map_err(|_| BackendError::InvalidMir(format!("integer ABI size `{size}` is too large")))?;
+        let width = NonZeroU32::new(bits).ok_or_else(|| {
+            BackendError::InvalidMir("integer ABI size cannot be zero".to_string())
+        })?;
+        if size > 8 {
+            return Err(BackendError::InvalidMir(format!(
+                "integer ABI size `{size}` exceeds one register"
+            )));
         }
+        self.context
+            .custom_width_int_type(width)
+            .map(Into::into)
+            .map_err(|error| BackendError::Llvm(error.to_string()))
     }
 
     fn register_abi_type(
@@ -125,5 +160,111 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             NativeCAbiRegisterKind::Float64 => Ok(self.context.f64_type().into()),
             NativeCAbiRegisterKind::Vector2F32 => Ok(self.context.f32_type().vec_type(2).into()),
         }
+    }
+
+    pub(super) fn apply_sret_function_attributes(
+        &self,
+        function: FunctionValue<'ctx>,
+        aggregate_ty: BasicTypeEnum<'ctx>,
+        align: u64,
+    ) -> Result<(), BackendError> {
+        let (sret, alignment) = self.sret_attributes(aggregate_ty, align)?;
+        function.add_attribute(AttributeLoc::Param(0), sret);
+        function.add_attribute(AttributeLoc::Param(0), alignment);
+        Ok(())
+    }
+
+    pub(super) fn apply_sret_call_attributes(
+        &self,
+        call: CallSiteValue<'ctx>,
+        aggregate_ty: BasicTypeEnum<'ctx>,
+        align: u64,
+    ) -> Result<(), BackendError> {
+        let (sret, alignment) = self.sret_attributes(aggregate_ty, align)?;
+        call.add_attribute(AttributeLoc::Param(0), sret);
+        call.add_attribute(AttributeLoc::Param(0), alignment);
+        Ok(())
+    }
+
+    fn sret_attributes(
+        &self,
+        aggregate_ty: BasicTypeEnum<'ctx>,
+        align: u64,
+    ) -> Result<(Attribute, Attribute), BackendError> {
+        let sret_kind = Attribute::get_named_enum_kind_id("sret");
+        let align_kind = Attribute::get_named_enum_kind_id("align");
+        if sret_kind == 0 || align_kind == 0 {
+            return Err(BackendError::Llvm(
+                "LLVM does not expose required `sret` and `align` attributes".to_string(),
+            ));
+        }
+        Ok((
+            self.context
+                .create_type_attribute(sret_kind, aggregate_ty.as_any_type_enum()),
+            self.context.create_enum_attribute(align_kind, align),
+        ))
+    }
+
+    pub(super) fn reinterpret_aggregate_prefix(
+        &self,
+        builder: &Builder<'ctx>,
+        value: BasicValueEnum<'ctx>,
+        destination_ty: BasicTypeEnum<'ctx>,
+        name: &str,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let source_ty = value.get_type();
+        if source_ty == destination_ty {
+            return Ok(value);
+        }
+        let source_size = self
+            .target_data
+            .get_store_size(&source_ty.as_any_type_enum());
+        let destination_size = self
+            .target_data
+            .get_store_size(&destination_ty.as_any_type_enum());
+        if source_size == 0 || destination_size == 0 {
+            return Err(BackendError::InvalidMir(
+                "cannot reinterpret a zero-sized native aggregate".to_string(),
+            ));
+        }
+        let source_align = self
+            .target_data
+            .get_abi_alignment(&source_ty.as_any_type_enum());
+        let destination_align = self
+            .target_data
+            .get_abi_alignment(&destination_ty.as_any_type_enum());
+        let source = builder
+            .build_alloca(source_ty, &format!("{name}_source"))
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_store(source, value)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let destination = builder
+            .build_alloca(destination_ty, &format!("{name}_destination"))
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        if destination_size > source_size {
+            builder
+                .build_memset(
+                    destination,
+                    destination_align,
+                    self.context.i8_type().const_zero(),
+                    self.context.i64_type().const_int(destination_size, false),
+                )
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        }
+        builder
+            .build_memcpy(
+                destination,
+                destination_align,
+                source,
+                source_align,
+                self.context
+                    .i64_type()
+                    .const_int(source_size.min(destination_size), false),
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_load(destination_ty, destination, name)
+            .map_err(|error| BackendError::Llvm(error.to_string()))
     }
 }

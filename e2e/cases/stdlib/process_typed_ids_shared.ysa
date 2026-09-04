@@ -1,0 +1,33 @@
+std :: @import("std")
+
+pub run :: proc() i32 {
+    io_value :: std.io.sync()
+    current := std.process.id(io_value) catch |_| {
+    return 1
+}
+    match current.value > 0 {
+        false => {
+            return 2
+        }
+        true => {
+        }
+    }
+    parent := std.process.parent_id(io_value) catch |_| {
+    return 3
+}
+    match parent {
+        .none => {
+            return 0
+        }
+        .known |id| => {
+            match id.value > 0 {
+                true => {
+                    return 0
+                }
+                false => {
+                    return 4
+                }
+            }
+        }
+    }
+}

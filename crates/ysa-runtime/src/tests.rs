@@ -962,8 +962,6 @@ fn run_main_errors_on_extern_call() {
                         projections: ysa_mir::PlaceProjections::new(),
                     },
                     value: Rvalue::Call {
-                        c_variadic: false,
-                        fixed_param_count: 0,
                         source: SourceInfo {
                             span: Span::new(0, 0),
                         },

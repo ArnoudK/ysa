@@ -13,7 +13,9 @@ use crate::types::NativeBuildError;
 pub(crate) fn freestanding_start(mir: &MirModule) -> Option<&MirFunction> {
     mir.functions.iter().find(|function| {
         function.export.as_ref().is_some_and(|export| {
-            matches!(export.abi, CallAbi::NativeC) && export.symbol == "_start"
+            matches!(export.abi, CallAbi::NativeC)
+                && (export.symbol == "_start"
+                    || export.aliases.iter().any(|alias| alias == "_start"))
         })
     })
 }

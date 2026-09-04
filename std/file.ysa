@@ -158,18 +158,16 @@ pub File :: struct {
         }
         reading : bool = true
         while reading {
-            result :: file_platform.read(self^.handle.fd, out.ptr, out.len)
-            zero : i64 : 0
-            match result < zero {
-                true => {
-                    err :: error_from_result(@truncate(i32, result))
+            result : Error!u64 = file_platform.read(self^.handle.fd, out)
+            match result {
+                .err |err| => {
                     match err {
                         .interrupted => { try io.check_canceled(io_value) }
                         _ => { return err }
                     }
                 }
-                false => {
-                    return @intCast(u64, result)
+                .ok |count| => {
+                    return count
                 }
             }
         }
@@ -191,18 +189,16 @@ pub File :: struct {
         }
         writing : bool = true
         while writing {
-            result :: file_platform.write(self^.handle.fd, bytes.ptr, bytes.len)
-            zero : i64 : 0
-            match result < zero {
-                true => {
-                    err :: error_from_result(@truncate(i32, result))
+            result : Error!u64 = file_platform.write(self^.handle.fd, bytes)
+            match result {
+                .err |err| => {
                     match err {
                         .interrupted => { try io.check_canceled(io_value) }
                         _ => { return err }
                     }
                 }
-                false => {
-                    return @intCast(u64, result)
+                .ok |count| => {
+                    return count
                 }
             }
         }
@@ -653,50 +649,7 @@ pub linux_dirent_kind :: proc(kind: u8) StatKind {
 }
 
 error_from_result :: proc(result: i32) Error {
-    err :: file_platform.errno_of(result)
-    match err == file_platform.EINTR {
-        true => {
-            return Error.interrupted
-        }
-        false => {}
-    }
-    match err == file_platform.EBADF {
-        true => {
-            return Error.closed
-        }
-        false => {}
-    }
-    match err == file_platform.EAGAIN {
-        true => {
-            return Error.would_block
-        }
-        false => {}
-    }
-    match err == file_platform.ENOMEM {
-        true => {
-            return Error.out_of_memory
-        }
-        false => {}
-    }
-    match err == file_platform.EPIPE {
-        true => {
-            return Error.broken_pipe
-        }
-        false => {}
-    }
-    match err == file_platform.ETIMEDOUT {
-        true => {
-            return Error.timeout
-        }
-        false => {}
-    }
-    match err == file_platform.ECANCELED {
-        true => {
-            return Error.canceled
-        }
-        false => {}
-    }
-    return Error.unexpected
+    return file_platform.error_from_result(result)
 }
 
 read_entries :: proc(io_value: io.Io, fd: i32, buffer: []mut u8) Error!i64 {

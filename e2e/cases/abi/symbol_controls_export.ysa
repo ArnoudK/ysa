@@ -1,0 +1,10 @@
+@export(.c, "ysa_symbol_value", symbol_value, [
+    .weak,
+    .hidden,
+    .section(".text.ysa_symbol_value"),
+    .alias("ysa_symbol_value_alias"),
+])
+
+symbol_value :: proc() i32 {
+    return 42
+}

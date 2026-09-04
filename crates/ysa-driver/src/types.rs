@@ -57,6 +57,8 @@ pub struct ProjectExecutable {
 pub struct ProjectLibrary {
     /// Root source file.
     pub path: PathBuf,
+    /// Optional ELF shared-object identity.
+    pub soname: Option<String>,
 }
 
 /// A resolved local package dependency.
@@ -139,8 +141,17 @@ pub enum LinkMode {
     /// Link against the host C runtime through the generated entry shim.
     #[default]
     Libc,
-    /// Call the kernel directly: no libc, no start files, no dynamic loader.
+    /// Call the kernel directly without libc or platform start files.
     Kernel,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Typed native linker policy that does not expose arbitrary linker arguments.
+pub struct NativeLinkOptions {
+    /// Target-visible absolute ELF interpreter path for a kernel-direct executable.
+    pub dynamic_linker: Option<PathBuf>,
+    /// ELF shared-object identity. Shared outputs default to their output filename.
+    pub soname: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -160,6 +171,8 @@ pub struct NativeBuildOptions {
     pub llvm: NativeLlvmOptions,
     /// The `toolchain` component.
     pub toolchain: NativeToolchainOptions,
+    /// The `link` component.
+    pub link: NativeLinkOptions,
 }
 
 impl Default for NativeBuildOptions {
@@ -174,6 +187,7 @@ impl Default for NativeBuildOptions {
             profile: BuildProfile::Dev,
             llvm: NativeLlvmOptions::default(),
             toolchain: NativeToolchainOptions::default(),
+            link: NativeLinkOptions::default(),
         }
     }
 }
@@ -342,6 +356,7 @@ pub(crate) struct ProjectExecutableConfig {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProjectLibraryConfig {
     pub(crate) path: PathBuf,
+    pub(crate) soname: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -368,12 +383,20 @@ pub(crate) struct ProjectTargetConfig {
     pub(crate) runtime: ProjectRuntimeConfig,
     #[serde(default)]
     pub(crate) llvm: ProjectLlvmConfig,
+    #[serde(default)]
+    pub(crate) link: ProjectLinkConfig,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProjectRuntimeConfig {
     pub(crate) runner: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProjectLinkConfig {
+    pub(crate) dynamic_linker: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

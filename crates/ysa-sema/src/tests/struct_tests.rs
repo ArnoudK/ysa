@@ -458,6 +458,76 @@ fn structs_use_c_style_field_order_and_padding_by_default() {
     assert_eq!(layout.fields[2].name, "c");
     assert_eq!(layout.fields[2].offset, 16);
 }
+
+#[test]
+fn scalar_unions_overlap_members_and_use_maximum_layout() {
+    let source = r"
+            Value :: union {
+                byte : u8,
+                wide : u64,
+                half : u16,
+            }
+        ";
+
+    let parsed = parse(source);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/layout.ysa".to_string().into()),
+    );
+    let table = collect_struct_table_from_heads(heads.iter());
+    let layout = &table.get("Value").required().layout;
+
+    assert_eq!(layout.size, 8);
+    assert_eq!(layout.align, 8);
+    assert_eq!(
+        layout
+            .fields
+            .iter()
+            .map(|field| (field.name.as_str(), field.offset, field.size, field.align))
+            .collect::<Vec<_>>(),
+        vec![("byte", 0, 1, 1), ("wide", 0, 8, 8), ("half", 0, 2, 2)]
+    );
+}
+
+#[test]
+fn union_layout_rejects_empty_and_non_scalar_members_at_their_declarations() {
+    let source = r"
+            Payload :: struct {
+                value : u64,
+            }
+            Empty :: union {}
+            AggregateMember :: union {
+                nested : Payload,
+            }
+            ArrayMember :: union {
+                bytes : [4]u8,
+            }
+        ";
+
+    let parsed = parse(source);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/layout.ysa".to_string().into()),
+    );
+    let diagnostics = validate_struct_layouts_from_heads(heads.iter());
+
+    assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
+    for (message_fragment, source_fragment) in [
+        ("a union requires at least one member", "Empty"),
+        ("member `nested` has unsupported type `Payload`", "nested"),
+        ("member `bytes` has unsupported type `[4]u8`", "bytes"),
+    ] {
+        let diagnostic = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.message.contains(message_fragment))
+            .required_with(message_fragment);
+        assert_eq!(
+            diagnostic.span.map(|span| span.start),
+            Some(source.find(source_fragment).required())
+        );
+    }
+}
+
 #[test]
 fn nested_structs_and_builtin_views_have_layouts() {
     let source = r"
@@ -822,5 +892,58 @@ fn classifies_supported_native_c_aggregate_shapes() {
         )
         .required(),
         NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Integer { size: 8 })
+    );
+}
+
+#[test]
+fn classifies_native_c_aggregate_returns_by_target() {
+    assert_eq!(
+        classify_native_c_aggregate_fields_return_mode(
+            "Bytes3",
+            &[Type::U8, Type::U8, Type::U8],
+            Target::LINUX_X86_64,
+        )
+        .required(),
+        NativeCAggregateReturnMode::Registers(NativeCAggregatePassMode::Direct(
+            NativeCAbiRegisterKind::Integer { size: 3 },
+        ))
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_return_mode(
+            "Large",
+            &[Type::U64, Type::U64, Type::U64],
+            Target::LINUX_X86_64,
+        )
+        .required(),
+        NativeCAggregateReturnMode::Indirect { size: 24, align: 8 }
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_return_mode(
+            "Hfa",
+            &[Type::F32, Type::F32, Type::F32, Type::F32],
+            Target::LINUX_AARCH64,
+        )
+        .required(),
+        NativeCAggregateReturnMode::Aggregate
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_return_mode(
+            "Mixed",
+            &[Type::F32, Type::I32],
+            Target::LINUX_AARCH64,
+        )
+        .required(),
+        NativeCAggregateReturnMode::Registers(NativeCAggregatePassMode::Direct(
+            NativeCAbiRegisterKind::Integer { size: 8 },
+        ))
+    );
+    assert_eq!(
+        classify_native_c_aggregate_fields_return_mode(
+            "Large",
+            &[Type::U64, Type::U64, Type::U64],
+            Target::LINUX_AARCH64,
+        )
+        .required(),
+        NativeCAggregateReturnMode::Indirect { size: 24, align: 8 }
     );
 }

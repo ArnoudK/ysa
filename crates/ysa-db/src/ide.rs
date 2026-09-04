@@ -384,7 +384,6 @@ pub(crate) fn display_type(ty: &Type) -> String {
         }
         Type::Proc {
             params,
-            c_variadic,
             return_type,
         } => {
             let mut display = String::from("proc(");
@@ -395,9 +394,6 @@ pub(crate) fn display_type(ty: &Type) -> String {
                 display.push_str(&param.name);
                 display.push_str(": ");
                 display.push_str(&display_type(&param.ty));
-            }
-            if *c_variadic {
-                display.push_str(", ..");
             }
             display.push_str(") ");
             display.push_str(&display_type(return_type));

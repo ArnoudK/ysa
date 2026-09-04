@@ -62,10 +62,8 @@ pub fn substitute_type_args(ty: &Type, type_args: &[(String, Type)]) -> Type {
         Type::Atomic(inner) => Type::Atomic(Arc::new(substitute_type_args(inner, type_args))),
         Type::Proc {
             params,
-            c_variadic,
             return_type,
         } => Type::Proc {
-            c_variadic: *c_variadic,
             params: params
                 .iter()
                 .map(|param| ProcTypeParam {

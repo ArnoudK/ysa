@@ -117,7 +117,6 @@ fn validate_native_exports(
                     ty: param.binding.ty.clone(),
                 })
                 .collect(),
-            c_variadic: false,
             return_type: Arc::new(proc.return_type.clone()),
         };
         if !export_definition_type_supported(&ty) {
@@ -184,14 +183,13 @@ fn export_definition_type_supported(ty: &Type) -> bool {
         | Type::UnknownArray { .. } => true,
         Type::Proc {
             params,
-            c_variadic,
             return_type,
         } => {
-            !c_variadic
-                && params
-                    .iter()
-                    .all(|param| export_definition_value_type_supported(&param.ty))
-                && export_definition_value_type_supported(return_type)
+            params
+                .iter()
+                .all(|param| export_definition_value_type_supported(&param.ty))
+                && (export_definition_value_type_supported(return_type)
+                    || matches!(return_type.as_ref(), Type::Aggregate(_)))
         }
         _ => false,
     }

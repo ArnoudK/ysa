@@ -8,11 +8,12 @@ pub CLOCK_THREAD_CPUTIME_ID :: 3
 pub CLOCK_BOOTTIME :: 7
 
 pub Timespec :: backend.Timespec
+pub Error :: backend.Error
 
-pub clock_gettime :: proc(clock_id: i32, time: ^mut Timespec) i32 {
-    return backend.clock_gettime(clock_id, time)
+pub clock_gettime :: proc(clock_id: i32) Error!Timespec {
+    return backend.clock_gettime(clock_id)
 }
 
-pub nanosleep :: proc(request: ^Timespec, remaining: ^mut Timespec) i32 {
-    return backend.nanosleep(request, remaining)
+pub sleep_until :: proc(clock_id: i32, deadline: Timespec) Error!void {
+    return backend.sleep_until(clock_id, deadline)
 }

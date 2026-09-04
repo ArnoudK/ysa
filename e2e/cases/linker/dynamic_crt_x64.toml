@@ -1,0 +1,8 @@
+targets = ["x86_64-linux"]
+status = 42
+stdout = ""
+stderr = ""
+nolibc = true
+dynamic_linker = "/lib64/ld-linux-x86-64.so.2"
+interpreter = false
+interpreter_reason = "kernel-direct startup and the ELF dynamic loader are native-only"

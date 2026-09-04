@@ -1,0 +1,8 @@
+targets = ["aarch64-linux"]
+status = 42
+stdout = ""
+stderr = ""
+nolibc = true
+dynamic_linker = "/lib/ld-linux-aarch64.so.1"
+interpreter = false
+interpreter_reason = "kernel-direct startup and the ELF dynamic loader are native-only"

@@ -55,7 +55,6 @@ pub(crate) fn validate_indirect_call(
         validate_operand(module, function, block, argument, span)?;
     }
     let callee_ty = Type::Proc {
-        c_variadic: false,
         params: std::sync::Arc::clone(params),
         return_type: std::sync::Arc::new(return_type.clone()),
     };

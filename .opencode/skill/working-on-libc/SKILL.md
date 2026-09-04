@@ -4,7 +4,7 @@ description: >
   Use when implementing or extending YSA's own system layer (the libc
   replacement): syscall wrappers, memory, file/network IO, process, thread,
   time, or signal code in std/platform, or any compiler feature whose purpose
-  is to make that layer possible (freestanding builds, variadics, layout
+  is to make that layer possible (freestanding builds, layout
   guarantees, intrinsics, symbol controls).
 ---
 
@@ -37,8 +37,9 @@ system-layer-specific ones.
    `std/platform/<os>/<thing>_<arch>.ysa`.
 5. **Unsupported targets fail loudly**: `@compileError` for unimplemented
    OS/arch combinations — never a silently wrong fallback.
-6. **No host libc symbols anywhere** in the layer (verify with `nm` on build
+6. **No host libc symbols in kernel-direct output** (verify with `nm` on build
    artifacts: only YSA, GC/alloc runtime, and kernel boundaries allowed).
+   Hosted implementations can use explicitly declared C or pthread APIs.
 7. Every public API ships with docs and an executable example.
 
 ## Compiler prerequisites (do these before the layer needs them)
@@ -64,37 +65,71 @@ plus e2e coverage on both architectures.
 3. [~] **Struct layout guarantees**: declaration-order fields with C
        alignment rules are the defined behavior, and `@offsetOf(T, "field")`
        lets declarations assert their offsets at compile time (e2e:
-       `abi/struct_layout`). Still open: `packed` structs and union members
-       beyond scalars — union storage is a single integer in codegen today,
-       so aggregate/array members need their own representation change.
-4. [ ] **Variadic procedure definitions** + va_list builtins (printf family).
-5. [ ] **Global assembly** (the `GlobalAsm` AST node exists, parser/sema do
-       not) for crt stubs and symbol aliases.
-6. [ ] **Symbol controls**: weak, alias, section placement, hidden visibility.
-7. [ ] **Aggregate C-ABI returns** (by-value struct returns across FFI).
-8. [ ] **Linker integration**: soname, dynamic-linker path, crt replacement
-       when executables link against this layer instead of glibc.
-9. [ ] **Thread-local storage** once threads are real.
+       `abi/struct_layout`). Scalar union members overlap at offset zero and
+       use maximum size/alignment; unsupported non-scalar members are rejected.
+       Still open: `packed` structs and non-scalar union representation.
+4. [x] **Global assembly**: top-level `@globalAsm(["..."])` directives retain
+       located source lines through sema and MIR, emit only in their declaring
+       source module's object, and have native x86_64/AArch64 e2e coverage.
+5. [x] **Symbol controls**: the optional `@export` control array supports
+       `.weak`, `.hidden`, `.section("name")`, and `.alias("symbol")`; controls
+       retain located diagnostics through sema/MIR, and emitted ELF symbols
+       and sections are verified on x86_64 and AArch64.
+6. [x] **Aggregate C-ABI returns**: extern calls and exported C definitions
+       return by-value structs through x86_64 System V and AArch64 AAPCS64
+       register or hidden-result conventions. Unit tests and bidirectional
+       Clang integration cover small integer, split, homogeneous-float, mixed,
+       and large indirect returns on both architectures. Aggregate parameters
+       on exported definitions remain unsupported.
+7. [x] **Linker integration**: shared outputs carry a default or configured
+       SONAME. Kernel-direct executables remain static by default or embed an
+       explicit target-visible dynamic-loader path in `PT_INTERP`. Dynamic
+       output uses PIC/PIE and the same generated x86_64/AArch64 YSA CRT, with
+       no implicit libc dependency. ELF metadata, undefined symbols, static
+       regression behavior, and runtime startup are tested on both targets.
+8. [ ] **Thread-local storage**: threads are implemented, but general TLS still
+       needs one ABI shared by static startup, dynamic startup, low-level clone
+       workers, and the GC runtime before source-level TLS can be exposed.
 
 ## Layer checklist (build bottom-up)
 
 Every item = per-arch syscall veneer + typed wrapper + e2e case.
 
-1. [ ] **Syscall veneers**: raw `@asm` stubs (x86_64: number in `rax`,
-       `syscall`; AArch64: number in `x8`, `svc #0`), per-arch syscall number
-       tables as comptime data, `-errno` → error-union mapping in one place.
-2. [ ] **Memory**: `mmap`/`munmap`/`mprotect` backend; nothing below this
-       line may depend on the GC.
-3. [ ] **mem/str**: memset/memcpy/memmove/memcmp/strlen family in pure YSA.
-4. [ ] **Filesystem + IO** through the platform IO abstraction: open/read/
-       write/close/stat first; poll/epoll (and later IOCP on Windows) as the
-       swappable backend behind it.
-5. [ ] **Process & signals**: fork/exec/wait, signal mask/handlers.
-6. [ ] **Time**: clock_gettime/clock_nanosleep mappings.
-7. [ ] **Threads**: clone-based spawn, TLS setup, join/detach.
-8. [ ] **Sockets/net** and **terminal** behind the same IO abstraction.
-9. [ ] **Startup**: `_start` extracts argc/argv/envp from the initial stack,
-       walks auxv, sets up TLS, calls main.
+1. [~] **Syscall veneers**: both architectures have direct `@asm` veneers and
+       per-arch numbers. Linux file and socket byte transfers now cross one
+       validated errno decoder and expose slice-based typed platform operations;
+       datagram addresses are host-order values rather than kernel out-pointers.
+       Still open: move the remaining operations onto that typed boundary.
+2. [~] **Memory**: mmap, munmap, and mprotect support allocators, GC, workers,
+       and io_uring. Still open: one target-dispatched typed mapping owner API.
+3. [~] **mem/str**: backend and GC runtime fragments provide several required
+       symbols. Still open: one canonical owner for the complete family,
+       including memcmp, in every kernel-direct output mode.
+4. [~] **Filesystem + IO**: file operations, typed IO protocols, ppoll, and
+       io_uring exist. Still open: route concrete operations through a
+       swappable IO backend instead of calling the Linux backend directly.
+5. [~] **Process & signals**: process creation stages argv before `fork`, keeps
+       the child path to `execve` then `exit_group`, and validates typed exact-
+       child wait results. Shell execution shares that implementation.
+       Environment access has its own typed boundary with atomic lookup and
+       locked copy-on-write mutation; fork inherits the locked snapshot.
+       Current-process delivery is typed and no longer bypasses the platform
+       boundary. Per-thread masks use typed `rt_sigprocmask` query/update
+       operations. Current and parent identities are nominal values, including
+       explicit parent absence. Still open: retained high-level signal-handler
+       lifetimes and broader process controls.
+6. [x] **Time**: typed clock reads and absolute `clock_nanosleep` support real,
+       monotonic, and boot deadlines. Duration sleeps use monotonic deadlines;
+       interruption retries preserve the original target time.
+7. [~] **Threads**: hosted pthread and kernel clone workers support join.
+       Still open: general TLS, detach, and one public typed spawn API.
+8. [~] **Sockets/net and terminal**: TCP, UDP, readiness, and terminal modes
+       exist. IPv4 DNS lookup validates length-bearing names and keeps packet
+       parsing behind a typed resolver boundary. Still open: route readiness
+       through one shared IO/event backend.
+9. [~] **Startup**: generated `_start` extracts argc/argv/envp and calls main.
+       Still open: auxv handling, general TLS setup, and explicit parameters
+       for a source-owned freestanding `_start`.
 
 ## Per-change checklist
 

@@ -1,5 +1,0 @@
-status = 0
-stdout = "value=7 1.5\n"
-stderr = ""
-interpreter = false
-interpreter_reason = "the MIR interpreter does not host arbitrary libc variadic procedures"

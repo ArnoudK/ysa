@@ -330,13 +330,11 @@ pub(super) fn instantiate_type_syntax(
             span,
             params,
             params_trailing_comma,
-            c_variadic,
             return_type,
         } => instantiate_proc_type(
             *span,
             params,
             *params_trailing_comma,
-            *c_variadic,
             return_type.as_deref(),
             frame,
         ),
@@ -422,7 +420,6 @@ fn instantiate_proc_type(
     span: Span,
     params: &[syntax::ParamSyntax],
     params_trailing_comma: bool,
-    c_variadic: bool,
     return_type: Option<&syntax::TypeSyntax>,
     frame: &ComptimeFrame,
 ) -> syntax::TypeSyntax {
@@ -438,7 +435,6 @@ fn instantiate_proc_type(
             })
             .collect(),
         params_trailing_comma,
-        c_variadic,
         return_type: return_type.map(|ty| Box::new(instantiate_type_syntax(ty, frame))),
     }
 }

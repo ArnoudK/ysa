@@ -14,7 +14,7 @@ use std::{
 use ysa_diagnostics::Diagnostic;
 use ysa_driver::{
     BuildProfile, LinkMode, NativeBuildError, NativeBuildOptions, NativeLibraryKind,
-    NativeLlvmOptions, NativeToolchainOptions, alloc_metrics::CountingAllocator,
+    NativeLinkOptions, NativeLlvmOptions, NativeToolchainOptions, alloc_metrics::CountingAllocator,
     build_defaults_for_input, build_native_executable, build_native_executable_from_source,
     build_native_library, compile_path_for_target, compile_text, host_target, parse_backend_name,
     parse_profile_name, parse_target_name, resolve_project_manifest, write_project_lockfile,
@@ -847,7 +847,7 @@ fn print_usage() {
     eprintln!("  ysa test [project] [--filter <substring>]");
     eprintln!("  ysa doc [file.ysa|project] [--bin <name>] [-o <directory>]");
     eprintln!(
-        "    flags: [--target <triple>] [--backend <name>] [--profile <name>|--release] [--nolibc] [--runner <cmd...>] [-o <path>]"
+        "    flags: [--target <triple>] [--backend <name>] [--profile <name>|--release] [--nolibc] [--dynamic-linker <target-path>] [--soname <name>] [--runner <cmd...>] [-o <path>]"
     );
     eprintln!("    build outputs: [--emit <executable|object|static|shared>]");
     eprintln!(
@@ -1103,6 +1103,7 @@ fn parse_native_options(
     let mut link_mode = LinkMode::default();
     let mut output_path = None;
     let mut toolchain = NativeToolchainOptions::default();
+    let mut link = NativeLinkOptions::default();
     let mut program_args = Vec::new();
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
@@ -1123,6 +1124,15 @@ fn parse_native_options(
             }
             "--nolibc" => {
                 link_mode = LinkMode::Kernel;
+            }
+            "--dynamic-linker" => {
+                link.dynamic_linker = Some(PathBuf::from(next_option_value(
+                    &mut iter,
+                    "--dynamic-linker",
+                )?));
+            }
+            "--soname" if allow_output => {
+                link.soname = Some(next_option_value(&mut iter, "--soname")?);
             }
             "-o" | "--output" if allow_output => {
                 let value = next_option_value(&mut iter, &arg)?;
@@ -1147,6 +1157,10 @@ fn parse_native_options(
                 eprintln!("`{arg}` is only supported for `ysa build`");
                 return Err(ExitCode::from(2));
             }
+            "--soname" => {
+                eprintln!("`--soname` is only supported for `ysa build`");
+                return Err(ExitCode::from(2));
+            }
             "--" => {
                 program_args.extend(iter);
                 break;
@@ -1166,6 +1180,7 @@ fn parse_native_options(
             profile,
             llvm: NativeLlvmOptions::default(),
             toolchain,
+            link,
         },
         program_args,
     ))
@@ -1278,11 +1293,12 @@ enum DumpMode {
 
 #[cfg(test)]
 mod tests {
-    use super::{TestSourceSpan, test_source_overlay, write_api_docs};
+    use super::{TestSourceSpan, parse_native_options, test_source_overlay, write_api_docs};
     use std::{
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
+    use ysa_driver::LinkMode;
     use ysa_driver::compile_text;
     use ysa_syntax::{ItemSyntax, parse};
 
@@ -1353,6 +1369,39 @@ mod tests {
         assert!(pages.contains("`visible`"), "{pages}");
         assert!(!pages.contains("`hidden`"), "{pages}");
         fs::remove_dir_all(output_dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn native_options_parse_typed_linker_metadata() -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let source_path = std::env::temp_dir().join(format!(
+            "ysa-cli-link-options-{}-{nonce}.ysa",
+            std::process::id()
+        ));
+        fs::write(&source_path, "main :: proc() i32 { return 0 }")?;
+        let parsed = parse_native_options(
+            source_path.to_str().ok_or("temporary path is not UTF-8")?,
+            vec![
+                "--nolibc".to_string(),
+                "--dynamic-linker".to_string(),
+                "/target/loader.so".to_string(),
+                "--soname".to_string(),
+                "libysa.so.1".to_string(),
+            ],
+            true,
+        );
+        fs::remove_file(source_path)?;
+        let Ok((options, arguments)) = parsed else {
+            return Err("native linker options did not parse".into());
+        };
+        assert_eq!(options.link_mode, LinkMode::Kernel);
+        assert_eq!(
+            options.link.dynamic_linker.as_deref(),
+            Some(std::path::Path::new("/target/loader.so"))
+        );
+        assert_eq!(options.link.soname.as_deref(), Some("libysa.so.1"));
+        assert!(arguments.is_empty());
         Ok(())
     }
 }

@@ -75,6 +75,20 @@ pub main :: proc() i32 {
             return 8
         }
     }
+    match packet.address == std.net.loopback_ipv4 {
+        true => {}
+        false => {
+            alloc.free(received)
+            return 11
+        }
+    }
+    match packet.port > 0 {
+        true => {}
+        false => {
+            alloc.free(received)
+            return 12
+        }
+    }
     value :: received[0]
     alloc.free(received)
     return @intCast(i32, value)

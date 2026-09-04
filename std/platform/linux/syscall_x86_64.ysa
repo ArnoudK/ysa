@@ -47,9 +47,10 @@ pub SYS_close :: 3
 pub SYS_fstat :: 5
 pub SYS_lseek :: 8
 pub SYS_ioctl :: 16
-pub SYS_nanosleep :: 35
+pub SYS_rt_sigprocmask :: 14
 pub SYS_getdents64 :: 217
 pub SYS_clock_gettime :: 228
+pub SYS_clock_nanosleep :: 230
 pub SYS_exit_group :: 231
 pub SYS_exit :: 60
 pub SYS_clone :: 56
@@ -323,13 +324,31 @@ pub clock_gettime :: proc(clock_id: i32, time: ^mut types.Timespec) i32 {
     return @truncate(i32, nr)
 }
 
-pub nanosleep :: proc(request: ^types.Timespec, remaining: ^mut types.Timespec) i32 {
-    nr : mut i64 = SYS_nanosleep
+pub rt_sigprocmask :: proc(how: i32, set: ^u64, old_set: ^mut u64, set_size: u64) i32 {
+    nr : mut i64 = SYS_rt_sigprocmask
     @asm(
         ["syscall"],
         inout ("rax") nr,
-        in ("rdi") request,
-        in ("rsi") remaining,
+        in ("rdi") @intCast(i64, how),
+        in ("rsi") set,
+        in ("rdx") old_set,
+        in ("r10") set_size,
+        clobber ("rcx"),
+        clobber ("r11"),
+        clobber ("memory"),
+    )
+    return @truncate(i32, nr)
+}
+
+pub clock_nanosleep :: proc(clock_id: i32, flags: i32, request: ^types.Timespec) i32 {
+    nr : mut i64 = SYS_clock_nanosleep
+    @asm(
+        ["syscall"],
+        inout ("rax") nr,
+        in ("rdi") @intCast(i64, clock_id),
+        in ("rsi") @intCast(i64, flags),
+        in ("rdx") request,
+        in ("r10") @null(^mut types.Timespec),
         clobber ("rcx"),
         clobber ("r11"),
         clobber ("memory"),

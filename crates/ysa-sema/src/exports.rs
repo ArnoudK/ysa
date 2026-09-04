@@ -3,7 +3,15 @@ use std::collections::HashSet;
 use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax::{BuiltinKind, ExprSyntax, ItemSyntax, ModuleSyntax};
 
-use crate::{AbiKind, DeclHead, DeclId, ExportDecl, GlobalAsmLine, ParamMode};
+use crate::{AbiKind, DeclHead, DeclId, ExportAlias, ExportDecl, GlobalAsmLine, ParamMode};
+
+#[derive(Default)]
+struct ExportOptions {
+    aliases: Vec<ExportAlias>,
+    weak: bool,
+    hidden: bool,
+    section: Option<String>,
+}
 
 /// Resolves explicit `@export(.c, "symbol", procedure)` directives by declaration identity.
 #[must_use]
@@ -43,9 +51,9 @@ fn collect_export_decl(
     symbols: &mut HashSet<String>,
     procedures: &mut HashSet<DeclId>,
 ) -> Result<ExportDecl, Box<Diagnostic>> {
-    if args.len() != 3 {
+    if !matches!(args.len(), 3 | 4) {
         return Err(Box::new(Diagnostic::invalid_export(
-            "@export requires `.c`, a native symbol string, and a local procedure name",
+            "@export requires `.c`, a native symbol string, a local procedure name, and an optional symbol-control array",
             Some(builtin_span),
         )));
     }
@@ -67,6 +75,11 @@ fn collect_export_decl(
             Some(*symbol_span),
         )));
     }
+    let options = if let Some(options) = args.get(3) {
+        collect_export_options(options)?
+    } else {
+        ExportOptions::default()
+    };
     let ExprSyntax::Name(reference) = &args[2] else {
         return Err(Box::new(Diagnostic::invalid_export(
             "@export requires an unqualified local procedure name",
@@ -105,26 +118,153 @@ fn collect_export_decl(
             Some(reference.span),
         )));
     }
-    if !symbols.insert(symbol.clone()) {
-        return Err(Box::new(Diagnostic::invalid_export(
-            format!("native export symbol `{symbol}` is declared more than once"),
-            Some(*symbol_span),
-        )));
-    }
+    validate_export_symbols(symbol, *symbol_span, &options.aliases, symbols)?;
     if !procedures.insert(proc.decl_id) {
         return Err(Box::new(Diagnostic::invalid_export(
             format!("procedure `{}` is exported more than once", proc.name),
             Some(reference.span),
         )));
     }
+    symbols.insert(symbol.clone());
+    symbols.extend(options.aliases.iter().map(|alias| alias.symbol.clone()));
     Ok(ExportDecl {
         abi: AbiKind::C,
         symbol: symbol.clone(),
+        aliases: options.aliases,
+        weak: options.weak,
+        hidden: options.hidden,
+        section: options.section,
         decl_id: proc.decl_id,
         canonical_path: proc.canonical_path.clone(),
         reference_span: reference.span,
         span: Span::new(builtin_span.start, reference.span.end),
     })
+}
+
+fn validate_export_symbols(
+    symbol: &str,
+    symbol_span: Span,
+    aliases: &[ExportAlias],
+    symbols: &HashSet<String>,
+) -> Result<(), Box<Diagnostic>> {
+    if symbols.contains(symbol) {
+        return Err(Box::new(Diagnostic::invalid_export(
+            format!("native export symbol `{symbol}` is declared more than once"),
+            Some(symbol_span),
+        )));
+    }
+    for alias in aliases {
+        if alias.symbol == symbol || symbols.contains(&alias.symbol) {
+            return Err(Box::new(Diagnostic::invalid_export(
+                format!(
+                    "native export symbol `{}` is declared more than once",
+                    alias.symbol
+                ),
+                Some(alias.span),
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn collect_export_options(expr: &ExprSyntax) -> Result<ExportOptions, Box<Diagnostic>> {
+    let ExprSyntax::ArrayValue(items, _) = expr else {
+        return Err(Box::new(Diagnostic::invalid_export(
+            "@export symbol controls must be an array",
+            Some(expr_span(expr)),
+        )));
+    };
+    let mut options = ExportOptions::default();
+    let mut alias_symbols = HashSet::new();
+    for item in items {
+        match item {
+            ExprSyntax::InferredMember(member) if member.name == "weak" => {
+                if options.weak {
+                    return Err(Box::new(Diagnostic::invalid_export(
+                        "duplicate `.weak` export control",
+                        Some(member.span),
+                    )));
+                }
+                options.weak = true;
+            }
+            ExprSyntax::InferredMember(member) if member.name == "hidden" => {
+                if options.hidden {
+                    return Err(Box::new(Diagnostic::invalid_export(
+                        "duplicate `.hidden` export control",
+                        Some(member.span),
+                    )));
+                }
+                options.hidden = true;
+            }
+            ExprSyntax::Call(callee, args) => {
+                let ExprSyntax::InferredMember(control) = callee.as_ref() else {
+                    return Err(Box::new(invalid_export_control(item)));
+                };
+                if args.len() != 1 {
+                    return Err(Box::new(Diagnostic::invalid_export(
+                        format!(
+                            "`.{}` export control expects one string literal",
+                            control.name
+                        ),
+                        Some(control.span),
+                    )));
+                }
+                let ExprSyntax::String(value, span) = &args[0] else {
+                    return Err(Box::new(Diagnostic::invalid_export(
+                        format!(
+                            "`.{}` export control expects one string literal",
+                            control.name
+                        ),
+                        Some(expr_span(&args[0])),
+                    )));
+                };
+                match control.name.as_ref() {
+                    "section" => {
+                        if value.is_empty() || value.contains('\0') {
+                            return Err(Box::new(Diagnostic::invalid_export(
+                                "export section must be a non-empty string without null bytes",
+                                Some(*span),
+                            )));
+                        }
+                        if options.section.replace(value.clone()).is_some() {
+                            return Err(Box::new(Diagnostic::invalid_export(
+                                "duplicate `.section` export control",
+                                Some(control.span),
+                            )));
+                        }
+                    }
+                    "alias" => {
+                        if !valid_c_symbol(value) {
+                            return Err(Box::new(Diagnostic::invalid_export(
+                                format!("invalid C export alias `{value}`"),
+                                Some(*span),
+                            )));
+                        }
+                        if !alias_symbols.insert(value.clone()) {
+                            return Err(Box::new(Diagnostic::invalid_export(
+                                format!("native export alias `{value}` is declared more than once"),
+                                Some(*span),
+                            )));
+                        }
+                        options.aliases.push(ExportAlias {
+                            symbol: value.clone(),
+                            span: *span,
+                        });
+                    }
+                    _ => return Err(Box::new(invalid_export_control(item))),
+                }
+            }
+            _ => return Err(Box::new(invalid_export_control(item))),
+        }
+    }
+    Ok(options)
+}
+
+fn invalid_export_control(expr: &ExprSyntax) -> Diagnostic {
+    Diagnostic::invalid_export(
+        "export controls are `.weak`, `.hidden`, `.section(\"name\")`, or `.alias(\"symbol\")`",
+        Some(expr_span(expr)),
+    )
 }
 
 fn valid_c_symbol(symbol: &str) -> bool {

@@ -337,7 +337,6 @@ fn resolve_extern_proc_call(
     let Type::Proc {
         params,
         return_type,
-        c_variadic,
     } = ty
     else {
         diagnostics.push(Diagnostic::compile_error(
@@ -351,7 +350,7 @@ fn resolve_extern_proc_call(
             specialization_use: None,
         };
     };
-    if params.len() == args.len() || (*c_variadic && args.len() >= params.len()) {
+    if params.len() == args.len() {
         for (arg, param) in args.iter().zip(params.iter()) {
             if arg.ty != Type::Unknown
                 && !types_compatible_with_value(&param.ty, &arg.ty, arg.const_value.as_ref())
@@ -363,17 +362,6 @@ fn resolve_extern_proc_call(
                     type_mismatch_guidance(&param.ty, &arg.ty),
                     Some(arg.span),
                 ));
-            }
-        }
-        if *c_variadic {
-            for arg in &args[params.len()..] {
-                if !is_explicit_c_var_arg(arg) {
-                    diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
-                        "C-variadic call",
-                        "every variadic argument wrapped in `@cVarArg(...)`",
-                        Some(arg.span),
-                    ));
-                }
             }
         }
     } else {
@@ -391,14 +379,6 @@ fn resolve_extern_proc_call(
         resolved_to: None,
         specialization_use: None,
     }
-}
-
-fn is_explicit_c_var_arg(expr: &Expr) -> bool {
-    matches!(
-        &expr.kind,
-        crate::ExprKind::Call(callee, _)
-            if matches!(callee.kind, crate::ExprKind::Builtin(ysa_syntax::BuiltinKind::CVarArg))
-    )
 }
 
 fn resolve_generic_proc_ref_call(
@@ -430,7 +410,6 @@ fn resolve_generic_proc_ref_call(
         Arc::new(resolved)
     });
     let proc_ty = Type::Proc {
-        c_variadic: false,
         params: proc
             .params
             .iter()
@@ -685,10 +664,8 @@ pub(crate) fn substitute_protocol_self(ty: &Type, actual_ty: &Type) -> Type {
         },
         Type::Proc {
             params,
-            c_variadic,
             return_type,
         } => Type::Proc {
-            c_variadic: *c_variadic,
             params: params
                 .iter()
                 .map(|param| ProcTypeParam {

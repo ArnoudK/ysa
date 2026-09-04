@@ -513,22 +513,19 @@ pub(crate) fn types_compatible_with_value(
         Type::Proc {
             params: expected_params,
             return_type: expected_return,
-            c_variadic: expected_variadic,
         },
         Type::Proc {
             params: actual_params,
             return_type: actual_return,
-            c_variadic: actual_variadic,
         },
     ) = (expected, actual)
     {
-        return expected_variadic == actual_variadic
-            && proc_types_compatible(
-                expected_params,
-                expected_return,
-                actual_params,
-                actual_return,
-            );
+        return proc_types_compatible(
+            expected_params,
+            expected_return,
+            actual_params,
+            actual_return,
+        );
     }
     if let Some(compatible) = fixed_array_compatibility(expected, actual, const_value) {
         return compatible;
@@ -942,11 +939,9 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
         },
         syntax::TypeSyntax::Proc {
             params,
-            c_variadic,
             return_type,
             ..
         } => Type::Proc {
-            c_variadic: *c_variadic,
             params: params
                 .iter()
                 .map(|param| ProcTypeParam {
@@ -1090,22 +1085,15 @@ pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
         } => format_pointer_type(pointee, allocator.as_deref(), *mutable),
         syntax::TypeSyntax::Proc {
             params,
-            c_variadic,
             return_type,
             ..
         } => format!(
             "proc({}) {}",
-            {
-                let mut params = params
-                    .iter()
-                    .map(|param| format!("{}: {}", param.name, format_type_syntax(&param.ty)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if *c_variadic {
-                    params.push_str(", ..");
-                }
-                params
-            },
+            params
+                .iter()
+                .map(|param| format!("{}: {}", param.name, format_type_syntax(&param.ty)))
+                .collect::<Vec<_>>()
+                .join(", "),
             return_type
                 .as_ref()
                 .map_or_else(|| "void".to_string(), |ty| format_type_syntax(ty))

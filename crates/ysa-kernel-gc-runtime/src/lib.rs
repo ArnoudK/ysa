@@ -6,7 +6,6 @@ use core::{
     arch::{asm, global_asm},
     ffi::c_void,
     mem::{align_of, size_of},
-    panic::PanicInfo,
     ptr::{self, NonNull},
     sync::atomic::{AtomicU32, AtomicU64, Ordering},
 };
@@ -178,8 +177,9 @@ struct RecordMatch {
     constants_offset: usize,
 }
 
+#[cfg(not(test))]
 #[panic_handler]
-fn panic(_info: &PanicInfo<'_>) -> ! {
+fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     fail()
 }
 

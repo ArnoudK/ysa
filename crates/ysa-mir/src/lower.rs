@@ -121,6 +121,7 @@ pub fn lower_to_mir_with_imports<'a>(
     let imported_module_list: Vec<&SemanticModule> = imported_modules.into_iter().collect();
     let (struct_info, procs) = collect_mir_lowering_inputs(
         std::iter::once(module).chain(imported_module_list.iter().copied()),
+        module.module_id,
     )?;
     let function_ids = collect_function_ids(&procs, source_path.as_deref())?;
     let gc_enabled_procs = collect_gc_enabled_procs(&procs, &function_ids);

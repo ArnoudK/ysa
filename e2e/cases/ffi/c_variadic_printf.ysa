@@ -1,9 +1,0 @@
-pub printf :: @extern(.c, "printf", proc(format: [*]u8, ..) i32)
-
-pub main :: proc() i32 {
-    format :: "value=%d %.1f\n"
-    small : u8 = 7
-    fraction : f32 = 1.5
-    _ = printf(format.ptr, @cVarArg(small), @cVarArg(fraction))
-    return 0
-}

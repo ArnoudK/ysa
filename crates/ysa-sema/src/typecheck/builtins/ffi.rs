@@ -10,7 +10,6 @@ pub(crate) fn evaluate_ffi_builtin(
 ) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
     match kind {
         BuiltinKind::Extern => evaluate_extern_builtin(span, args, diagnostics),
-        BuiltinKind::CVarArg => evaluate_c_var_arg_builtin(span, args, diagnostics),
         BuiltinKind::CallbackBorrowed | BuiltinKind::CallbackRetained => {
             crate::typecheck::ffi_boundaries::evaluate_callback_binding(
                 kind,
@@ -21,42 +20,6 @@ pub(crate) fn evaluate_ffi_builtin(
         }
         _ => unreachable!("non-FFI builtin routed to FFI builtin evaluation"),
     }
-}
-
-pub(crate) fn evaluate_c_var_arg_builtin(
-    callee_span: Span,
-    args: &[Expr],
-    diagnostics: &mut Vec<Diagnostic>,
-) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
-    if args.len() != 1 {
-        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
-            "@cVarArg",
-            "one argument",
-            Some(callee_span),
-        ));
-        return (Type::Unknown, None, None);
-    }
-    let ty = match args[0].ty {
-        Type::Bool | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::ConstInt => Type::I32,
-        Type::F32 | Type::ConstFloat => Type::F64,
-        Type::I32
-        | Type::U32
-        | Type::I64
-        | Type::U64
-        | Type::F64
-        | Type::Pointer { .. }
-        | Type::UnknownArray { .. } => args[0].ty.clone(),
-        Type::Unknown => Type::Unknown,
-        _ => {
-            diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
-                "@cVarArg",
-                "a C-promotable integer, float, or pointer value",
-                Some(args[0].span),
-            ));
-            Type::Unknown
-        }
-    };
-    (ty, None, None)
 }
 
 pub(crate) fn evaluate_link_builtin(
@@ -219,12 +182,10 @@ pub(crate) fn c_callback_signature_uses_only_abi_types(ty: &Type) -> bool {
         Type::Proc {
             params,
             return_type,
-            c_variadic,
         } => {
-            !*c_variadic
-                && params
-                    .iter()
-                    .all(|param| c_callback_signature_uses_only_abi_types(&param.ty))
+            params
+                .iter()
+                .all(|param| c_callback_signature_uses_only_abi_types(&param.ty))
                 && c_callback_signature_uses_only_abi_types(return_type)
         }
         _ => false,

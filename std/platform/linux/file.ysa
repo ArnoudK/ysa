@@ -1,7 +1,11 @@
 pub sys :: @import("./arch.ysa").sys
 
+linux_result :: @import("./result.ysa")
+
 pub Timespec :: @import("./types.ysa").Timespec
 pub StatBuffer :: sys.StatBuffer
+
+pub Error :: linux_result.Error
 
 pub AT_FDCWD :: -100
 pub AT_REMOVEDIR :: 512
@@ -26,33 +30,20 @@ pub S_IFREG :: 32768
 pub S_IFDIR :: 16384
 pub S_IFLNK :: 40960
 
-pub EINTR :: 4
-pub EIO :: 5
-pub EBADF :: 9
-pub EAGAIN :: 11
-pub ENOMEM :: 12
-pub EPIPE :: 32
-pub ETIMEDOUT :: 110
-pub ECANCELED :: 125
-
-pub is_error :: proc(result: i64) bool {
-    return sys.is_error(result)
-}
-
-pub errno_of :: proc(result: i32) i32 {
-    return sys.errno_of(@intCast(i64, result))
-}
-
 pub openat :: proc(dirfd: i32, path: [*]u8, flags: i32, mode: i32) i32 {
     return sys.openat(dirfd, @ptrCast(^u8, path), flags, mode)
 }
 
-pub read :: proc(fd: i32, buf: [*]mut u8, count: u64) i64 {
-    return sys.read(fd, @ptrCast(^mut u8, buf), count)
+pub read :: proc(fd: i32, out: []mut u8) Error!u64 {
+    return linux_result.count(sys.read(fd, @ptrCast(^mut u8, out.ptr), out.len), out.len)
 }
 
-pub write :: proc(fd: i32, buf: [*]u8, count: u64) i64 {
-    return sys.write(fd, @ptrCast(^u8, buf), count)
+pub write :: proc(fd: i32, bytes: []u8) Error!u64 {
+    return linux_result.count(sys.write(fd, @ptrCast(^u8, bytes.ptr), bytes.len), bytes.len)
+}
+
+pub error_from_result :: proc(result: i32) Error {
+    return linux_result.from_result(@intCast(i64, result))
 }
 
 pub close :: proc(fd: i32) i32 {
@@ -101,38 +92,4 @@ pub stat_size :: proc(raw: StatBuffer) i64 {
 
 pub zero_stat :: proc() StatBuffer {
     return sys.zero_stat()
-}
-
-; Writes every byte, retrying partial writes and interruptions; returns 0 on
-; success or the negative errno that stopped the loop.
-pub write_all :: proc(fd: i32, bytes: []u8) i32 {
-    written : u64 = 0
-    writing : bool = true
-    while writing {
-        remaining : []u8 = bytes[written..bytes.len]
-        shared : ^u8 = @ptrCast(^u8, remaining.ptr)
-        result := sys.write(fd, shared, remaining.len)
-        match sys.is_error(result) {
-            true => {
-                code := errno_of(@truncate(i32, result))
-                match code == EINTR {
-                    true => {}
-                    false => { return 0 - code }
-                }
-            }
-            false => {
-                moved : u64 = @intCast(u64, result)
-                match moved == 0 {
-                    true => { return 0 - EIO }
-                    false => {}
-                }
-                written = written + moved
-                match written == bytes.len {
-                    true => { writing = false }
-                    false => {}
-                }
-            }
-        }
-    }
-    return 0
 }

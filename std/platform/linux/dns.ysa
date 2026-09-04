@@ -1,77 +1,177 @@
 pub sys :: @import("./arch.ysa").sys
+
 types :: @import("./types.ysa")
 
-pub AF_INET :: 2
-pub SOCK_DGRAM :: 2
-pub POLLIN :: 1
+testing :: @import("../../test.ysa")
+
+AF_INET :: 2
+
+SOCK_DGRAM :: 2
+
+POLLIN :: 1
 
 DNS_PORT :: 53
+
 QUERY_TIMEOUT_MS :: 3000
+
 TYPE_A :: 1
+
 CLASS_IN :: 1
 
-; Error codes mirror the classic getaddrinfo statuses that the standard
-; library maps onto its own error set.
-pub NOT_FOUND :: -2
-pub TEMPORARY_FAILURE :: -3
-pub UNSUPPORTED :: -6
+pub Error :: error {
+    canceled,
+    invalid_argument,
+    out_of_memory,
+    not_found,
+    temporary_failure,
+    unexpected,
+}
 
-pub RESOLV_CONF :: "/etc/resolv.conf"
-pub HOSTS_FILE :: "/etc/hosts"
+RESOLV_CONF :: "/etc/resolv.conf"
+
+HOSTS_FILE :: "/etc/hosts"
 
 NAMESERVER_LABEL :: "nameserver"
 
-; Resolves one IPv4 address for the hostname. Returns the address in host
-; byte order, or one of the negative error codes above.
-pub resolve_ipv4 :: proc(hostname: ^u8, hostname_length: u64) i64 {
+; Resolves one IPv4 address for a validated hostname in host byte order.
+pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
+    match valid_hostname(hostname) {
+        true => {
+        }
+        false => {
+            return Error.invalid_argument
+        }
+    }
     alloc :: @createAlloc(.c_alloc)
     hosts_view : []mut u8 = alloc.alloc(u8, 4096)
+    hosts_pointer : ^u8 = @ptrCast(^u8, hosts_view.ptr)
+    match sys.pointer_to_int(hosts_pointer) == 0 {
+        true => {
+            return Error.out_of_memory
+        }
+        false => {
+        }
+    }
     hosts_path : ^u8 = file_bytes(HOSTS_FILE)
     hosts_len : i64 = read_file(hosts_path, hosts_view)
     match hosts_len > 0 {
         true => {
-            found := hosts_lookup(hosts_view[0..@intCast(u64, hosts_len)], hostname, hostname_length)
+            found := hosts_lookup(hosts_view[0..@intCast(u64, hosts_len)], @ptrCast(^u8, hostname.ptr), hostname.len)
             match found {
                 Some(address) => {
                     _ = alloc.free(hosts_view)
-                    return @intCast(i64, address)
+                    return address
                 }
-                None => {}
+                None => {
+                }
             }
         }
-        false => {}
+        false => {
+        }
     }
     _ = alloc.free(hosts_view)
-
     conf_view : []mut u8 = alloc.alloc(u8, 512)
+    conf_pointer : ^u8 = @ptrCast(^u8, conf_view.ptr)
+    match sys.pointer_to_int(conf_pointer) == 0 {
+        true => {
+            return Error.out_of_memory
+        }
+        false => {
+        }
+    }
     conf_path : ^u8 = file_bytes(RESOLV_CONF)
     conf_len : i64 = read_file(conf_path, conf_view)
     server : ?u32 = None
     match conf_len > 0 {
-        true => { server = first_nameserver(conf_view[0..@intCast(u64, conf_len)]) }
-        false => {}
+        true => {
+            server = first_nameserver(conf_view[0..@intCast(u64, conf_len)])
+        }
+        false => {
+        }
     }
     match server {
         None => {
             _ = alloc.free(conf_view)
-            return NOT_FOUND
+            return Error.temporary_failure
         }
-        Some(_) => {}
+        Some(_) => {
+        }
     }
     _ = alloc.free(conf_view)
+    return query_nameserver(unwrap_u32(server), @ptrCast(^u8, hostname.ptr), hostname.len)
+}
 
-    answer := query_nameserver(unwrap_u32(server), hostname, hostname_length)
-    match answer {
-        Some(address) => { return @intCast(i64, address) }
-        None => { return TEMPORARY_FAILURE }
+valid_hostname :: proc(hostname: string) bool {
+    match hostname.len == 0 {
+        true => {
+            return false
+        }
+        false => {
+        }
+    }
+    match hostname.len > 253 {
+        true => {
+            return false
+        }
+        false => {
+        }
+    }
+    label_length : u64 = 0
+    index : u64 = 0
+    while index < hostname.len {
+        byte :: hostname.ptr[index]
+        match byte == 0 {
+            true => {
+                return false
+            }
+            false => {
+            }
+        }
+        match byte == 46 {
+            true => {
+                match label_length == 0 {
+                    true => {
+                        return false
+                    }
+                    false => {
+                        label_length = 0
+                    }
+                }
+            }
+            false => {
+                label_length = label_length + 1
+                match label_length > 63 {
+                    true => {
+                        return false
+                    }
+                    false => {
+                    }
+                }
+            }
+        }
+        index = index + 1
+    }
+    match label_length == 0 {
+        true => {
+            return hostname.ptr[hostname.len - 1] == 46
+        }
+        false => {
+            return true
+        }
     }
 }
 
-read_file :: proc(path: ^u8, out: []mut u8) i64 {
+read_file :: proc(
+    path: ^u8,
+    out: []mut u8,
+) i64 {
     fd : i32 = sys.openat(-100, path, 0, 0)
     match fd < 0 {
-        true => { return -1 }
-        false => {}
+        true => {
+            return -1
+        }
+        false => {
+        }
     }
     total : i64 = 0
     reading : bool = true
@@ -79,11 +179,15 @@ read_file :: proc(path: ^u8, out: []mut u8) i64 {
         filled : u64 = @intCast(u64, total)
         remaining : u64 = out.len - filled
         match remaining == 0 {
-            true => { reading = false }
-            false => {}
+            true => {
+                reading = false
+            }
+            false => {
+            }
         }
         match reading {
-            false => {}
+            false => {
+            }
             true => {
                 chunk : []mut u8 = out[filled..out.len]
                 head : ^mut u8 = @ptrCast(^mut u8, chunk.ptr)
@@ -93,11 +197,24 @@ read_file :: proc(path: ^u8, out: []mut u8) i64 {
                         _ = sys.close(fd)
                         return -1
                     }
-                    false => {}
+                    false => {
+                    }
                 }
                 match got == 0 {
-                    true => { reading = false }
-                    false => { total = total + got }
+                    true => {
+                        reading = false
+                    }
+                    false => {
+                        match @intCast(u64, got) > remaining {
+                            true => {
+                                _ = sys.close(fd)
+                                return -1
+                            }
+                            false => {
+                                total = total + got
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -107,7 +224,11 @@ read_file :: proc(path: ^u8, out: []mut u8) i64 {
 }
 
 ; Finds the address token whose following name token equals the hostname.
-hosts_lookup :: proc(lines: []u8, hostname: ^u8, hostname_length: u64) ?u32 {
+hosts_lookup :: proc(
+    lines: []u8,
+    hostname: ^u8,
+    hostname_length: u64,
+) ?u32 {
     position : u64 = 0
     scanning : bool = true
     while scanning {
@@ -115,36 +236,59 @@ hosts_lookup :: proc(lines: []u8, hostname: ^u8, hostname_length: u64) ?u32 {
         line_start : u64 = skip_line_noise(lines, position)
         found := try_host_line(lines, line_start, line_end, hostname, hostname_length)
         match found {
-            Some(address) => { return Some(address) }
-            None => {}
+            Some(address) => {
+                return Some(address)
+            }
+            None => {
+            }
         }
         match line_end >= lines.len {
-            true => { scanning = false }
-            false => { position = line_end + 1 }
+            true => {
+                scanning = false
+            }
+            false => {
+                position = line_end + 1
+            }
         }
     }
     return None
 }
 
-try_host_line :: proc(bytes: []u8, start: u64, end: u64, hostname: ^u8, hostname_length: u64) ?u32 {
+try_host_line :: proc(
+    bytes: []u8,
+    start: u64,
+    end: u64,
+    hostname: ^u8,
+    hostname_length: u64,
+) ?u32 {
     match end <= start {
-        true => { return None }
-        false => {}
+        true => {
+            return None
+        }
+        false => {
+        }
     }
     line : []u8 = bytes[start..end]
     address_end : u64 = token_end(line, 0)
     address_text : []u8 = line[0..address_end]
     parsed := parse_ipv4(address_text)
     match parsed {
-        None => { return None }
-        Some(_) => {}
+        None => {
+            return None
+        }
+        Some(_) => {
+        }
     }
     name_start : u64 = skip_blanks(line, address_end)
     name_end : u64 = token_end(line, name_start)
     name : []u8 = line[name_start..name_end]
     match matches_name(name, hostname, hostname_length) {
-        true => { return parsed }
-        false => { return None }
+        true => {
+            return parsed
+        }
+        false => {
+            return None
+        }
     }
 }
 
@@ -156,30 +300,50 @@ first_nameserver :: proc(text: []u8) ?u32 {
         line_start : u64 = skip_line_noise(text, position)
         server := try_nameserver_line(text, line_start, line_end)
         match server {
-            Some(address) => { return Some(address) }
-            None => {}
+            Some(address) => {
+                return Some(address)
+            }
+            None => {
+            }
         }
         match line_end >= text.len {
-            true => { scanning = false }
-            false => { position = line_end + 1 }
+            true => {
+                scanning = false
+            }
+            false => {
+                position = line_end + 1
+            }
         }
     }
     return None
 }
 
-try_nameserver_line :: proc(bytes: []u8, start: u64, end: u64) ?u32 {
+try_nameserver_line :: proc(
+    bytes: []u8,
+    start: u64,
+    end: u64,
+) ?u32 {
     match end <= start {
-        true => { return None }
-        false => {}
+        true => {
+            return None
+        }
+        false => {
+        }
     }
     match end - start < 10 {
-        true => { return None }
-        false => {}
+        true => {
+            return None
+        }
+        false => {
+        }
     }
     prefix : []u8 = bytes[start..start + 10]
     match is_nameserver_label(prefix) {
-        true => {}
-        false => { return None }
+        true => {
+        }
+        false => {
+            return None
+        }
     }
     rest : u64 = skip_blanks(bytes, start + 10)
     address_end : u64 = token_end(bytes, rest)
@@ -193,44 +357,72 @@ is_nameserver_label :: proc(bytes: []u8) bool {
     index : u64 = 0
     while index < 10 {
         match bytes[index] == expected[index] {
-            true => {}
-            false => { return false }
+            true => {
+            }
+            false => {
+                return false
+            }
         }
         index = index + 1
     }
     return true
 }
 
-find_byte :: proc(bytes: []u8, start: u64, target: u8) u64 {
+find_byte :: proc(
+    bytes: []u8,
+    start: u64,
+    target: u8,
+) u64 {
     index : u64 = start
     while index < bytes.len {
         match bytes[index] == target {
-            true => { return index }
-            false => { index = index + 1 }
+            true => {
+                return index
+            }
+            false => {
+                index = index + 1
+            }
         }
     }
     return bytes.len
 }
 
 ; Advances past spaces, tabs, comments, and blank lines.
-skip_line_noise :: proc(bytes: []u8, start: u64) u64 {
+skip_line_noise :: proc(
+    bytes: []u8,
+    start: u64,
+) u64 {
     index : u64 = start
     skipping : bool = true
     while skipping {
         match index >= bytes.len {
-            true => { skipping = false }
-            false => {}
+            true => {
+                skipping = false
+            }
+            false => {
+            }
         }
         match skipping {
-            false => {}
+            false => {
+            }
             true => {
                 byte : u8 = bytes[index]
                 match byte {
-                    32 => { index = index + 1 }
-                    9 => { index = index + 1 }
-                    10 => { index = index + 1 }
-                    35 => { index = find_byte(bytes, index, 10) }
-                    _ => { skipping = false }
+                    32 => {
+                        index = index + 1
+                    }
+                    9 => {
+                        index = index + 1
+                    }
+                    10 => {
+                        index = index + 1
+                    }
+                    35 => {
+                        index = find_byte(bytes, index, 10)
+                    }
+                    _ => {
+                        skipping = false
+                    }
                 }
             }
         }
@@ -238,22 +430,35 @@ skip_line_noise :: proc(bytes: []u8, start: u64) u64 {
     return index
 }
 
-skip_blanks :: proc(bytes: []u8, start: u64) u64 {
+skip_blanks :: proc(
+    bytes: []u8,
+    start: u64,
+) u64 {
     index : u64 = start
     skipping : bool = true
     while skipping {
         match index >= bytes.len {
-            true => { skipping = false }
-            false => {}
+            true => {
+                skipping = false
+            }
+            false => {
+            }
         }
         match skipping {
-            false => {}
+            false => {
+            }
             true => {
                 byte : u8 = bytes[index]
                 match byte {
-                    32 => { index = index + 1 }
-                    9 => { index = index + 1 }
-                    _ => { skipping = false }
+                    32 => {
+                        index = index + 1
+                    }
+                    9 => {
+                        index = index + 1
+                    }
+                    _ => {
+                        skipping = false
+                    }
                 }
             }
         }
@@ -261,23 +466,38 @@ skip_blanks :: proc(bytes: []u8, start: u64) u64 {
     return index
 }
 
-token_end :: proc(bytes: []u8, start: u64) u64 {
+token_end :: proc(
+    bytes: []u8,
+    start: u64,
+) u64 {
     index : u64 = start
     scanning : bool = true
     while scanning {
         match index >= bytes.len {
-            true => { scanning = false }
-            false => {}
+            true => {
+                scanning = false
+            }
+            false => {
+            }
         }
         match scanning {
-            false => {}
+            false => {
+            }
             true => {
                 byte : u8 = bytes[index]
                 match byte {
-                    32 => { scanning = false }
-                    9 => { scanning = false }
-                    10 => { scanning = false }
-                    _ => { index = index + 1 }
+                    32 => {
+                        scanning = false
+                    }
+                    9 => {
+                        scanning = false
+                    }
+                    10 => {
+                        scanning = false
+                    }
+                    _ => {
+                        index = index + 1
+                    }
                 }
             }
         }
@@ -285,17 +505,28 @@ token_end :: proc(bytes: []u8, start: u64) u64 {
     return index
 }
 
-matches_name :: proc(name: []u8, hostname: ^u8, hostname_length: u64) bool {
+matches_name :: proc(
+    name: []u8,
+    hostname: ^u8,
+    hostname_length: u64,
+) bool {
     match name.len == hostname_length {
-        false => { return false }
-        true => {}
+        false => {
+            return false
+        }
+        true => {
+        }
     }
     shared : [*]u8 = @ptrCast([*]u8, hostname)
     index : u64 = 0
     while index < name.len {
-        match lowercased(name[index]) == shared[index] {
-            true => { index = index + 1 }
-            false => { return false }
+        match lowercased(name[index]) == lowercased(shared[index]) {
+            true => {
+                index = index + 1
+            }
+            false => {
+                return false
+            }
         }
     }
     return true
@@ -303,8 +534,12 @@ matches_name :: proc(name: []u8, hostname: ^u8, hostname_length: u64) bool {
 
 lowercased :: proc(byte: u8) u8 {
     match byte {
-        65..=90 => { return byte + 32 }
-        _ => { return byte }
+        65..=90 => {
+            return byte + 32
+        }
+        _ => {
+            return byte
+        }
     }
 }
 
@@ -319,98 +554,172 @@ parse_ipv4 :: proc(text: []u8) ?u32 {
         consuming : bool = true
         while consuming {
             match position >= text.len {
-                true => { consuming = false }
-                false => {}
+                true => {
+                    consuming = false
+                }
+                false => {
+                }
             }
             match consuming {
-                false => {}
+                false => {
+                }
                 true => {
                     byte : u8 = text[position]
                     match byte {
-                        46 => { consuming = false }
+                        46 => {
+                            consuming = false
+                        }
                         48..=57 => {
+                            match digits == 3 {
+                                true => {
+                                    return None
+                                }
+                                false => {
+                                }
+                            }
                             digit : u32 = @intCast(u32, byte - 48)
                             number = number * 10 + digit
                             digits = digits + 1
                             position = position + 1
                         }
-                        _ => { return None }
+                        _ => {
+                            return None
+                        }
                     }
                 }
             }
         }
         match digits == 0 {
-            true => { return None }
-            false => {}
+            true => {
+                return None
+            }
+            false => {
+            }
         }
         match number > 255 {
-            true => { return None }
-            false => {}
+            true => {
+                return None
+            }
+            false => {
+            }
         }
         shifted : u32 = value bShl 8
         value = shifted bOr number
         octets = octets + 1
         match position >= text.len {
-            true => { parsing = false }
-            false => {}
+            true => {
+                parsing = false
+            }
+            false => {
+            }
         }
         match parsing {
-            false => {}
+            false => {
+            }
             true => {
                 match text[position] == 46 {
-                    true => { position = position + 1 }
-                    false => { return None }
+                    true => {
+                        position = position + 1
+                    }
+                    false => {
+                        return None
+                    }
                 }
             }
         }
     }
     match octets == 4 {
-        true => { return Some(value) }
-        false => { return None }
+        true => {
+            return Some(value)
+        }
+        false => {
+            return None
+        }
     }
 }
 
 ; Sends one A query for the name over UDP and parses the first A record from
 ; the response.
-query_nameserver :: proc(server: u32, hostname: ^u8, hostname_length: u64) ?u32 {
+query_nameserver :: proc(
+    server: u32,
+    hostname: ^u8,
+    hostname_length: u64,
+) Error!u32 {
     alloc :: @createAlloc(.c_alloc)
     packet : []mut u8 = alloc.alloc(u8, 512)
+    packet_pointer : ^u8 = @ptrCast(^u8, packet.ptr)
+    match sys.pointer_to_int(packet_pointer) == 0 {
+        true => {
+            return Error.out_of_memory
+        }
+        false => {
+        }
+    }
     response : []mut u8 = alloc.alloc(u8, 1024)
-
+    response_pointer : ^u8 = @ptrCast(^u8, response.ptr)
+    match sys.pointer_to_int(response_pointer) == 0 {
+        true => {
+            _ = alloc.free(packet)
+            return Error.out_of_memory
+        }
+        false => {
+        }
+    }
     identification : u16 = question_identifier()
     packet[0] = high_byte(identification)
     packet[1] = low_byte(identification)
     packet[2] = 1
     packet[5] = 1
-
     cursor : u64 = write_question(packet, hostname, hostname_length)
-
     fd : i32 = sys.socket(AF_INET, SOCK_DGRAM, 0)
     match fd < 0 {
         true => {
             free_query(alloc, packet, response)
-            return None
+            return Error.temporary_failure
         }
-        false => {}
+        false => {
+        }
     }
-
     destination : mut types.SockAddrIn = types.SockAddrIn.{
-        family: @truncate(u16, AF_INET),
-        port: swap_u16(DNS_PORT),
-        address: swap_u32(server),
-        zero: [0, 0, 0, 0, 0, 0, 0, 0],
+    family: @truncate(u16, AF_INET),
+    port: swap_u16(DNS_PORT),
+    address: swap_u32(server),
+    zero: [0, 0, 0, 0, 0, 0, 0, 0],
+}
+    connected : i32 = sys.connect(fd, @ptrCast(^sys.SockAddrIn, ^destination), 16)
+    match connected < 0 {
+        true => {
+            _ = sys.close(fd)
+            free_query(alloc, packet, response)
+            return Error.temporary_failure
+        }
+        false => {
+        }
     }
     sent : i64 = sys.sendto(fd, @ptrCast(^u8, packet.ptr), cursor, 0, @ptrCast(^sys.SockAddrIn, ^destination), 16)
     match sys.is_error(sent) {
         true => {
             _ = sys.close(fd)
             free_query(alloc, packet, response)
-            return None
+            return Error.temporary_failure
         }
-        false => {}
+        false => {
+        }
     }
-
-    descriptor : mut types.PollFd = types.PollFd.{ fd: fd, events: POLLIN, returned_events: 0 }
+    match @intCast(u64, sent) == cursor {
+        true => {
+        }
+        false => {
+            _ = sys.close(fd)
+            free_query(alloc, packet, response)
+            return Error.temporary_failure
+        }
+    }
+    descriptor : mut types.PollFd = types.PollFd.{
+    fd: fd,
+    events: POLLIN,
+    returned_events: 0,
+}
     descriptor_pointer : ^mut types.PollFd = @ptrCast(^mut types.PollFd, ^descriptor)
     raw_descriptor : ^mut u8 = @ptrCast(^mut u8, descriptor_pointer)
     ready : i32 = sys.poll(raw_descriptor, 1, QUERY_TIMEOUT_MS)
@@ -418,59 +727,83 @@ query_nameserver :: proc(server: u32, hostname: ^u8, hostname_length: u64) ?u32 
         true => {
             _ = sys.close(fd)
             free_query(alloc, packet, response)
-            return None
+            return Error.temporary_failure
         }
-        false => {}
+        false => {
+        }
     }
-
     response_head : ^mut u8 = @ptrCast(^mut u8, response.ptr)
     received : i64 = sys.recvfrom(fd, response_head, 1024, 0, @null(^mut sys.SockAddrIn), @null(^mut u32))
     _ = sys.close(fd)
     match sys.is_error(received) {
         true => {
             free_query(alloc, packet, response)
-            return None
+            return Error.temporary_failure
         }
-        false => {}
+        false => {
+        }
+    }
+    match @intCast(u64, received) > response.len {
+        true => {
+            free_query(alloc, packet, response)
+            return Error.unexpected
+        }
+        false => {
+        }
     }
     view : []mut u8 = response[0..@intCast(u64, received)]
-    address := first_answer(view)
+    answer : Error!u32 = first_answer(view, packet[0..cursor], identification)
     free_query(alloc, packet, response)
-    return address
+    return answer
 }
 
-free_query :: proc(alloc: Allocator, packet: []mut u8, response: []mut u8) void {
+free_query :: proc(
+    alloc: Allocator,
+    packet: []mut u8,
+    response: []mut u8,
+) void {
     _ = alloc.free(packet)
     _ = alloc.free(response)
 }
 
-write_question :: proc(packet: []mut u8, hostname: ^u8, hostname_length: u64) u64 {
+write_question :: proc(
+    packet: []mut u8,
+    hostname: ^u8,
+    hostname_length: u64,
+) u64 {
     identification : u16 = question_identifier()
     packet[0] = high_byte(identification)
     packet[1] = low_byte(identification)
     packet[2] = 1
     packet[5] = 1
-
     cursor : u64 = 12
     label_start : u64 = 0
     building : bool = true
     while building {
         match label_start > hostname_length {
-            true => { building = false }
-            false => {}
+            true => {
+                building = false
+            }
+            false => {
+            }
         }
         match building {
-            false => {}
+            false => {
+            }
             true => {
                 shared : [*]u8 = @ptrCast([*]u8, hostname)
                 label_end : u64 = find_hostname_dot(shared, label_start, hostname_length)
                 label_length : u64 = label_end - label_start
                 match label_length == 0 {
-                    true => { building = false }
-                    false => {}
+                    true => {
+                        building = false
+                    }
+                    false => {
+                    }
                 }
                 match building {
-                    false => {}
+                    false => {
+                    }
                     true => {
                         packet[cursor] = @truncate(u8, label_length)
                         offset : u64 = 0
@@ -480,8 +813,12 @@ write_question :: proc(packet: []mut u8, hostname: ^u8, hostname_length: u64) u6
                         }
                         cursor = cursor + label_length + 1
                         match label_end >= hostname_length {
-                            true => { building = false }
-                            false => { label_start = label_end + 1 }
+                            true => {
+                                building = false
+                            }
+                            false => {
+                                label_start = label_end + 1
+                            }
                         }
                     }
                 }
@@ -495,34 +832,140 @@ write_question :: proc(packet: []mut u8, hostname: ^u8, hostname_length: u64) u6
     return cursor + 4
 }
 
-first_answer :: proc(message: []u8) ?u32 {
+first_answer :: proc(
+    message: []u8,
+    question: []u8,
+    identification: u16,
+) Error!u32 {
     match message.len < 12 {
-        true => { return None }
-        false => {}
+        true => {
+            return Error.temporary_failure
+        }
+        false => {
+        }
+    }
+    match question.len < 12 {
+        true => {
+            return Error.unexpected
+        }
+        false => {
+        }
+    }
+    match be16(message, 0) == @intCast(u32, identification) {
+        true => {
+        }
+        false => {
+            return Error.temporary_failure
+        }
+    }
+    flags : u32 = be16(message, 2)
+    match flags bAnd 32768 == 32768 {
+        true => {
+        }
+        false => {
+            return Error.temporary_failure
+        }
+    }
+    match flags bAnd 30720 == 0 {
+        true => {
+        }
+        false => {
+            return Error.temporary_failure
+        }
+    }
+    match flags bAnd 512 == 0 {
+        true => {
+        }
+        false => {
+            return Error.temporary_failure
+        }
     }
     questions : u32 = be16(message, 4)
     answers : u32 = be16(message, 6)
-    cursor : u64 = 12
-    skipped : u32 = 0
-    while skipped < questions {
-        cursor = skip_name(message, cursor)
-        cursor = cursor + 4
-        skipped = skipped + 1
+    match questions == 1 {
+        true => {
+        }
+        false => {
+            return Error.temporary_failure
+        }
     }
+    question_length : u64 = question.len - 12
+    match question_length > message.len - 12 {
+        true => {
+            return Error.temporary_failure
+        }
+        false => {
+        }
+    }
+    question_index : u64 = 0
+    while question_index < question_length {
+        match message[12 + question_index] == question[12 + question_index] {
+            true => {
+                question_index = question_index + 1
+            }
+            false => {
+                return Error.temporary_failure
+            }
+        }
+    }
+    response_code : u32 = flags bAnd 15
+    match response_code {
+        0 => {
+        }
+        3 => {
+            return Error.not_found
+        }
+        _ => {
+            return Error.temporary_failure
+        }
+    }
+    cursor : u64 = 12 + question_length
     answered : u32 = 0
     while answered < answers {
         cursor = skip_name(message, cursor)
-        match cursor + 10 > message.len {
-            true => { return None }
-            false => {}
+        match cursor > message.len {
+            true => {
+                return Error.temporary_failure
+            }
+            false => {
+            }
+        }
+        match message.len - cursor < 10 {
+            true => {
+                return Error.temporary_failure
+            }
+            false => {
+            }
         }
         record_type : u32 = be16(message, cursor)
+        record_class : u32 = be16(message, cursor + 2)
         record_length : u32 = be16(message, cursor + 8)
+        data : u64 = cursor + 10
+        match @intCast(u64, record_length) > message.len - data {
+            true => {
+                return Error.temporary_failure
+            }
+            false => {
+            }
+        }
+        matching_address : bool = false
         match record_type == TYPE_A {
+            true => {
+                match record_class == CLASS_IN {
+                    true => {
+                        matching_address = true
+                    }
+                    false => {
+                    }
+                }
+            }
+            false => {
+            }
+        }
+        match matching_address {
             true => {
                 match record_length == 4 {
                     true => {
-                        data : u64 = cursor + 10
                         byte0 : u32 = @intCast(u32, message[data])
                         byte1 : u32 = @intCast(u32, message[data + 1])
                         byte2 : u32 = @intCast(u32, message[data + 2])
@@ -532,17 +975,19 @@ first_answer :: proc(message: []u8) ?u32 {
                         part2 : u32 = byte2 bShl 8
                         lower : u32 = part0 bOr part1
                         upper : u32 = part2 bOr byte3
-                        return Some(lower bOr upper)
+                        return lower bOr upper
                     }
-                    false => {}
+                    false => {
+                    }
                 }
             }
-            false => {}
+            false => {
+            }
         }
-        cursor = cursor + 10 + @intCast(u64, record_length)
+        cursor = data + @intCast(u64, record_length)
         answered = answered + 1
     }
-    return None
+    return Error.not_found
 }
 
 question_identifier :: proc() u16 {
@@ -581,61 +1026,99 @@ swap_u32 :: proc(value: u32) u32 {
     return lower bOr upper
 }
 
-find_hostname_dot :: proc(hostname: [*]u8, start: u64, length: u64) u64 {
+find_hostname_dot :: proc(
+    hostname: [*]u8,
+    start: u64,
+    length: u64,
+) u64 {
     index : u64 = start
     while index < length {
         match hostname[index] == 46 {
-            true => { return index }
-            false => { index = index + 1 }
+            true => {
+                return index
+            }
+            false => {
+                index = index + 1
+            }
         }
     }
     return length
 }
 
-write_be16 :: proc(destination: []mut u8, at: u64, value: u16) void {
+write_be16 :: proc(
+    destination: []mut u8,
+    at: u64,
+    value: u16,
+) void {
     destination[at] = @truncate(u8, value bShr 8)
     destination[at + 1] = @truncate(u8, value)
 }
 
-be16 :: proc(source: []u8, at: u64) u32 {
+be16 :: proc(
+    source: []u8,
+    at: u64,
+) u32 {
     high : u32 = @intCast(u32, source[at])
     low : u32 = @intCast(u32, source[at + 1])
     shifted : u32 = high bShl 8
     return shifted bOr low
 }
 
-skip_name :: proc(message: []u8, start: u64) u64 {
+skip_name :: proc(
+    message: []u8,
+    start: u64,
+) u64 {
     cursor : u64 = start
     walking : bool = true
     while walking {
         match cursor >= message.len {
-            true => { walking = false }
-            false => {}
+            true => {
+                walking = false
+            }
+            false => {
+            }
         }
         match walking {
-            false => {}
+            false => {
+            }
             true => {
                 length : u8 = message[cursor]
                 match length == 0 {
                     true => {
-                        ; The root label terminates a walked name.
                         cursor = cursor + 1
                         walking = false
                     }
-                    false => {}
+                    false => {
+                    }
                 }
                 match walking {
-                    false => {}
+                    false => {
+                    }
                     true => {
                         masked : u8 = length bAnd 192
                         match masked == 192 {
                             true => {
-                                ; Compression pointers consume two bytes and
-                                ; terminate the name without a root label.
-                                cursor = cursor + 2
+                                match message.len - cursor < 2 {
+                                    true => {
+                                        return message.len + 1
+                                    }
+                                    false => {
+                                        cursor = cursor + 2
+                                    }
+                                }
                                 walking = false
                             }
-                            false => { cursor = cursor + @intCast(u64, length) + 1 }
+                            false => {
+                                step : u64 = @intCast(u64, length) + 1
+                                match step > message.len - cursor {
+                                    true => {
+                                        return message.len + 1
+                                    }
+                                    false => {
+                                        cursor = cursor + step
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -647,8 +1130,12 @@ skip_name :: proc(message: []u8, start: u64) u64 {
 
 unwrap_u32 :: proc(maybe: ?u32) u32 {
     match maybe {
-        Some(value) => { return value }
-        None => { return 0 }
+        Some(value) => {
+            return value
+        }
+        None => {
+            return 0
+        }
     }
 }
 
@@ -656,4 +1143,119 @@ unwrap_u32 :: proc(maybe: ?u32) u32 {
 ; pointer form for the syscall wrappers.
 file_bytes :: proc(constant: string) ^u8 {
     return @ptrCast(^u8, constant.ptr)
+}
+
+test "DNS responses require the expected transaction and question" {
+    alloc :: @createAlloc(.c_alloc)
+    question : mut []mut u8 = alloc.alloc(u8, 25)
+    question[0] = 18
+    question[1] = 52
+    question[2] = 1
+    question[5] = 1
+    question[12] = 7
+    question[13] = 101
+    question[14] = 120
+    question[15] = 97
+    question[16] = 109
+    question[17] = 112
+    question[18] = 108
+    question[19] = 101
+    question[22] = 1
+    question[24] = 1
+    response : mut []mut u8 = alloc.alloc(u8, 41)
+    response[0] = 18
+    response[1] = 52
+    response[2] = 129
+    response[3] = 128
+    response[5] = 1
+    response[7] = 1
+    index : u64 = 12
+    while index < 25 {
+        response[index] = question[index]
+        index = index + 1
+    }
+    response[25] = 192
+    response[26] = 12
+    response[28] = 1
+    response[30] = 1
+    response[36] = 4
+    response[37] = 127
+    response[40] = 1
+    accepted : Error!u32 = first_answer(response, question, 4660)
+    match accepted {
+        .ok |address| => {
+            testing.assert(address == 2130706433)
+        }
+        .err |_| => {
+            testing.assert(false)
+        }
+    }
+    response[1] = 53
+    wrong_transaction : Error!u32 = first_answer(response, question, 4660)
+    match wrong_transaction {
+        .err |err| => {
+            match err {
+                .temporary_failure => {
+                }
+                _ => {
+                    testing.assert(false)
+                }
+            }
+        }
+        .ok |_| => {
+            testing.assert(false)
+        }
+    }
+    response[1] = 52
+    response[13] = 102
+    wrong_question : Error!u32 = first_answer(response, question, 4660)
+    match wrong_question {
+        .err |err| => {
+            match err {
+                .temporary_failure => {
+                }
+                _ => {
+                    testing.assert(false)
+                }
+            }
+        }
+        .ok |_| => {
+            testing.assert(false)
+        }
+    }
+    response[13] = 101
+    response[3] = 131
+    missing : Error!u32 = first_answer(response, question, 4660)
+    match missing {
+        .err |err| => {
+            match err {
+                .not_found => {
+                }
+                _ => {
+                    testing.assert(false)
+                }
+            }
+        }
+        .ok |_| => {
+            testing.assert(false)
+        }
+    }
+    response[3] = 128
+    truncated : Error!u32 = first_answer(response[0..40], question, 4660)
+    match truncated {
+        .err |err| => {
+            match err {
+                .temporary_failure => {
+                }
+                _ => {
+                    testing.assert(false)
+                }
+            }
+        }
+        .ok |_| => {
+            testing.assert(false)
+        }
+    }
+    alloc.free(question)
+    alloc.free(response)
 }

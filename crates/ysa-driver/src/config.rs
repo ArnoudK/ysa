@@ -10,10 +10,10 @@ use ysa_backend_llvm::{LlvmCodeModel, LlvmRelocationModel};
 use ysa_target::Target;
 
 use crate::types::{
-    NativeBuildError, NativeLlvmOptions, NativeToolchainOptions, PROJECT_CONFIG_FILE,
-    PROJECT_LOCK_FILE, ProjectConfigFile, ProjectDependency, ProjectDependencyConfig,
-    ProjectDependencySource, ProjectExecutable, ProjectLibrary, ProjectManifest,
-    ProjectTargetConfig,
+    NativeBuildError, NativeLinkOptions, NativeLlvmOptions, NativeToolchainOptions,
+    PROJECT_CONFIG_FILE, PROJECT_LOCK_FILE, ProjectConfigFile, ProjectDependency,
+    ProjectDependencyConfig, ProjectDependencySource, ProjectExecutable, ProjectLibrary,
+    ProjectManifest, ProjectTargetConfig,
 };
 
 /// Loads and validates the project manifest nearest to a file or directory.
@@ -72,6 +72,7 @@ pub fn resolve_project_manifest(input_path: &Path) -> Result<ProjectManifest, Na
     };
     let library = config.library.map(|library| ProjectLibrary {
         path: resolve_source_path(&source_root, &library.path),
+        soname: library.soname,
     });
     let dependencies = resolve_path_dependencies(config.dependencies, base_dir, &config_path)?;
 
@@ -497,6 +498,19 @@ pub(crate) fn merge_toolchain_options(
             .runner
             .clone()
             .or_else(|| project.and_then(|config| config.runtime.runner.clone())),
+    }
+}
+
+pub(crate) fn merge_link_options(
+    project: Option<&ProjectTargetConfig>,
+    cli: &NativeLinkOptions,
+) -> NativeLinkOptions {
+    NativeLinkOptions {
+        dynamic_linker: cli
+            .dynamic_linker
+            .clone()
+            .or_else(|| project.and_then(|config| config.link.dynamic_linker.clone())),
+        soname: cli.soname.clone(),
     }
 }
 

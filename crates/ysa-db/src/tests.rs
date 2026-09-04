@@ -1729,7 +1729,6 @@ fn resolves_source_import_members_across_loaded_files() {
     assert_eq!(
         value.ty,
         Type::Proc {
-            c_variadic: false,
             params: Arc::from([]),
             return_type: Arc::new(Type::I64),
         }

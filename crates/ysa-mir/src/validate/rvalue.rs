@@ -2,10 +2,10 @@
 
 use super::gc_threads;
 use super::{
-    BasicBlockId, CallTarget, MirAggregateKind, MirFunction, MirModule, MirValidationError,
-    Operand, Rvalue, Span, Type, block_error, mir_types_compatible, validate_address_of,
-    validate_atomic_rvalue, validate_direct_call, validate_indirect_call, validate_memory_rvalue,
-    validate_operand, validate_operand_has_type,
+    BasicBlockId, MirAggregateKind, MirFunction, MirModule, MirValidationError, Operand, Rvalue,
+    Span, Type, block_error, mir_types_compatible, validate_address_of, validate_atomic_rvalue,
+    validate_direct_call, validate_indirect_call, validate_memory_rvalue, validate_operand,
+    validate_operand_has_type,
 };
 fn validate_volatile_rvalue(
     module: &MirModule,
@@ -116,25 +116,8 @@ pub(crate) fn validate_rvalue(
             validate_memory_rvalue(module, function, block, value, span)?;
         }
         Rvalue::Call {
-            ty,
-            callee,
-            args,
-            abi,
-            c_variadic,
-            fixed_param_count,
-            ..
-        } => validate_direct_call_rvalue(
-            module,
-            function,
-            block,
-            callee,
-            args,
-            ty,
-            *abi,
-            *c_variadic,
-            *fixed_param_count,
-            span,
-        )?,
+            ty, callee, args, ..
+        } => validate_direct_call(module, function, block, callee, args, ty, span)?,
         Rvalue::CallPtr { .. } => {
             validate_indirect_call_rvalue(module, function, block, value, span)?;
         }
@@ -420,7 +403,6 @@ pub(crate) fn validate_closure_signature(
 ) -> Result<(), MirValidationError> {
     let Type::Proc {
         params,
-        c_variadic: false,
         return_type,
     } = callable_ty
     else {
@@ -429,7 +411,7 @@ pub(crate) fn validate_closure_signature(
             function,
             block,
             span,
-            "closure rvalue must produce a non-variadic procedure type".to_string(),
+            "closure rvalue must produce a procedure type".to_string(),
         ));
     };
     if target_function.param_count != params.len() + 1 {
@@ -494,43 +476,6 @@ pub(crate) fn validate_closure_signature(
         ));
     }
     Ok(())
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "direct-call validation consumes the explicit MIR call contract"
-)]
-pub(crate) fn validate_direct_call_rvalue(
-    module: &MirModule,
-    function: &MirFunction,
-    block: BasicBlockId,
-    callee: &CallTarget,
-    args: &[Operand],
-    ty: &Type,
-    abi: crate::CallAbi,
-    c_variadic: bool,
-    fixed_param_count: usize,
-    span: Option<Span>,
-) -> Result<(), MirValidationError> {
-    if fixed_param_count > args.len() {
-        return Err(block_error(
-            module,
-            function,
-            block,
-            span,
-            "call fixed parameter count exceeds its argument count".to_string(),
-        ));
-    }
-    if c_variadic && matches!(abi, crate::CallAbi::Ysa) {
-        return Err(block_error(
-            module,
-            function,
-            block,
-            span,
-            "C-variadic call uses the YSA calling convention".to_string(),
-        ));
-    }
-    validate_direct_call(module, function, block, callee, args, ty, span)
 }
 
 fn validate_union_aggregate(

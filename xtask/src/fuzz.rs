@@ -180,8 +180,6 @@ fn mutate_first_statement(
             index: Operand::Const(Constant::Int(0)),
         },
         8 => Rvalue::Call {
-            c_variadic: false,
-            fixed_param_count: 0,
             source,
             ty: Type::I32,
             callee: CallTarget::Function(FunctionId(u32::MAX)),

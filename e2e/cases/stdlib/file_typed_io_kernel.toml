@@ -1,0 +1,6 @@
+status = 0
+stdout = "ysa\n"
+stderr = ""
+nolibc = true
+interpreter = false
+interpreter_reason = "kernel-direct file descriptors and syscalls are native-only"

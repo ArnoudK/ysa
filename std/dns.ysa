@@ -1,44 +1,15 @@
 pub platform :: @import("./platform/dns.ysa")
+
 io :: @import("./io.ysa")
 
-pub Error :: error {
-    canceled,
-    not_found,
-    temporary_failure,
-    unsupported,
-    unexpected,
-}
+pub Error :: platform.Error
 
-pub resolve_ipv4 :: proc(io_value: io.Io, hostname: string) Error!u32 {
-    io.check_canceled(io_value) catch |err| { return Error.canceled }
-    shared : ^u8 = @ptrCast(^u8, hostname.ptr)
-    result : i64 = platform.backend.resolve_ipv4(shared, hostname.len)
-    match result < 0 {
-        true => { return error_from_status(@truncate(i32, result)) }
-        false => {}
-    }
-    return @truncate(u32, @intCast(i64, result))
+pub resolve_ipv4 :: proc(
+    io_value: io.Io,
+    hostname: string,
+) Error!u32 {
+    io.check_canceled(io_value) catch |err| {
+    return Error.canceled
 }
-
-; The platform codes mirror the classic getaddrinfo statuses.
-error_from_status :: proc(status: i32) Error {
-    match status == -2 {
-        true => {
-            return Error.not_found
-        }
-        false => {}
-    }
-    match status == -3 {
-        true => {
-            return Error.temporary_failure
-        }
-        false => {}
-    }
-    match status == -6 {
-        true => {
-            return Error.unsupported
-        }
-        false => {}
-    }
-    return Error.unexpected
+    return platform.resolve_ipv4(hostname)
 }

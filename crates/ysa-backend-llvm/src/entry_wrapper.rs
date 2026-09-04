@@ -472,11 +472,28 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 })?;
             let one = i64_ty.const_int(1, false);
 
-            // The program name precedes the arguments, so the slice holds
-            // argc - 1 entries.
-            let count = builder
+            // The program name precedes the arguments. Linux normally supplies
+            // it, but keep argc == 0 deterministic instead of underflowing.
+            let decremented_count = builder
                 .build_int_sub(argc, one, "argument_count")
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            let has_program_name = builder
+                .build_int_compare(
+                    IntPredicate::UGT,
+                    argc,
+                    i64_ty.const_zero(),
+                    "has_program_name",
+                )
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            let count = builder
+                .build_select(
+                    has_program_name,
+                    decremented_count,
+                    i64_ty.const_zero(),
+                    "argument_count_safe",
+                )
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+                .into_int_value();
             let byte_count = builder
                 .build_int_mul(count, i64_ty.const_int(16, false), "slice_bytes")
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
@@ -594,15 +611,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 .basic()
                 .ok_or_else(|| BackendError::InvalidMir("main call produced no value".into()))?
                 .into_int_value();
-            status = if value.get_type().get_bit_width() > 32 {
-                builder
-                    .build_int_truncate(value, i32_ty, "status_trunc")
-                    .map_err(|error| BackendError::Llvm(error.to_string()))?
-            } else {
-                builder
-                    .build_int_z_extend_or_bit_cast(value, i32_ty, "status_widen")
-                    .map_err(|error| BackendError::Llvm(error.to_string()))?
-            };
+            status = Self::kernel_exit_status(&builder, value, i32_ty)?;
         } else {
             // The wrapper returns main's value directly for scalar returns.
             let call = builder
@@ -610,15 +619,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
             if let Some(value) = call.try_as_basic_value().basic() {
                 let value = value.into_int_value();
-                status = if value.get_type().get_bit_width() > 32 {
-                    builder
-                        .build_int_truncate(value, i32_ty, "status_trunc")
-                        .map_err(|error| BackendError::Llvm(error.to_string()))?
-                } else {
-                    builder
-                        .build_int_z_extend_or_bit_cast(value, i32_ty, "status_widen")
-                        .map_err(|error| BackendError::Llvm(error.to_string()))?
-                };
+                status = Self::kernel_exit_status(&builder, value, i32_ty)?;
             }
         }
 
@@ -630,6 +631,30 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             .build_unreachable()
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
         Ok(())
+    }
+
+    fn kernel_exit_status(
+        builder: &Builder<'ctx>,
+        value: IntValue<'ctx>,
+        i32_ty: inkwell::types::IntType<'ctx>,
+    ) -> Result<IntValue<'ctx>, BackendError> {
+        match value.get_type().get_bit_width() {
+            1 => builder
+                .build_select(
+                    value,
+                    i32_ty.const_zero(),
+                    i32_ty.const_int(1, false),
+                    "bool_status",
+                )
+                .map(|status| status.into_int_value())
+                .map_err(|error| BackendError::Llvm(error.to_string())),
+            width if width > 32 => builder
+                .build_int_truncate(value, i32_ty, "status_trunc")
+                .map_err(|error| BackendError::Llvm(error.to_string())),
+            _ => builder
+                .build_int_z_extend_or_bit_cast(value, i32_ty, "status_widen")
+                .map_err(|error| BackendError::Llvm(error.to_string())),
+        }
     }
 
     /// Emits module-level assembly and, in kernel mode, the architecture-specific

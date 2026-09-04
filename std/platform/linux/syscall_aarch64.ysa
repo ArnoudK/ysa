@@ -49,9 +49,10 @@ pub SYS_close :: 57
 pub SYS_fstat :: 80
 pub SYS_lseek :: 62
 pub SYS_ioctl :: 29
-pub SYS_nanosleep :: 101
+pub SYS_rt_sigprocmask :: 135
 pub SYS_getdents64 :: 61
 pub SYS_clock_gettime :: 113
+pub SYS_clock_nanosleep :: 115
 pub SYS_exit_group :: 94
 pub SYS_openat :: 56
 pub SYS_mkdirat :: 34
@@ -296,26 +297,37 @@ pub clock_gettime :: proc(clock_id: i32, time: ^mut types.Timespec) i32 {
     return @truncate(i32, first)
 }
 
-; The first nanosleep argument is a pointer, so the result is moved from
-; x0 into the scratch register x7 after the transition; the pointer
-; operand is written back with the kernel's raw result bits and discarded.
-pub nanosleep :: proc(request: ^types.Timespec, remaining: ^mut types.Timespec) i32 {
-    first : mut ^types.Timespec = request
-    result : mut i64 = 0
+pub rt_sigprocmask :: proc(how: i32, set: ^u64, old_set: ^mut u64, set_size: u64) i32 {
+    first : mut i64 = @intCast(i64, how)
     @asm(
-        ["svc #0", "mov x7, x0"],
+        ["svc #0"],
         inout ("x0") first,
-        in ("x1") remaining,
-        out ("x7") result,
-        in ("x8") SYS_nanosleep,
+        in ("x1") set,
+        in ("x2") old_set,
+        in ("x3") set_size,
+        in ("x8") SYS_rt_sigprocmask,
         clobber ("memory"),
     )
-    return @truncate(i32, result)
+    return @truncate(i32, first)
+}
+
+pub clock_nanosleep :: proc(clock_id: i32, flags: i32, request: ^types.Timespec) i32 {
+    first : mut i64 = @intCast(i64, clock_id)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, flags),
+        in ("x2") request,
+        in ("x3") @null(^mut types.Timespec),
+        in ("x8") SYS_clock_nanosleep,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
 }
 
 ; Waits for descriptor events through ppoll, which both supported
 ; architectures implement, instead of the x86_64-only poll number. The
-; result moves to the scratch register for the same reason as nanosleep.
+; result moves to the scratch register because the first argument is a pointer.
 pub poll :: proc(fds: ^mut u8, count: u64, timeout_ms: i32) i32 {
     timeout_storage : mut types.Timespec = types.Timespec.{ seconds: 0, nanoseconds: 0 }
     timeout : ^mut types.Timespec = @null(^mut types.Timespec)

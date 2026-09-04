@@ -34,9 +34,6 @@ impl<'a> FunctionLowerer<'a, '_> {
             ExprKind::Builtin(
                 BuiltinKind::IntCast | BuiltinKind::Truncate | BuiltinKind::PtrCast,
             ) => self.lower_cast_call(expr, callee, args, current, local_ids),
-            ExprKind::Builtin(BuiltinKind::CVarArg) => {
-                self.lower_c_var_arg_call(expr, args, current, local_ids)
-            }
             ExprKind::Builtin(BuiltinKind::MemCopy | BuiltinKind::MemCopyN) => {
                 self.lower_mem_copy_call(expr, args, current, local_ids)
             }
@@ -108,23 +105,6 @@ impl<'a> FunctionLowerer<'a, '_> {
             )),
             _ => self.lower_runtime_call(expr, callee, args, current, local_ids),
         }
-    }
-
-    fn lower_c_var_arg_call(
-        &mut self,
-        expr: &'a Expr,
-        args: &'a [Expr],
-        current: &mut BasicBlockId,
-        local_ids: &LocalIds,
-    ) -> Result<Rvalue, MirLowerError> {
-        let value = self.call_arg(args, 0, expr, "@cVarArg")?;
-        Ok(Rvalue::Cast {
-            source: SourceInfo { span: expr.span },
-            ty: expr.ty.clone(),
-            source_ty: value.ty.clone(),
-            kind: CastKind::CVarArg,
-            value: self.lower_expr_operand(value, current, local_ids)?,
-        })
     }
 
     fn lower_atomic_call(
@@ -558,21 +538,6 @@ impl<'a> FunctionLowerer<'a, '_> {
             callee: callee_target,
             abi: Self::call_abi(callee),
             safepoint,
-            c_variadic: matches!(
-                &callee.ty,
-                Type::Proc {
-                    c_variadic: true,
-                    ..
-                }
-            ),
-            fixed_param_count: match &callee.ty {
-                Type::Proc {
-                    params,
-                    c_variadic: true,
-                    ..
-                } => params.len(),
-                _ => args.len(),
-            },
             args: Box::new(args),
         })
     }
@@ -661,7 +626,6 @@ impl<'a> FunctionLowerer<'a, '_> {
         let Type::Proc {
             params,
             return_type,
-            c_variadic,
         } = &callee.ty
         else {
             return Err(self.error(
@@ -672,11 +636,11 @@ impl<'a> FunctionLowerer<'a, '_> {
                 ),
             ));
         };
-        if *c_variadic || args.len() != params.len() {
+        if args.len() != params.len() {
             return Err(self.error(
                 Some(expr.span),
                 format!(
-                    "indirect calls cannot use a C-variadic signature ({} arguments, {} fixed parameters)",
+                    "indirect call has {} arguments for {} parameters",
                     args.len(),
                     params.len()
                 ),
@@ -738,23 +702,25 @@ impl<'a> FunctionLowerer<'a, '_> {
                 .collect::<Result<_, MirLowerError>>()?
         } else {
             match &callee.ty {
-                Type::Proc { params, .. } => args
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| {
-                        params
-                            .get(*index)
-                            .is_none_or(|param| param.ty != Type::Type)
-                    })
-                    .map(|(index, arg)| {
-                        self.lower_expr_operand_as(
-                            arg,
-                            params.get(index).map(|param| &param.ty),
-                            current,
-                            local_ids,
-                        )
-                    })
-                    .collect::<Result<_, MirLowerError>>()?,
+                Type::Proc { params, .. } => {
+                    if args.len() != params.len() {
+                        return Err(self.error(
+                            Some(expr.span),
+                            format!(
+                                "direct call has {} arguments, but its callee expects {}",
+                                args.len(),
+                                params.len()
+                            ),
+                        ));
+                    }
+                    args.iter()
+                        .zip(params.iter())
+                        .filter(|(_, param)| param.ty != Type::Type)
+                        .map(|(arg, param)| {
+                            self.lower_expr_operand_as(arg, Some(&param.ty), current, local_ids)
+                        })
+                        .collect::<Result<_, MirLowerError>>()?
+                }
                 _ => args
                     .iter()
                     .map(|arg| self.lower_expr_operand(arg, current, local_ids))

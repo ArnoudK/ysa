@@ -1,0 +1,46 @@
+std :: @import("std")
+
+pub run :: proc() i32 {
+    io_value :: std.io.sync()
+    alloc :: @createAlloc(.c_alloc)
+    streams : mut std.file.Process = std.file.process()
+    message :: alloc.alloc(u8, 4)
+    scratch :: alloc.alloc(u8, 1)
+    message[0] = 121
+    message[1] = 115
+    message[2] = 97
+    message[3] = 10
+    written :: streams.stdout.write(io_value, message) catch |_| {
+    alloc.free(scratch)
+    alloc.free(message)
+    return 1
+}
+    match written == 4 {
+        false => {
+            alloc.free(scratch)
+            alloc.free(message)
+            return 2
+        }
+        true => {
+        }
+    }
+    invalid_read : std.platform.file.Error!u64 = std.platform.file.read(-2, scratch)
+    status : mut i32 = 4
+    match invalid_read {
+        .err |err| => {
+            match err {
+                .closed => {
+                    status = 0
+                }
+                _ => {
+                    status = 3
+                }
+            }
+        }
+        .ok |_| => {
+        }
+    }
+    alloc.free(scratch)
+    alloc.free(message)
+    return status
+}

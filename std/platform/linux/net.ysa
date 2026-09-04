@@ -1,5 +1,9 @@
 pub sys :: @import("./arch.ysa").sys
 
+linux_result :: @import("./result.ysa")
+
+pub Error :: linux_result.Error
+
 pub AF_INET :: 2
 pub SOCK_STREAM :: 1
 pub SOCK_DGRAM :: 2
@@ -20,6 +24,12 @@ pub PollFd :: struct {
     fd : i32,
     events : i16,
     returned_events : i16,
+}
+
+pub Datagram :: struct {
+    count : u64,
+    address : u32,
+    port : u16,
 }
 
 ; The syscall layer keeps its own copies of the kernel layouts. The u8
@@ -61,24 +71,81 @@ pub connect :: proc(fd: i32, address: ^SockAddrIn, length: u32) i32 {
 
 ; The kernel has no bare recv or send on these architectures; the any-address
 ; forms of recvfrom and sendto are exactly the classic recv and send.
-pub recv :: proc(fd: i32, bytes: [*]mut u8, length: u64, flags: i32) i64 {
-    head : ^mut u8 = @ptrCast(^mut u8, bytes)
-    return sys.recvfrom(fd, head, length, flags, @null(^mut sys.SockAddrIn), @null(^mut u32))
+pub recv :: proc(
+    fd: i32,
+    out: []mut u8,
+) Error!u64 {
+    head : ^mut u8 = @ptrCast(^mut u8, out.ptr)
+    result :: sys.recvfrom(fd, head, out.len, 0, @null(^mut sys.SockAddrIn), @null(^mut u32))
+    return linux_result.count(result, out.len)
 }
 
-pub send :: proc(fd: i32, bytes: [*]u8, length: u64, flags: i32) i64 {
-    head : ^u8 = @ptrCast(^u8, bytes)
-    return sys.sendto(fd, head, length, flags, @null(^sys.SockAddrIn), 0)
+pub send :: proc(
+    fd: i32,
+    bytes: []u8,
+) Error!u64 {
+    head : ^u8 = @ptrCast(^u8, bytes.ptr)
+    result :: sys.sendto(fd, head, bytes.len, 0, @null(^sys.SockAddrIn), 0)
+    return linux_result.count(result, bytes.len)
 }
 
-pub recvfrom :: proc(fd: i32, bytes: [*]mut u8, length: u64, flags: i32, address: ^mut SockAddrIn, address_length: ^mut u32) i64 {
-    head : ^mut u8 = @ptrCast(^mut u8, bytes)
-    return sys.recvfrom(fd, head, length, flags, kernel_mut_address(address), address_length)
+pub receive_from :: proc(
+    fd: i32,
+    out: []mut u8,
+) Error!Datagram {
+    address : mut SockAddrIn = SockAddrIn.{
+        family: 0,
+        port: 0,
+        address: 0,
+        zero: [0, 0, 0, 0, 0, 0, 0, 0],
+    }
+    address_length : mut u32 = 16
+    head : ^mut u8 = @ptrCast(^mut u8, out.ptr)
+    raw :: sys.recvfrom(fd, head, out.len, 0, kernel_mut_address(^address), ^address_length)
+    decoded : Error!u64 = linux_result.count(raw, out.len)
+    match decoded {
+        .err |err| => {
+            return err
+        }
+        .ok |count| => {
+            match address_length == 16 {
+                false => {
+                    return Error.unexpected
+                }
+                true => {
+                }
+            }
+            match address.family == @intCast(u16, AF_INET) {
+                false => {
+                    return Error.unexpected
+                }
+                true => {
+                }
+            }
+            return Datagram.{
+                count: count,
+                address: ntohl(address.address),
+                port: ntohs(address.port),
+            }
+        }
+    }
 }
 
-pub sendto :: proc(fd: i32, bytes: [*]u8, length: u64, flags: i32, address: ^SockAddrIn, address_length: u32) i64 {
-    head : ^u8 = @ptrCast(^u8, bytes)
-    return sys.sendto(fd, head, length, flags, kernel_address(address), address_length)
+pub send_to :: proc(
+    fd: i32,
+    address: u32,
+    port: u16,
+    bytes: []u8,
+) Error!u64 {
+    destination :: SockAddrIn.{
+        family: @intCast(u16, AF_INET),
+        port: htons(port),
+        address: htonl(address),
+        zero: [0, 0, 0, 0, 0, 0, 0, 0],
+    }
+    head : ^u8 = @ptrCast(^u8, bytes.ptr)
+    raw :: sys.sendto(fd, head, bytes.len, 0, kernel_address(^destination), 16)
+    return linux_result.count(raw, bytes.len)
 }
 
 pub poll :: proc(fds: ^mut PollFd, count: u64, timeout_ms: i32) i32 {

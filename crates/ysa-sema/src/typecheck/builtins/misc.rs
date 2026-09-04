@@ -5,6 +5,19 @@ use super::{
     Diagnostic, Expr, ExprAnalysisCtx, ExprKind, ResolvedKind, ResolvedName, Span, Type, Value,
     resolve_import_target, types_compatible_with_value,
 };
+
+pub(crate) fn reject_global_asm(
+    callee_span: Span,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    diagnostics.push(Diagnostic::invalid_builtin_use(
+        "@globalAsm",
+        "is only valid as a top-level directive",
+        Some(callee_span),
+    ));
+    (Type::Unknown, None, None)
+}
+
 pub(crate) fn evaluate_link_set_builtin(
     args: &[Expr],
     diagnostics: &mut Vec<Diagnostic>,
@@ -163,13 +176,12 @@ pub(crate) fn evaluate_closure_builtin(
     }
     let Type::Proc {
         params,
-        c_variadic: false,
         return_type,
     } = &args[0].ty
     else {
         diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
             "@closure",
-            "a non-variadic procedure as its first argument",
+            "a procedure as its first argument",
             Some(args[0].span),
         ));
         return (Type::Unknown, None, None);
@@ -227,7 +239,6 @@ pub(crate) fn evaluate_closure_builtin(
     (
         Type::Proc {
             params: params[1..].to_vec().into(),
-            c_variadic: false,
             return_type: Arc::clone(return_type),
         },
         None,

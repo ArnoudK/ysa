@@ -7,7 +7,7 @@ use crate::ast::{
 };
 use crate::lexer::TokenKind;
 use crate::{Parser, with_visibility};
-use ysa_diagnostics::{Diagnostic, Span};
+use ysa_diagnostics::Span;
 
 impl Parser<'_> {
     pub(crate) fn parse_item(&mut self) -> Option<ItemSyntax> {
@@ -507,15 +507,6 @@ impl Parser<'_> {
         let mut params_trailing_comma = false;
         self.skip_newlines();
         while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-            if self.at(&TokenKind::DotDot) {
-                let variadic_span = self.current_span();
-                self.bump();
-                self.diagnostics.push(Diagnostic::parse_error(
-                    "YSA procedure definitions cannot be C-variadic",
-                    Some(variadic_span),
-                ));
-                break;
-            }
             let Some((param_name, param_name_span)) =
                 self.expect_ident_with_span("expected parameter name")
             else {

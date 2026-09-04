@@ -13,8 +13,9 @@ pub(crate) use crate::{
     },
     compile::compile_path,
     config::{
-        load_project_config_for_input, merge_llvm_options, merge_toolchain_options,
-        resolve_project_manifest, target_config_key, write_project_lockfile,
+        load_project_config_for_input, merge_link_options, merge_llvm_options,
+        merge_toolchain_options, resolve_project_manifest, target_config_key,
+        write_project_lockfile,
     },
     native_validation::persist_backend_failure,
     toolchain::{
@@ -22,8 +23,9 @@ pub(crate) use crate::{
     },
     types::{
         BackendKind, BuildProfile, LinkMode, NativeBuildError, NativeBuildOptions,
-        NativeLibraryKind, NativeLlvmOptions, NativeRunner, NativeToolchainOptions,
-        ProjectLlvmConfig, ProjectRuntimeConfig, ProjectTargetConfig,
+        NativeLibraryKind, NativeLinkOptions, NativeLlvmOptions, NativeRunner,
+        NativeToolchainOptions, ProjectLinkConfig, ProjectLlvmConfig, ProjectRuntimeConfig,
+        ProjectTargetConfig,
     },
 };
 pub(crate) use ysa_diagnostics::Span;

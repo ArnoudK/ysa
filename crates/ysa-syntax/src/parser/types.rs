@@ -5,7 +5,7 @@ use crate::ast::{
 };
 use crate::lexer::TokenKind;
 use crate::{Parser, type_span};
-use ysa_diagnostics::{Diagnostic, Span};
+use ysa_diagnostics::Span;
 
 impl Parser<'_> {
     #[expect(
@@ -252,21 +252,8 @@ impl Parser<'_> {
 
         let mut params = Vec::new();
         let mut params_trailing_comma = false;
-        let mut c_variadic = false;
         self.skip_newlines();
         while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-            if self.at(&TokenKind::DotDot) {
-                let variadic_span = self.current_span();
-                self.bump();
-                c_variadic = true;
-                if params.is_empty() {
-                    self.diagnostics.push(Diagnostic::parse_error(
-                        "C-variadic proc types require at least one fixed parameter",
-                        Some(variadic_span),
-                    ));
-                }
-                break;
-            }
             let Some((param_name, param_name_span)) =
                 self.expect_ident_with_span("expected parameter name")
             else {
@@ -309,7 +296,6 @@ impl Parser<'_> {
             span: Span::new(start, end),
             params,
             params_trailing_comma,
-            c_variadic,
             return_type,
         }
     }

@@ -14,6 +14,7 @@ pub(super) fn local_id_for_name(local_ids: &LocalIds, name: &str) -> Result<Loca
 
 pub(super) fn collect_mir_lowering_inputs<'a>(
     modules: impl IntoIterator<Item = &'a SemanticModule>,
+    export_module_id: ysa_sema::ModuleId,
 ) -> Result<(StructLoweringTable, Vec<RuntimeProc<'a>>), super::MirLowerError> {
     let mut struct_info = StructLoweringTable::default();
     let mut procs = Vec::new();
@@ -62,10 +63,14 @@ pub(super) fn collect_mir_lowering_inputs<'a>(
                     procs.push(RuntimeProc {
                         module_id: module.module_id,
                         proc: proc.as_ref(),
-                        export: module
-                            .exports
-                            .iter()
-                            .find(|export| export.decl_id == proc.decl_id),
+                        export: if module.module_id == export_module_id {
+                            module
+                                .exports
+                                .iter()
+                                .find(|export| export.decl_id == proc.decl_id)
+                        } else {
+                            None
+                        },
                     });
                 }
                 ysa_sema::Decl::Protocol(_)

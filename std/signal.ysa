@@ -1,38 +1,31 @@
 pub platform :: @import("./platform/signal.ysa")
-pub linux :: @import("./platform/linux.ysa")
 io :: @import("./io.ysa")
 
 pub interrupt :: 2
 pub terminate :: 15
 pub user1 :: 10
+pub resume :: 18
 
-pub Error :: error {
-    canceled,
-    invalid_signal,
-    unexpected,
+pub Error :: io.Error
+pub Mask :: platform.Mask
+pub Change :: platform.Change
+
+pub empty_mask :: proc() Mask { return platform.empty_mask() }
+pub mask_with :: proc(mask: Mask, signal: i32) Error!Mask { return platform.mask_with(mask, signal) }
+pub mask_without :: proc(mask: Mask, signal: i32) Error!Mask { return platform.mask_without(mask, signal) }
+pub mask_contains :: proc(mask: Mask, signal: i32) Error!bool { return platform.mask_contains(mask, signal) }
+
+pub current_mask :: proc(io_value: io.Io) Error!Mask {
+    try io.check_canceled(io_value)
+    return platform.current_mask()
 }
 
-pub install_handler :: proc(signal_number: i32, handler: proc(signal: i32) void) Error!void {
-    result :: platform.backend.install_handler(signal_number, handler)
-    match result == 0 {
-        true => { return }
-        false => { return Error.unexpected }
-    }
+pub update_mask :: proc(io_value: io.Io, change: Change, mask: Mask) Error!Mask {
+    try io.check_canceled(io_value)
+    return platform.update_mask(change, mask)
 }
 
 pub raise :: proc(io_value: io.Io, signal: i32) Error!void {
-    io.check_canceled(io_value) catch |err| { return Error.canceled }
-    ; Directed at this process; the kernel reports failure as -errno.
-    pid : i32 = linux.sys.getpid()
-    result : i32 = platform.backend.kill(pid, signal)
-    match result == 0 {
-        true => { return }
-        false => {
-            code : i32 = 0 - result
-            match code == 22 {
-                true => { return Error.invalid_signal }
-                false => { return Error.unexpected }
-            }
-        }
-    }
+    try io.check_canceled(io_value)
+    return platform.raise(signal)
 }

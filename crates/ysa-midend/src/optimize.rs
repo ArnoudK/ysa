@@ -1034,8 +1034,6 @@ fn remap_call_rvalue(
             callee,
             abi,
             safepoint,
-            c_variadic,
-            fixed_param_count,
             args,
         } => Rvalue::Call {
             source,
@@ -1043,8 +1041,6 @@ fn remap_call_rvalue(
             callee,
             abi,
             safepoint,
-            c_variadic,
-            fixed_param_count,
             args: Box::new(
                 args.into_iter()
                     .map(|arg| remap_operand(arg, remap, function_name, span))

@@ -1,2 +1,31 @@
 pub current :: @import("./current.ysa")
+
 pub backend :: current.process
+
+pub Error :: backend.Error
+
+pub ProcessId :: backend.ProcessId
+
+pub ParentId :: backend.ParentId
+
+pub WaitResult :: backend.WaitResult
+
+pub id :: proc() Error!ProcessId {
+    return backend.getpid()
+}
+
+pub parent_id :: proc() Error!ParentId {
+    return backend.getppid()
+}
+
+pub spawn :: proc(
+    executable: string,
+    arguments: []string,
+    alloc: Allocator,
+) Error!ProcessId {
+    return backend.spawn(executable, arguments, alloc)
+}
+
+pub wait :: proc(process: ProcessId) Error!WaitResult {
+    return backend.waitpid(process)
+}

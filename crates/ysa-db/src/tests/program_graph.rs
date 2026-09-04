@@ -333,10 +333,10 @@ fn full_diagnostics_include_specialized_proc_body_errors() {
 }
 
 #[test]
-fn duplicate_native_export_symbols_across_modules_are_located() {
+fn duplicate_native_export_aliases_across_modules_are_located() {
     let main = r#"
         dependency :: @import("./dependency.ysa")
-        @export(.c, "duplicate_symbol", root_proc)
+        @export(.c, "root_symbol", root_proc, [.alias("duplicate_symbol")])
         root_proc :: proc() i32 { return dependency.value() }
     "#;
     let dependency = r#"

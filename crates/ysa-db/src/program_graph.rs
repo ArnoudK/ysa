@@ -39,19 +39,25 @@ pub(crate) fn duplicate_native_export_diagnostics(
     for module in &graph.modules {
         let source_path = module.source.path(db);
         for export in &module.typed.module.exports {
-            if let Some(first_path) = native_exports.get(&export.symbol) {
-                diagnostics.push(
-                    Diagnostic::invalid_export(
-                        format!(
-                            "native export symbol `{}` is also declared in `{first_path}`",
-                            export.symbol
-                        ),
-                        Some(export.span),
-                    )
-                    .with_source_path(source_path.clone()),
-                );
-            } else {
-                native_exports.insert(export.symbol.clone(), source_path.clone());
+            for (symbol, span) in std::iter::once((&export.symbol, export.span)).chain(
+                export
+                    .aliases
+                    .iter()
+                    .map(|alias| (&alias.symbol, alias.span)),
+            ) {
+                if let Some(first_path) = native_exports.get(symbol) {
+                    diagnostics.push(
+                        Diagnostic::invalid_export(
+                            format!(
+                                "native export symbol `{symbol}` is also declared in `{first_path}`"
+                            ),
+                            Some(span),
+                        )
+                        .with_source_path(source_path.clone()),
+                    );
+                } else {
+                    native_exports.insert(symbol.clone(), source_path.clone());
+                }
             }
         }
     }

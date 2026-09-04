@@ -474,10 +474,6 @@ pub enum Rvalue {
         abi: CallAbi,
         /// The `safepoint` operand.
         safepoint: bool,
-        /// Whether the native callee accepts C variadic arguments.
-        c_variadic: bool,
-        /// Number of fixed parameters before C variadic arguments.
-        fixed_param_count: usize,
         /// The `args` operand.
         args: Box<CallOperands>,
     },
@@ -668,8 +664,6 @@ pub enum CastKind {
     Truncate,
     /// The `Ptr` alternative.
     Ptr,
-    /// Applies the C default argument promotions selected by `@cVarArg`.
-    CVarArg,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

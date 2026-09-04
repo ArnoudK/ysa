@@ -1,0 +1,5 @@
+status = 0
+stdout = "ysa\n"
+stderr = ""
+interpreter = false
+interpreter_reason = "file descriptors and native IO are unavailable in the MIR runtime"

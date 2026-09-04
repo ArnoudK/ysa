@@ -187,7 +187,6 @@ fn insert_decl_head(table: &mut DeclTable, head: &DeclHead, module_id: ModuleId)
 
 fn proc_head_type(head: &ProcHead) -> Type {
     Type::Proc {
-        c_variadic: false,
         params: head
             .params
             .iter()
