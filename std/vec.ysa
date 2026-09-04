@@ -1,0 +1,70 @@
+pub Vec :: comptime proc(T: type) type {
+    return struct {
+        len : u64,
+        storage : []mut T,
+        alloc : Allocator,
+
+        init :: proc(alloc: Allocator) @This() {
+            return @This().{
+                len: 0,
+                storage: alloc.alloc(T, 1),
+                alloc: alloc,
+            }
+        }
+
+        append :: proc(self: ^mut Vec(T), value: T) void {
+            match self^.len == self^.storage.len {
+                true => {
+                    self^.storage = self^.alloc.realloc(self^.storage, self^.storage.len * 2 + 1)
+                }
+                false => {}
+            }
+            self^.storage[self^.len] = value
+            self^.len = self^.len + 1
+        }
+
+        get :: proc(self: Vec(T), index: u64) ?T {
+            match index < self.len {
+                true => {
+                    return Some(self.storage[index])
+                }
+                false => {
+                    return None
+                }
+            }
+        }
+
+        at :: proc(self: Vec(T), index: u64) T {
+            return self.storage[0..self.len][index]
+        }
+
+        pop :: proc(self: ^mut Vec(T)) ?T {
+            match self^.len == 0 {
+                true => {
+                    return None
+                }
+                false => {
+                    self^.len = self^.len - 1
+                    return Some(self^.storage[self^.len])
+                }
+            }
+        }
+
+        clear :: proc(self: ^mut Vec(T)) void {
+            self^.len = 0
+        }
+
+        items :: proc(self: Vec(T)) []T {
+            return self.storage[0..self.len]
+        }
+
+        items_mut :: proc(self: ^mut Vec(T)) []mut T {
+            return self^.storage[0..self^.len]
+        }
+
+        deinit :: proc(self: ^mut Vec(T)) void {
+            self^.alloc.free(self^.storage)
+            self^.len = 0
+        }
+    }
+}

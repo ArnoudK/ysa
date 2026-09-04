@@ -1,0 +1,17 @@
+pub current :: @import("./current.ysa")
+pub backend :: current.event
+
+pub POLLIN :: backend.POLLIN
+pub POLLPRI :: backend.POLLPRI
+pub POLLOUT :: backend.POLLOUT
+pub POLLERR :: backend.POLLERR
+pub POLLHUP :: backend.POLLHUP
+pub POLLNVAL :: backend.POLLNVAL
+
+pub Event :: backend.Event
+
+pub PollFd :: backend.PollFd
+
+pub poll :: proc(events: []mut Event, timeout_ms: i32) i32 {
+    return backend.poll(events.ptr, events.len, timeout_ms)
+}

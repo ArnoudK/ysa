@@ -1,0 +1,9 @@
+Payload :: struct { code: i32 }
+Message :: tag { payload: Payload, empty: void }
+main :: proc(value: ?Message) i32 {
+    match value {
+        Some(.payload |{ code: code }|) if code == 7 => { return code }
+        Some(_) => { return 1 }
+        None => { return 0 }
+    }
+}

@@ -1,0 +1,10 @@
+# Generous release-gate ceilings. Tighten only from native x86_64 and AArch64
+# runner baselines; local machines may report results without enforcing them.
+compile_wall_ms = 2000
+compile_allocations = 400000
+compile_allocated_bytes = 125000000
+compile_peak_rss_kib = 500000
+lsp_open_us = 2000000
+lsp_change_us = 1000000
+clean_check_ms = 180000
+incremental_check_ms = 30000

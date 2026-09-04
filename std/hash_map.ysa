@@ -1,0 +1,97 @@
+table :: @import("./hash_table.ysa")
+
+pub Map :: comptime proc(K: type, V: type) type {
+    return struct {
+        len : u64,
+        occupied : []mut bool,
+        keys : []mut K,
+        values : []mut V,
+        hash : proc(key: K) u64,
+        equal : proc(left: K, right: K) bool,
+        alloc : Allocator,
+
+        init :: proc(alloc: Allocator, hash: proc(key: K) u64, equal: proc(left: K, right: K) bool) @This() {
+            return @This().{
+                len: 0,
+                occupied: table.allocate_occupied(alloc, 8),
+                keys: alloc.alloc(K, 8),
+                values: alloc.alloc(V, 8),
+                hash: hash,
+                equal: equal,
+                alloc: alloc,
+            }
+        }
+
+        put :: proc(self: ^mut Map(K, V), key: K, value: V) void {
+            next_len :: self^.len + 1
+            used_scale :: next_len * 4
+            capacity_scale :: self^.occupied.len * 3
+            match used_scale > capacity_scale {
+                true => {
+                    self^.grow()
+                }
+                false => {}
+            }
+            index :: table.find_slot(K, self^.occupied, self^.keys, self^.hash, self^.equal, key)
+            match self^.occupied[index] {
+                true => {
+                    self^.values[index] = value
+                }
+                false => {
+                    self^.occupied[index] = true
+                    self^.keys[index] = key
+                    self^.values[index] = value
+                    self^.len = self^.len + 1
+                }
+            }
+        }
+
+        get :: proc(self: ^mut Map(K, V), key: K) ?V {
+            index :: table.find_slot(K, self^.occupied, self^.keys, self^.hash, self^.equal, key)
+            match self^.occupied[index] {
+                true => {
+                    return Some(self^.values[index])
+                }
+                false => {
+                    return None
+                }
+            }
+        }
+
+        contains :: proc(self: ^mut Map(K, V), key: K) bool {
+            index :: table.find_slot(K, self^.occupied, self^.keys, self^.hash, self^.equal, key)
+            return self^.occupied[index]
+        }
+
+        grow :: proc(self: ^mut Map(K, V)) void {
+            old_occupied :: self^.occupied
+            old_keys :: self^.keys
+            old_values :: self^.values
+            new_capacity :: old_occupied.len * 2
+            self^.occupied = table.allocate_occupied(self^.alloc, new_capacity)
+            self^.keys = self^.alloc.alloc(K, new_capacity)
+            self^.values = self^.alloc.alloc(V, new_capacity)
+            self^.len = 0
+            index : u64 = 0
+            while index < old_occupied.len {
+                match old_occupied[index] {
+                    true => {
+                        self^.put(old_keys[index], old_values[index])
+                    }
+                    false => {}
+                }
+                index = index + 1
+            }
+            self^.alloc.free(old_occupied)
+            self^.alloc.free(old_keys)
+            self^.alloc.free(old_values)
+        }
+
+        deinit :: proc(self: ^mut Map(K, V)) void {
+            self^.alloc.free(self^.occupied)
+            self^.alloc.free(self^.keys)
+            self^.alloc.free(self^.values)
+            self^.len = 0
+        }
+    }
+}

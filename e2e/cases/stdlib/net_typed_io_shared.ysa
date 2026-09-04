@@ -1,0 +1,81 @@
+std :: @import("std")
+
+is_closed :: proc(result: std.platform.net.Error!u64) bool {
+    match result {
+        .err |err| => {
+            match err {
+                .closed => {
+                    return true
+                }
+                _ => {
+                    return false
+                }
+            }
+        }
+        .ok |_| => {
+            return false
+        }
+    }
+}
+
+receive_is_closed :: proc(result: std.platform.net.Error!std.platform.net.Datagram) bool {
+    match result {
+        .err |err| => {
+            match err {
+                .closed => {
+                    return true
+                }
+                _ => {
+                    return false
+                }
+            }
+        }
+        .ok |_| => {
+            return false
+        }
+    }
+}
+
+pub run :: proc() i32 {
+    alloc :: @createAlloc(.c_alloc)
+    scratch :: alloc.alloc(u8, 1)
+    message : string = "x"
+    invalid_receive : std.platform.net.Error!u64 = std.platform.net.recv(-2, scratch)
+    match is_closed(invalid_receive) {
+        false => {
+            alloc.free(scratch)
+            return 1
+        }
+        true => {
+        }
+    }
+    invalid_send : std.platform.net.Error!u64 = std.platform.net.send(-2, message)
+    match is_closed(invalid_send) {
+        false => {
+            alloc.free(scratch)
+            return 2
+        }
+        true => {
+        }
+    }
+    invalid_receive_from : std.platform.net.Error!std.platform.net.Datagram = std.platform.net.receive_from(-2, scratch)
+    match receive_is_closed(invalid_receive_from) {
+        false => {
+            alloc.free(scratch)
+            return 3
+        }
+        true => {
+        }
+    }
+    invalid_send_to : std.platform.net.Error!u64 = std.platform.net.send_to(-2, std.net.loopback_ipv4, 1, message)
+    match is_closed(invalid_send_to) {
+        false => {
+            alloc.free(scratch)
+            return 4
+        }
+        true => {
+        }
+    }
+    alloc.free(scratch)
+    return 0
+}

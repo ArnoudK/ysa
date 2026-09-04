@@ -1,8 +1,45 @@
 use ysa_backend_llvm::ENTRY_WRAPPER_NAME;
-use ysa_mir::{MirFunction, MirModule};
+use ysa_mir::{CallAbi, MirFunction, MirModule};
 use ysa_sema::Type;
 
 use crate::types::NativeBuildError;
+
+/// Returns the procedure exported as `_start`, if the module defines one.
+///
+/// An exported `_start` switches the executable to freestanding mode: the
+/// program owns process startup, and no host entry shim, entry wrapper, or
+/// YSA runtime is linked.
+#[must_use]
+pub(crate) fn freestanding_start(mir: &MirModule) -> Option<&MirFunction> {
+    mir.functions.iter().find(|function| {
+        function.export.as_ref().is_some_and(|export| {
+            matches!(export.abi, CallAbi::NativeC)
+                && (export.symbol == "_start"
+                    || export.aliases.iter().any(|alias| alias == "_start"))
+        })
+    })
+}
+
+/// Validates a freestanding `_start` procedure.
+///
+/// Freestanding startup runs on the bare kernel stack with no runtime; the
+/// milestone shape is a zero-parameter procedure returning nothing. Startup
+/// state (argc/argv/envp) is read through inline assembly until the layer
+/// grows explicit parameter support.
+pub(crate) fn validate_freestanding_entry(start: &MirFunction) -> Result<(), NativeBuildError> {
+    if start.param_count != 0 {
+        return Err(NativeBuildError::Unsupported(
+            "freestanding `_start` currently supports no parameters; read argc/argv/envp with inline assembly".to_string(),
+        ));
+    }
+    if start.return_type != Type::Unit {
+        return Err(NativeBuildError::Unsupported(format!(
+            "freestanding `_start` must return nothing, found `{}`",
+            start.return_type.display()
+        )));
+    }
+    Ok(())
+}
 
 pub(crate) fn validate_native_entry(mir: &MirModule) -> Result<(), NativeBuildError> {
     let main = mir
@@ -18,7 +55,7 @@ pub(crate) fn validate_native_entry(mir: &MirModule) -> Result<(), NativeBuildEr
     if main.param_count == 1
         && !matches!(
             main.locals.first().map(|local| &local.ty),
-            Some(Type::Slice(element)) if matches!(element.as_ref(), Type::String)
+            Some(Type::Slice { element, .. }) if matches!(element.as_ref(), Type::String)
         )
     {
         return Err(NativeBuildError::Unsupported(
@@ -36,8 +73,8 @@ pub(crate) fn validate_native_entry(mir: &MirModule) -> Result<(), NativeBuildEr
         | Type::U16
         | Type::U32
         | Type::U64
-        | Type::Isize
-        | Type::Usize => Ok(()),
+        | Type::USize
+        | Type::ISize => Ok(()),
         ref other => Err(NativeBuildError::Unsupported(format!(
             "native entry status handling for `main` returning `{}` is not implemented yet",
             other.display()
@@ -64,13 +101,13 @@ pub(crate) fn build_entry_shim(main: &MirFunction) -> Result<String, NativeBuild
             setup = entry_setup(main),
             call_args = entry_call_args(main),
         ),
-        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Isize => format!(
+        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::ISize => format!(
             "{arg_prefix}{decl}\nint main(int argc, char **argv) {{\n{setup}    long long value = {ENTRY_WRAPPER_NAME}({call_args});\n    return (int)value;\n}}\n",
             decl = entry_decl(main, "long long"),
             setup = entry_setup(main),
             call_args = entry_call_args(main),
         ),
-        Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::Usize => format!(
+        Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::USize => format!(
             "{arg_prefix}{decl}\nint main(int argc, char **argv) {{\n{setup}    unsigned long long value = {ENTRY_WRAPPER_NAME}({call_args});\n    return (int)value;\n}}\n",
             decl = entry_decl(main, "unsigned long long"),
             setup = entry_setup(main),

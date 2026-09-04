@@ -1,0 +1,16 @@
+pub MyTag :: tag {
+    empty : void,
+    int : i32,
+}
+
+pub main :: proc() i32 {
+    value : MyTag = MyTag.empty{}
+    match value {
+        .empty => {
+            return 0
+        }
+        .int |item| => {
+            return item
+        }
+    }
+}

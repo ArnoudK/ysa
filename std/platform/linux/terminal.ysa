@@ -1,0 +1,97 @@
+pub sys :: @import("./arch.ysa").sys
+
+pub TCSANOW :: 0
+
+TCGETS :: 21505
+TCSETS :: 21506
+
+IGNBRK :: 1
+BRKINT :: 2
+PARMRK :: 8
+ISTRIP :: 32
+INLCR :: 64
+IGNCR :: 128
+ICRNL :: 256
+IXON :: 1024
+OPOST :: 1
+ISIG :: 1
+ICANON :: 2
+ECHO :: 8
+ECHONL :: 64
+IEXTEN :: 32768
+CSIZE :: 48
+PARENB :: 256
+CS8 :: 48
+
+pub Termios :: struct {
+    input_flags : u32,
+    output_flags : u32,
+    control_flags : u32,
+    local_flags : u32,
+    line : u8,
+    control_chars : [32]u8,
+    input_speed : u32,
+    output_speed : u32,
+}
+
+; Reports whether the descriptor refers to a terminal device.
+pub isatty :: proc(fd: i32) i32 {
+    scratch : mut Termios = empty_termios()
+    result :: ioctl(fd, TCGETS, @ptrCast(^mut u8, ^scratch))
+    match result == 0 {
+        true => { return 1 }
+        false => { return 0 }
+    }
+}
+
+pub tcgetattr :: proc(fd: i32, settings: ^mut Termios) i32 {
+    return ioctl(fd, TCGETS, @ptrCast(^mut u8, settings))
+}
+
+; Applies pending terminal changes. Only TCSANOW is supported; any other
+; action reports an invalid argument.
+pub tcsetattr :: proc(fd: i32, action: i32, settings: ^mut Termios) i32 {
+    match action == TCSANOW {
+        true => {
+            return ioctl(fd, TCSETS, @ptrCast(^mut u8, settings))
+        }
+        false => {
+            return -22
+        }
+    }
+}
+
+pub ioctl :: proc(fd: i32, request: u64, settings: ^mut u8) i32 {
+    return sys.ioctl(fd, request, settings)
+}
+
+; Configures the terminal for raw mode, matching the behavior programs
+; expect from the classic cfmakeraw helper.
+pub cfmakeraw :: proc(settings: ^mut Termios) void {
+    settings^.input_flags = clear_bits(settings^.input_flags, IGNBRK bOr BRKINT bOr PARMRK bOr ISTRIP bOr INLCR bOr IGNCR bOr ICRNL bOr IXON)
+    settings^.output_flags = clear_bits(settings^.output_flags, OPOST)
+    settings^.local_flags = clear_bits(settings^.local_flags, ECHO bOr ECHONL bOr ICANON bOr ISIG bOr IEXTEN)
+    settings^.control_flags = clear_bits(settings^.control_flags, CSIZE bOr PARENB)
+    settings^.control_flags = settings^.control_flags bOr CS8
+}
+
+clear_bits :: proc(flags: u32, mask: u32) u32 {
+    return flags bAnd invert(mask)
+}
+
+invert :: proc(mask: u32) u32 {
+    return 4294967295 bXor mask
+}
+
+empty_termios :: proc() Termios {
+    return Termios.{
+        input_flags: 0,
+        output_flags: 0,
+        control_flags: 0,
+        local_flags: 0,
+        line: 0,
+        control_chars: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        input_speed: 0,
+        output_speed: 0,
+    }
+}

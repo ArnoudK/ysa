@@ -1,0 +1,54 @@
+pub Error :: error {
+    empty,
+    invalid_digit,
+    overflow,
+}
+
+pub u64_decimal :: proc(bytes: []u8) Error!u64 {
+    match bytes.len == 0 {
+        true => {
+            return Error.empty
+        }
+        false => {}
+    }
+    limit : u64 : 1844674407370955161
+    last_digit : u64 : 5
+    value : u64 = 0
+    index : u64 = 0
+    while index < bytes.len {
+        byte :: bytes[index]
+        match byte < 48 {
+            true => {
+                return Error.invalid_digit
+            }
+            false => {}
+        }
+        match byte > 57 {
+            true => {
+                return Error.invalid_digit
+            }
+            false => {}
+        }
+        digit :: @intCast(u64, byte - 48)
+        match value > limit {
+            true => {
+                return Error.overflow
+            }
+            false => {}
+        }
+        match value == limit {
+            true => {
+                match digit > last_digit {
+                    true => {
+                        return Error.overflow
+                    }
+                    false => {}
+                }
+            }
+            false => {}
+        }
+        value = value * 10 + digit
+        index = index + 1
+    }
+    return value
+}

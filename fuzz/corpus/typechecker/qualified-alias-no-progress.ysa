@@ -1,0 +1,9 @@
+std :: @import("std")
+
+main :: proc() i32 {
+    io :: std.io.sync()
+    match io.cancel_requested() {
+        true => { return 1 }
+        false => { return 42 }
+    }
+}

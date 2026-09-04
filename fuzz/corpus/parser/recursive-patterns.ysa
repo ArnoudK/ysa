@@ -1,0 +1,6 @@
+main :: proc(value: ?Message) i32 {
+    match value {
+        Some(.payload |{ code: code }|) if code == 7 => { return code }
+        _ => { return 0 }
+    }
+}

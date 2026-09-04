@@ -1,0 +1,13 @@
+@export(.c, "_start", start)
+
+start :: proc() void {
+    @asm(
+        [
+            "mov x8, #93",
+            "mov x0, #0",
+            "svc #0",
+        ],
+        clobber ("memory"),
+        noreturn,
+    )
+}

@@ -1,0 +1,24 @@
+pub buffer :: @import("./buffer.ysa")
+
+pub append_u64 :: proc(out: ^mut buffer.Buffer, value: u64) void {
+    match value == 0 {
+        true => {
+            out^.append_byte(48)
+            return
+        }
+        false => {}
+    }
+    remaining : u64 = value
+    reversed : mut [20]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    len : u64 = 0
+    while remaining > 0 {
+        reversed[len] = @intCast(u8, remaining % 10) + 48
+        remaining = remaining / 10
+        len = len + 1
+    }
+    while len > 0 {
+        len = len - 1
+        out^.append_byte(reversed[len])
+    }
+    return
+}

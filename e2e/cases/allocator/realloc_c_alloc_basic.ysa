@@ -1,0 +1,9 @@
+pub main :: proc() i32 {
+    alloc :: @createAlloc(.c_alloc)
+    items := alloc.alloc(i32, 2)
+    items[0] = 5
+    items = alloc.realloc(items, 4)
+    result :: items[0] + 4
+    alloc.free(items)
+    return result
+}

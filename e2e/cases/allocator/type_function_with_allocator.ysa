@@ -1,0 +1,17 @@
+pub ArrayList :: comptime proc(T: type, A: Allocator) type {
+    return struct {
+        items : []T,
+        len : u64,
+    }
+}
+
+pub main :: proc() u64 {
+    alloc :: @createAlloc(.c_alloc)
+    list : ArrayList(i32, .c_alloc) = ArrayList(i32, .c_alloc).{
+        items: alloc.alloc(i32, 1),
+        len: 1,
+    }
+    result :: list.len
+    alloc.free(list.items)
+    return result
+}

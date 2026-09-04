@@ -1,0 +1,5 @@
+pub math :: @import("./math_method.ysa")
+
+pub main :: proc() i32 {
+    return math.Counter.answer()
+}

@@ -1,0 +1,4 @@
+status = 42
+stdout = ""
+stderr = ""
+interpreter = true

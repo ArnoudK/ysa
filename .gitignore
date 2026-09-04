@@ -1,1 +1,10 @@
 /target
+/fuzz/target
+/crates/ysa-kernel-gc-runtime/Cargo.lock
+/crates/ysa-kernel-gc-runtime/target
+out/
+.ysa/
+node_modules/
+*.vsix
+*.bak
+*.pyc

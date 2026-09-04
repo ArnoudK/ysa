@@ -1,0 +1,13 @@
+pub qsort :: @extern(.c, "qsort", proc(base: ^mut u8, count: u64, size: u64, compare: proc(lhs: ^u8, rhs: ^u8) i32) void, @callbackBorrowed("compare"))
+
+compare_i32 :: proc(lhs: ^u8, rhs: ^u8) i32 {
+    lhs_value : ^i32 = @ptrCast(^i32, lhs)
+    rhs_value : ^i32 = @ptrCast(^i32, rhs)
+    return lhs_value^ - rhs_value^
+}
+
+pub main :: proc() i32 {
+    values : mut [4]i32 = [9, 2, 7, 4]
+    qsort(@ptrCast(^mut u8, ^values), 4, 4, compare_i32)
+    return values[0] + values[1] + values[2] + values[3]
+}

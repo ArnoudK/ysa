@@ -1,0 +1,11 @@
+model :: @import("./model.ysa")
+
+linux_result :: @import("../platform/linux/result.ysa")
+
+pub from_result :: proc(result: i32) model.Error {
+    return linux_result.from_result(@intCast(i64, result))
+}
+
+pub from_code :: proc(code: i32) model.Error {
+    return linux_result.from_code(code)
+}

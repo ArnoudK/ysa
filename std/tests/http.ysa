@@ -1,0 +1,48 @@
+buffer :: @import("../buffer.ysa")
+
+bytes :: @import("../bytes.ysa")
+
+request :: @import("../http/request.ysa")
+
+response :: @import("../http/response.ysa")
+
+testing :: @import("../test.ysa")
+
+test "std.http parses request lines and headers" {
+    alloc :: @createAlloc(.c_alloc)
+    input :: bytes.clone(alloc, "GET /health HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain\r\n\r\n")
+    parsed :: request.parse(input) catch |_| {
+    testing.assert(false)
+    return
+}
+    testing.assert(bytes.equal(parsed.method, "GET"))
+    testing.assert(bytes.equal(parsed.target, "/health"))
+    headers : mut request.Headers = parsed.headers()
+    match headers.next() {
+        Some(header) => {
+            testing.assert(bytes.equal(header.name, "Host"))
+            testing.assert(bytes.equal(header.value, "localhost"))
+        }
+        None => {
+            testing.assert(false)
+        }
+    }
+    alloc.free(input)
+}
+
+test "std.http builds responses" {
+    alloc :: @createAlloc(.c_alloc)
+    out : mut buffer.Buffer = buffer.init(alloc)
+    reason :: bytes.clone(alloc, "OK")
+    content_type :: bytes.clone(alloc, "text/plain")
+    body :: bytes.clone(alloc, "hello")
+    response.append(^out, 200, reason, content_type, body) catch |_| {
+    testing.assert(false)
+    return
+}
+    testing.assert(bytes.equal(out.bytes(), "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nhello"))
+    alloc.free(body)
+    alloc.free(content_type)
+    alloc.free(reason)
+    out.deinit()
+}

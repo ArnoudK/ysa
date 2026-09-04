@@ -1,0 +1,118 @@
+pub sys :: @import("./arch.ysa").sys
+types :: @import("./types.ysa")
+
+pub ThreadAttributes :: opaque
+
+; A kernel thread shares the process address space and registers with the
+; thread group. The kernel clears the join word and wakes its futex at exit.
+CLONE_VM :: 256
+CLONE_FS :: 512
+CLONE_FILES :: 1024
+CLONE_SIGHAND :: 2048
+CLONE_THREAD :: 65536
+CLONE_SYSVSEM :: 262144
+CLONE_SETTLS :: 524288
+CLONE_CHILD_SETTID :: 16777216
+CLONE_CHILD_CLEARTID :: 2097152
+
+; CLONE_THREAD requires an exit signal of zero.
+THREAD_FLAGS :: CLONE_VM bOr CLONE_FS bOr CLONE_FILES bOr CLONE_SIGHAND bOr CLONE_THREAD bOr CLONE_SYSVSEM bOr CLONE_SETTLS bOr CLONE_CHILD_SETTID bOr CLONE_CHILD_CLEARTID
+
+STACK_BYTES :: 262144
+; This size supports 4, 16, and 64 KiB Linux base pages.
+CONTROL_BYTES :: 65536
+GUARD_BYTES :: 65536
+MAPPING_BYTES :: STACK_BYTES + CONTROL_BYTES + GUARD_BYTES
+
+pub create :: proc(out: ^mut u64, attr: ^ThreadAttributes, start: proc(arg: [*]mut u8) [*]mut u8, argument: [*]mut u8) i32 {
+    _ = attr
+    mapping : i64 = sys.mmap(@null(^mut u8), MAPPING_BYTES, 3, 34, -1, 0)
+    match sys.is_error(mapping) {
+        true => { return 0 - @truncate(i32, mapping) }
+        false => {}
+    }
+    base : ^mut u8 = sys.int_to_pointer(mapping)
+    guard : ^mut u8 = sys.int_to_pointer(mapping + @intCast(i64, CONTROL_BYTES))
+    protected :: sys.mprotect(guard, GUARD_BYTES, 0)
+    match protected == 0 {
+        true => {}
+        false => {
+            _ = sys.munmap(base, MAPPING_BYTES)
+            return 0 - protected
+        }
+    }
+
+    ; Prevent join from treating a fresh zero page as an exited thread.
+    write_u64_at(base, 0, 1)
+    write_u64_at(base, 8, 0)
+
+    ; The child stack contains the control block, callback, and argument.
+    ; The kernel writes the child tid to the control block, then clears it.
+    cb_bits : i64 = sys.pointer_to_int(@ptrCast(^u8, base))
+    write_u64_at(base, @intCast(u64, MAPPING_BYTES) - 32, @intCast(u64, cb_bits))
+
+    holder : mut CallbackHolder = CallbackHolder.{ target: start }
+    holder_bytes : ^mut u8 = @ptrCast(^mut u8, ^holder)
+    holder_word : ^mut u64 = @ptrCast(^mut u64, holder_bytes)
+    write_u64_at(base, @intCast(u64, MAPPING_BYTES) - 24, holder_word^)
+
+    argument_holder : mut ArgumentHolder = ArgumentHolder.{ target: argument }
+    argument_bytes : ^mut u8 = @ptrCast(^mut u8, ^argument_holder)
+    argument_word : ^mut u64 = @ptrCast(^mut u64, argument_bytes)
+    write_u64_at(base, @intCast(u64, MAPPING_BYTES) - 16, argument_word^)
+
+    child_stack : ^mut u8 = sys.int_to_pointer(mapping + @intCast(i64, MAPPING_BYTES) - 32)
+    spawned : i32 = sys.spawn_thread(THREAD_FLAGS, child_stack, @ptrCast(^mut types.AtomicU32, base))
+    match spawned < 0 {
+        true => {
+            _ = sys.munmap(base, MAPPING_BYTES)
+            return 0 - spawned
+        }
+        false => {}
+    }
+
+    cb_shared : ^u8 = @ptrCast(^u8, base)
+    out^ = @intCast(u64, sys.pointer_to_int(cb_shared))
+    return 0
+}
+
+CallbackHolder :: struct {
+    target : proc(arg: [*]mut u8) [*]mut u8,
+}
+
+ArgumentHolder :: struct {
+    target : [*]mut u8,
+}
+
+pub join :: proc(handle: u64, result: ^mut [*]mut u8) i32 {
+    handle_bits : i64 = @intCast(i64, handle)
+    control : ^mut u8 = sys.int_to_pointer(handle_bits)
+    word : ^mut types.AtomicU32 = @ptrCast(^mut types.AtomicU32, control)
+    waiting : bool = true
+    while waiting {
+        current : u32 = @atomicLoad(^word^.value, .acquire)
+        match current == 0 {
+            true => { waiting = false }
+            ; The kernel wake is a shared futex operation.
+            false => { _ = sys.futex(word, 0, current) }
+        }
+    }
+
+    result_address : i64 = sys.pointer_to_int(@ptrCast(^u8, result))
+    match result_address == 0 {
+        true => {}
+        false => {
+            words : [*]mut u64 = @ptrCast([*]mut u64, control)
+            pointer : ^mut u8 = sys.int_to_pointer(@intCast(i64, words[1]))
+            result^ = @ptrCast([*]mut u8, pointer)
+        }
+    }
+    _ = sys.munmap(control, MAPPING_BYTES)
+    return 0
+}
+
+write_u64_at :: proc(base: ^mut u8, offset: u64, value: u64) void {
+    bytes : [*]mut u8 = @ptrCast([*]mut u8, base)
+    slot : ^mut u64 = @ptrCast(^mut u64, ^bytes[offset])
+    slot^ = value
+}

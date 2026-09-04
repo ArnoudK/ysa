@@ -1,0 +1,15 @@
+pub Pair :: struct {
+    left : i32,
+    right : i32,
+}
+
+pub main :: proc() i32 {
+    pair : mut Pair = Pair.{
+        left: 10,
+        right: 32,
+    }
+    ptr :: ^pair
+    ptr_ptr :: ^ptr
+    ptr_ptr^^.left = 77
+    return pair.left
+}

@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "tag variant `MyTag.int` requires a capture like `.int |value|`",
+]

@@ -1,0 +1,25 @@
+pub sys :: @import("./arch.ysa").sys
+
+linux_result :: @import("./result.ysa")
+
+pub Timespec :: @import("./types.ysa").Timespec
+pub Error :: linux_result.Error
+
+pub CLOCK_REALTIME :: 0
+pub CLOCK_MONOTONIC :: 1
+pub CLOCK_PROCESS_CPUTIME_ID :: 2
+pub CLOCK_THREAD_CPUTIME_ID :: 3
+pub CLOCK_BOOTTIME :: 7
+
+pub clock_gettime :: proc(clock_id: i32) Error!Timespec {
+    time : mut Timespec = Timespec.{seconds: 0, nanoseconds: 0}
+    status : Error!void = linux_result.status(@intCast(i64, sys.clock_gettime(clock_id, ^time)))
+    match status {
+        .err |err| => { return err }
+        .ok => { return time }
+    }
+}
+
+pub sleep_until :: proc(clock_id: i32, deadline: Timespec) Error!void {
+    return linux_result.status(@intCast(i64, sys.clock_nanosleep(clock_id, 1, ^deadline)))
+}

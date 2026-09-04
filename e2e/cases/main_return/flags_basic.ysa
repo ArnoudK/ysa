@@ -1,0 +1,24 @@
+Access :: flags(u8) {
+    read,
+    write,
+    execute,
+}
+
+pub main :: proc() u8 {
+    access :: Access.{ read, write }
+    combined :: Access.read bOr Access.write
+    match combined.has_all(access) {
+        true => {
+            match combined.has_any(Access.execute) {
+                true => { return 1 }
+                false => {
+                    match combined.without(Access.write) == Access.read {
+                        true => { return 42 }
+                        false => { return 2 }
+                    }
+                }
+            }
+        }
+        false => { return 3 }
+    }
+}

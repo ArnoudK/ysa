@@ -1,9 +1,0 @@
-main :: proc() i32 {
-    count : i32 = 0
-    keep_going : bool = true
-    while keep_going {
-        count = count + 1
-        keep_going = false
-    }
-    return count
-}

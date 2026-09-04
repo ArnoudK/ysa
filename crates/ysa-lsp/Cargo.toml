@@ -1,0 +1,15 @@
+[package]
+name = "ysa-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+ysa-db.workspace = true
+ysa-diagnostics.workspace = true
+ysa-format.workspace = true

@@ -1,0 +1,14 @@
+pub main :: proc() i32 {
+    @withGC()
+    gc :: @createGC()
+    items :: gc.allocator().alloc(i32, 10)
+    items[0] = 4
+    match items.len {
+        10 => {
+            return items[0] + 10
+        }
+        _ => {
+            return 0
+        }
+    }
+}

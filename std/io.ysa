@@ -1,0 +1,261 @@
+pub context :: @import("./io/context.ysa")
+pub limits :: @import("./io/limit.ysa")
+pub times :: @import("./io/time.ysa")
+pub protocols :: @import("./io/protocol.ysa")
+pub buffers :: @import("./io/buffer.ysa")
+pub transfers :: @import("./io/transfer.ysa")
+thread_platform :: @import("./platform/thread.ysa")
+io_errors :: @import("./io/error.ysa")
+
+pub Error :: context.Error
+pub Mode :: context.Mode
+pub Limit :: limits.Limit
+pub Clock :: context.Clock
+pub Duration :: context.Duration
+pub Timestamp :: context.Timestamp
+pub Timeout :: context.Timeout
+pub Group :: context.Group
+pub Future :: comptime proc(T: type) type {
+    return struct {
+        done : bool,
+        canceled : bool,
+        failed : bool,
+        failure_code : ?u8,
+        value : ?T,
+        state : ?^mut context.FutureState,
+    }
+}
+pub TaskFuture :: context.TaskFuture
+pub Io :: context.Io
+
+pub Reader :: protocols.Reader
+pub Writer :: protocols.Writer
+pub Flusher :: protocols.Flusher
+pub Seekable :: protocols.Seekable
+pub Closable :: protocols.Closable
+
+pub sync :: proc() Io {
+    return context.sync()
+}
+
+pub threaded :: proc(alloc: Allocator) Io {
+    return context.threaded(alloc)
+}
+
+pub group :: proc() Group {
+    return context.group()
+}
+
+pub async_value :: proc(io: Io, T: type, task: proc(io: Io) Error!T) Error!Future(T) {
+    try check_canceled(io)
+    future : mut Future(T) = Future(T).{
+        done: false,
+        canceled: false,
+        failed: false,
+        failure_code: None,
+        value: None,
+        state: None,
+    }
+    match io.mode {
+        .sync => {
+            value :: task(io) catch |err| {
+                return Future(T).{
+                    done: true,
+                    canceled: false,
+                    failed: true,
+                    failure_code: Some(future_error_code(err)),
+                    value: None,
+                    state: None,
+                }
+            }
+            future = Future(T).{
+                done: true,
+                canceled: false,
+                failed: false,
+                failure_code: None,
+                value: Some(value),
+                state: None,
+            }
+        }
+        .threaded => {
+            state :: try io.spawn_thread_value_task(T, task)
+            future = pending_future(T, state)
+        }
+    }
+    return future
+}
+
+pub concurrent_value :: proc(io: Io, T: type, task: proc(io: Io) Error!T) Error!Future(T) {
+    try check_canceled(io)
+    match io.mode {
+        .sync => { return Error.concurrency_unavailable }
+        .threaded => {
+            state :: try io.spawn_thread_value_task(T, task)
+            return pending_future(T, state)
+        }
+    }
+}
+
+pub await_value :: proc(io: Io, T: type, future: ^mut Future(T)) Error!T {
+    match io.cancel_requested() {
+        true => { future^.canceled = true }
+        false => {}
+    }
+    match future^.state {
+        Some(state) => {
+            match future^.canceled {
+                true => { @atomicStore(^state^.canceled, true, .release) }
+                false => {}
+            }
+            match state^.joined {
+                true => {}
+                false => {
+                    match state^.threaded {
+                        true => {
+                            result :: thread_platform.worker.join(state^.handle, @null(^mut [*]mut u8))
+                            match result == 0 {
+                                true => {
+                                    io.release_worker(state)
+                                    state^.joined = true
+                                }
+                                false => { return io_errors.from_code(result) }
+                            }
+                        }
+                        false => { return Error.unsupported }
+                    }
+                }
+            }
+            future^.done = state^.done
+            future^.canceled = @atomicLoad(^state^.canceled, .acquire)
+            future^.failed = state^.failed
+            match state^.failure {
+                Some(err) => { future^.failure_code = Some(future_error_code(err)) }
+                None => { future^.failure_code = None }
+            }
+            future^.state = None
+            value :: io.complete_value(T, state) catch |err| {
+                future^.failed = true
+                future^.failure_code = Some(future_error_code(err))
+                return err
+            }
+            future^.value = Some(value)
+        }
+        None => {}
+    }
+    match future^.canceled {
+        true => { return Error.canceled }
+        false => {}
+    }
+    match future^.failed {
+        true => {
+            match future^.failure_code {
+                Some(code) => { return future_error_from_code(code) }
+                None => { return Error.unexpected }
+            }
+        }
+        false => {}
+    }
+    match future^.value {
+        Some(value) => { return value }
+        None => { return Error.unexpected }
+    }
+}
+
+pub cancel_value :: proc(io: Io, T: type, future: ^mut Future(T)) Error!T {
+    match future^.state {
+        Some(state) => {
+            future^.canceled = true
+            @atomicStore(^state^.canceled, true, .release)
+        }
+        None => { return await_value(io, T, future) }
+    }
+    return await_value(io, T, future)
+}
+
+pending_future :: proc(T: type, state: ^mut context.FutureState) Future(T) {
+    return Future(T).{
+        done: false,
+        canceled: false,
+        failed: false,
+        failure_code: None,
+        value: None,
+        state: Some(state),
+    }
+}
+
+future_error_code :: proc(err: Error) u8 {
+    match err {
+        .unsupported => { return 0 }
+        .concurrency_unavailable => { return 1 }
+        .interrupted => { return 2 }
+        .canceled => { return 3 }
+        .timeout => { return 4 }
+        .would_block => { return 5 }
+        .closed => { return 6 }
+        .broken_pipe => { return 7 }
+        .invalid_argument => { return 8 }
+        .out_of_memory => { return 9 }
+        .unexpected => { return 10 }
+    }
+}
+
+future_error_from_code :: proc(code: u8) Error {
+    match code {
+        0 => { return Error.unsupported }
+        1 => { return Error.concurrency_unavailable }
+        2 => { return Error.interrupted }
+        3 => { return Error.canceled }
+        4 => { return Error.timeout }
+        5 => { return Error.would_block }
+        6 => { return Error.closed }
+        7 => { return Error.broken_pipe }
+        8 => { return Error.invalid_argument }
+        9 => { return Error.out_of_memory }
+        10 => { return Error.unexpected }
+        _ => { return Error.unexpected }
+    }
+}
+
+pub buffer_reader :: proc(bytes: []u8) buffers.BufferReader {
+    return buffers.reader(bytes)
+}
+
+pub buffer_writer :: proc(bytes: []mut u8) buffers.BufferWriter {
+    return buffers.writer(bytes)
+}
+
+pub limit_unlimited :: proc() Limit {
+    return limits.unlimited()
+}
+
+pub limit_limited :: proc(n: u64) Limit {
+    return limits.limited(n)
+}
+
+pub limit_min :: proc(a: Limit, b: Limit) Limit {
+    return limits.min(a, b)
+}
+
+pub limit_min_int :: proc(limit: Limit, n: u64) u64 {
+    return limits.min_int(limit, n)
+}
+
+pub limit_to_int :: proc(limit: Limit) ?u64 {
+    return limits.to_int(limit)
+}
+
+pub limit_subtract :: proc(limit: Limit, amount: u64) ?Limit {
+    return limits.subtract(limit, amount)
+}
+
+pub limit_slice :: proc(limit: Limit, bytes: []u8) []u8 {
+    return limits.slice(limit, bytes)
+}
+
+pub limit_slice_mut :: proc(limit: Limit, bytes: []mut u8) []mut u8 {
+    return limits.slice_mut(limit, bytes)
+}
+
+pub check_canceled :: proc(io: Io) Error!void {
+    return context.check_canceled(io)
+}

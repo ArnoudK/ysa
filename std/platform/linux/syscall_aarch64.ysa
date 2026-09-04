@@ -1,0 +1,841 @@
+; Direct AArch64 Linux syscall wrappers.
+; Every wrapper performs one kernel transition with svc #0. The kernel
+; reports failure as a negative errno in x0, so callers check for errors
+; with arch.is_error instead of reading thread-local errno state. The
+; syscall number travels in x8 and arguments in x0..x5; when the first
+; argument is a pointer, the result is copied into a scratch register after
+; the transition so the pointer operand keeps its type.
+
+
+types :: @import("./types.ysa")
+
+; Linux AArch64 uses the asm-generic kernel `struct stat` layout.
+pub StatBuffer :: struct {
+    device : u64,
+    inode : u64,
+    mode : u32,
+    links : u32,
+    uid : u32,
+    gid : u32,
+    rdevice : u64,
+    padding1 : u64,
+    size : i64,
+    block_size : i32,
+    padding2 : i32,
+    blocks : i64,
+    access_seconds : i64,
+    access_nanoseconds : u64,
+    modify_seconds : i64,
+    modify_nanoseconds : u64,
+    change_seconds : i64,
+    change_nanoseconds : u64,
+    unused : [2]u32,
+}
+
+pub zero_stat :: proc() StatBuffer {
+    return StatBuffer.{
+        device: 0, inode: 0, mode: 0, links: 0, uid: 0, gid: 0,
+        rdevice: 0, padding1: 0, size: 0, block_size: 0, padding2: 0,
+        blocks: 0, access_seconds: 0, access_nanoseconds: 0,
+        modify_seconds: 0, modify_nanoseconds: 0,
+        change_seconds: 0, change_nanoseconds: 0,
+        unused: [0, 0],
+    }
+}
+
+pub SYS_read :: 63
+pub SYS_write :: 64
+pub SYS_close :: 57
+pub SYS_fstat :: 80
+pub SYS_lseek :: 62
+pub SYS_ioctl :: 29
+pub SYS_rt_sigprocmask :: 135
+pub SYS_getdents64 :: 61
+pub SYS_clock_gettime :: 113
+pub SYS_clock_nanosleep :: 115
+pub SYS_exit_group :: 94
+pub SYS_openat :: 56
+pub SYS_mkdirat :: 34
+pub SYS_unlinkat :: 35
+pub SYS_renameat :: 38
+pub SYS_fstatat :: 79
+pub SYS_fsync :: 82
+pub SYS_ppoll :: 73
+pub SYS_mmap :: 222
+pub SYS_mprotect :: 226
+pub SYS_munmap :: 215
+pub SYS_getpid :: 172
+pub SYS_getppid :: 173
+pub SYS_gettid :: 178
+pub SYS_futex :: 98
+pub SYS_io_uring_setup :: 425
+pub SYS_io_uring_enter :: 426
+pub SYS_io_uring_register :: 427
+pub SYS_socket :: 198
+pub SYS_connect :: 203
+pub SYS_accept4 :: 242
+pub SYS_sendto :: 206
+pub SYS_recvfrom :: 207
+pub SYS_bind :: 200
+pub SYS_listen :: 201
+pub SYS_getsockname :: 204
+pub SYS_setsockopt :: 208
+pub SYS_getsockopt :: 209
+pub SYS_shutdown :: 210
+pub SYS_fcntl :: 25
+pub SYS_kill :: 129
+pub SYS_clone :: 220
+pub SYS_sigreturn :: 139
+pub SYS_execve :: 221
+pub SYS_wait4 :: 260
+pub SYS_rt_sigaction :: 134
+
+pub F_GETFL :: 3
+pub F_SETFL :: 4
+
+pub AF_INET :: 2
+pub SOCK_STREAM :: 1
+pub SOCK_DGRAM :: 2
+
+pub SockAddrIn :: @import("./types.ysa").SockAddrIn
+
+pub is_error :: proc(result: i64) bool {
+    return result < 0
+}
+
+pub errno_of :: proc(result: i64) i32 {
+    return @truncate(i32, 0 - result)
+}
+
+; Terminates every thread of the process; never returns.
+pub exit_group :: proc(status: i32) void {
+    @asm(
+        ["svc #0"],
+        in ("x0") @intCast(i64, status),
+        in ("x8") SYS_exit_group,
+        clobber ("memory"),
+        noreturn,
+    )
+}
+
+pub openat :: proc(dirfd: i32, path: ^u8, flags: i32, mode: i32) i32 {
+    first : mut i64 = @intCast(i64, dirfd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") path,
+        in ("x2") @intCast(i64, flags),
+        in ("x3") @intCast(i64, mode),
+        in ("x8") SYS_openat,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+pub read :: proc(fd: i32, buf: ^mut u8, count: u64) i64 {
+    first : mut i64 = @intCast(i64, fd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") buf,
+        in ("x2") @intCast(i64, count),
+        in ("x8") SYS_read,
+        clobber ("memory"),
+    )
+    return first
+}
+
+pub write :: proc(fd: i32, buf: ^u8, count: u64) i64 {
+    first : mut i64 = @intCast(i64, fd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") buf,
+        in ("x2") @intCast(i64, count),
+        in ("x8") SYS_write,
+        clobber ("memory"),
+    )
+    return first
+}
+
+pub close :: proc(fd: i32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x8") SYS_close,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+pub fsync :: proc(fd: i32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x8") SYS_fsync,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+pub lseek :: proc(fd: i32, offset: i64, whence: i32) i64 {
+    first : mut i64 = @intCast(i64, fd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") offset,
+        in ("x2") @intCast(i64, whence),
+        in ("x8") SYS_lseek,
+        clobber ("memory"),
+    )
+    return first
+}
+
+pub fstat :: proc(fd: i32, buf: ^mut StatBuffer) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") buf,
+        in ("x8") SYS_fstat,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+pub fstatat :: proc(dirfd: i32, path: ^u8, buf: ^mut StatBuffer, flags: i32) i32 {
+    first : mut i64 = @intCast(i64, dirfd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") path,
+        in ("x2") buf,
+        in ("x3") @intCast(i64, flags),
+        in ("x8") SYS_fstatat,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+pub mkdirat :: proc(dirfd: i32, path: ^u8, mode: i32) i32 {
+    first : mut i64 = @intCast(i64, dirfd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") path,
+        in ("x2") @intCast(i64, mode),
+        in ("x8") SYS_mkdirat,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+pub unlinkat :: proc(dirfd: i32, path: ^u8, flags: i32) i32 {
+    first : mut i64 = @intCast(i64, dirfd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") path,
+        in ("x2") @intCast(i64, flags),
+        in ("x8") SYS_unlinkat,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+pub renameat :: proc(old_dirfd: i32, old_path: ^u8, new_dirfd: i32, new_path: ^u8) i32 {
+    first : mut i64 = @intCast(i64, old_dirfd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") old_path,
+        in ("x2") @intCast(i64, new_dirfd),
+        in ("x3") new_path,
+        in ("x8") SYS_renameat,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+pub getdents64 :: proc(fd: i32, buf: ^mut u8, count: u64) i64 {
+    first : mut i64 = @intCast(i64, fd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") buf,
+        in ("x2") @intCast(i64, count),
+        in ("x8") SYS_getdents64,
+        clobber ("memory"),
+    )
+    return first
+}
+
+pub ioctl :: proc(fd: i32, request: u64, argument: ^mut u8) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") request,
+        in ("x2") argument,
+        in ("x8") SYS_ioctl,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+pub clock_gettime :: proc(clock_id: i32, time: ^mut types.Timespec) i32 {
+    first : mut i64 = @intCast(i64, clock_id)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") time,
+        in ("x8") SYS_clock_gettime,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+pub rt_sigprocmask :: proc(how: i32, set: ^u64, old_set: ^mut u64, set_size: u64) i32 {
+    first : mut i64 = @intCast(i64, how)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") set,
+        in ("x2") old_set,
+        in ("x3") set_size,
+        in ("x8") SYS_rt_sigprocmask,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+pub clock_nanosleep :: proc(clock_id: i32, flags: i32, request: ^types.Timespec) i32 {
+    first : mut i64 = @intCast(i64, clock_id)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, flags),
+        in ("x2") request,
+        in ("x3") @null(^mut types.Timespec),
+        in ("x8") SYS_clock_nanosleep,
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+; Waits for descriptor events through ppoll, which both supported
+; architectures implement, instead of the x86_64-only poll number. The
+; result moves to the scratch register because the first argument is a pointer.
+pub poll :: proc(fds: ^mut u8, count: u64, timeout_ms: i32) i32 {
+    timeout_storage : mut types.Timespec = types.Timespec.{ seconds: 0, nanoseconds: 0 }
+    timeout : ^mut types.Timespec = @null(^mut types.Timespec)
+    match timeout_ms >= 0 {
+        true => {
+            milliseconds : i64 = @intCast(i64, timeout_ms)
+            timeout_storage.seconds = milliseconds / 1000
+            remainder : i64 = milliseconds % 1000
+            timeout_storage.nanoseconds = remainder * 1000000
+            timeout = ^timeout_storage
+        }
+        false => {}
+    }
+    first : mut ^mut u8 = fds
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, count),
+        in ("x2") timeout,
+        in ("x3") @null(^u8),
+        out ("x7") result,
+        in ("x8") SYS_ppoll,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+
+pub PROT_READ_WRITE :: 3
+pub MAP_PRIVATE_ANONYMOUS :: 34
+
+pub mmap :: proc(address: ^mut u8, length: u64, prot: i32, flags: i32, fd: i32, offset: i64) i64 {
+    first : mut ^mut u8 = address
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, length),
+        in ("x2") @intCast(i64, prot),
+        in ("x3") @intCast(i64, flags),
+        in ("x4") @intCast(i64, fd),
+        in ("x5") offset,
+        out ("x7") result,
+        in ("x8") SYS_mmap,
+        clobber ("memory"),
+    )
+    return result
+}
+
+; Reinterprets a register-width integer as a pointer. Assembly is the one
+; boundary allowed to mint pointers from integers.
+pub int_to_pointer :: proc(value: i64) ^mut u8 {
+    result : mut ^mut u8 = @null(^mut u8)
+    @asm(
+        ["mov $0, $1"],
+        out ("x0") result,
+        in ("x1") value,
+    )
+    return result
+}
+
+pub pointer_to_int :: proc(pointer: ^u8) i64 {
+    value : mut i64 = 0
+    @asm(
+        ["mov $0, $1"],
+        out ("x0") value,
+        in ("x1") pointer,
+    )
+    return value
+}
+
+pub munmap :: proc(address: ^mut u8, length: u64) i32 {
+    first : mut ^mut u8 = address
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, length),
+        out ("x7") result,
+        in ("x8") SYS_munmap,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub mprotect :: proc(address: ^mut u8, length: u64, prot: i32) i32 {
+    first : mut ^mut u8 = address
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, length),
+        in ("x2") @intCast(i64, prot),
+        out ("x7") result,
+        in ("x8") SYS_mprotect,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub getpid :: proc() i32 {
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        out ("x7") result,
+        in ("x8") SYS_getpid,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub getppid :: proc() i32 {
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        out ("x7") result,
+        in ("x8") SYS_getppid,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub gettid :: proc() i32 {
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        out ("x7") result,
+        in ("x8") SYS_gettid,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub futex :: proc(word: ^mut types.AtomicU32, operation: i32, value: u32) i32 {
+    first : mut ^mut types.AtomicU32 = word
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, operation),
+        in ("x2") @intCast(i64, value),
+        out ("x7") result,
+        in ("x8") SYS_futex,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub io_uring_setup :: proc(entries: u32, params: ^mut types.IoUringParams) i32 {
+    first : mut i64 = @intCast(i64, entries)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") params,
+        out ("x7") result,
+        in ("x8") SYS_io_uring_setup,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub io_uring_enter :: proc(fd: i32, to_submit: u32, min_complete: u32, flags: u32, argument: ^mut u8, argument_size: u64) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, to_submit),
+        in ("x2") @intCast(i64, min_complete),
+        in ("x3") @intCast(i64, flags),
+        in ("x4") argument,
+        in ("x5") @intCast(i64, argument_size),
+        out ("x7") result,
+        in ("x8") SYS_io_uring_enter,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub io_uring_register :: proc(fd: i32, opcode: u32, argument: ^mut u8, count: u32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, opcode),
+        in ("x2") argument,
+        in ("x3") @intCast(i64, count),
+        out ("x7") result,
+        in ("x8") SYS_io_uring_register,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+; Spawns a CLONE_VM|CLONE_THREAD kernel thread. The caller pre-seeded the
+; child stack with control block, callback, and argument; the child loads
+; them, calls the callback, and exits the single thread with the exit
+; syscall so CLONE_CHILD_CLEARTID wakes the joiner.
+pub spawn_thread :: proc(flags: u64, child_stack: ^mut u8, child_tid: ^mut types.AtomicU32) i32 {
+    first : mut i64 = @intCast(i64, flags)
+    @asm(
+        [
+            "svc #0",
+            "cbnz w0, 7f",
+            "mov x29, xzr",
+            "ldr x19, [sp]",
+            "ldr x1, [sp, 8]",
+            "ldr x0, [sp, 16]",
+            "add sp, sp, 32",
+            "blr x1",
+            "str x0, [x19, 8]",
+            "mov w0, 93",
+            "mov x8, x0",
+            "mov x0, xzr",
+            "svc #0",
+            "7:",
+        ],
+        inout ("x0") first,
+        in ("x1") child_stack,
+        in ("x2") @null(^mut u8),
+        in ("x3") @intCast(i64, 0),
+        in ("x4") child_tid,
+        in ("x8") SYS_clone,
+        clobber ("x19"),
+        clobber ("memory"),
+    )
+    return @truncate(i32, first)
+}
+
+pub socket :: proc(domain: i32, socket_kind: i32, protocol_value: i32) i32 {
+    first : mut i64 = @intCast(i64, domain)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, socket_kind),
+        in ("x2") @intCast(i64, protocol_value),
+        out ("x7") result,
+        in ("x8") SYS_socket,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub connect :: proc(fd: i32, address: ^SockAddrIn, length: u32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") address,
+        in ("x2") @intCast(i64, length),
+        out ("x7") result,
+        in ("x8") SYS_connect,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub accept4 :: proc(fd: i32, address: ^mut SockAddrIn, length: ^mut u32, flags: i32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") address,
+        in ("x2") length,
+        in ("x3") @intCast(i64, flags),
+        out ("x7") result,
+        in ("x8") SYS_accept4,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub bind :: proc(fd: i32, address: ^SockAddrIn, length: u32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") address,
+        in ("x2") @intCast(i64, length),
+        out ("x7") result,
+        in ("x8") SYS_bind,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub listen :: proc(fd: i32, backlog: i32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, backlog),
+        out ("x7") result,
+        in ("x8") SYS_listen,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub getsockname :: proc(fd: i32, address: ^mut SockAddrIn, length: ^mut u32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") address,
+        in ("x2") length,
+        out ("x7") result,
+        in ("x8") SYS_getsockname,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub setsockopt :: proc(fd: i32, level: i32, name: i32, value: ^mut u8, value_size: u32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, level),
+        in ("x2") @intCast(i64, name),
+        in ("x3") value,
+        in ("x4") @intCast(i64, value_size),
+        out ("x7") result,
+        in ("x8") SYS_setsockopt,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub getsockopt :: proc(fd: i32, level: i32, name: i32, value: ^mut u8, value_size: ^mut u32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, level),
+        in ("x2") @intCast(i64, name),
+        in ("x3") value,
+        in ("x4") value_size,
+        out ("x7") result,
+        in ("x8") SYS_getsockopt,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub shutdown :: proc(fd: i32, how: i32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, how),
+        out ("x7") result,
+        in ("x8") SYS_shutdown,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub sendto :: proc(fd: i32, buffer: ^u8, length: u64, flags: i32, address: ^SockAddrIn, address_length: u32) i64 {
+    first : mut i64 = @intCast(i64, fd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") buffer,
+        in ("x2") @intCast(i64, length),
+        in ("x3") @intCast(i64, flags),
+        in ("x4") address,
+        in ("x5") @intCast(i64, address_length),
+        in ("x8") SYS_sendto,
+        clobber ("memory"),
+    )
+    return first
+}
+
+pub recvfrom :: proc(fd: i32, buffer: ^mut u8, length: u64, flags: i32, address: ^mut SockAddrIn, address_length: ^mut u32) i64 {
+    first : mut i64 = @intCast(i64, fd)
+    @asm(
+        ["svc #0"],
+        inout ("x0") first,
+        in ("x1") buffer,
+        in ("x2") @intCast(i64, length),
+        in ("x3") @intCast(i64, flags),
+        in ("x4") address,
+        in ("x5") address_length,
+        in ("x8") SYS_recvfrom,
+        clobber ("memory"),
+    )
+    return first
+}
+
+pub fcntl_getfl :: proc(fd: i32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") F_GETFL,
+        out ("x7") result,
+        in ("x8") SYS_fcntl,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub fcntl_setfl :: proc(fd: i32, flags: i32) i32 {
+    first : mut i64 = @intCast(i64, fd)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") F_SETFL,
+        in ("x2") @intCast(i64, flags),
+        out ("x7") result,
+        in ("x8") SYS_fcntl,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub kill :: proc(pid: i32, signal_number: i32) i32 {
+    first : mut i64 = @intCast(i64, pid)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, signal_number),
+        out ("x7") result,
+        in ("x8") SYS_kill,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+; AArch64 has no fork syscall; clone with SIGCHLD and null stack/tls/tids
+; reproduces fork semantics for the calling thread.
+pub fork :: proc() i32 {
+    first : mut i64 = 17
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") @intCast(i64, 0),
+        in ("x2") @intCast(i64, 0),
+        in ("x3") @intCast(i64, 0),
+        in ("x4") @intCast(i64, 0),
+        in ("x5") @intCast(i64, 0),
+        out ("x7") result,
+        in ("x8") SYS_clone,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub execve :: proc(path: ^u8, arguments: ^mut u8, environment: ^mut u8) i32 {
+    first : mut ^u8 = path
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") arguments,
+        in ("x2") environment,
+        out ("x7") result,
+        in ("x8") SYS_execve,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub wait4 :: proc(pid: i32, status: ^mut i32, options: i32) i32 {
+    first : mut i64 = @intCast(i64, pid)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") status,
+        in ("x2") @intCast(i64, options),
+        in ("x3") @null(^mut u8),
+        out ("x7") result,
+        in ("x8") SYS_wait4,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}
+
+pub rt_sigaction :: proc(signal_number: i32, action: ^mut u8, old_action: ^mut u8, set_size: u64) i32 {
+    first : mut i64 = @intCast(i64, signal_number)
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") action,
+        in ("x2") old_action,
+        in ("x3") @intCast(i64, set_size),
+        out ("x7") result,
+        in ("x8") SYS_rt_sigaction,
+        clobber ("memory"),
+    )
+    return @truncate(i32, result)
+}

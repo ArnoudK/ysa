@@ -1,0 +1,17 @@
+pub math :: @import("./math_type_alias_return.ysa")
+pub ParseError :: math.ParseError
+
+pub run :: proc() ParseError!i32 {
+    return math.parse()
+}
+
+pub main :: proc() i32 {
+    value := run() catch |err| {
+        match err {
+            .invalid => {
+                give 0
+            }
+        }
+    }
+    return value
+}

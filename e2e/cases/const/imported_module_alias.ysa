@@ -1,0 +1,5 @@
+pub math :: @import("./math.ysa")
+
+pub main :: proc() i32 {
+    return math.Name.Value
+}

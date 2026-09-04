@@ -1,0 +1,215 @@
+pub Error :: error {
+    incomplete,
+    invalid_request_line,
+    invalid_header,
+    unsupported_version,
+}
+
+pub Header :: struct {
+    name : []u8,
+    value : []u8,
+}
+
+pub Headers :: struct {
+    bytes : []u8,
+    cursor : u64,
+
+    pub next :: proc(self: ^mut Headers) ?Header {
+        match self^.cursor == self^.bytes.len {
+            true => {
+                return None
+            }
+            false => {}
+        }
+        line_end :: find_crlf(self^.bytes, self^.cursor)
+        colon :: find_byte(self^.bytes, self^.cursor, line_end, 58)
+        value_start : u64 = colon + 1
+        while value_start < line_end {
+            match self^.bytes[value_start] == 32 {
+                true => {
+                    value_start = value_start + 1
+                }
+                false => {
+                    break
+                }
+            }
+        }
+        header :: Header.{
+            name: self^.bytes[self^.cursor..colon],
+            value: self^.bytes[value_start..line_end],
+        }
+        self^.cursor = line_end + 2
+        return Some(header)
+    }
+}
+
+pub Request :: struct {
+    method : []u8,
+    target : []u8,
+    header_bytes : []u8,
+
+    pub headers :: proc(self: Request) Headers {
+        return Headers.{bytes: self.header_bytes, cursor: 0}
+    }
+}
+
+pub parse :: proc(bytes: []u8) Error!Request {
+    request_line_end :: find_crlf_checked(bytes, 0) catch |err| {
+        return err
+    }
+    first_space :: find_byte_checked(bytes, 0, request_line_end, 32) catch |err| {
+        return Error.invalid_request_line
+    }
+    second_space :: find_byte_checked(bytes, first_space + 1, request_line_end, 32) catch |err| {
+        return Error.invalid_request_line
+    }
+    match first_space == 0 {
+        true => {
+            return Error.invalid_request_line
+        }
+        false => {}
+    }
+    match second_space == first_space + 1 {
+        true => {
+            return Error.invalid_request_line
+        }
+        false => {}
+    }
+    version :: bytes[second_space + 1..request_line_end]
+    match is_http_1_1(version) {
+        true => {}
+        false => {
+            return Error.unsupported_version
+        }
+    }
+
+    headers_start :: request_line_end + 2
+    headers_end :: validate_headers(bytes, headers_start) catch |err| {
+        return err
+    }
+    return Request.{
+        method: bytes[0..first_space],
+        target: bytes[first_space + 1..second_space],
+        header_bytes: bytes[headers_start..headers_end],
+    }
+}
+
+validate_headers :: proc(bytes: []u8, start: u64) Error!u64 {
+    cursor : u64 = start
+    keep_going : bool = true
+    while keep_going {
+        line_end :: find_crlf_checked(bytes, cursor) catch |err| {
+            return err
+        }
+        match line_end == cursor {
+            true => {
+                return cursor
+            }
+            false => {}
+        }
+        colon :: find_byte_checked(bytes, cursor, line_end, 58) catch |err| {
+            return Error.invalid_header
+        }
+        match colon == cursor {
+            true => {
+                return Error.invalid_header
+            }
+            false => {}
+        }
+        cursor = line_end + 2
+    }
+    return cursor
+}
+
+find_crlf_checked :: proc(bytes: []u8, start: u64) Error!u64 {
+    match bytes.len < 2 {
+        true => {
+            return Error.incomplete
+        }
+        false => {}
+    }
+    cursor : u64 = start
+    while cursor + 1 < bytes.len {
+        match bytes[cursor] == 13 {
+            true => {
+                match bytes[cursor + 1] == 10 {
+                    true => {
+                        return cursor
+                    }
+                    false => {}
+                }
+            }
+            false => {}
+        }
+        cursor = cursor + 1
+    }
+    return Error.incomplete
+}
+
+find_byte_checked :: proc(bytes: []u8, start: u64, end: u64, byte: u8) Error!u64 {
+    cursor : u64 = start
+    while cursor < end {
+        match bytes[cursor] == byte {
+            true => {
+                return cursor
+            }
+            false => {}
+        }
+        cursor = cursor + 1
+    }
+    return Error.invalid_request_line
+}
+
+find_crlf :: proc(bytes: []u8, start: u64) u64 {
+    cursor : u64 = start
+    while cursor + 1 < bytes.len {
+        match bytes[cursor] == 13 {
+            true => {
+                match bytes[cursor + 1] == 10 {
+                    true => {
+                        return cursor
+                    }
+                    false => {}
+                }
+            }
+            false => {}
+        }
+        cursor = cursor + 1
+    }
+    return bytes.len
+}
+
+find_byte :: proc(bytes: []u8, start: u64, end: u64, byte: u8) u64 {
+    cursor : u64 = start
+    while cursor < end {
+        match bytes[cursor] == byte {
+            true => {
+                return cursor
+            }
+            false => {}
+        }
+        cursor = cursor + 1
+    }
+    return end
+}
+
+is_http_1_1 :: proc(bytes: []u8) bool {
+    match bytes.len == 8 {
+        true => {}
+        false => {
+            return false
+        }
+    }
+    expected : [8]u8 = [72, 84, 84, 80, 47, 49, 46, 49]
+    index : u64 = 0
+    while index < 8 {
+        match bytes[index] == expected[index] {
+            true => {}
+            false => {
+                return false
+            }
+        }
+        index = index + 1
+    }
+    return true
+}

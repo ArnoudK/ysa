@@ -1,0 +1,5 @@
+shared :: @import("./time_typed_sleep_shared.ysa")
+
+pub main :: proc() i32 {
+    return shared.run()
+}

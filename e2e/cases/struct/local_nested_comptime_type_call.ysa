@@ -1,0 +1,20 @@
+pub Types :: struct {
+    Pair :: comptime proc(T: type) type {
+        return struct {
+            left : T,
+            right : T,
+        }
+    }
+}
+
+pub sum_pair :: proc(pair: Types.Pair(i32)) i32 {
+    return pair.left + pair.right
+}
+
+pub main :: proc() i32 {
+    pair : Types.Pair(i32) = Types.Pair(i32).{
+        left: 20,
+        right: 22,
+    }
+    return sum_pair(pair)
+}

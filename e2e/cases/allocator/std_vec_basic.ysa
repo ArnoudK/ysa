@@ -1,0 +1,9 @@
+pub std :: @import("std")
+
+pub main :: proc() i32 {
+    list : mut std.vec.Vec(i32) = std.vec.Vec(i32).init(std.mem.c_allocator)
+    list.append(20)
+    list.append(22)
+    value :: list.at(1)
+    return value
+}

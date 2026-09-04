@@ -1,0 +1,89 @@
+std :: @import("std")
+
+pub run :: proc() i32 {
+    io_value :: std.io.sync()
+    original := std.signal.current_mask(io_value) catch |_| {
+    return 1
+}
+    highest := std.signal.mask_with(std.signal.empty_mask(), 64) catch |_| {
+    return 2
+}
+    match std.signal.mask_contains(highest, 64) catch |_| {
+    return 3
+} {
+        false => {
+            return 4
+        }
+        true => {
+        }
+    }
+    mask := std.signal.empty_mask()
+    mask = std.signal.mask_with(mask, std.signal.resume) catch |_| {
+    return 5
+}
+    mask = std.signal.mask_with(mask, 9) catch |_| {
+    return 6
+}
+    mask = std.signal.mask_with(mask, 19) catch |_| {
+    return 7
+}
+    previous := std.signal.update_mask(io_value, std.signal.Change.block{}, mask) catch |_| {
+    return 6
+}
+    match previous.bits == original.bits {
+        false => {
+            return 7
+        }
+        true => {
+        }
+    }
+    current := std.signal.current_mask(io_value) catch |_| {
+    return 8
+}
+    match std.signal.mask_contains(current, std.signal.resume) catch |_| {
+    return 9
+} {
+        false => {
+            return 10
+        }
+        true => {
+        }
+    }
+    match std.signal.mask_contains(current, 9) catch |_| {
+    return 13
+} {
+        true => {
+            return 14
+        }
+        false => {
+        }
+    }
+    match std.signal.mask_contains(current, 19) catch |_| {
+    return 15
+} {
+        true => {
+            return 16
+        }
+        false => {
+        }
+    }
+    _ = std.signal.update_mask(io_value, std.signal.Change.replace{}, original) catch |_| {
+    return 17
+}
+    invalid : std.signal.Error!std.signal.Mask = std.signal.mask_with(mask, 65)
+    match invalid {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                    return 0
+                }
+                _ => {
+                    return 18
+                }
+            }
+        }
+        .ok |_| => {
+            return 19
+        }
+    }
+}

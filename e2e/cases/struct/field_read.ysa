@@ -1,0 +1,12 @@
+pub Vec2 :: struct {
+    x : i32,
+    y : i32,
+}
+
+pub main :: proc() i32 {
+    point : Vec2 : Vec2.{
+        x: 40,
+        y: 2,
+    }
+    return point.x + point.y
+}

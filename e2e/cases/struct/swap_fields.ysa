@@ -1,0 +1,19 @@
+pub Pair :: struct {
+    left : i32,
+    right : i32,
+}
+
+pub swap_field :: proc(pair: ^mut Pair) {
+    temp :: pair^.left
+    pair^.left = pair^.right
+    pair^.right = temp
+}
+
+pub main :: proc() i32 {
+    pair : mut Pair = Pair.{
+        left: 10,
+        right: 32,
+    }
+    swap_field(^pair)
+    return pair.left
+}

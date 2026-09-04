@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "Binding `pair` expects `Types.Pair(i32)`. Found `Types.Pair(u64)` instead.",
+]

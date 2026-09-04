@@ -1,0 +1,72 @@
+std :: @import("std")
+
+copy_literal :: proc(alloc: Allocator, literal: string) []mut u8 {
+    bytes :: alloc.alloc(u8, literal.len)
+    index : u64 = 0
+    while index < literal.len {
+        bytes[index] = literal.ptr[index]
+        index = index + 1
+    }
+    return bytes
+}
+
+pub serve_one :: proc(listener: ^mut std.net.TcpListener, io: std.io.Io, alloc: Allocator) i32 {
+    stream : mut std.net.TcpStream = listener^.accept(io) catch |err| {
+        return 1
+    }
+    request_storage :: alloc.alloc(u8, 4096)
+    count :: stream.read(io, request_storage) catch |err| {
+        alloc.free(request_storage)
+        stream.close(io) catch |close_err| {}
+        return 2
+    }
+    request :: std.http.request.parse(request_storage[0..count]) catch |err| {
+        alloc.free(request_storage)
+        stream.close(io) catch |close_err| {}
+        return 3
+    }
+    match request.method.len == 3 {
+        true => {}
+        false => {
+            alloc.free(request_storage)
+            stream.close(io) catch |close_err| {}
+            return 4
+        }
+    }
+
+    response : mut std.buffer.Buffer = std.buffer.init(alloc)
+    reason_text : string = "OK"
+    type_text : string = "text/plain"
+    body_text : string = "YSA HTTP server\n"
+    reason :: copy_literal(alloc, reason_text)
+    content_type :: copy_literal(alloc, type_text)
+    body :: copy_literal(alloc, body_text)
+    std.http.response.append(^response, 200, reason, content_type, body) catch |err| {
+        alloc.free(body)
+        alloc.free(content_type)
+        alloc.free(reason)
+        response.deinit()
+        alloc.free(request_storage)
+        stream.close(io) catch |close_err| {}
+        return 5
+    }
+    std.io.transfers.write_all(std.net.TcpStream, io, ^stream, response.bytes()) catch |err| {
+        alloc.free(body)
+        alloc.free(content_type)
+        alloc.free(reason)
+        response.deinit()
+        alloc.free(request_storage)
+        stream.close(io) catch |close_err| {}
+        return 6
+    }
+
+    alloc.free(body)
+    alloc.free(content_type)
+    alloc.free(reason)
+    response.deinit()
+    alloc.free(request_storage)
+    stream.close(io) catch |err| {
+        return 7
+    }
+    return 0
+}

@@ -1,0 +1,7 @@
+pub Handle :: opaque
+
+pub main :: proc() i32 {
+    handle :: @null(^Handle)
+    erased :: @ptrCast(^u8, handle)
+    return 0
+}

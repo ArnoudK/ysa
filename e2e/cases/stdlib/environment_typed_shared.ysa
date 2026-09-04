@@ -1,0 +1,319 @@
+std :: @import("std")
+
+EnvironmentWorkerState :: struct {
+    ready : @atomic(bool),
+    start : @atomic(bool),
+    failed : @atomic(bool),
+}
+
+is_concurrent_value :: proc(bytes: []u8) bool {
+    match std.bytes.equal(bytes, "main") {
+        true => {
+            return true
+        }
+        false => {
+            return std.bytes.equal(bytes, "worker")
+        }
+    }
+}
+
+environment_worker :: proc(argument: ^mut u8) ^mut u8 {
+    gc :: @createGC()
+    _ = gc
+    state : ^mut EnvironmentWorkerState = @ptrCast(^mut EnvironmentWorkerState, argument)
+    io_value :: std.io.sync()
+    alloc :: @createAlloc(.c_alloc)
+    @atomicStore(^state^.ready, true, .release)
+    waiting : bool = true
+    while waiting {
+        match @atomicLoad(^state^.start, .acquire) {
+            true => {
+                waiting = false
+            }
+            false => {
+            }
+        }
+    }
+    std.env.set(io_value, "YSA_TYPED_ENVIRONMENT_CONCURRENT", "worker", true) catch |_| {
+    @atomicStore(^state^.failed, true, .release)
+    return @null(^mut u8)
+}
+    loaded := std.env.get(io_value, alloc, "YSA_TYPED_ENVIRONMENT_CONCURRENT") catch |_| {
+    @atomicStore(^state^.failed, true, .release)
+    return @null(^mut u8)
+}
+    match loaded {
+        .missing => {
+            @atomicStore(^state^.failed, true, .release)
+            return @null(^mut u8)
+        }
+        .found |bytes| => {
+            match is_concurrent_value(bytes) {
+                true => {
+                }
+                false => {
+                    @atomicStore(^state^.failed, true, .release)
+                }
+            }
+            alloc.free(bytes)
+        }
+    }
+    return @null(^mut u8)
+}
+
+pub run :: proc() i32 {
+    io_value :: std.io.sync()
+    alloc :: @createAlloc(.c_alloc)
+    name :: "YSA_TYPED_ENVIRONMENT_TEST"
+    inherited := std.env.get(io_value, alloc, "PATH") catch |_| {
+    return 27
+}
+    match inherited {
+        .missing => {
+            return 28
+        }
+        .found |bytes| => {
+            match bytes.len > 0 {
+                true => {
+                }
+                false => {
+                    alloc.free(bytes)
+                    return 29
+                }
+            }
+            alloc.free(bytes)
+        }
+    }
+    std.env.unset(io_value, name) catch |_| {
+    return 1
+}
+    missing := std.env.get(io_value, alloc, name) catch |_| {
+    return 2
+}
+    match missing {
+        .missing => {
+        }
+        .found |bytes| => {
+            alloc.free(bytes)
+            return 3
+        }
+    }
+    std.env.set(io_value, name, "first", false) catch |_| {
+    return 4
+}
+    std.env.set(io_value, name, "ignored", false) catch |_| {
+    return 5
+}
+    first := std.env.get(io_value, alloc, name) catch |_| {
+    return 6
+}
+    match first {
+        .missing => {
+            return 7
+        }
+        .found |bytes| => {
+            match std.bytes.equal(bytes, "first") {
+                true => {
+                }
+                false => {
+                    alloc.free(bytes)
+                    return 8
+                }
+            }
+            alloc.free(bytes)
+        }
+    }
+    std.env.set(io_value, name, "replacement", true) catch |_| {
+    return 9
+}
+    replaced := std.env.get(io_value, alloc, name) catch |_| {
+    return 10
+}
+    match replaced {
+        .missing => {
+            return 11
+        }
+        .found |bytes| => {
+            match std.bytes.equal(bytes, "replacement") {
+                true => {
+                }
+                false => {
+                    alloc.free(bytes)
+                    return 12
+                }
+            }
+            alloc.free(bytes)
+        }
+    }
+    std.env.set(io_value, name, "", true) catch |_| {
+    return 13
+}
+    empty := std.env.get(io_value, alloc, name) catch |_| {
+    return 14
+}
+    match empty {
+        .missing => {
+            return 15
+        }
+        .found |bytes| => {
+            match bytes.len == 0 {
+                true => {
+                }
+                false => {
+                    alloc.free(bytes)
+                    return 16
+                }
+            }
+            alloc.free(bytes)
+        }
+    }
+    invalid_name : std.env.Error!void = std.env.set(io_value, "BAD=NAME", "value", true)
+    match invalid_name {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                }
+                _ => {
+                    return 17
+                }
+            }
+        }
+        .ok => {
+            return 18
+        }
+    }
+    invalid_value : std.env.Error!void = std.env.set(io_value, name, "bad\0value", true)
+    match invalid_value {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                }
+                _ => {
+                    return 19
+                }
+            }
+        }
+        .ok => {
+            return 20
+        }
+    }
+    invalid_empty : std.env.Error!std.env.Value = std.env.get(io_value, alloc, "")
+    match invalid_empty {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                }
+                _ => {
+                    return 21
+                }
+            }
+        }
+        .ok |value| => {
+            match value {
+                .found |bytes| => {
+                    alloc.free(bytes)
+                }
+                .missing => {
+                }
+            }
+            return 22
+        }
+    }
+    std.env.unset(io_value, "YSA_TYPED_ENVIRONMENT_CONCURRENT") catch |_| {
+    return 30
+}
+    state : mut ^mut EnvironmentWorkerState = alloc.create(EnvironmentWorkerState)
+    state^ = EnvironmentWorkerState.{
+    ready: @atomicInit(bool, false),
+    start: @atomicInit(bool, false),
+    failed: @atomicInit(bool, false),
+}
+    gc :: @createGC()
+    handle : mut u64 = 0
+    match gc.spawn(environment_worker, @ptrCast(^mut u8, state), ^handle) == 0 {
+        true => {
+        }
+        false => {
+            alloc.free(state)
+            return 31
+        }
+    }
+    waiting : bool = true
+    while waiting {
+        match @atomicLoad(^state^.ready, .acquire) {
+            true => {
+                waiting = false
+            }
+            false => {
+            }
+        }
+    }
+    @atomicStore(^state^.start, true, .release)
+    set_result : std.env.Error!void = std.env.set(io_value, "YSA_TYPED_ENVIRONMENT_CONCURRENT", "main", true)
+    match set_result {
+        .err |_| => {
+            @atomicStore(^state^.failed, true, .release)
+        }
+        .ok => {
+        }
+    }
+    loaded_result : std.env.Error!std.env.Value = std.env.get(io_value, alloc, "YSA_TYPED_ENVIRONMENT_CONCURRENT")
+    match loaded_result {
+        .err |_| => {
+            @atomicStore(^state^.failed, true, .release)
+        }
+        .ok |loaded| => {
+            match loaded {
+                .missing => {
+                    @atomicStore(^state^.failed, true, .release)
+                }
+                .found |bytes| => {
+                    match is_concurrent_value(bytes) {
+                        true => {
+                        }
+                        false => {
+                            @atomicStore(^state^.failed, true, .release)
+                        }
+                    }
+                    alloc.free(bytes)
+                }
+            }
+        }
+    }
+    std.thread.join(io_value, std.thread.Handle.{
+    id: handle,
+}) catch |_| {
+    alloc.free(state)
+    return 32
+}
+    failed :: @atomicLoad(^state^.failed, .acquire)
+    alloc.free(state)
+    std.env.unset(io_value, "YSA_TYPED_ENVIRONMENT_CONCURRENT") catch |_| {
+    return 33
+}
+    match failed {
+        true => {
+            return 34
+        }
+        false => {
+        }
+    }
+    std.env.unset(io_value, name) catch |_| {
+    return 23
+}
+    std.env.unset(io_value, name) catch |_| {
+    return 24
+}
+    removed := std.env.get(io_value, alloc, name) catch |_| {
+    return 25
+}
+    match removed {
+        .missing => {
+            return 0
+        }
+        .found |bytes| => {
+            alloc.free(bytes)
+            return 26
+        }
+    }
+}

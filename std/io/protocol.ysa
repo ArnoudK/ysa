@@ -1,0 +1,25 @@
+pub context :: @import("./context.ysa")
+
+pub Error :: context.Error
+pub Io :: context.Io
+
+pub Reader :: protocol {
+    read :: proc(self: ^mut Self, io: Io, out: []mut u8) Error!u64
+}
+
+pub Writer :: protocol {
+    write :: proc(self: ^mut Self, io: Io, bytes: []u8) Error!u64
+}
+
+pub Flusher :: protocol {
+    flush :: proc(self: ^mut Self, io: Io) Error!void
+}
+
+pub Seekable :: protocol {
+    seek_to :: proc(self: ^mut Self, io: Io, offset: u64) Error!void
+    seek_by :: proc(self: ^mut Self, io: Io, offset: i64) Error!void
+}
+
+pub Closable :: protocol {
+    close :: proc(self: ^mut Self, io: Io) Error!void
+}

@@ -1,0 +1,7 @@
+symbols :: @import("./symbol_controls_export.ysa")
+
+symbol_value_alias :: @extern(.c, "ysa_symbol_value_alias", proc() i32)
+
+pub main :: proc() i32 {
+    return symbol_value_alias() - 42
+}

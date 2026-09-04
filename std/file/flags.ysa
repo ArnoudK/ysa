@@ -1,0 +1,95 @@
+pub file_platform :: @import("../platform/file.ysa")
+
+pub OpenMode :: tag {
+    read_only : void,
+    write_only : void,
+    read_write : void,
+}
+
+pub OpenOptions :: flags(u8) {
+    append,
+    directory,
+}
+
+pub OpenFlags :: struct {
+    mode : OpenMode,
+    options : OpenOptions,
+}
+
+pub CreateFlags :: flags(u8) {
+    read_write,
+    truncate,
+    append,
+    exclusive,
+}
+
+pub open_read_only :: proc() OpenFlags {
+    return OpenFlags.{ mode: OpenMode.read_only{}, options: OpenOptions.{} }
+}
+
+pub open_write_only :: proc() OpenFlags {
+    return OpenFlags.{ mode: OpenMode.write_only{}, options: OpenOptions.{} }
+}
+
+pub open_read_write :: proc() OpenFlags {
+    return OpenFlags.{ mode: OpenMode.read_write{}, options: OpenOptions.{} }
+}
+
+pub open_directory :: proc() OpenFlags {
+    return OpenFlags.{ mode: OpenMode.read_only{}, options: OpenOptions.{ directory } }
+}
+
+pub create_write_truncate :: proc() CreateFlags {
+    return CreateFlags.truncate
+}
+
+pub create_read_write_truncate :: proc() CreateFlags {
+    return CreateFlags.{ read_write, truncate }
+}
+
+pub create_write_append :: proc() CreateFlags {
+    return CreateFlags.append
+}
+
+pub create_write_exclusive :: proc() CreateFlags {
+    return CreateFlags.exclusive
+}
+
+pub open_bits :: proc(flags: OpenFlags) i32 {
+    bits : i32 = 0
+    match flags.mode {
+        .read_only => { bits = bits + file_platform.O_RDONLY }
+        .write_only => { bits = bits + file_platform.O_WRONLY }
+        .read_write => { bits = bits + file_platform.O_RDWR }
+    }
+    match flags.options.has_any(OpenOptions.append) {
+        true => { bits = bits + file_platform.O_APPEND }
+        false => {}
+    }
+    match flags.options.has_any(OpenOptions.directory) {
+        true => { bits = bits + file_platform.O_DIRECTORY }
+        false => {}
+    }
+    return bits
+}
+
+pub create_bits :: proc(flags: CreateFlags) i32 {
+    bits : i32 = file_platform.O_CREAT
+    match flags.has_any(CreateFlags.read_write) {
+        true => { bits = bits + file_platform.O_RDWR }
+        false => { bits = bits + file_platform.O_WRONLY }
+    }
+    match flags.has_any(CreateFlags.truncate) {
+        true => { bits = bits + file_platform.O_TRUNC }
+        false => {}
+    }
+    match flags.has_any(CreateFlags.append) {
+        true => { bits = bits + file_platform.O_APPEND }
+        false => {}
+    }
+    match flags.has_any(CreateFlags.exclusive) {
+        true => { bits = bits + file_platform.O_EXCL }
+        false => {}
+    }
+    return bits
+}

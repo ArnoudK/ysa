@@ -1,0 +1,57 @@
+pub Buffer :: struct {
+    len : u64,
+    storage : []mut u8,
+    alloc : Allocator,
+
+    pub append :: proc(self: ^mut Buffer, bytes: []u8) void {
+        required :: self^.len + bytes.len
+        self^.reserve(required)
+        @memCopyN(self^.storage[self^.len..], bytes, bytes.len)
+        self^.len = required
+    }
+
+    pub append_byte :: proc(self: ^mut Buffer, byte: u8) void {
+        required :: self^.len + 1
+        self^.reserve(required)
+        self^.storage[self^.len] = byte
+        self^.len = required
+    }
+
+    pub reserve :: proc(self: ^mut Buffer, required: u64) void {
+        match required > self^.storage.len {
+            true => {
+                capacity : u64 = self^.storage.len * 2 + 1
+                while capacity < required {
+                    capacity = capacity * 2 + 1
+                }
+                self^.storage = self^.alloc.realloc(self^.storage, capacity)
+            }
+            false => {}
+        }
+    }
+
+    pub bytes :: proc(self: Buffer) []u8 {
+        return self.storage[0..self.len]
+    }
+
+    pub bytes_mut :: proc(self: ^mut Buffer) []mut u8 {
+        return self^.storage[0..self^.len]
+    }
+
+    pub clear :: proc(self: ^mut Buffer) void {
+        self^.len = 0
+    }
+
+    pub deinit :: proc(self: ^mut Buffer) void {
+        self^.alloc.free(self^.storage)
+        self^.len = 0
+    }
+}
+
+pub init :: proc(alloc: Allocator) Buffer {
+    return Buffer.{
+        len: 0,
+        storage: alloc.alloc(u8, 1),
+        alloc: alloc,
+    }
+}

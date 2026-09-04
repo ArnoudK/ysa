@@ -1,0 +1,7 @@
+pub Bar :: struct {
+    Foo :: 42
+}
+
+pub main :: proc() i32 {
+    return Bar.Foo
+}

@@ -1,0 +1,14 @@
+model :: @import("./model.ysa")
+
+FutureState :: model.FutureState
+TaskFuture :: model.TaskFuture
+
+pub state_future :: proc(state: ^mut FutureState) TaskFuture {
+    return TaskFuture.{
+        done: false,
+        canceled: false,
+        failed: false,
+        failure: None,
+        state: Some(state),
+    }
+}

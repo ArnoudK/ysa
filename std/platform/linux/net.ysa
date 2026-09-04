@@ -1,0 +1,198 @@
+pub sys :: @import("./arch.ysa").sys
+
+linux_result :: @import("./result.ysa")
+
+pub Error :: linux_result.Error
+
+pub AF_INET :: 2
+pub SOCK_STREAM :: 1
+pub SOCK_DGRAM :: 2
+pub POLLIN :: 1
+pub POLLOUT :: 4
+pub F_GETFL :: 3
+pub F_SETFL :: 4
+pub O_NONBLOCK :: 2048
+
+pub SockAddrIn :: struct {
+    family : u16,
+    port : u16,
+    address : u32,
+    zero : [8]u8,
+}
+
+pub PollFd :: struct {
+    fd : i32,
+    events : i16,
+    returned_events : i16,
+}
+
+pub Datagram :: struct {
+    count : u64,
+    address : u32,
+    port : u16,
+}
+
+; The syscall layer keeps its own copies of the kernel layouts. The u8
+; pointer step bridges the identical byte layouts across module identities.
+kernel_address :: proc(address: ^SockAddrIn) ^sys.SockAddrIn {
+    raw : ^u8 = @ptrCast(^u8, address)
+    return @ptrCast(^sys.SockAddrIn, raw)
+}
+
+kernel_mut_address :: proc(address: ^mut SockAddrIn) ^mut sys.SockAddrIn {
+    raw : ^mut u8 = @ptrCast(^mut u8, address)
+    return @ptrCast(^mut sys.SockAddrIn, raw)
+}
+
+pub socket :: proc(domain: i32, socket_kind: i32, protocol_value: i32) i32 {
+    return sys.socket(domain, socket_kind, protocol_value)
+}
+
+pub bind :: proc(fd: i32, address: ^SockAddrIn, length: u32) i32 {
+    return sys.bind(fd, kernel_address(address), length)
+}
+
+pub listen :: proc(fd: i32, backlog: i32) i32 {
+    return sys.listen(fd, backlog)
+}
+
+; accept4 with zero flags is exactly the classic accept.
+pub accept :: proc(fd: i32, address: ^mut SockAddrIn, length: ^mut u32) i32 {
+    return sys.accept4(fd, kernel_mut_address(address), length, 0)
+}
+
+pub getsockname :: proc(fd: i32, address: ^mut SockAddrIn, length: ^mut u32) i32 {
+    return sys.getsockname(fd, kernel_mut_address(address), length)
+}
+
+pub connect :: proc(fd: i32, address: ^SockAddrIn, length: u32) i32 {
+    return sys.connect(fd, kernel_address(address), length)
+}
+
+; The kernel has no bare recv or send on these architectures; the any-address
+; forms of recvfrom and sendto are exactly the classic recv and send.
+pub recv :: proc(
+    fd: i32,
+    out: []mut u8,
+) Error!u64 {
+    head : ^mut u8 = @ptrCast(^mut u8, out.ptr)
+    result :: sys.recvfrom(fd, head, out.len, 0, @null(^mut sys.SockAddrIn), @null(^mut u32))
+    return linux_result.count(result, out.len)
+}
+
+pub send :: proc(
+    fd: i32,
+    bytes: []u8,
+) Error!u64 {
+    head : ^u8 = @ptrCast(^u8, bytes.ptr)
+    result :: sys.sendto(fd, head, bytes.len, 0, @null(^sys.SockAddrIn), 0)
+    return linux_result.count(result, bytes.len)
+}
+
+pub receive_from :: proc(
+    fd: i32,
+    out: []mut u8,
+) Error!Datagram {
+    address : mut SockAddrIn = SockAddrIn.{
+        family: 0,
+        port: 0,
+        address: 0,
+        zero: [0, 0, 0, 0, 0, 0, 0, 0],
+    }
+    address_length : mut u32 = 16
+    head : ^mut u8 = @ptrCast(^mut u8, out.ptr)
+    raw :: sys.recvfrom(fd, head, out.len, 0, kernel_mut_address(^address), ^address_length)
+    decoded : Error!u64 = linux_result.count(raw, out.len)
+    match decoded {
+        .err |err| => {
+            return err
+        }
+        .ok |count| => {
+            match address_length == 16 {
+                false => {
+                    return Error.unexpected
+                }
+                true => {
+                }
+            }
+            match address.family == @intCast(u16, AF_INET) {
+                false => {
+                    return Error.unexpected
+                }
+                true => {
+                }
+            }
+            return Datagram.{
+                count: count,
+                address: ntohl(address.address),
+                port: ntohs(address.port),
+            }
+        }
+    }
+}
+
+pub send_to :: proc(
+    fd: i32,
+    address: u32,
+    port: u16,
+    bytes: []u8,
+) Error!u64 {
+    destination :: SockAddrIn.{
+        family: @intCast(u16, AF_INET),
+        port: htons(port),
+        address: htonl(address),
+        zero: [0, 0, 0, 0, 0, 0, 0, 0],
+    }
+    head : ^u8 = @ptrCast(^u8, bytes.ptr)
+    raw :: sys.sendto(fd, head, bytes.len, 0, kernel_address(^destination), 16)
+    return linux_result.count(raw, bytes.len)
+}
+
+pub poll :: proc(fds: ^mut PollFd, count: u64, timeout_ms: i32) i32 {
+    raw : ^mut u8 = @ptrCast(^mut u8, fds)
+    return sys.poll(raw, count, timeout_ms)
+}
+
+pub fcntl_getfl :: proc(fd: i32) i32 {
+    return sys.fcntl_getfl(fd)
+}
+
+pub fcntl_setfl :: proc(fd: i32, flags: i32) i32 {
+    return sys.fcntl_setfl(fd, flags)
+}
+
+pub close :: proc(fd: i32) i32 {
+    return sys.close(fd)
+}
+
+; Byte-order helpers replace the libc htonl family; the network byte order is
+; big-endian, so every swap is its own inverse and one helper serves both
+; directions per width.
+
+pub htons :: proc(value: u16) u16 {
+    high : u16 = value bAnd 255
+    low : u16 = value bShr 8
+    swapped : u16 = high bShl 8
+    return swapped bOr low
+}
+
+pub ntohs :: proc(value: u16) u16 {
+    return htons(value)
+}
+
+pub htonl :: proc(value: u32) u32 {
+    byte0 : u32 = value bAnd 255
+    part0 : u32 = byte0 bShl 24
+    masked1 : u32 = value bAnd 65280
+    part1 : u32 = masked1 bShl 8
+    shifted : u32 = value bShr 8
+    part2 : u32 = shifted bAnd 65280
+    part3 : u32 = value bShr 24
+    lower : u32 = part0 bOr part1
+    upper : u32 = part2 bOr part3
+    return lower bOr upper
+}
+
+pub ntohl :: proc(value: u32) u32 {
+    return htonl(value)
+}

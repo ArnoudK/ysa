@@ -1,47 +1,69 @@
-use std::{collections::HashMap, sync::Arc};
+//! Incremental compiler database and IDE query APIs.
+use std::{collections::HashSet, fs, io, sync::Arc};
 
-use salsa::Setter;
-use ysa_diagnostics::{Diagnostic, SourceFile, Span};
-use ysa_midend::optimize;
-use ysa_mir::{MirModule, lower_to_mir};
-use ysa_sema::{
-    Decl, DeclHead, DeclaredModule, ElaborationResult, ExprFact, ModuleKey, ModuleMemberInfo,
-    ModuleMembers, ModuleRegistry, ProcBodyResult, RequestCollectionResult, SemanticModule,
-    StructTable, Type, TypeReference, TypedModule, Value, analyze_proc_body, build_declared_module,
-    builtin_module_registry, collect_decl_table, collect_registration_requests,
-    collect_struct_table, collect_struct_table_from_heads, collect_type_references,
-    elaborate_declared_module_with_requests, elaborated_heads, typecheck_elaborated_module,
-    validate_semantic_module,
+mod completion_context;
+mod completions;
+mod ide;
+mod ide_queries;
+mod module_registry;
+mod program_graph;
+mod source;
+
+use completion_context::{
+    builtin_prefix_at, collect_local_completions_from_block, completion_struct_table,
+    expected_type_for_inferred_member, identifier_prefix_at, inferred_member_prefix_at,
+    member_completion_context, tag_variant_completions,
 };
+use completions::builtin_completions;
+pub use ide::{
+    CodeAction, CompletionItem, DefinitionLocation, HoverInfo, InlayHint, LineColumn,
+    LocatedDiagnostic, LspWorkspace, SemanticToken, SemanticTokenKind, SignatureHelp, SourceRange,
+};
+use ide::{display_type, display_value, locate_diagnostic};
+use module_registry::imported_module_registry_query;
+use program_graph::{duplicate_native_export_diagnostics, program_graph_query};
+use salsa::Setter;
+pub use source::{QueryResult, SourceId};
+use source::{SourceCatalog, SourceProgram, SourcePrograms};
+use ysa_diagnostics::{Diagnostic, ProcSyntaxAction, SourceFile, Span};
+use ysa_midend::optimize;
+use ysa_mir::{MirModule, lower_to_mir_with_imports};
+use ysa_sema::{
+    BuiltinRuntime, CanonicalPath, ComptimeModuleInput, Decl, DeclHead, DeclaredModule,
+    ElaboratedModule, ElaborationResult, Expr, ExprFact, GeneratedDeclSyntax, ModuleId, ModuleKey,
+    ModuleRegistry, ParamMode, ProcBodyAnalysisContext, ProcBodyResult, ProcHead,
+    RequestCollectionResult, Type, TypeReference, TypedModule, Value, analyze_proc_body,
+    analyze_proc_body_with_context, build_declared_module, builtin_module_path,
+    builtin_module_source_for_runtime, collect_registration_requests_with_modules,
+    collect_struct_table_from_heads, collect_type_references_with_heads,
+    elaborate_declared_module_with_requests, elaborated_heads, extend_struct_table_from_decls,
+    package_source_path, source_module_decl_table, standard_library_source_path,
+    struct_table_from_decls_with_imports, syntax_visit, typecheck_elaborated_module,
+    typecheck_elaborated_module_headers, validate_reference_safety, validate_semantic_module,
+};
+use ysa_sema::{sema_visit::SemaVisitor, syntax_visit::SyntaxVisitor};
 use ysa_syntax::{ModuleSyntax, ParseResult, parse};
+use ysa_target::Target;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct SourceId(pub u32);
-
+/// Result of MIR construction. Invalid MIR is reported as a diagnostic and no
+/// module is exposed to later compiler stages.
 #[derive(Clone, Debug)]
-pub struct QueryResult<T> {
-    pub value: Arc<T>,
+pub struct MirQueryResult {
+    /// Validated and optimized MIR, when construction succeeded.
+    pub value: Option<Arc<MirModule>>,
+    /// Source diagnostics from semantic analysis and MIR construction.
     pub diagnostics: Vec<Diagnostic>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HoverInfo {
-    pub ty: String,
-    pub note: Option<String>,
-    pub definition: Option<DefinitionLocation>,
+struct MirPipelineResult {
+    mir: Option<MirModule>,
+    diagnostic: Option<Diagnostic>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DefinitionLocation {
-    pub module_key: ModuleKey,
-    pub source_path: Option<String>,
-    pub span: Span,
-}
-
-#[salsa::input]
-struct SourceProgram {
-    path: String,
-    text: String,
+fn query_index(index: usize, context: &str) -> u32 {
+    u32::try_from(index)
+        .unwrap_or_else(|_| panic!("{context} exceeds the supported u32 query index space"))
 }
 
 #[salsa::tracked]
@@ -50,22 +72,16 @@ fn parse_query(db: &dyn Db, source: SourceProgram) -> Arc<ParseResult> {
 }
 
 #[salsa::tracked]
-fn struct_table_query(db: &dyn Db, source: SourceProgram) -> Arc<StructTable> {
-    let parsed = parse_query(db, source);
-    Arc::new(collect_struct_table(&parsed.module))
-}
-
-#[salsa::tracked]
-fn decl_heads_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<DeclHead>> {
-    Arc::new(declared_module_query(db, source).source_heads.clone())
-}
-
-#[salsa::tracked]
 fn declared_module_query(db: &dyn Db, source: SourceProgram) -> Arc<DeclaredModule> {
     let parsed = parse_query(db, source);
+    let source_path = source.path(db);
+    let source_id = db.source_id_by_path(&source_path).unwrap_or_else(|| {
+        panic!("source `{source_path}` is missing from the source registry during declaration")
+    });
     Arc::new(build_declared_module(
         &parsed.module,
-        ModuleKey::SourcePath(source.path(db)),
+        ModuleId(source_id.0),
+        ModuleKey::SourcePath(source_path.into()),
     ))
 }
 
@@ -73,7 +89,27 @@ fn declared_module_query(db: &dyn Db, source: SourceProgram) -> Arc<DeclaredModu
 fn registration_requests_query(db: &dyn Db, source: SourceProgram) -> Arc<RequestCollectionResult> {
     let parsed = parse_query(db, source);
     let declared = declared_module_query(db, source);
-    Arc::new(collect_registration_requests(&parsed.module, &declared))
+    let imported_modules = imported_source_programs_recursive(db, source)
+        .into_iter()
+        .map(|import_source| {
+            (
+                parse_query(db, import_source),
+                declared_module_query(db, import_source),
+            )
+        })
+        .collect::<Vec<_>>();
+    Arc::new(collect_registration_requests_with_modules(
+        ComptimeModuleInput {
+            module: &parsed.module,
+            declared: &declared,
+        },
+        imported_modules
+            .iter()
+            .map(|(parsed, declared)| ComptimeModuleInput {
+                module: &parsed.module,
+                declared,
+            }),
+    ))
 }
 
 #[salsa::tracked]
@@ -82,7 +118,7 @@ fn elaborated_module_query(db: &dyn Db, source: SourceProgram) -> Arc<Elaboratio
     let requests = registration_requests_query(db, source);
     Arc::new(elaborate_declared_module_with_requests(
         &declared,
-        requests.requests.clone(),
+        requests.requests.iter().cloned(),
     ))
 }
 
@@ -90,33 +126,202 @@ fn elaborated_module_query(db: &dyn Db, source: SourceProgram) -> Arc<Elaboratio
 fn proc_body_query(db: &dyn Db, source: SourceProgram, proc_index: u32) -> Arc<ProcBodyResult> {
     let parsed = parse_query(db, source);
     let elaborated = elaborated_module_query(db, source);
-    let heads = elaborated_heads(&elaborated.module);
-    let struct_table = collect_struct_table_from_heads(&heads);
-    let decl_table = collect_decl_table(&heads);
-    let module_registry = module_registry_query(db);
-    let proc_syntaxes = collect_proc_syntaxes(&parsed.module);
-    let proc_position = heads[..proc_index as usize]
-        .iter()
-        .filter(|head| matches!(head, DeclHead::Proc(_)))
-        .count();
-    let Some(proc_syntax) = proc_syntaxes.get(proc_position) else {
-        panic!("expected proc syntax at index {}", proc_index);
+    let typed = typed_module_query(db, source);
+    let decl_table = source_module_decl_table(&typed.module);
+    let module_registry = imported_module_registry_query(db, source);
+    let mut imported_structs = ysa_sema::StructTable::default();
+    imported_structs.extend_from_module_registry(&module_registry);
+    let mut struct_table =
+        struct_table_from_decls_with_imports(typed.module.decls.iter(), &imported_structs);
+    struct_table.extend_from(&imported_structs);
+    let Some(head) = typed
+        .module
+        .decls
+        .get(proc_index as usize)
+        .and_then(|decl| match decl {
+            Decl::Proc(proc) => Some(ProcHead::from(proc.as_ref())),
+            Decl::Const(_) | Decl::Protocol(_) | Decl::Struct(_) => None,
+        })
+    else {
+        return Arc::new(missing_proc_body_result(
+            proc_index,
+            None,
+            Diagnostic::expected_proc_head_at_index(proc_index, None),
+        ));
     };
-    let Some(head) = heads.get(proc_index as usize).and_then(|head| match head {
-        DeclHead::Proc(head) => Some(head),
-        DeclHead::Struct(_) => None,
-    }) else {
-        panic!("expected proc head at index {}", proc_index);
+    let Some(proc_syntax) = proc_syntax_for_head(&parsed.module, &elaborated.module, &head) else {
+        return Arc::new(empty_proc_body_for_head(
+            &head,
+            Diagnostic::proc_syntax_incomplete(
+                ProcSyntaxAction::Analyze,
+                head.name.as_str(),
+                Some(head.source_name.span),
+            ),
+        ));
     };
-    let head_refs = heads.iter().collect::<Vec<_>>();
+    if !head.comptime
+        && head
+            .params
+            .iter()
+            .any(|param| param.mode == ParamMode::Comptime)
+    {
+        return Arc::new(ProcBodyResult {
+            proc: ysa_sema::ProcDecl::from_head_with_body(
+                &head,
+                ysa_sema::Block {
+                    statements: Vec::new(),
+                },
+            ),
+            expr_facts: Vec::new(),
+            specialization_uses: Vec::new(),
+            diagnostics: Vec::new(),
+        });
+    }
+    let heads = typed.module.decl_heads();
     Arc::new(analyze_proc_body(
         proc_syntax,
-        head,
+        &head,
         &struct_table,
         &decl_table,
-        &head_refs,
+        &heads,
+        typed.module.module_id,
         &module_registry,
     ))
+}
+
+fn generated_proc_body(
+    db: &dyn Db,
+    location: &program_graph::ProcLocation<'_>,
+    proc_syntax: &ysa_syntax::ProcSyntax,
+    canonical_path: &CanonicalPath,
+    origin_source: SourceProgram,
+    generated_decls: &[program_graph::ReifiedGeneratedDecl],
+    program_registry: &ModuleRegistry,
+) -> Arc<ProcBodyResult> {
+    let owner_typed = typed_module_query(db, location.source);
+    let lexical_typed = typed_module_query(db, origin_source);
+    let mut imported_structs = ysa_sema::StructTable::default();
+    imported_structs.extend_from_module_registry(program_registry);
+    let mut struct_table =
+        struct_table_from_decls_with_imports(owner_typed.module.decls.iter(), &imported_structs);
+    struct_table.extend_from(&imported_structs);
+    let generated_decl_count = generated_decls
+        .iter()
+        .filter(|decl| decl.owner == location.source)
+        .count();
+    extend_struct_table_from_decls(
+        &mut struct_table,
+        generated_decls
+            .iter()
+            .filter(|decl| decl.owner == location.source)
+            .map(|decl| &decl.decl),
+    );
+    let mut analysis_head = location.analysis_head().clone();
+    analysis_head.canonical_path = canonical_path.clone();
+    let mut emitted_head = location.head.clone();
+    emitted_head.canonical_path = canonical_path.clone();
+    let mut analysis_heads = Vec::with_capacity(
+        1 + owner_typed.module.decls.len()
+            + lexical_typed.module.decls.len()
+            + generated_decl_count,
+    );
+    analysis_heads.push(DeclHead::Proc(Arc::new(analysis_head)));
+    analysis_heads.extend(owner_typed.module.decls.iter().map(DeclHead::from));
+    if origin_source != location.source {
+        analysis_heads.extend(lexical_typed.module.decls.iter().map(DeclHead::from));
+    }
+    analysis_heads.extend(
+        generated_decls
+            .iter()
+            .filter(|decl| decl.owner == location.source)
+            .map(|decl| DeclHead::from(&decl.decl)),
+    );
+    let DeclHead::Proc(analysis_head) = &analysis_heads[0] else {
+        panic!("program graph invariant violation: generated analysis head is not a proc");
+    };
+    let lexical_decl_table = source_module_decl_table(&lexical_typed.module);
+    let mut analyzed = analyze_proc_body_with_context(
+        proc_syntax,
+        analysis_head,
+        &struct_table,
+        &analysis_heads,
+        ProcBodyAnalysisContext::new(
+            &lexical_decl_table,
+            &lexical_typed.module.module_key,
+            lexical_typed.module.module_id,
+            analysis_head.container_id,
+        )
+        .with_lexical_container(
+            location
+                .origin_container
+                .unwrap_or(analysis_head.container_id),
+        ),
+        program_registry,
+    );
+    let body = std::mem::replace(
+        &mut analyzed.proc.body,
+        ysa_sema::Block {
+            statements: Vec::new(),
+        },
+    );
+    analyzed.proc = ysa_sema::ProcDecl::from_head_with_body(&emitted_head, body);
+    Arc::new(analyzed)
+}
+
+fn empty_proc_body_for_head(head: &ProcHead, diagnostic: Diagnostic) -> ProcBodyResult {
+    ProcBodyResult {
+        proc: ysa_sema::ProcDecl::from_head_with_body(
+            head,
+            ysa_sema::Block {
+                statements: Vec::new(),
+            },
+        ),
+        expr_facts: Vec::new(),
+        specialization_uses: Vec::new(),
+        diagnostics: vec![diagnostic],
+    }
+}
+
+fn missing_proc_body_result(
+    proc_index: u32,
+    span: Option<Span>,
+    diagnostic: Diagnostic,
+) -> ProcBodyResult {
+    let definition_span = span.unwrap_or(Span { start: 0, end: 0 });
+    let name = format!("proc#{proc_index}");
+    let mut interner = ysa_sema::SymbolInterner::new();
+    let head = ysa_sema::ProcHead {
+        decl_id: ysa_sema::DeclId(proc_index),
+        origin_decl_id: None,
+        container_id: ysa_sema::ContainerId(0),
+        canonical_path: {
+            let mut segments = ysa_sema::CanonicalPathSegments::new();
+            segments.push(Arc::from(format!("proc#{proc_index}")));
+            CanonicalPath {
+                module: ModuleKey::Synthetic("missing-proc".to_string().into()),
+                segments,
+                instantiation: None,
+            }
+        },
+        source_name: interner.name(&name, definition_span),
+        name: name.into(),
+        visibility: ysa_sema::Visibility::Private,
+        note: None,
+        comptime: false,
+        params: ysa_sema::ProcParams::new(),
+        return_type: Type::Unknown,
+    };
+    ProcBodyResult {
+        proc: ysa_sema::ProcDecl::from_head_with_body(
+            &head,
+            ysa_sema::Block {
+                statements: Vec::new(),
+            },
+        ),
+        expr_facts: Vec::new(),
+        specialization_uses: Vec::new(),
+        diagnostics: vec![diagnostic],
+    }
 }
 
 #[salsa::tracked]
@@ -148,71 +353,234 @@ fn comptime_value_query(
 fn typed_module_query(db: &dyn Db, source: SourceProgram) -> Arc<TypedModule> {
     let parsed = parse_query(db, source);
     let elaborated = elaborated_module_query(db, source);
-    let typed = typecheck_elaborated_module(
+    let typed = typecheck_elaborated_module_headers(
         &parsed.module,
         &elaborated.module,
-        &module_registry_query(db),
+        &imported_module_registry_query(db, source),
     );
     let semantic_diagnostics = validate_semantic_module(&typed.module);
+    let diagnostics = merged_diagnostics([
+        elaborated.diagnostics.as_slice(),
+        typed.diagnostics.as_slice(),
+        semantic_diagnostics.as_slice(),
+    ]);
     Arc::new(TypedModule {
-        diagnostics: [
-            elaborated.diagnostics.clone(),
-            typed.diagnostics.clone(),
-            semantic_diagnostics,
-        ]
-        .concat(),
+        diagnostics,
         module: typed.module,
     })
 }
 
 #[salsa::tracked]
-fn module_registry_query(db: &dyn Db) -> Arc<ModuleRegistry> {
-    let mut registry = builtin_module_registry();
-    for source in db.all_sources() {
-        let elaborated = elaborated_module_query(db, source);
-        let module_path = elaborated.module.canonical_path.clone();
-        let mut members = HashMap::new();
-        for head in elaborated_heads(&elaborated.module) {
-            match head {
-                DeclHead::Struct(item) if item.parent_container_id == ysa_sema::ContainerId(0) => {
-                    members.insert(
-                        item.name.clone(),
-                        ModuleMemberInfo {
-                            canonical_path: item.canonical_path.clone(),
-                            definition_span: item.definition_span,
-                            ty: Type::Struct(item.name.clone()),
-                        },
-                    );
-                }
-                DeclHead::Proc(item) if item.container_id == ysa_sema::ContainerId(0) => {
-                    members.insert(
-                        item.name.clone(),
-                        ModuleMemberInfo {
-                            canonical_path: item.canonical_path.clone(),
-                            definition_span: item.definition_span,
-                            ty: Type::Unknown,
-                        },
-                    );
-                }
-                _ => {}
-            }
-        }
-        registry.insert(module_path, ModuleMembers { members });
+fn full_typed_module_query(db: &dyn Db, source: SourceProgram) -> Arc<TypedModule> {
+    let parsed = parse_query(db, source);
+    let elaborated = elaborated_module_query(db, source);
+    let typed = typecheck_elaborated_module(
+        &parsed.module,
+        &elaborated.module,
+        &imported_module_registry_query(db, source),
+    );
+    let semantic_diagnostics = validate_semantic_module(&typed.module);
+    let diagnostics = merged_diagnostics([
+        elaborated.diagnostics.as_slice(),
+        typed.diagnostics.as_slice(),
+        semantic_diagnostics.as_slice(),
+    ]);
+    Arc::new(TypedModule {
+        diagnostics,
+        module: typed.module,
+    })
+}
+
+#[salsa::tracked]
+fn final_typed_module_query(db: &dyn Db, source: SourceProgram) -> Arc<TypedModule> {
+    let full = typed_module_query(db, source);
+    let graph = program_graph_query(db, source);
+    let Some(graph_module) = graph.modules.iter().find(|module| module.source == source) else {
+        return full;
+    };
+    let graph_decl_paths = graph_module
+        .typed
+        .module
+        .decls
+        .iter()
+        .map(decl_canonical_path)
+        .collect::<HashSet<_>>();
+    let has_missing_header_decl = full.module.decls.iter().any(|decl| {
+        let path = decl_canonical_path(decl);
+        !graph_decl_paths.contains(path)
+    });
+    if !has_missing_header_decl {
+        return Arc::clone(&graph_module.typed);
     }
-    Arc::new(registry)
+
+    let mut merged = graph_module.typed.as_ref().clone();
+    merged.module.decls.extend(
+        full.module
+            .decls
+            .iter()
+            .filter(|decl| {
+                let path = decl_canonical_path(decl);
+                !graph_decl_paths.contains(path)
+            })
+            .cloned(),
+    );
+    Arc::new(merged)
+}
+
+fn decl_canonical_path(decl: &Decl) -> &CanonicalPath {
+    match decl {
+        Decl::Struct(item) => &item.canonical_path,
+        Decl::Protocol(item) => &item.canonical_path,
+        Decl::Const(item) => &item.canonical_path,
+        Decl::Proc(item) => &item.canonical_path,
+    }
+}
+
+fn resolved_expr_at(
+    block: &ysa_sema::Block,
+    byte_offset: usize,
+) -> Option<&ysa_sema::ResolvedName> {
+    let mut collector = ResolvedExprAt {
+        byte_offset,
+        resolved: None,
+    };
+    collector.visit_block(block);
+    collector.resolved
+}
+
+struct ResolvedExprAt<'a> {
+    byte_offset: usize,
+    resolved: Option<&'a ysa_sema::ResolvedName>,
+}
+
+impl<'a> SemaVisitor<'a> for ResolvedExprAt<'a> {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if expr.span.start <= self.byte_offset
+            && self.byte_offset < expr.span.end
+            && let Some(resolved) = expr.resolved_to.as_deref()
+        {
+            self.resolved = Some(resolved);
+        }
+        ysa_sema::sema_visit::walk_expr(self, expr);
+    }
+}
+
+fn is_member_name_at(text: &str, byte_offset: usize) -> bool {
+    let bytes = text.as_bytes();
+    if byte_offset >= bytes.len() {
+        return false;
+    }
+    let mut cursor = byte_offset;
+    while cursor > 0 && bytes[cursor - 1].is_ascii_whitespace() {
+        cursor -= 1;
+    }
+    cursor > 0 && bytes[cursor - 1] == b'.'
 }
 
 #[salsa::tracked]
 fn type_references_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<TypeReference>> {
     let parsed = parse_query(db, source);
-    let struct_table = struct_table_query(db, source);
-    Arc::new(collect_type_references(&parsed.module, &struct_table))
+    let elaborated = elaborated_module_query(db, source);
+    let heads = elaborated_heads(&elaborated.module);
+    let struct_table = collect_struct_table_from_heads(heads.iter());
+    Arc::new(collect_type_references_with_heads(
+        &parsed.module,
+        &struct_table,
+        heads.iter(),
+    ))
 }
 
 #[salsa::tracked]
-fn mir_query(db: &dyn Db, source: SourceProgram) -> Arc<MirModule> {
-    let typed = typed_module_query(db, source);
-    Arc::new(optimize(lower_to_mir(&typed.module)))
+fn mir_query(db: &dyn Db, source: SourceProgram) -> Arc<MirPipelineResult> {
+    let graph = program_graph_query(db, source);
+    let root_module = graph.modules.iter().find(|module| module.source == source);
+    let Some(root_module) = root_module else {
+        let source_path = source.path(db);
+        return Arc::new(MirPipelineResult {
+            mir: None,
+            diagnostic: Some(
+                Diagnostic::invalid_mir(
+                    format!("program graph does not contain its root source `{source_path}`"),
+                    None,
+                )
+                .with_source_path(source_path),
+            ),
+        });
+    };
+    let typed_module = &root_module.typed.module;
+    let mir = lower_to_mir_with_imports(
+        typed_module,
+        graph
+            .modules
+            .iter()
+            .filter(move |module| module.source != source)
+            .map(|module| &module.typed.module),
+    );
+    let mut mir = match mir {
+        Ok(mir) => mir,
+        Err(error) => {
+            let message = error.to_string();
+            let ysa_mir::MirLowerError {
+                source_path, span, ..
+            } = error;
+            let source_path = source_path.unwrap_or_else(|| source.path(db));
+            return Arc::new(MirPipelineResult {
+                mir: None,
+                diagnostic: Some(
+                    Diagnostic::invalid_mir(message, span).with_source_path(source_path),
+                ),
+            });
+        }
+    };
+    mir.line_starts = compute_line_starts(&source.text(db));
+    Arc::new(match optimize(mir) {
+        Ok(mir) => MirPipelineResult {
+            mir: Some(mir),
+            diagnostic: None,
+        },
+        Err(error) => {
+            let message = error.to_string();
+            let ysa_midend::MirOptimizationError {
+                source_path, span, ..
+            } = error;
+            let source_path = source_path.unwrap_or_else(|| source.path(db));
+            MirPipelineResult {
+                mir: None,
+                diagnostic: Some(
+                    Diagnostic::invalid_mir(message, span).with_source_path(source_path),
+                ),
+            }
+        }
+    })
+}
+
+#[salsa::tracked]
+fn mir_diagnostics_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<Diagnostic>> {
+    let graph = program_graph_query(db, source);
+    let total_len = graph
+        .modules
+        .iter()
+        .map(|module| module.typed.diagnostics.len())
+        .sum();
+    let mut diagnostics = Vec::with_capacity(total_len);
+    for module in &graph.modules {
+        let source_path = module.source.path(db);
+        diagnostics.extend(
+            module
+                .typed
+                .diagnostics
+                .iter()
+                .cloned()
+                .map(|diagnostic| diagnostic.with_source_path(source_path.clone())),
+        );
+    }
+    diagnostics.extend(validate_reference_safety(
+        graph.modules.iter().map(|module| &module.typed.module),
+    ));
+    if let Some(diagnostic) = mir_query(db, source).diagnostic.clone() {
+        diagnostics.push(diagnostic);
+    }
+    Arc::new(dedup_diagnostics(diagnostics))
 }
 
 #[salsa::tracked]
@@ -220,53 +588,287 @@ fn diagnostics_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<Diagnostic>>
     let parsed = parse_query(db, source);
     let mut diagnostics = parsed.diagnostics.clone();
     let typed = typed_module_query(db, source);
-    diagnostics.extend(typed.diagnostics.clone());
-    Arc::new(diagnostics)
+    diagnostics.extend_from_slice(&typed.diagnostics);
+    let source_path = source.path(db);
+    Arc::new(dedup_diagnostics(
+        diagnostics
+            .into_iter()
+            .map(|diagnostic| diagnostic.with_source_path(source_path.clone()))
+            .collect(),
+    ))
 }
 
-fn collect_proc_syntaxes<'a>(module: &'a ModuleSyntax) -> Vec<&'a ysa_syntax::ProcSyntax> {
-    let mut procs = Vec::new();
-    collect_proc_syntaxes_from_items(&module.items, &mut procs);
-    procs
+#[salsa::tracked]
+fn full_diagnostics_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<Diagnostic>> {
+    let parsed = parse_query(db, source);
+    let mut diagnostics = parsed.diagnostics.clone();
+    let typed = typed_module_query(db, source);
+    diagnostics.extend_from_slice(&typed.diagnostics);
+    let graph = program_graph_query(db, source);
+    let root_path = source.path(db);
+    for diagnostic in &mut diagnostics {
+        if diagnostic.source_path.is_none() {
+            diagnostic.source_path = Some(root_path.clone());
+        }
+    }
+    for module in &graph.modules {
+        let source_path = module.source.path(db);
+        diagnostics.extend(
+            module
+                .typed
+                .diagnostics
+                .iter()
+                .cloned()
+                .map(|diagnostic| diagnostic.with_source_path(source_path.clone())),
+        );
+    }
+    diagnostics.extend(validate_reference_safety(
+        graph.modules.iter().map(|module| &module.typed.module),
+    ));
+    diagnostics.extend(duplicate_native_export_diagnostics(db, &graph));
+    Arc::new(dedup_diagnostics(diagnostics))
 }
 
-fn collect_proc_syntaxes_from_items<'a>(
-    items: &'a [ysa_syntax::ItemSyntax],
-    procs: &mut Vec<&'a ysa_syntax::ProcSyntax>,
+fn dedup_diagnostics(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    diagnostics.sort_by_key(|diagnostic| {
+        (
+            diagnostic.span.map_or(usize::MAX, |span| span.start),
+            diagnostic.source_path.clone(),
+            diagnostic.message.clone(),
+        )
+    });
+    diagnostics.dedup_by(|left, right| {
+        left.severity == right.severity
+            && left.message == right.message
+            && left.span == right.span
+            && left.source_path == right.source_path
+    });
+    diagnostics
+}
+
+fn merged_diagnostics<const N: usize>(sources: [&[Diagnostic]; N]) -> Vec<Diagnostic> {
+    let total_len = sources.iter().map(|source| source.len()).sum();
+    let mut diagnostics = Vec::with_capacity(total_len);
+    for source in sources {
+        diagnostics.extend_from_slice(source);
+    }
+    diagnostics
+}
+
+fn proc_syntax_for_head<'a>(
+    module: &'a ModuleSyntax,
+    elaborated: &'a ElaboratedModule,
+    head: &ProcHead,
+) -> Option<&'a ysa_syntax::ProcSyntax> {
+    if let Some(generated) = elaborated
+        .generated_decls
+        .iter()
+        .find(|decl| decl.head.decl_id() == head.decl_id)
+        .and_then(|decl| match &decl.syntax {
+            Some(GeneratedDeclSyntax::Proc(syntax)) => Some(syntax),
+            Some(GeneratedDeclSyntax::Const(_)) | None => None,
+        })
+    {
+        return Some(generated);
+    }
+    let mut proc_position = 0;
+    for source_head in &elaborated.source_heads {
+        if source_head.decl_id() == head.decl_id {
+            return nth_proc_syntax(&module.items, &mut proc_position);
+        }
+        if matches!(source_head, DeclHead::Proc(_)) {
+            proc_position += 1;
+        }
+    }
+    None
+}
+
+fn collect_import_paths(db: &dyn Db, source: SourceProgram) -> Vec<String> {
+    let current_path = source.path(db);
+    let mut collector = ImportPathCollector {
+        current_path: &current_path,
+        imports: Vec::new(),
+    };
+    collector.visit_module(&parse_query(db, source).module);
+    let mut imports = collector.imports;
+    imports.sort();
+    imports.dedup();
+    imports
+}
+
+fn imported_source_programs(db: &dyn Db, source: SourceProgram) -> Vec<SourceProgram> {
+    let catalog = db.source_catalog();
+    let _ = catalog.generation(db);
+    collect_import_paths(db, source)
+        .into_iter()
+        .filter_map(|import_path| db.source_by_path(&import_path))
+        .collect()
+}
+
+fn imported_source_programs_recursive(db: &dyn Db, source: SourceProgram) -> Vec<SourceProgram> {
+    let mut visited = HashSet::new();
+    visited.insert(source);
+    let mut ordered = Vec::new();
+    collect_imported_source_programs_recursive(db, source, &mut visited, &mut ordered);
+    ordered
+}
+
+fn collect_imported_source_programs_recursive(
+    db: &dyn Db,
+    source: SourceProgram,
+    visited: &mut HashSet<SourceProgram>,
+    ordered: &mut Vec<SourceProgram>,
 ) {
+    for import_source in imported_source_programs(db, source) {
+        if !visited.insert(import_source) {
+            continue;
+        }
+        ordered.push(import_source);
+        collect_imported_source_programs_recursive(db, import_source, visited, ordered);
+    }
+}
+
+struct ImportPathCollector<'a> {
+    current_path: &'a str,
+    imports: Vec<String>,
+}
+
+impl<'a> SyntaxVisitor<'a> for ImportPathCollector<'_> {
+    fn visit_expr(&mut self, expr: &'a ysa_syntax::ExprSyntax) {
+        if let ysa_syntax::ExprSyntax::Call(callee, args) = expr
+            && let ysa_syntax::ExprSyntax::Builtin(builtin) = callee.as_ref()
+            && builtin.kind == ysa_syntax::BuiltinKind::Import
+            && let [ysa_syntax::ExprSyntax::String(path, _)] = args.as_slice()
+        {
+            if path == "std" {
+                self.imports.push(standard_library_source_path());
+            } else if path == "builtin" {
+                self.imports.push(builtin_module_path().to_string());
+            } else if is_package_import_name(path) {
+                self.imports.push(package_source_path(path));
+            } else if path.starts_with('.')
+                && std::path::Path::new(path.as_str())
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("ysa"))
+            {
+                self.imports
+                    .push(normalize_relative_import_path(self.current_path, path));
+            }
+        }
+        syntax_visit::walk_expr(self, expr);
+    }
+}
+
+fn is_package_import_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|character| character.is_ascii_alphabetic() || character == '_')
+        && chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+fn normalize_relative_import_path(current_path: &str, target: &str) -> String {
+    let current_path = std::path::Path::new(current_path);
+    let base_dir = current_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new(""));
+    let joined = base_dir.join(target);
+    let mut normalized = std::path::PathBuf::new();
+    for component in joined.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            std::path::Component::Normal(part) => normalized.push(part),
+            std::path::Component::RootDir => normalized.push("/"),
+            std::path::Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+        }
+    }
+    normalized.to_string_lossy().replace('\\', "/")
+}
+
+fn nth_proc_syntax<'a>(
+    items: &'a [ysa_syntax::ItemSyntax],
+    remaining: &mut u32,
+) -> Option<&'a ysa_syntax::ProcSyntax> {
     for item in items {
         match item {
-            ysa_syntax::ItemSyntax::Proc(proc) => procs.push(proc),
+            ysa_syntax::ItemSyntax::Public { item, .. } => {
+                if let Some(proc) = nth_proc_syntax(std::slice::from_ref(item.as_ref()), remaining)
+                {
+                    return Some(proc);
+                }
+            }
+            ysa_syntax::ItemSyntax::Directive(_)
+            | ysa_syntax::ItemSyntax::Test(_)
+            | ysa_syntax::ItemSyntax::Const(_)
+            | ysa_syntax::ItemSyntax::Tag(_)
+            | ysa_syntax::ItemSyntax::Flags(_)
+            | ysa_syntax::ItemSyntax::Error(_)
+            | ysa_syntax::ItemSyntax::Protocol(_)
+            | ysa_syntax::ItemSyntax::Opaque(_)
+            | ysa_syntax::ItemSyntax::Union(_) => {}
+            ysa_syntax::ItemSyntax::Proc(proc) => {
+                if *remaining == 0 {
+                    return Some(proc);
+                }
+                *remaining -= 1;
+            }
             ysa_syntax::ItemSyntax::Struct(item) => {
                 for member in &item.members {
-                    if let ysa_syntax::StructMemberSyntax::Item(item) = member {
-                        collect_proc_syntaxes_from_items(std::slice::from_ref(item), procs);
+                    if let ysa_syntax::StructMemberSyntax::Item(item) = member
+                        && let Some(proc) = nth_proc_syntax(std::slice::from_ref(item), remaining)
+                    {
+                        return Some(proc);
                     }
                 }
             }
         }
     }
+    None
+}
+
+fn compute_line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    for (index, ch) in text.char_indices() {
+        if ch == '\n' {
+            starts.push(index + 1);
+        }
+    }
+    starts
 }
 
 #[salsa::db]
 pub(crate) trait Db: salsa::Database {
-    fn all_sources(&self) -> Vec<SourceProgram>;
+    fn source_by_path(&self, path: &str) -> Option<SourceProgram>;
+    fn source_id_by_path(&self, path: &str) -> Option<SourceId>;
+    fn source_catalog(&self) -> SourceCatalog;
 }
 
 #[salsa::db]
+/// Database representation of `Database`.
 pub struct Database {
     storage: salsa::Storage<Self>,
-    next_source_id: u32,
-    sources: HashMap<SourceId, SourceProgram>,
+    source_catalog_generation: u32,
+    source_catalog: Option<SourceCatalog>,
+    source_programs: SourcePrograms,
+    target: Option<Target>,
+    runtime: BuiltinRuntime,
 }
 
 impl Default for Database {
     fn default() -> Self {
-        Self {
+        let mut db = Self {
             storage: salsa::Storage::default(),
-            next_source_id: 0,
-            sources: HashMap::new(),
-        }
+            source_catalog_generation: 0,
+            source_catalog: None,
+            source_programs: SourcePrograms::default(),
+            target: None,
+            runtime: BuiltinRuntime::default(),
+        };
+        db.source_catalog = Some(SourceCatalog::new(&db, db.source_catalog_generation));
+        db
     }
 }
 
@@ -275,46 +877,102 @@ impl salsa::Database for Database {}
 
 #[salsa::db]
 impl Db for Database {
-    fn all_sources(&self) -> Vec<SourceProgram> {
-        self.sources.values().copied().collect()
+    fn source_by_path(&self, path: &str) -> Option<SourceProgram> {
+        let source_id = self.source_programs.id_for_path(path)?;
+        self.source_programs.get(source_id)
+    }
+
+    fn source_id_by_path(&self, path: &str) -> Option<SourceId> {
+        self.source_programs.id_for_path(path)
+    }
+
+    fn source_catalog(&self) -> SourceCatalog {
+        self.source_catalog
+            .unwrap_or_else(|| panic!("source catalog is not initialized"))
     }
 }
 
 impl Database {
+    /// Performs the database `new` operation.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn from_source(path: impl Into<String>, text: impl Into<String>) -> (Self, SourceId) {
+    /// Performs the database `from_source` operation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the standard library source graph cannot be loaded.
+    pub fn from_source(
+        path: impl Into<String>,
+        text: impl Into<String>,
+    ) -> io::Result<(Self, SourceId)> {
         let mut db = Self::new();
+        let target = Target::host()
+            .ok_or_else(|| io::Error::other("YSA does not support the current host target"))?;
+        db.set_target(target);
+        db.load_standard_library_sources()?;
         let source_id = db.insert_source(path, text);
-        (db, source_id)
+        Ok((db, source_id))
     }
 
+    /// Performs the database `set_target` operation.
+    pub fn set_target(&mut self, target: Target) {
+        self.target = Some(target);
+        let source = builtin_module_source_for_runtime(target, self.runtime);
+        if let Some(source_id) = self.source_id_for_path(builtin_module_path()) {
+            self.update_source(source_id, source);
+        } else {
+            self.insert_source(builtin_module_path(), source);
+        }
+    }
+
+    /// Selects the runtime represented by the compiler-generated builtin module.
+    pub fn set_runtime(&mut self, runtime: BuiltinRuntime) {
+        self.runtime = runtime;
+        if let Some(target) = self.target {
+            let source = builtin_module_source_for_runtime(target, runtime);
+            if let Some(source_id) = self.source_id_for_path(builtin_module_path()) {
+                self.update_source(source_id, source);
+            } else {
+                self.insert_source(builtin_module_path(), source);
+            }
+        }
+    }
+
+    /// Performs the database `insert_source` operation.
     pub fn insert_source(&mut self, path: impl Into<String>, text: impl Into<String>) -> SourceId {
-        let source_id = SourceId(self.next_source_id);
-        self.next_source_id += 1;
-        let source = SourceProgram::new(self, path.into(), text.into());
-        self.sources.insert(source_id, source);
+        let path = path.into();
+        let source = SourceProgram::new(self, path.clone(), text.into());
+        let source_id = self.source_programs.insert(path, source);
+        self.bump_source_catalog();
         source_id
     }
 
+    /// Performs the database `update_source` operation.
     pub fn update_source(&mut self, source_id: SourceId, text: impl Into<String>) {
         let source = self.lookup_source(source_id);
         source.set_text(self).to(text.into());
     }
 
+    /// Performs the database `source` operation.
     pub fn source(&self, source_id: SourceId) -> SourceFile {
         let source = self.lookup_source(source_id);
         SourceFile::new(source.path(self), source.text(self))
     }
 
+    /// Performs the database `source_id_for_path` operation.
     pub fn source_id_for_path(&self, path: &str) -> Option<SourceId> {
-        self.sources
-            .iter()
-            .find_map(|(source_id, source)| (source.path(self) == path).then_some(*source_id))
+        self.source_programs.id_for_path(path)
     }
 
+    /// Performs the database `all_source_ids` operation.
+    pub fn all_source_ids(&self) -> Vec<SourceId> {
+        self.source_programs.ids().collect()
+    }
+
+    /// Performs the database `parse` operation.
     pub fn parse(&self, source_id: SourceId) -> QueryResult<ModuleSyntax> {
         let source = self.lookup_source(source_id);
         let parsed = parse_query(self, source);
@@ -324,6 +982,7 @@ impl Database {
         }
     }
 
+    /// Performs the database `declared_module` operation.
     pub fn declared_module(&self, source_id: SourceId) -> QueryResult<DeclaredModule> {
         let source = self.lookup_source(source_id);
         let declared = declared_module_query(self, source);
@@ -333,22 +992,23 @@ impl Database {
         }
     }
 
+    /// Performs the database `elaborated_module` operation.
     pub fn elaborated_module(&self, source_id: SourceId) -> QueryResult<ElaborationResult> {
         let source = self.lookup_source(source_id);
         let elaborated = elaborated_module_query(self, source);
+        let parsed = parse_query(self, source);
+        let requests = registration_requests_query(self, source);
         QueryResult {
-            value: elaborated.clone(),
-            diagnostics: [
-                parse_query(self, source).diagnostics.clone(),
-                registration_requests_query(self, source)
-                    .diagnostics
-                    .clone(),
-                elaborated.diagnostics.clone(),
-            ]
-            .concat(),
+            value: Arc::clone(&elaborated),
+            diagnostics: merged_diagnostics([
+                parsed.diagnostics.as_slice(),
+                requests.diagnostics.as_slice(),
+                elaborated.diagnostics.as_slice(),
+            ]),
         }
     }
 
+    /// Performs the database `typed_module` operation.
     pub fn typed_module(&self, source_id: SourceId) -> QueryResult<TypedModule> {
         let source = self.lookup_source(source_id);
         let typed = typed_module_query(self, source);
@@ -358,40 +1018,104 @@ impl Database {
         }
     }
 
+    /// Performs the database `full_typed_module` operation.
+    pub fn full_typed_module(&self, source_id: SourceId) -> QueryResult<TypedModule> {
+        let source = self.lookup_source(source_id);
+        let typed = final_typed_module_query(self, source);
+        QueryResult {
+            value: typed,
+            diagnostics: (*full_diagnostics_query(self, source)).clone(),
+        }
+    }
+
+    /// Performs the database `registration_requests` operation.
     pub fn registration_requests(
         &self,
         source_id: SourceId,
     ) -> QueryResult<RequestCollectionResult> {
         let source = self.lookup_source(source_id);
         let requests = registration_requests_query(self, source);
+        let parsed = parse_query(self, source);
         QueryResult {
-            value: requests.clone(),
-            diagnostics: [
-                parse_query(self, source).diagnostics.clone(),
-                requests.diagnostics.clone(),
-            ]
-            .concat(),
+            value: Arc::clone(&requests),
+            diagnostics: merged_diagnostics([
+                parsed.diagnostics.as_slice(),
+                requests.diagnostics.as_slice(),
+            ]),
         }
     }
 
-    pub fn mir(&self, source_id: SourceId) -> QueryResult<MirModule> {
+    /// Performs the database `mir` operation.
+    pub fn mir(&self, source_id: SourceId) -> MirQueryResult {
         let source = self.lookup_source(source_id);
-        QueryResult {
-            value: mir_query(self, source),
-            diagnostics: self.diagnostics(source_id),
+        let pipeline = mir_query(self, source);
+        MirQueryResult {
+            value: pipeline.mir.clone().map(Arc::new),
+            diagnostics: mir_diagnostics_query(self, source).as_ref().clone(),
         }
     }
 
+    /// Performs the database `mir_diagnostics` operation.
+    pub fn mir_diagnostics(&self, source_id: SourceId) -> Vec<Diagnostic> {
+        let source = self.lookup_source(source_id);
+        mir_diagnostics_query(self, source).as_ref().clone()
+    }
+
+    /// Performs the database `located_mir_diagnostics` operation.
+    pub fn located_mir_diagnostics(&self, source_id: SourceId) -> Vec<LocatedDiagnostic> {
+        self.locate_diagnostics(source_id, self.mir_diagnostics(source_id))
+    }
+
+    /// Performs the database `diagnostics` operation.
     pub fn diagnostics(&self, source_id: SourceId) -> Vec<Diagnostic> {
         let source = self.lookup_source(source_id);
         (*diagnostics_query(self, source)).clone()
     }
 
+    /// Performs the database `located_diagnostics` operation.
+    pub fn located_diagnostics(&self, source_id: SourceId) -> Vec<LocatedDiagnostic> {
+        self.locate_diagnostics(source_id, self.diagnostics(source_id))
+    }
+
+    /// Performs the database `full_diagnostics` operation.
+    pub fn full_diagnostics(&self, source_id: SourceId) -> Vec<Diagnostic> {
+        let source = self.lookup_source(source_id);
+        (*full_diagnostics_query(self, source)).clone()
+    }
+
+    /// Performs the database `located_full_diagnostics` operation.
+    pub fn located_full_diagnostics(&self, source_id: SourceId) -> Vec<LocatedDiagnostic> {
+        self.locate_diagnostics(source_id, self.full_diagnostics(source_id))
+    }
+
+    fn locate_diagnostics(
+        &self,
+        fallback_source_id: SourceId,
+        diagnostics: Vec<Diagnostic>,
+    ) -> Vec<LocatedDiagnostic> {
+        diagnostics
+            .into_iter()
+            .map(|diagnostic| {
+                let source = diagnostic
+                    .source_path
+                    .as_deref()
+                    .and_then(|path| self.source_id_for_path(path))
+                    .map_or_else(
+                        || self.source(fallback_source_id),
+                        |source_id| self.source(source_id),
+                    );
+                locate_diagnostic(diagnostic, &source)
+            })
+            .collect()
+    }
+
+    /// Performs the database `proc_expr_facts` operation.
     pub fn proc_expr_facts(&self, source_id: SourceId, proc_index: u32) -> Vec<ExprFact> {
         let source = self.lookup_source(source_id);
         (*proc_expr_facts_query(self, source, proc_index)).clone()
     }
 
+    /// Performs the database `comptime_value` operation.
     pub fn comptime_value(
         &self,
         source_id: SourceId,
@@ -402,673 +1126,56 @@ impl Database {
         (*comptime_value_query(self, source, proc_index, expr_id)).clone()
     }
 
-    pub fn definition_at(
-        &self,
-        source_id: SourceId,
-        byte_offset: usize,
-    ) -> Option<DefinitionLocation> {
-        let source = self.lookup_source(source_id);
-        let current_module = ModuleKey::SourcePath(source.path(self));
-        let typed = typed_module_query(self, source);
-        for decl in &typed.module.decls {
-            match decl {
-                Decl::Struct(item)
-                    if item.definition_span.start <= byte_offset
-                        && byte_offset < item.definition_span.end =>
-                {
-                    return Some(self.definition_location(
-                        item.canonical_path.module.clone(),
-                        item.definition_span,
-                    ));
-                }
-                Decl::Proc(item)
-                    if item.definition_span.start <= byte_offset
-                        && byte_offset < item.definition_span.end =>
-                {
-                    return Some(self.definition_location(
-                        item.canonical_path.module.clone(),
-                        item.definition_span,
-                    ));
-                }
-                _ => {}
-            }
-        }
-        if let Some(reference) = type_references_query(self, source)
-            .iter()
-            .find(|reference| {
-                reference.span.start <= byte_offset && byte_offset < reference.span.end
-            })
-        {
-            return Some(
-                self.definition_location(current_module.clone(), reference.definition_span),
-            );
-        }
-        let heads = decl_heads_query(self, source);
-        for (index, head) in heads.iter().enumerate() {
-            if matches!(head, DeclHead::Proc(_)) {
-                let expr_facts = proc_expr_facts_query(self, source, index as u32);
-                if let Some(fact) = expr_facts.iter().find(|fact| {
-                    fact.span.start <= byte_offset
-                        && byte_offset < fact.span.end
-                        && fact.resolved_to.is_some()
-                }) {
-                    return fact.resolved_to.as_ref().map(|resolved| {
-                        self.definition_location(
-                            resolved.definition_module.clone(),
-                            resolved.definition_span,
-                        )
-                    });
-                }
-            }
-        }
-        None
+    fn load_standard_library_sources(&mut self) -> io::Result<()> {
+        let std_path = standard_library_source_path();
+        self.load_source_tree_from_disk(&std_path)
     }
 
-    pub fn definition_note_at(&self, source_id: SourceId, byte_offset: usize) -> Option<String> {
-        let definition = self.definition_at(source_id, byte_offset)?;
-        self.find_definition_note_at_location(&definition)
-    }
-
-    pub fn hover_at(&self, source_id: SourceId, byte_offset: usize) -> Option<HoverInfo> {
-        let source = self.lookup_source(source_id);
-        let typed = typed_module_query(self, source);
-        for decl in &typed.module.decls {
-            match decl {
-                Decl::Struct(item)
-                    if item.definition_span.start <= byte_offset
-                        && byte_offset < item.definition_span.end =>
-                {
-                    return Some(HoverInfo {
-                        ty: "type".to_string(),
-                        note: item.note.as_ref().map(|note| note.join("\n")),
-                        definition: Some(self.definition_location(
-                            item.canonical_path.module.clone(),
-                            item.definition_span,
-                        )),
-                    });
-                }
-                Decl::Proc(item)
-                    if item.definition_span.start <= byte_offset
-                        && byte_offset < item.definition_span.end =>
-                {
-                    return Some(HoverInfo {
-                        ty: "proc".to_string(),
-                        note: item.note.as_ref().map(|note| note.join("\n")),
-                        definition: Some(self.definition_location(
-                            item.canonical_path.module.clone(),
-                            item.definition_span,
-                        )),
-                    });
-                }
-                _ => {}
-            }
+    fn load_source_tree_from_disk(&mut self, path: &str) -> io::Result<()> {
+        if self.source_id_for_path(path).is_some() {
+            return Ok(());
         }
-        if let Some(reference) = type_references_query(self, source)
-            .iter()
-            .find(|reference| {
-                reference.span.start <= byte_offset && byte_offset < reference.span.end
-            })
-        {
-            let definition = self.definition_location(
-                ModuleKey::SourcePath(source.path(self)),
-                reference.definition_span,
-            );
-            let note = self.find_definition_note_at_location(&definition);
-            return Some(HoverInfo {
-                ty: "type".to_string(),
-                note,
-                definition: Some(definition),
-            });
-        }
-        let heads = decl_heads_query(self, source);
-        for (index, head) in heads.iter().enumerate() {
-            if matches!(head, DeclHead::Proc(_)) {
-                let expr_facts = proc_expr_facts_query(self, source, index as u32);
-                if let Some(fact) = expr_facts
-                    .iter()
-                    .find(|fact| fact.span.start <= byte_offset && byte_offset < fact.span.end)
-                {
-                    let definition = fact.resolved_to.as_ref().map(|resolved| {
-                        self.definition_location(
-                            resolved.definition_module.clone(),
-                            resolved.definition_span,
-                        )
-                    });
-                    let note = definition
-                        .as_ref()
-                        .and_then(|definition| self.find_definition_note_at_location(definition));
-                    return Some(HoverInfo {
-                        ty: display_type(&fact.ty),
-                        note,
-                        definition,
-                    });
-                }
-            }
-        }
-        None
-    }
-
-    fn lookup_source(&self, source_id: SourceId) -> SourceProgram {
-        self.sources
-            .get(&source_id)
-            .copied()
-            .unwrap_or_else(|| panic!("unknown source id {:?}", source_id))
-    }
-
-    fn definition_location(&self, module_key: ModuleKey, span: Span) -> DefinitionLocation {
-        let source_path = match &module_key {
-            ModuleKey::SourcePath(path) => Some(path.clone()),
-            ModuleKey::Builtin(_) | ModuleKey::Synthetic(_) => None,
+        let text = if path == builtin_module_path() {
+            let target = self.target.ok_or_else(|| {
+                io::Error::other("the builtin module requires an explicit compilation target")
+            })?;
+            builtin_module_source_for_runtime(target, self.runtime)
+        } else {
+            fs::read_to_string(path).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("failed to read source `{path}`: {error}"),
+                )
+            })?
         };
-        DefinitionLocation {
-            module_key,
-            source_path,
-            span,
+        let source_id = self.insert_source(path.to_string(), text.clone());
+        for import in collect_import_paths(self, self.lookup_source(source_id)) {
+            if self.source_id_for_path(&import).is_none() {
+                self.load_source_tree_from_disk(&import)?;
+            }
         }
+        Ok(())
     }
 
-    fn find_definition_note_at_location(&self, definition: &DefinitionLocation) -> Option<String> {
-        let ModuleKey::SourcePath(path) = &definition.module_key else {
-            return None;
+    fn load_source_imports_from_disk(&mut self, source_id: SourceId) -> io::Result<()> {
+        let source = self.lookup_source(source_id);
+        for import in collect_import_paths(self, source) {
+            if !import.starts_with("package:") && self.source_id_for_path(&import).is_none() {
+                self.load_source_tree_from_disk(&import)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn bump_source_catalog(&mut self) {
+        self.source_catalog_generation += 1;
+        let generation = self.source_catalog_generation;
+        let Some(source_catalog) = self.source_catalog else {
+            return;
         };
-        let source_id = self.source_id_for_path(path)?;
-        let typed = self.typed_module(source_id).value;
-        find_definition_note(&typed.module, definition.span)
-    }
-}
-
-fn find_definition_note(module: &SemanticModule, definition: Span) -> Option<String> {
-    for decl in &module.decls {
-        match decl {
-            Decl::Struct(item) if item.definition_span == definition => {
-                return item.note.as_ref().map(|note| note.join("\n"));
-            }
-            Decl::Proc(item) => {
-                if item.definition_span == definition {
-                    return item.note.as_ref().map(|note| note.join("\n"));
-                }
-                for param in &item.params {
-                    if param.binding.definition_span == definition {
-                        return param.binding.note.as_ref().map(|note| note.join("\n"));
-                    }
-                }
-                if let Some(note) = find_binding_note_in_block(&item.body, definition) {
-                    return Some(note);
-                }
-            }
-            Decl::Struct(_) => {}
-        }
-    }
-    None
-}
-
-fn find_binding_note_in_block(block: &ysa_sema::Block, definition: Span) -> Option<String> {
-    for stmt in &block.statements {
-        if let ysa_sema::Stmt::Bind { binding, .. } = stmt
-            && binding.definition_span == definition
-        {
-            return binding.note.as_ref().map(|note| note.join("\n"));
-        }
-    }
-    None
-}
-
-fn display_type(ty: &Type) -> String {
-    match ty {
-        Type::Type => "type".to_string(),
-        Type::Bool => "bool".to_string(),
-        Type::I8 => "i8".to_string(),
-        Type::I16 => "i16".to_string(),
-        Type::I32 => "i32".to_string(),
-        Type::I64 => "i64".to_string(),
-        Type::U8 => "u8".to_string(),
-        Type::U16 => "u16".to_string(),
-        Type::U32 => "u32".to_string(),
-        Type::U64 => "u64".to_string(),
-        Type::Isize => "isize".to_string(),
-        Type::Usize => "usize".to_string(),
-        Type::F32 => "f32".to_string(),
-        Type::F64 => "f64".to_string(),
-        Type::String => "string".to_string(),
-        Type::Slice(element) => format!("[]{}", display_type(element)),
-        Type::Pointer { pointee, mutable } => {
-            if *mutable {
-                format!("^mut {}", display_type(pointee))
-            } else {
-                format!("^{}", display_type(pointee))
-            }
-        }
-        Type::Struct(name) => name.clone(),
-        Type::Module(_) => "module".to_string(),
-        Type::ConstInt => "untyped int".to_string(),
-        Type::Unit => "unit".to_string(),
-        Type::Unknown => "_".to_string(),
+        source_catalog.set_generation(self).to(generation);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use ysa_diagnostics::Span;
-    use ysa_sema::{CanonicalPath, Decl, ModuleKey, Type, Value};
-
-    use super::{Database, DefinitionLocation, HoverInfo};
-
-    #[test]
-    fn exposes_parse_sema_and_mir_queries() {
-        let source = r#"
-            Vec2 :: struct {
-                x : isize,
-                y : isize,
-            }
-
-            main :: proc (input: mut Vec2,) isize {
-                value :: 1
-                return value
-            }
-        "#;
-
-        let (db, source_id) = Database::from_source("<test>", source);
-        assert!(
-            db.diagnostics(source_id).is_empty(),
-            "{:?}",
-            db.diagnostics(source_id)
-        );
-        assert_eq!(db.parse(source_id).value.items.len(), 2);
-        assert_eq!(db.declared_module(source_id).value.source_heads.len(), 2);
-        assert!(
-            db.registration_requests(source_id)
-                .value
-                .requests
-                .is_empty()
-        );
-        assert!(
-            db.elaborated_module(source_id)
-                .value
-                .module
-                .generated_decls
-                .is_empty()
-        );
-        assert_eq!(db.typed_module(source_id).value.module.decls.len(), 2);
-        assert_eq!(db.typed_module(source_id).value.module.decls.len(), 2);
-        assert_eq!(db.typed_module(source_id).value.module.containers.len(), 2);
-        assert_eq!(db.mir(source_id).value.functions.len(), 1);
-        let facts = db.proc_expr_facts(source_id, 1);
-        assert!(!facts.is_empty());
-        assert_eq!(db.comptime_value(source_id, 1, 0), Some(Value::Int(1)));
-        assert_eq!(db.comptime_value(source_id, 1, 1), Some(Value::Int(1)));
-    }
-
-    #[test]
-    fn updates_invalidate_salsa_queries() {
-        let good = r#"
-            main :: proc () isize {
-                value :: 1
-                return value
-            }
-        "#;
-        let bad = r#"
-            main :: proc () isize {
-                value :: true
-                return value
-            }
-        "#;
-
-        let (mut db, source_id) = Database::from_source("<test>", good);
-        assert!(db.diagnostics(source_id).is_empty());
-
-        db.update_source(source_id, bad);
-        let diagnostics = db.diagnostics(source_id);
-        assert!(
-            diagnostics
-                .iter()
-                .any(|diag| diag.message.contains("return type mismatch")),
-            "{diagnostics:?}"
-        );
-    }
-
-    #[test]
-    fn invalid_address_of_reports_a_diagnostic_without_crashing_mir_queries() {
-        let source = r#"
-            add_one :: proc(value: i32) i32 {
-                return value + 1
-            }
-
-            main :: proc() i32 {
-                ptr :: ^add_one(1)
-                return 0
-            }
-        "#;
-
-        let (db, source_id) = Database::from_source("<test>", source);
-        let diagnostics = db.diagnostics(source_id);
-        assert!(
-            diagnostics
-                .iter()
-                .any(|diag| diag.message.contains("cannot take the address of a non-place expression")),
-            "{diagnostics:?}"
-        );
-        let _ = db.mir(source_id);
-    }
-
-    #[test]
-    fn goto_definition_finds_local_binding_and_param() {
-        let source = r#"
-            ; proc note
-            main :: proc (input: mut isize,) isize {
-                ; value note
-                value :: input
-                return value
-            }
-        "#;
-
-        let (db, source_id) = Database::from_source("<test>", source);
-        let input_use = source.find("input\n").unwrap();
-        let value_use = source.rfind("value").unwrap();
-        let input_def = source.find("input: mut isize").unwrap();
-        let value_def = source.find("value ::").unwrap();
-
-        assert_eq!(
-            db.definition_at(source_id, input_use),
-            Some(DefinitionLocation {
-                module_key: ModuleKey::SourcePath("<test>".to_string()),
-                source_path: Some("<test>".to_string()),
-                span: Span::new(input_def, input_def + "input".len()),
-            })
-        );
-        assert_eq!(db.definition_note_at(source_id, input_use), None);
-        assert_eq!(
-            db.definition_at(source_id, value_use),
-            Some(DefinitionLocation {
-                module_key: ModuleKey::SourcePath("<test>".to_string()),
-                source_path: Some("<test>".to_string()),
-                span: Span::new(value_def, value_def + "value".len()),
-            })
-        );
-        assert_eq!(
-            db.definition_note_at(source_id, value_use),
-            Some("value note".to_string())
-        );
-    }
-
-    #[test]
-    fn hover_returns_type_and_note() {
-        let source = r#"
-            ; proc note
-            main :: proc (input: mut isize,) isize {
-                ; value note
-                value :: input
-                return value
-            }
-        "#;
-
-        let (db, source_id) = Database::from_source("<test>", source);
-        let input_use = source.find("input\n").unwrap();
-        let value_use = source.rfind("value").unwrap();
-        let value_def = source.find("value ::").unwrap();
-
-        assert_eq!(
-            db.hover_at(source_id, input_use),
-            Some(HoverInfo {
-                ty: "isize".to_string(),
-                note: None,
-                definition: Some(DefinitionLocation {
-                    module_key: ModuleKey::SourcePath("<test>".to_string()),
-                    source_path: Some("<test>".to_string()),
-                    span: Span::new(
-                        source.find("input: mut isize").unwrap(),
-                        source.find("input: mut isize").unwrap() + "input".len()
-                    ),
-                }),
-            })
-        );
-        assert_eq!(
-            db.hover_at(source_id, value_use),
-            Some(HoverInfo {
-                ty: "isize".to_string(),
-                note: Some("value note".to_string()),
-                definition: Some(DefinitionLocation {
-                    module_key: ModuleKey::SourcePath("<test>".to_string()),
-                    source_path: Some("<test>".to_string()),
-                    span: Span::new(value_def, value_def + "value".len()),
-                }),
-            })
-        );
-    }
-
-    #[test]
-    fn goto_definition_and_hover_work_for_struct_type_references() {
-        let source = r#"
-            ; vector note
-            Vec2 :: struct {
-                x : isize,
-                y : isize,
-            }
-
-            main :: proc(
-                input: mut Vec2,
-            ) Vec2 {
-                point : Vec2 : input
-                return point
-            }
-        "#;
-
-        let (db, source_id) = Database::from_source("<test>", source);
-        let struct_def = source.find("Vec2 :: struct").unwrap();
-        let param_ty_use = source.find("Vec2,\n").unwrap();
-        let return_ty_use = source
-            .rfind("Vec2 {")
-            .unwrap_or_else(|| source.find(") Vec2 {").unwrap() + 2);
-        let binding_ty_use = source.find("Vec2 : input").unwrap();
-
-        assert_eq!(
-            db.definition_at(source_id, param_ty_use),
-            Some(DefinitionLocation {
-                module_key: ModuleKey::SourcePath("<test>".to_string()),
-                source_path: Some("<test>".to_string()),
-                span: Span::new(struct_def, struct_def + "Vec2".len()),
-            })
-        );
-        assert_eq!(
-            db.definition_at(source_id, return_ty_use),
-            Some(DefinitionLocation {
-                module_key: ModuleKey::SourcePath("<test>".to_string()),
-                source_path: Some("<test>".to_string()),
-                span: Span::new(struct_def, struct_def + "Vec2".len()),
-            })
-        );
-        assert_eq!(
-            db.definition_at(source_id, binding_ty_use),
-            Some(DefinitionLocation {
-                module_key: ModuleKey::SourcePath("<test>".to_string()),
-                source_path: Some("<test>".to_string()),
-                span: Span::new(struct_def, struct_def + "Vec2".len()),
-            })
-        );
-        assert_eq!(
-            db.hover_at(source_id, binding_ty_use),
-            Some(HoverInfo {
-                ty: "type".to_string(),
-                note: Some("vector note".to_string()),
-                definition: Some(DefinitionLocation {
-                    module_key: ModuleKey::SourcePath("<test>".to_string()),
-                    source_path: Some("<test>".to_string()),
-                    span: Span::new(struct_def, struct_def + "Vec2".len()),
-                }),
-            })
-        );
-    }
-
-    #[test]
-    fn goto_definition_and_hover_work_for_container_members() {
-        let source = r#"
-            Vec2 :: struct {
-                x : isize,
-
-                ; zero note
-                zero :: proc() isize {
-                    return 0
-                }
-            }
-
-            main :: proc() isize {
-                value :: Vec2.zero
-                return value
-            }
-        "#;
-
-        let (db, source_id) = Database::from_source("<test>", source);
-        let member_def = source.find("zero :: proc").unwrap();
-        let member_use = source.rfind("zero").unwrap();
-
-        assert_eq!(
-            db.definition_at(source_id, member_use),
-            Some(DefinitionLocation {
-                module_key: ModuleKey::SourcePath("<test>".to_string()),
-                source_path: Some("<test>".to_string()),
-                span: Span::new(member_def, member_def + "zero".len()),
-            })
-        );
-        assert_eq!(
-            db.hover_at(source_id, member_use),
-            Some(HoverInfo {
-                ty: "_".to_string(),
-                note: Some("zero note".to_string()),
-                definition: Some(DefinitionLocation {
-                    module_key: ModuleKey::SourcePath("<test>".to_string()),
-                    source_path: Some("<test>".to_string()),
-                    span: Span::new(member_def, member_def + "zero".len()),
-                }),
-            })
-        );
-    }
-
-    #[test]
-    fn resolves_builtin_import_aliases_without_using_the_alias_as_identity() {
-        let source = r#"
-            main :: proc() {
-                std :: @import("std")
-                debug :: std.debug
-            }
-        "#;
-
-        let (db, source_id) = Database::from_source("src/main.ysa", source);
-        let member_use = source.find("std.debug").unwrap() + "std.".len();
-        let hover = db.hover_at(source_id, member_use).unwrap();
-        assert_eq!(hover.ty, "module");
-        let typed = db.typed_module(source_id).value;
-        let Decl::Proc(proc) = &typed.module.decls[0] else {
-            panic!("expected proc");
-        };
-        let ysa_sema::Stmt::Bind { binding, value, .. } = &proc.body.statements[0] else {
-            panic!("expected import binding");
-        };
-        assert_eq!(binding.name, "std");
-        assert_eq!(
-            value.ty,
-            Type::Module(CanonicalPath::new(ModuleKey::Builtin(
-                "builtin:std".to_string()
-            )))
-        );
-    }
-
-    #[test]
-    fn resolves_source_import_members_across_loaded_files() {
-        let main = r#"
-            main :: proc() {
-                math :: @import("./math.ysa")
-                add :: math.add
-            }
-        "#;
-        let math = r#"
-            ; add note
-            add :: proc() isize {
-                return 1
-            }
-        "#;
-
-        let mut db = Database::new();
-        let main_id = db.insert_source("src/main.ysa", main);
-        db.insert_source("src/math.ysa", math);
-
-        let diagnostics = db.diagnostics(main_id);
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
-
-        let member_use = main.find("math.add").unwrap() + "math.".len();
-        assert_eq!(
-            db.definition_at(main_id, member_use),
-            Some(DefinitionLocation {
-                module_key: ModuleKey::SourcePath("src/math.ysa".to_string()),
-                source_path: Some("src/math.ysa".to_string()),
-                span: Span::new(
-                    math.find("add :: proc").unwrap(),
-                    math.find("add :: proc").unwrap() + "add".len()
-                ),
-            })
-        );
-
-        let typed = db.typed_module(main_id).value;
-        let Decl::Proc(proc) = &typed.module.decls[0] else {
-            panic!("expected proc");
-        };
-        let ysa_sema::Stmt::Bind { value, .. } = &proc.body.statements[1] else {
-            panic!("expected imported member binding");
-        };
-        assert_eq!(value.ty, Type::Unknown);
-    }
-
-    #[test]
-    fn hover_reports_slice_and_pointer_types() {
-        let source = r#"
-            main :: proc(
-                bytes: []u8,
-            ) u64 {
-                length : u64 : bytes.len
-                head : ^u8 : bytes.ptr
-                return length
-            }
-        "#;
-
-        let (db, source_id) = Database::from_source("src/main.ysa", source);
-        let len_use = source.find("bytes.len").unwrap() + "bytes.".len();
-        let ptr_use = source.find("bytes.ptr").unwrap() + "bytes.".len();
-
-        assert_eq!(db.hover_at(source_id, len_use).unwrap().ty, "u64");
-        assert_eq!(db.hover_at(source_id, ptr_use).unwrap().ty, "^u8");
-    }
-
-    #[test]
-    fn mir_query_does_not_panic_on_struct_type_literals_in_proc_bodies() {
-        let source = r#"
-            main :: proc() {
-                t :: struct {
-                    x : i32,
-                }
-            }
-        "#;
-
-        let (db, source_id) = Database::from_source("src/main.ysa", source);
-        let mir = db.mir(source_id).value;
-
-        assert_eq!(mir.functions.len(), 1);
-        assert!(!mir.functions[0].blocks.is_empty());
-    }
-
-    #[test]
-    fn mir_query_does_not_panic_on_import_aliases_in_proc_bodies() {
-        let source = r#"
-            main :: proc() i32 {
-                std :: @import("std")
-                debug :: std.debug
-                value : i32 : 7
-                return value
-            }
-        "#;
-
-        let (db, source_id) = Database::from_source("src/main.ysa", source);
-        let mir = db.mir(source_id).value;
-
-        assert_eq!(mir.functions.len(), 1);
-        assert_eq!(mir.functions[0].locals.len(), 1);
-        assert_eq!(mir.functions[0].blocks[0].statements.len(), 1);
-    }
-}
+mod tests;

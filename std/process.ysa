@@ -1,0 +1,152 @@
+pub platform :: @import("./platform/process.ysa")
+
+io :: @import("./io.ysa")
+
+pub Error :: error {
+    canceled,
+    invalid_argument,
+    out_of_memory,
+    launch_failed,
+}
+
+pub ProcessId :: platform.ProcessId
+
+pub ParentId :: platform.ParentId
+
+check_canceled :: proc(io_value: io.Io) Error!void {
+    io.check_canceled(io_value) catch |err| {
+    return Error.canceled
+}
+    return
+}
+
+pub Exit :: struct {
+    raw_status : i32,
+    pub exited :: proc(self: Exit) bool {
+        return self.raw_status bAnd 127 == 0
+    }
+    pub code :: proc(self: Exit) ?u8 {
+        match self.exited() {
+            true => {
+                shifted :: self.raw_status bShr 8
+                return Some(@truncate(u8, shifted))
+            }
+            false => {
+                return None
+            }
+        }
+    }
+}
+
+pub Command :: struct {
+    executable : string,
+    arguments : []string,
+    pub run :: proc(
+    self: Command,
+    io_value: io.Io,
+    alloc: Allocator,
+) Error!Exit {
+        try check_canceled(io_value)
+        child := platform.spawn(self.executable, self.arguments, alloc) catch |err| {
+    match err {
+        .invalid_argument => {
+            return Error.invalid_argument
+        }
+        .out_of_memory => {
+            return Error.out_of_memory
+        }
+        _ => {
+            return Error.launch_failed
+        }
+    }
+}
+        status : mut i32 = 0
+        waiting : bool = true
+        canceled : bool = false
+        while waiting {
+            waited : platform.Error!platform.WaitResult = platform.wait(child)
+            match waited {
+                .err |err| => {
+                    match err {
+                        .interrupted => {
+                            cancellation : Error!void = check_canceled(io_value)
+                            match cancellation {
+                                .err |_| => {
+                                    canceled = true
+                                }
+                                .ok => {
+                                }
+                            }
+                        }
+                        _ => {
+                            return Error.launch_failed
+                        }
+                    }
+                }
+                .ok |completed| => {
+                    status = completed.raw_status
+                    waiting = false
+                }
+            }
+        }
+        match canceled {
+            true => {
+                return Error.canceled
+            }
+            false => {
+            }
+        }
+        return Exit.{
+    raw_status: status,
+}
+    }
+}
+
+pub command :: proc(
+    executable: string,
+    arguments: []string,
+) Command {
+    return Command.{
+    executable: executable,
+    arguments: arguments,
+}
+}
+
+pub id :: proc(io_value: io.Io) Error!ProcessId {
+    try check_canceled(io_value)
+    return platform.id() catch |_| {
+    return Error.launch_failed
+}
+}
+
+pub parent_id :: proc(io_value: io.Io) Error!ParentId {
+    try check_canceled(io_value)
+    return platform.parent_id() catch |_| {
+    return Error.launch_failed
+}
+}
+
+pub run_shell :: proc(
+    io_value: io.Io,
+    alloc: Allocator,
+    command_text: string,
+) Error!Exit {
+    arguments : mut []mut string = alloc.alloc(string, 2)
+    arguments[0] = "-c"
+    arguments[1] = command_text
+    shell :: command("/bin/sh", arguments)
+    result := shell.run(io_value, alloc) catch |err| {
+    alloc.free(arguments)
+    return err
+}
+    alloc.free(arguments)
+    return result
+}
+
+pub exit :: proc(status: u8) void {
+    platform.backend.exit(@intCast(i32, status))
+}
+
+pub abort :: proc() void {
+    platform.backend.abort()
+}

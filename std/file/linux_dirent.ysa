@@ -1,0 +1,35 @@
+pub record_length :: proc(buffer: []mut u8, offset: u64) u64 {
+    low : u64 = @intCast(u64, buffer.ptr[offset + 16])
+    high : u64 = @intCast(u64, buffer.ptr[offset + 17])
+    return low + high * 256
+}
+
+pub name_end :: proc(buffer: []mut u8, start: u64, end: u64) u64 {
+    index : u64 = start
+    zero : u8 : 0
+    while index < end {
+        match buffer.ptr[index] == zero {
+            true => { return index }
+            false => { index = index + 1 }
+        }
+    }
+    return end
+}
+
+pub is_dot_name :: proc(buffer: []mut u8, start: u64, len: u64) bool {
+    dot : u8 : 46
+    match len == 1 {
+        true => { return buffer.ptr[start] == dot }
+        false => {}
+    }
+    match len == 2 {
+        true => {
+            match buffer.ptr[start] == dot {
+                true => { return buffer.ptr[start + 1] == dot }
+                false => { return false }
+            }
+        }
+        false => {}
+    }
+    return false
+}

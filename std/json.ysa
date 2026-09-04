@@ -1,0 +1,83 @@
+pub buffer :: @import("./buffer.ysa")
+
+pub append_null :: proc(out: ^mut buffer.Buffer) void {
+    out^.append_byte(110)
+    out^.append_byte(117)
+    out^.append_byte(108)
+    out^.append_byte(108)
+}
+
+pub append_bool :: proc(out: ^mut buffer.Buffer, value: bool) void {
+    match value {
+        true => {
+            out^.append_byte(116)
+            out^.append_byte(114)
+            out^.append_byte(117)
+            out^.append_byte(101)
+        }
+        false => {
+            out^.append_byte(102)
+            out^.append_byte(97)
+            out^.append_byte(108)
+            out^.append_byte(115)
+            out^.append_byte(101)
+        }
+    }
+}
+
+pub append_string :: proc(out: ^mut buffer.Buffer, bytes: []u8) void {
+    out^.append_byte(34)
+    index : u64 = 0
+    while index < bytes.len {
+        byte :: bytes[index]
+        match byte == 34 {
+            true => {
+                append_escape(out, 34)
+            }
+            false => {
+                match byte == 92 {
+                    true => {
+                        append_escape(out, 92)
+                    }
+                    false => {
+                        match byte < 32 {
+                            true => {
+                                append_control_escape(out, byte)
+                            }
+                            false => {
+                                out^.append_byte(byte)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        index = index + 1
+    }
+    out^.append_byte(34)
+}
+
+append_escape :: proc(out: ^mut buffer.Buffer, byte: u8) void {
+    out^.append_byte(92)
+    out^.append_byte(byte)
+}
+
+append_control_escape :: proc(out: ^mut buffer.Buffer, byte: u8) void {
+    out^.append_byte(92)
+    out^.append_byte(117)
+    out^.append_byte(48)
+    out^.append_byte(48)
+    out^.append_byte(hex_digit(byte / 16))
+    out^.append_byte(hex_digit(byte % 16))
+}
+
+hex_digit :: proc(value: u8) u8 {
+    match value < 10 {
+        true => {
+            return 48 + value
+        }
+        false => {
+            return 87 + value
+        }
+    }
+}

@@ -1,0 +1,18 @@
+pub current :: @import("./current.ysa")
+
+pub backend :: current.signal
+
+pub Error :: backend.Error
+pub Mask :: backend.Mask
+pub Change :: backend.Change
+
+pub empty_mask :: proc() Mask { return backend.empty_mask() }
+pub mask_with :: proc(mask: Mask, signal_number: i32) Error!Mask { return backend.mask_with(mask, signal_number) }
+pub mask_without :: proc(mask: Mask, signal_number: i32) Error!Mask { return backend.mask_without(mask, signal_number) }
+pub mask_contains :: proc(mask: Mask, signal_number: i32) Error!bool { return backend.mask_contains(mask, signal_number) }
+pub current_mask :: proc() Error!Mask { return backend.current_mask() }
+pub update_mask :: proc(change: Change, mask: Mask) Error!Mask { return backend.update_mask(change, mask) }
+
+pub raise :: proc(signal_number: i32) Error!void {
+    return backend.raise(signal_number)
+}

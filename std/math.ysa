@@ -1,0 +1,54 @@
+pub min_u64 :: proc(
+    left: u64,
+    right: u64,
+) u64 {
+    match left < right {
+        true => {
+            return left
+        }
+        false => {
+            return right
+        }
+    }
+}
+
+pub max_u64 :: proc(
+    left: u64,
+    right: u64,
+) u64 {
+    match left > right {
+        true => {
+            return left
+        }
+        false => {
+            return right
+        }
+    }
+}
+
+pub clamp_u64 :: proc(
+    value: u64,
+    minimum: u64,
+    maximum: u64,
+) u64 {
+    return min_u64(max_u64(value, minimum), maximum)
+}
+
+pub abs_i64 :: proc(value: i64) ?i64 {
+    minimum : i64 = -9223372036854775807 - 1
+    match value == minimum {
+        true => {
+            return None
+        }
+        false => {
+        }
+    }
+    match value < 0 {
+        true => {
+            return Some(0 - value)
+        }
+        false => {
+            return Some(value)
+        }
+    }
+}

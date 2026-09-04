@@ -1,0 +1,11 @@
+pub List :: struct {
+    pub Node :: struct {
+        value : i32,
+    }
+}
+
+pub make_node :: proc() List.Node {
+    return List.Node.{
+        value: 42,
+    }
+}

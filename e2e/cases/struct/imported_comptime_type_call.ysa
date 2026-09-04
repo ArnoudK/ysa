@@ -1,0 +1,10 @@
+pub math :: @import("./math_comptime_type_call.ysa")
+
+pub sum_pair :: proc(pair: math.Pair(i32)) i32 {
+    return pair.left + pair.right
+}
+
+pub main :: proc() i32 {
+    pair : math.Pair(i32) = math.make_pair()
+    return sum_pair(pair)
+}

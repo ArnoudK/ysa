@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "@extern expects C callback signatures containing only C ABI-compatible value types",
+]

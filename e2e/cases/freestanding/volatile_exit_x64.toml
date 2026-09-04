@@ -1,0 +1,6 @@
+status = 42
+stdout = ""
+stderr = ""
+interpreter = false
+interpreter_reason = "volatile accesses and freestanding _start cannot run in the MIR runtime"
+targets = ["x86_64-linux"]

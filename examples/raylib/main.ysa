@@ -1,0 +1,52 @@
+raylib :: @import("./raylib.ysa")
+Color :: raylib.Color
+
+main :: proc() i32 {
+    title : string = "ysa raylib demo"
+    background : Color = raylib.color_from_hex(1516198399)
+    accent : Color = raylib.color_from_hex(1632080127)
+    frame : Color = raylib.color_from_hex(404232447)
+    x : i32 = 80
+    moving_right : bool = true
+
+    raylib.init_window(960, 540, title)
+    raylib.set_target_fps(60)
+
+    while not raylib.window_should_close() {
+        hit_right_edge : bool = x >= 760
+        hit_left_edge : bool = x <= 80
+
+        match moving_right {
+            true => {
+                x = x + 4
+            }
+            false => {
+                x = x - 4
+            }
+        }
+
+        match hit_right_edge {
+            true => {
+                moving_right = false
+            }
+            false => {}
+        }
+
+        match hit_left_edge {
+            true => {
+                moving_right = true
+            }
+            false => {}
+        }
+
+        raylib.begin_drawing()
+        raylib.clear_background(background)
+        raylib.draw_text("wrapper module + typed colors", 24, 24, 22, frame)
+        raylib.draw_rectangle(x, 180, 120, 120, accent)
+        raylib.draw_rectangle_lines(76, 176, 768, 128, frame)
+        raylib.end_drawing()
+    }
+
+    raylib.close_window()
+    return 0
+}

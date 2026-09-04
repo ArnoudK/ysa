@@ -1,0 +1,25 @@
+std :: @import("std")
+
+pub run :: proc(arguments: []string, io: std.io.Io, alloc: Allocator) i32 {
+    owned_arguments :: alloc.alloc(string, arguments.len)
+    index : u64 = 0
+    while index < arguments.len {
+        owned_arguments[index] = arguments[index]
+        index = index + 1
+    }
+    compiler : string = "/usr/bin/cc"
+    command :: std.process.command(compiler, owned_arguments)
+    result :: command.run(io, alloc) catch |err| {
+        alloc.free(owned_arguments)
+        return 1
+    }
+    alloc.free(owned_arguments)
+    match result.code() {
+        Some(code) => {
+            return @intCast(i32, code)
+        }
+        None => {
+            return 2
+        }
+    }
+}

@@ -1,16 +1,19 @@
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::{Command, ExitCode},
-    time::{SystemTime, UNIX_EPOCH},
-};
+//! Repository maintenance and end-to-end test commands.
 
-use serde::Deserialize;
-use ysa_backend_llvm::Target;
-use ysa_driver::{
-    BuildProfile, NativeBuildOptions, NativeToolchainOptions, build_native_executable, host_target,
-    parse_target_name,
-};
+mod benchmarks;
+mod e2e;
+mod fuzz;
+mod gc_stress;
+mod platforms;
+mod release;
+mod release_validation;
+mod support;
+
+use std::{env, process::ExitCode};
+
+#[global_allocator]
+static GLOBAL_ALLOCATOR: ysa_driver::alloc_metrics::CountingAllocator<std::alloc::System> =
+    ysa_driver::alloc_metrics::CountingAllocator::new(std::alloc::System);
 
 fn main() -> ExitCode {
     match run() {
@@ -25,7 +28,15 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
-        Some("e2e") => run_e2e(args.collect()),
+        Some("e2e") => e2e::run(args.collect()),
+        Some("e2e-matrix") => e2e::run_matrix(args.collect()),
+        Some("test-all-platforms") => platforms::run(args.collect()),
+        Some("fuzz-front-end") => fuzz::run_front_end(args.collect()),
+        Some("fuzz-mir") => fuzz::run_mir(args.collect()),
+        Some("gc-stress") => gc_stress::run(args.collect()),
+        Some("benchmark") => benchmarks::run(args.collect()),
+        Some("release-bundle") => release::run(args.collect()),
+        Some("benchmark-compile-child") => benchmarks::run_compile_child(args.collect()),
         _ => {
             print_usage();
             Ok(())
@@ -33,245 +44,134 @@ fn run() -> Result<(), String> {
     }
 }
 
-fn run_e2e(args: Vec<String>) -> Result<(), String> {
-    let mut target = None;
-    let mut profile = BuildProfile::Dev;
-    let mut toolchain = NativeToolchainOptions::default();
-    let mut selected = Vec::new();
-    let mut list_only = false;
-
-    let mut iter = args.into_iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--target" => {
-                let Some(value) = iter.next() else {
-                    return Err("missing value after `--target`".to_string());
-                };
-                target = Some(
-                    parse_target_name(&value).ok_or_else(|| format!("unknown target `{value}`"))?,
-                );
-            }
-            "--release" => profile = BuildProfile::Release,
-            "--sysroot" => {
-                let Some(value) = iter.next() else {
-                    return Err("missing value after `--sysroot`".to_string());
-                };
-                toolchain.sysroot = Some(PathBuf::from(value));
-            }
-            "--runner" => {
-                let Some(value) = iter.next() else {
-                    return Err("missing value after `--runner`".to_string());
-                };
-                let mut runner = vec![value];
-                while let Some(next) = iter.next() {
-                    if next == "--" {
-                        break;
-                    }
-                    runner.push(next);
-                }
-                toolchain.runner = Some(runner);
-            }
-            "--list" => list_only = true,
-            other => selected.push(other.to_string()),
-        }
-    }
-
-    let cases = discover_cases(&repo_root().join("e2e"))?;
-    if list_only {
-        for case in &cases {
-            println!("{}", case.name);
-        }
-        return Ok(());
-    }
-
-    let target = match target {
-        Some(target) => target,
-        None => {
-            host_target().map_err(|error| format!("failed to detect host target: {error:?}"))?
-        }
-    };
-
-    let cases = if selected.is_empty() {
-        cases
-    } else {
-        let mut filtered = Vec::new();
-        for name in selected {
-            let Some(case) = cases.iter().find(|case| case.name == name) else {
-                return Err(format!("unknown e2e case `{name}`"));
-            };
-            filtered.push(case.clone());
-        }
-        filtered
-    };
-
-    if cases.is_empty() {
-        return Err("no e2e cases found".to_string());
-    }
-
-    for case in &cases {
-        run_case(case, target, profile, &toolchain)?;
-    }
-
-    println!(
-        "e2e: {} case(s) passed for target {}",
-        cases.len(),
-        format_target(target)
-    );
-    Ok(())
-}
-
-#[derive(Clone, Debug)]
-struct E2eCase {
-    name: String,
-    source_path: PathBuf,
-    expectation: E2eExpectation,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct E2eExpectation {
-    #[serde(default)]
-    stdout: String,
-    #[serde(default)]
-    stderr: String,
-    #[serde(default)]
-    status: i32,
-    #[serde(default)]
-    args: Vec<String>,
-}
-
-fn discover_cases(dir: &Path) -> Result<Vec<E2eCase>, String> {
-    let entries = fs::read_dir(dir)
-        .map_err(|error| format!("failed to read e2e directory {}: {error}", dir.display()))?;
-    let mut cases = Vec::new();
-
-    for entry in entries {
-        let entry = entry.map_err(|error| format!("failed to read e2e entry: {error}"))?;
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("ysa") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        let expectation_path = path.with_extension("toml");
-        let expectation_source = fs::read_to_string(&expectation_path).map_err(|error| {
-            format!(
-                "failed to read expectation {}: {error}",
-                expectation_path.display()
-            )
-        })?;
-        let expectation =
-            toml::from_str::<E2eExpectation>(&expectation_source).map_err(|error| {
-                format!(
-                    "failed to parse expectation {}: {error}",
-                    expectation_path.display()
-                )
-            })?;
-        cases.push(E2eCase {
-            name: stem.to_string(),
-            source_path: path,
-            expectation,
-        });
-    }
-
-    cases.sort_by(|lhs, rhs| lhs.name.cmp(&rhs.name));
-    Ok(cases)
-}
-
-fn run_case(
-    case: &E2eCase,
-    target: Target,
-    profile: BuildProfile,
-    toolchain: &NativeToolchainOptions,
-) -> Result<(), String> {
-    let output_path = unique_temp_dir("ysa-e2e")
-        .join(case.name.replace('-', "_"))
-        .with_extension(target.executable_extension());
-    let artifact = build_native_executable(
-        case.source_path
-            .to_str()
-            .ok_or_else(|| format!("non-utf8 path {}", case.source_path.display()))?,
-        &NativeBuildOptions {
-            target,
-            output_path: Some(output_path),
-            profile,
-            toolchain: toolchain.clone(),
-            ..NativeBuildOptions::default()
-        },
-    )
-    .map_err(|error| format!("case `{}` failed to build: {error:?}", case.name))?;
-
-    let output = Command::new(&artifact.execution_plan.program)
-        .args(&artifact.execution_plan.args)
-        .args(&case.expectation.args)
-        .output()
-        .map_err(|error| {
-            format!(
-                "case `{}` failed to run {}: {error}",
-                case.name, artifact.execution_plan.program
-            )
-        })?;
-
-    let status = output.status.code().unwrap_or(1);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if status != case.expectation.status {
-        return Err(format!(
-            "case `{}` returned status {}, expected {}",
-            case.name, status, case.expectation.status
-        ));
-    }
-    if stdout != case.expectation.stdout {
-        return Err(format!(
-            "case `{}` produced unexpected stdout\nexpected: {:?}\nactual:   {:?}",
-            case.name, case.expectation.stdout, stdout
-        ));
-    }
-    if stderr != case.expectation.stderr {
-        return Err(format!(
-            "case `{}` produced unexpected stderr\nexpected: {:?}\nactual:   {:?}",
-            case.name, case.expectation.stderr, stderr
-        ));
-    }
-
-    println!("pass [{}] {}", format_target(target), case.name);
-    Ok(())
-}
-
-fn unique_temp_dir(prefix: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = env::temp_dir().join(format!("{prefix}-{nanos}-{}", std::process::id()));
-    let _ = fs::create_dir_all(&dir);
-    dir
-}
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf()
-}
-
-fn format_target(target: Target) -> &'static str {
-    match target {
-        Target::LINUX_X86_64 => "x86_64-linux",
-        Target::LINUX_AARCH64 => "aarch64-linux",
-    }
-}
-
 fn print_usage() {
     println!("usage:");
     println!(
-        "  cargo run -p xtask -- e2e [--target <x86_64-linux|aarch64-linux>] [--sysroot <path>] [--runner <cmd...>] [--release] [--list] [case...]"
+        "  cargo run -p xtask -- e2e [--target <x86_64-linux|aarch64-linux>] [--runner <cmd...>] [--release] [--list] [case...]"
+    );
+    println!(
+        "  cargo run -p xtask -- e2e-matrix [--target <x86_64-linux|aarch64-linux>] [--runner <cmd...>] [--release] [--list]"
+    );
+    println!("  cargo run -p xtask -- test-all-platforms");
+    println!("  cargo run -p xtask -- fuzz-front-end [--iterations <count>] [--seed <u64>]");
+    println!("  cargo run -p xtask -- fuzz-mir [--iterations <count>] [--seed <u64>]");
+    println!("  cargo run -p xtask -- benchmark [--quick] [--no-check]");
+    println!(
+        "  cargo run -p xtask -- gc-stress [--iterations <count>] [--target <x86_64-linux|aarch64-linux>] [--runner <cmd...>]"
+    );
+    println!(
+        "  cargo run -p xtask -- release-bundle --target <x86_64-linux|aarch64-linux> [--output <directory>]"
     );
     println!();
     println!("notes:");
     println!(
-        "  - cross-target execution uses the existing runner/toolchain resolution in `ysa-driver`"
+        "  - `e2e` and `e2e-matrix` run the full discovered corpus unless cases are selected explicitly"
     );
-    println!("  - aarch64 runs default to `qemu-aarch64 -L <sysroot>` when given a sysroot");
+    println!("  - aarch64 runs use the runtime discovered from the installed cross toolchain");
     println!("  - `--runner` overrides the default QEMU resolution entirely");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    #[test]
+    fn compiler_module_size_budgets_prevent_monolith_regressions() {
+        let root = workspace_root();
+        let budgets = [
+            ("crates/ysa-sema/src/comptime.rs", 1_300),
+            ("crates/ysa-db/src/lib.rs", 1_200),
+            ("crates/ysa-db/src/module_registry.rs", 75),
+            ("crates/ysa-alloc-runtime/src/lib.rs", 1_100),
+            ("crates/ysa-alloc-runtime/src/allocation.rs", 100),
+            ("crates/ysa-backend-llvm/src/function_lowerer.rs", 900),
+            ("crates/ysa-mir/src/lower.rs", 1_550),
+            ("crates/ysa-runtime/src/eval.rs", 1_850),
+            ("crates/ysa-driver/src/build.rs", 550),
+            ("crates/ysa-driver/src/native_link.rs", 550),
+            ("crates/ysa-driver/src/native_validation.rs", 300),
+            ("crates/ysa-driver/src/toolchain.rs", 275),
+            ("crates/ysa-driver/src/compile.rs", 225),
+            ("std/io/context.ysa", 925),
+            ("std/io/model.ysa", 125),
+            ("std/io/task.ysa", 110),
+            ("std/file.ysa", 800),
+            ("xtask/src/main.rs", 200),
+            ("xtask/src/e2e.rs", 600),
+            ("xtask/src/release_validation.rs", 125),
+        ];
+
+        for (relative_path, maximum_lines) in budgets {
+            let source = read_workspace_file(&root, relative_path);
+            let line_count = source.lines().count();
+            assert!(
+                line_count <= maximum_lines,
+                "architecture budget exceeded: `{relative_path}` has {line_count} lines; maximum is {maximum_lines}"
+            );
+        }
+    }
+
+    #[test]
+    fn extracted_modules_use_explicit_imports() {
+        let root = workspace_root();
+        let modules = [
+            "crates/ysa-sema/src/comptime/lowering.rs",
+            "crates/ysa-sema/src/comptime/instantiate.rs",
+            "crates/ysa-sema/src/comptime/support.rs",
+            "crates/ysa-sema/src/comptime/comptime_collector.rs",
+            "crates/ysa-db/src/completion_context.rs",
+            "crates/ysa-db/src/ide_queries.rs",
+            "crates/ysa-db/src/module_registry.rs",
+            "crates/ysa-alloc-runtime/src/allocation.rs",
+            "crates/ysa-alloc-runtime/src/ffi.rs",
+            "crates/ysa-alloc-runtime/src/stack_maps.rs",
+            "crates/ysa-backend-llvm/src/function_lowerer.rs",
+            "crates/ysa-backend-llvm/src/function_lowerer_alloc.rs",
+            "crates/ysa-backend-llvm/src/function_lowerer_values.rs",
+            "crates/ysa-backend-llvm/src/function_lowerer_rvalue.rs",
+            "crates/ysa-backend-llvm/src/function_lowerer_ops.rs",
+            "crates/ysa-driver/src/compile.rs",
+            "crates/ysa-driver/src/native_link.rs",
+            "crates/ysa-driver/src/native_validation.rs",
+            "crates/ysa-driver/src/toolchain.rs",
+            "std/io/context.ysa",
+            "std/io/model.ysa",
+            "std/io/task.ysa",
+            "xtask/src/e2e.rs",
+            "xtask/src/fuzz.rs",
+            "xtask/src/gc_stress.rs",
+            "xtask/src/platforms.rs",
+            "xtask/src/release.rs",
+            "xtask/src/release_validation.rs",
+            "xtask/src/support.rs",
+        ];
+
+        for relative_path in modules {
+            let source = read_workspace_file(&root, relative_path);
+            assert!(
+                !source.contains("use super::*;"),
+                "extracted module `{relative_path}` must declare its parent-module dependencies explicitly"
+            );
+        }
+    }
+
+    fn workspace_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap_or_else(|| panic!("xtask manifest directory must have a workspace parent"))
+            .to_path_buf()
+    }
+
+    fn read_workspace_file(root: &Path, relative_path: &str) -> String {
+        let path = root.join(relative_path);
+        fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "failed to read architecture input `{}`: {error}",
+                path.display()
+            )
+        })
+    }
 }

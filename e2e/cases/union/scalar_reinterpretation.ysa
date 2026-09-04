@@ -1,0 +1,68 @@
+Pair :: union {
+    as_float : f32,
+    as_int : i32,
+}
+
+Bytes :: union {
+    whole : u16,
+    low : u8,
+}
+
+Wide :: union {
+    byte : u8,
+    wide : u64,
+    half : u16,
+}
+
+pub main :: proc() i64 {
+    match @offsetOf(Wide, "byte") == 0 {
+        false => { return 2 }
+        true => {}
+    }
+    match @offsetOf(Wide, "wide") == 0 {
+        false => { return 3 }
+        true => {}
+    }
+    match @offsetOf(Wide, "half") == 0 {
+        false => { return 4 }
+        true => {}
+    }
+    match @sizeOf(Wide) == 8 {
+        false => { return 5 }
+        true => {}
+    }
+    match @alignOf(Wide) == 8 {
+        false => { return 6 }
+        true => {}
+    }
+    match @sizeOf(Pair) == 4 {
+        false => { return 7 }
+        true => {}
+    }
+    match @alignOf(Pair) == 4 {
+        false => { return 8 }
+        true => {}
+    }
+    pair : mut Pair = Pair.{as_int: 1065353216}
+    float_view := pair.as_float
+    match float_view ==. 1.0 {
+        true => {
+            pair.as_float = 2.0
+            match pair.as_int == 1073741824 {
+                true => {
+                    bytes : mut Bytes = Bytes.{whole: 65535}
+                    low := bytes.low
+                    match low == 255 {
+                        true => {
+                            return 9
+                        }
+                        false => {}
+                    }
+                }
+                false => {}
+            }
+        }
+        false => {}
+    }
+    return 1
+}

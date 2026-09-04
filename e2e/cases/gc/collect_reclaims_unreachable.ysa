@@ -1,0 +1,9 @@
+pub main :: proc() u64 {
+    @withGC()
+    gc :: @createGC()
+    alloc :: gc.allocator()
+    first := alloc.create(i32)
+    second := alloc.create(i32)
+    first = second
+    return gc.collect()
+}

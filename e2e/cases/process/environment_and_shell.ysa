@@ -1,0 +1,118 @@
+std :: @import("std")
+
+invalid_terminal_rejected :: proc(io: std.io.Io) bool {
+    _ = std.terminal.raw_mode(io, -1) catch |err| {
+    return true
+}
+    return false
+}
+
+pub main :: proc() i32 {
+    io :: std.io.sync()
+    name : string = "YSA_E2E_ENV"
+    value : string = "present"
+    alloc :: @createAlloc(.c_alloc)
+    std.env.set(io, name, value, true) catch |err| {
+    return 1
+}
+    check_present : string = "test \"$YSA_E2E_ENV\" = present"
+    present_result :: std.process.run_shell(io, alloc, check_present) catch |err| {
+    return 2
+}
+    loaded :: std.env.get(io, alloc, name) catch |err| {
+    return 16
+}
+    match loaded {
+        .found |bytes| => {
+            match bytes.len == 7 {
+                true => {
+                }
+                false => {
+                    alloc.free(bytes)
+                    return 17
+                }
+            }
+            alloc.free(bytes)
+        }
+        .missing => {
+            return 18
+        }
+    }
+    match present_result.code() {
+        Some(code) => {
+            match code == 0 {
+                true => {
+                }
+                false => {
+                    return 3
+                }
+            }
+        }
+        None => {
+            return 3
+        }
+    }
+    std.env.unset(io, name) catch |err| {
+    return 4
+}
+    command : string = "exit 7"
+    result :: std.process.run_shell(io, alloc, command) catch |err| {
+    return 6
+}
+    match result.code() {
+        Some(code) => {
+            match code == 7 {
+                true => {
+                }
+                false => {
+                    return 8
+                }
+            }
+        }
+        None => {
+            return 9
+        }
+    }
+    arguments :: alloc.alloc(string, 2)
+    arguments[0] = "-c"
+    arguments[1] = "exit 11"
+    executable : string = "/bin/sh"
+    structured :: std.process.command(executable, arguments)
+    structured_result :: structured.run(io, alloc) catch |err| {
+    alloc.free(arguments)
+    return 10
+}
+    alloc.free(arguments)
+    match structured_result.code() {
+        Some(code) => {
+            match code == 11 {
+                true => {
+                }
+                false => {
+                    return 11
+                }
+            }
+        }
+        None => {
+            return 12
+        }
+    }
+    match invalid_terminal_rejected(io) {
+        true => {
+        }
+        false => {
+            return 15
+        }
+    }
+    process_id :: std.process.id(io) catch |err| {
+    return 19
+}
+    match process_id.value > 0 {
+        true => {
+            return 42
+        }
+        false => {
+            return 10
+        }
+    }
+}

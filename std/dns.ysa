@@ -1,0 +1,15 @@
+pub platform :: @import("./platform/dns.ysa")
+
+io :: @import("./io.ysa")
+
+pub Error :: platform.Error
+
+pub resolve_ipv4 :: proc(
+    io_value: io.Io,
+    hostname: string,
+) Error!u32 {
+    io.check_canceled(io_value) catch |err| {
+    return Error.canceled
+}
+    return platform.resolve_ipv4(hostname)
+}

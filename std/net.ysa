@@ -1,0 +1,369 @@
+pub io_module :: @import("./io.ysa")
+io_errors :: @import("./io/error.ysa")
+pub platform :: @import("./platform/net.ysa")
+
+pub any_ipv4 :: 0
+pub loopback_ipv4 :: 2130706433
+
+pub TcpListener :: struct {
+    fd : i32,
+
+    pub local_port :: proc(self: ^mut TcpListener, io: io_module.Io) io_module.Error!u16 {
+        try io_module.check_canceled(io)
+        address : mut platform.backend.SockAddrIn = empty_address()
+        length : mut u32 = 16
+        result :: platform.backend.getsockname(self^.fd, ^address, ^length)
+        match result < 0 {
+            true => {
+                return io_errors.from_result(result)
+            }
+            false => {
+                return platform.backend.ntohs(address.port)
+            }
+        }
+    }
+
+    pub accept :: proc(self: ^mut TcpListener, io: io_module.Io) io_module.Error!TcpStream {
+        address : mut platform.backend.SockAddrIn = empty_address()
+        length : mut u32 = 16
+        accepting : bool = true
+        while accepting {
+            try io_module.check_canceled(io)
+            fd :: platform.backend.accept(self^.fd, ^address, ^length)
+            match fd < 0 {
+                true => {
+                    err :: io_errors.from_result(fd)
+                    match err {
+                        .interrupted => {}
+                        _ => { return err }
+                    }
+                }
+                false => { return TcpStream.{fd: fd} }
+            }
+        }
+        return io_module.Error.unexpected
+    }
+
+    pub wait_readable :: proc(self: ^mut TcpListener, io: io_module.Io, timeout_ms: i32) io_module.Error!bool {
+        return wait_for(io, self^.fd, platform.backend.POLLIN, timeout_ms)
+    }
+
+    pub set_nonblocking :: proc(self: ^mut TcpListener, io: io_module.Io, enabled: bool) io_module.Error!void {
+        return set_nonblocking_fd(io, self^.fd, enabled)
+    }
+
+    pub close :: proc(self: ^mut TcpListener, io: io_module.Io) io_module.Error!void {
+        try io_module.check_canceled(io)
+        result :: platform.backend.close(self^.fd)
+        match result == 0 {
+            true => {
+                self^.fd = -1
+                return
+            }
+            false => {
+                return io_errors.from_result(result)
+            }
+        }
+    }
+}
+
+pub TcpStream :: struct {
+    fd : i32,
+
+    pub read :: proc(self: ^mut TcpStream, io: io_module.Io, out: []mut u8) io_module.Error!u64 {
+        reading : bool = true
+        while reading {
+            try io_module.check_canceled(io)
+            result : platform.Error!u64 = platform.recv(self^.fd, out)
+            match result {
+                .err |err| => {
+                    match err {
+                        .interrupted => {}
+                        _ => { return err }
+                    }
+                }
+                .ok |count| => {
+                    return count
+                }
+            }
+        }
+        return io_module.Error.unexpected
+    }
+
+    pub write :: proc(self: ^mut TcpStream, io: io_module.Io, bytes: []u8) io_module.Error!u64 {
+        writing : bool = true
+        while writing {
+            try io_module.check_canceled(io)
+            result : platform.Error!u64 = platform.send(self^.fd, bytes)
+            match result {
+                .err |err| => {
+                    match err {
+                        .interrupted => {}
+                        _ => { return err }
+                    }
+                }
+                .ok |count| => {
+                    return count
+                }
+            }
+        }
+        return io_module.Error.unexpected
+    }
+
+    pub wait_readable :: proc(self: ^mut TcpStream, io: io_module.Io, timeout_ms: i32) io_module.Error!bool {
+        return wait_for(io, self^.fd, platform.backend.POLLIN, timeout_ms)
+    }
+
+    pub wait_writable :: proc(self: ^mut TcpStream, io: io_module.Io, timeout_ms: i32) io_module.Error!bool {
+        return wait_for(io, self^.fd, platform.backend.POLLOUT, timeout_ms)
+    }
+
+    pub set_nonblocking :: proc(self: ^mut TcpStream, io: io_module.Io, enabled: bool) io_module.Error!void {
+        return set_nonblocking_fd(io, self^.fd, enabled)
+    }
+
+    pub close :: proc(self: ^mut TcpStream, io: io_module.Io) io_module.Error!void {
+        try io_module.check_canceled(io)
+        result :: platform.backend.close(self^.fd)
+        match result == 0 {
+            true => {
+                self^.fd = -1
+                return
+            }
+            false => {
+                return io_errors.from_result(result)
+            }
+        }
+    }
+}
+
+pub UdpReceive :: platform.Datagram
+
+pub UdpSocket :: struct {
+    fd : i32,
+
+    pub local_port :: proc(self: ^mut UdpSocket, io: io_module.Io) io_module.Error!u16 {
+        try io_module.check_canceled(io)
+        address : mut platform.backend.SockAddrIn = empty_address()
+        length : mut u32 = 16
+        result :: platform.backend.getsockname(self^.fd, ^address, ^length)
+        match result < 0 {
+            true => {
+                return io_errors.from_result(result)
+            }
+            false => {
+                return platform.backend.ntohs(address.port)
+            }
+        }
+    }
+
+    pub receive_from :: proc(self: ^mut UdpSocket, io: io_module.Io, out: []mut u8) io_module.Error!UdpReceive {
+        receiving : bool = true
+        while receiving {
+            try io_module.check_canceled(io)
+            result : platform.Error!platform.Datagram = platform.receive_from(self^.fd, out)
+            match result {
+                .err |err| => {
+                    match err {
+                        .interrupted => {}
+                        _ => { return err }
+                    }
+                }
+                .ok |datagram| => {
+                    return datagram
+                }
+            }
+        }
+        return io_module.Error.unexpected
+    }
+
+    pub send_to :: proc(self: ^mut UdpSocket, io: io_module.Io, address: u32, port: u16, bytes: []u8) io_module.Error!u64 {
+        sending : bool = true
+        while sending {
+            try io_module.check_canceled(io)
+            result : platform.Error!u64 = platform.send_to(self^.fd, address, port, bytes)
+            match result {
+                .err |err| => {
+                    match err {
+                        .interrupted => {}
+                        _ => { return err }
+                    }
+                }
+                .ok |count| => {
+                    return count
+                }
+            }
+        }
+        return io_module.Error.unexpected
+    }
+
+    pub wait_readable :: proc(self: ^mut UdpSocket, io: io_module.Io, timeout_ms: i32) io_module.Error!bool {
+        return wait_for(io, self^.fd, platform.backend.POLLIN, timeout_ms)
+    }
+
+    pub wait_writable :: proc(self: ^mut UdpSocket, io: io_module.Io, timeout_ms: i32) io_module.Error!bool {
+        return wait_for(io, self^.fd, platform.backend.POLLOUT, timeout_ms)
+    }
+
+    pub set_nonblocking :: proc(self: ^mut UdpSocket, io: io_module.Io, enabled: bool) io_module.Error!void {
+        return set_nonblocking_fd(io, self^.fd, enabled)
+    }
+
+    pub close :: proc(self: ^mut UdpSocket, io: io_module.Io) io_module.Error!void {
+        try io_module.check_canceled(io)
+        result :: platform.backend.close(self^.fd)
+        match result == 0 {
+            true => {
+                self^.fd = -1
+                return
+            }
+            false => {
+                return io_errors.from_result(result)
+            }
+        }
+    }
+}
+
+pub listen_tcp :: proc(io: io_module.Io, address: u32, port: u16, backlog: i32) io_module.Error!TcpListener {
+    try io_module.check_canceled(io)
+    fd :: platform.backend.socket(platform.backend.AF_INET, platform.backend.SOCK_STREAM, 0)
+    match fd < 0 {
+        true => {
+                return io_errors.from_result(fd)
+        }
+        false => {}
+    }
+    socket_address :: address_ipv4(address, port)
+    result : i32 = platform.backend.bind(fd, ^socket_address, 16)
+    match result < 0 {
+        true => {
+            failure :: io_errors.from_result(result)
+            _ = platform.backend.close(fd)
+            return failure
+        }
+        false => {}
+    }
+    result = platform.backend.listen(fd, backlog)
+    match result < 0 {
+        true => {
+            failure :: io_errors.from_result(result)
+            _ = platform.backend.close(fd)
+            return failure
+        }
+        false => {
+            return TcpListener.{fd: fd}
+        }
+    }
+}
+
+pub connect_tcp :: proc(io: io_module.Io, address: u32, port: u16) io_module.Error!TcpStream {
+    try io_module.check_canceled(io)
+    fd :: platform.backend.socket(platform.backend.AF_INET, platform.backend.SOCK_STREAM, 0)
+    match fd < 0 {
+        true => {
+                return io_errors.from_result(fd)
+        }
+        false => {}
+    }
+    socket_address :: address_ipv4(address, port)
+    result :: platform.backend.connect(fd, ^socket_address, 16)
+    match result < 0 {
+        true => {
+            failure :: io_errors.from_result(result)
+            _ = platform.backend.close(fd)
+            return failure
+        }
+        false => {
+            return TcpStream.{fd: fd}
+        }
+    }
+}
+
+pub bind_udp :: proc(io: io_module.Io, address: u32, port: u16) io_module.Error!UdpSocket {
+    try io_module.check_canceled(io)
+    fd :: platform.backend.socket(platform.backend.AF_INET, platform.backend.SOCK_DGRAM, 0)
+    match fd < 0 {
+        true => {
+                return io_errors.from_result(fd)
+        }
+        false => {}
+    }
+    socket_address :: address_ipv4(address, port)
+    result :: platform.backend.bind(fd, ^socket_address, 16)
+    match result < 0 {
+        true => {
+            failure :: io_errors.from_result(result)
+            _ = platform.backend.close(fd)
+            return failure
+        }
+        false => {
+            return UdpSocket.{fd: fd}
+        }
+    }
+}
+
+wait_for :: proc(io: io_module.Io, fd: i32, events: i16, timeout_ms: i32) io_module.Error!bool {
+    descriptor : mut platform.backend.PollFd = platform.backend.PollFd.{
+        fd: fd,
+        events: events,
+        returned_events: 0,
+    }
+    waiting : bool = true
+    while waiting {
+        try io_module.check_canceled(io)
+        result :: platform.backend.poll(^descriptor, 1, timeout_ms)
+        match result < 0 {
+            true => {
+                err :: io_errors.from_result(result)
+                match err {
+                    .interrupted => {}
+                    _ => { return err }
+                }
+            }
+            false => { return result > 0 }
+        }
+    }
+    return io_module.Error.unexpected
+}
+
+set_nonblocking_fd :: proc(io: io_module.Io, fd: i32, enabled: bool) io_module.Error!void {
+    try io_module.check_canceled(io)
+    flags :: platform.backend.fcntl_getfl(fd)
+    match flags < 0 {
+        true => {
+            return io_errors.from_result(flags)
+        }
+        false => {}
+    }
+    updated : i32 = flags
+    match enabled {
+        true => {
+            updated = flags bOr platform.backend.O_NONBLOCK
+        }
+        false => {
+            updated = flags bAnd -2049
+        }
+    }
+    result :: platform.backend.fcntl_setfl(fd, updated)
+    match result < 0 {
+        true => {
+            return io_errors.from_result(result)
+        }
+        false => {
+            return
+        }
+    }
+}
+
+address_ipv4 :: proc(address: u32, port: u16) platform.backend.SockAddrIn {
+    return platform.backend.SockAddrIn.{
+        family: @intCast(u16, platform.backend.AF_INET),
+        port: platform.backend.htons(port),
+        address: platform.backend.htonl(address),
+        zero: [0, 0, 0, 0, 0, 0, 0, 0],
+    }
+}
+
+empty_address :: proc() platform.backend.SockAddrIn {
+    return address_ipv4(any_ipv4, 0)
+}

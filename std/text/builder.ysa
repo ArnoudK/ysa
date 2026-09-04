@@ -1,0 +1,74 @@
+pub buffer :: @import("../buffer.ysa")
+
+pub Error :: error {
+    invalid_scalar,
+}
+
+pub Builder :: struct {
+    storage : buffer.Buffer,
+
+    pub append_scalar :: proc(self: ^mut Builder, scalar: u32) Error!void {
+        match scalar > 1114111 {
+            true => { return Error.invalid_scalar }
+            false => {}
+        }
+        match scalar < 55296 {
+            true => {}
+            false => {
+                match scalar < 57344 {
+                    true => { return Error.invalid_scalar }
+                    false => {}
+                }
+            }
+        }
+        match scalar < 128 {
+            true => {
+                self^.storage.append_byte(@intCast(u8, scalar))
+                return
+            }
+            false => {}
+        }
+        match scalar < 2048 {
+            true => {
+                self^.storage.append_byte(@intCast(u8, scalar / 64) + 192)
+                self^.storage.append_byte(@intCast(u8, scalar % 64) + 128)
+                return
+            }
+            false => {}
+        }
+        match scalar < 65536 {
+            true => {
+                self^.storage.append_byte(@intCast(u8, scalar / 4096) + 224)
+                self^.storage.append_byte(@intCast(u8, scalar / 64 % 64) + 128)
+                self^.storage.append_byte(@intCast(u8, scalar % 64) + 128)
+                return
+            }
+            false => {}
+        }
+        self^.storage.append_byte(@intCast(u8, scalar / 262144) + 240)
+        self^.storage.append_byte(@intCast(u8, scalar / 4096 % 64) + 128)
+        self^.storage.append_byte(@intCast(u8, scalar / 64 % 64) + 128)
+        self^.storage.append_byte(@intCast(u8, scalar % 64) + 128)
+        return
+    }
+
+    pub append_validated_bytes :: proc(self: ^mut Builder, bytes: []u8) void {
+        self^.storage.append(bytes)
+    }
+
+    pub bytes :: proc(self: Builder) []u8 {
+        return self.storage.bytes()
+    }
+
+    pub clear :: proc(self: ^mut Builder) void {
+        self^.storage.clear()
+    }
+
+    pub deinit :: proc(self: ^mut Builder) void {
+        self^.storage.deinit()
+    }
+}
+
+pub init :: proc(alloc: Allocator) Builder {
+    return Builder.{ storage: buffer.init(alloc) }
+}

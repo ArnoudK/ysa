@@ -1,0 +1,7 @@
+pub main :: proc() i64 {
+    sum : mut i64 = 0
+    for 0..=4 |index| {
+        sum = sum + index
+    }
+    return sum
+}

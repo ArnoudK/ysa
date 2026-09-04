@@ -1,0 +1,415 @@
+pub sys :: @import("./arch.ysa").sys
+types :: @import("./types.ysa")
+
+; Kernel constants shared by every architecture.
+IORING_OFF_SQ_RING :: 0
+IORING_OFF_CQ_RING :: 134217728
+IORING_OFF_SQES :: 268435456
+
+MAP_SHARED :: 1
+MAP_POPULATE :: 32768
+PROT_READ_WRITE :: 3
+
+ENTER_GETEVENTS :: 1
+
+OP_NOP :: 0
+OP_READ :: 22
+OP_WRITE :: 23
+
+SQE_BYTES :: 64
+EINVAL :: 22
+EAGAIN :: 11
+
+pub Cqe :: struct {
+    user_data : u64,
+    result : i32,
+    flags : u32,
+}
+
+pub Ring :: struct {
+    fd : i32,
+    sq_base : ^mut u8,
+    cq_base : ^mut u8,
+    sqes_base : ^mut u8,
+    sq_ring_size : u64,
+    cq_ring_size : u64,
+    sqes_size : u64,
+    sq_entries : u32,
+    sq_mask : u32,
+    cq_mask : u32,
+    sq_tail_off : u64,
+    sq_head_off : u64,
+    sq_array_off : u64,
+    sq_dropped_off : u64,
+    cq_head_off : u64,
+    cq_tail_off : u64,
+    cq_cqes_off : u64,
+
+    pub submit :: proc(self: ^mut Ring) i32 {
+        tail_cell := cell(self^.sq_base, self^.sq_tail_off)
+        head_cell := cell(self^.sq_base, self^.sq_head_off)
+        tail :: @atomicLoad(^tail_cell^.value, .relaxed)
+        head :: @atomicLoad(^head_cell^.value, .acquire)
+        ready :: tail -% head
+        match ready == 0 {
+            true => { return 0 }
+            false => {}
+        }
+        return sys.io_uring_enter(self^.fd, ready, 0, 0, @null(^mut u8), 0)
+    }
+
+    ; Queues a no-op or returns negative EAGAIN when the submission ring is full.
+    pub prep_nop :: proc(self: ^mut Ring, user_data: u64) i32 {
+        index : mut u32 = 0
+        status :: self^.prepare_slot(^index)
+        match status == 0 {
+            true => {}
+            false => { return status }
+        }
+        slot : [*]mut u8 = self^.sqe_slot(index)
+        set_opcode(slot, OP_NOP)
+        set_user_data(slot, user_data)
+        self^.publish_next()
+        return 0
+    }
+
+    ; The writable buffer must remain live until its completion is consumed.
+    pub prep_read :: proc(self: ^mut Ring, fd: i32, buffer: []mut u8, file_offset: u64, user_data: u64) i32 {
+        match buffer.len > 4294967295 {
+            true => { return 0 - EINVAL }
+            false => {}
+        }
+        index : mut u32 = 0
+        status :: self^.prepare_slot(^index)
+        match status == 0 {
+            true => {}
+            false => { return status }
+        }
+        slot : [*]mut u8 = self^.sqe_slot(index)
+        set_opcode(slot, OP_READ)
+        set_fd(slot, fd)
+        write_u64(slot, 8, file_offset)
+        writable : ^mut u8 = @ptrCast(^mut u8, buffer.ptr)
+        address : i64 = sys.pointer_to_int(writable)
+        write_u64(slot, 16, @intCast(u64, address))
+        write_u32(slot, 24, @truncate(u32, buffer.len))
+        set_user_data(slot, user_data)
+        self^.publish_next()
+        return 0
+    }
+
+    ; The readable buffer must remain live until its completion is consumed.
+    pub prep_write :: proc(self: ^mut Ring, fd: i32, buffer: []u8, file_offset: u64, user_data: u64) i32 {
+        match buffer.len > 4294967295 {
+            true => { return 0 - EINVAL }
+            false => {}
+        }
+        index : mut u32 = 0
+        status :: self^.prepare_slot(^index)
+        match status == 0 {
+            true => {}
+            false => { return status }
+        }
+        slot : [*]mut u8 = self^.sqe_slot(index)
+        set_opcode(slot, OP_WRITE)
+        set_fd(slot, fd)
+        write_u64(slot, 8, file_offset)
+        shared : ^u8 = @ptrCast(^u8, buffer.ptr)
+        address : i64 = sys.pointer_to_int(shared)
+        write_u64(slot, 16, @intCast(u64, address))
+        write_u32(slot, 24, @truncate(u32, buffer.len))
+        set_user_data(slot, user_data)
+        self^.publish_next()
+        return 0
+    }
+
+    ; Returns zero and writes one completion, one when no completion was
+    ; produced, or the negative errno returned by io_uring_enter.
+    pub wait_one :: proc(self: ^mut Ring, out: ^mut Cqe) i32 {
+        completed := self^.peek()
+        match completed {
+            Some(cqe) => {
+                out^ = cqe
+                return 0
+            }
+            None => {}
+        }
+        enter :: sys.io_uring_enter(self^.fd, 0, 1, ENTER_GETEVENTS, @null(^mut u8), 0)
+        match enter < 0 {
+            true => { return enter }
+            false => {}
+        }
+        match self^.peek() {
+            Some(cqe) => {
+                out^ = cqe
+                return 0
+            }
+            None => { return 1 }
+        }
+    }
+
+    pub peek :: proc(self: ^mut Ring) ?Cqe {
+        tail_cell := cell(self^.cq_base, self^.cq_tail_off)
+        tail :: @atomicLoad(^tail_cell^.value, .acquire)
+        head_cell := cell(self^.cq_base, self^.cq_head_off)
+        head :: @atomicLoad(^head_cell^.value, .acquire)
+        match head == tail {
+            true => { return None }
+            false => {}
+        }
+        index : u64 = @intCast(u64, head bAnd self^.cq_mask)
+        entry : u64 = self^.cq_cqes_off + index * 16
+        cq_bytes : [*]mut u8 = @ptrCast([*]mut u8, self^.cq_base)
+        user_data_cell := u64_at(cq_bytes, entry)
+        result_cell := i32_at(cq_bytes, entry + 8)
+        flags_cell := u32_at(cq_bytes, entry + 12)
+        return Some(Cqe.{
+            user_data: user_data_cell^,
+            result: result_cell^,
+            flags: flags_cell^,
+        })
+    }
+
+    ; Releases the completion most recently returned by peek or wait_one.
+    pub advance :: proc(self: ^mut Ring) void {
+        head_cell := cell(self^.cq_base, self^.cq_head_off)
+        head :: @atomicLoad(^head_cell^.value, .acquire)
+        @atomicStore(^head_cell^.value, head +% 1, .release)
+    }
+
+    ; Unmaps every ring region and closes the io_uring descriptor.
+    pub deinit :: proc(self: ^mut Ring) void {
+        _ = sys.munmap(self^.sq_base, self^.sq_ring_size)
+        _ = sys.munmap(self^.cq_base, self^.cq_ring_size)
+        _ = sys.munmap(self^.sqes_base, self^.sqes_size)
+        _ = sys.close(self^.fd)
+    }
+
+    flushed :: proc(self: ^Ring) u32 {
+        head_cell := cell(self^.sq_base, self^.sq_head_off)
+        return @atomicLoad(^head_cell^.value, .acquire)
+    }
+
+    prepare_slot :: proc(self: ^Ring, out: ^mut u32) i32 {
+        tail_cell := cell(self^.sq_base, self^.sq_tail_off)
+        head_cell := cell(self^.sq_base, self^.sq_head_off)
+        tail :: @atomicLoad(^tail_cell^.value, .relaxed)
+        head :: @atomicLoad(^head_cell^.value, .acquire)
+        match tail -% head >= self^.sq_entries {
+            true => { return 0 - EAGAIN }
+            false => {}
+        }
+        index :: tail bAnd self^.sq_mask
+        slot :: self^.sqe_slot(index)
+        offset : u64 = 0
+        while offset < SQE_BYTES {
+            slot[offset] = 0
+            offset = offset + 1
+        }
+        out^ = index
+        return 0
+    }
+
+    publish_next :: proc(self: ^Ring) void {
+        tail_cell := cell(self^.sq_base, self^.sq_tail_off)
+        tail :: @atomicLoad(^tail_cell^.value, .relaxed)
+        masked : u32 = tail bAnd self^.sq_mask
+        sq_bytes : [*]mut u8 = @ptrCast([*]mut u8, self^.sq_base)
+        slot_offset : u64 = self^.sq_array_off + @intCast(u64, masked) * 4
+        array_slot := u32_at(sq_bytes, slot_offset)
+        array_slot^ = masked
+        @atomicStore(^tail_cell^.value, tail +% 1, .release)
+    }
+
+    sqe_slot :: proc(self: ^Ring, index: u32) [*]mut u8 {
+        bytes : [*]mut u8 = @ptrCast([*]mut u8, self^.sqes_base)
+        start : u64 = @intCast(u64, index) * SQE_BYTES
+        first : ^mut u8 = @ptrCast(^mut u8, ^bytes[start])
+        return @ptrCast([*]mut u8, first)
+    }
+
+}
+
+set_opcode :: proc(slot: [*]mut u8, opcode: u32) void {
+    byte : ^mut u8 = @ptrCast(^mut u8, ^slot[0])
+    byte^ = @truncate(u8, opcode)
+}
+
+set_fd :: proc(slot: [*]mut u8, fd: i32) void {
+    word : ^mut i32 = @ptrCast(^mut i32, ^slot[4])
+    word^ = fd
+}
+
+set_user_data :: proc(slot: [*]mut u8, user_data: u64) void {
+    word : ^mut u64 = u64_at(slot, 32)
+    word^ = user_data
+}
+
+cell :: proc(base: ^mut u8, offset: u64) ^mut types.AtomicU32 {
+    bytes : [*]mut u8 = @ptrCast([*]mut u8, base)
+    raw : ^mut u8 = @ptrCast(^mut u8, ^bytes[offset])
+    return @ptrCast(^mut types.AtomicU32, raw)
+}
+
+u32_at :: proc(base: [*]mut u8, offset: u64) ^mut u32 {
+    return @ptrCast(^mut u32, ^base[offset])
+}
+
+u64_at :: proc(base: [*]mut u8, offset: u64) ^mut u64 {
+    return @ptrCast(^mut u64, ^base[offset])
+}
+
+i32_at :: proc(base: [*]mut u8, offset: u64) ^mut i32 {
+    return @ptrCast(^mut i32, ^base[offset])
+}
+
+i32_at_mut :: proc(base: [*]mut u8, offset: u64) ^mut i32 {
+    return @ptrCast(^mut i32, ^base[offset])
+}
+
+write_u32 :: proc(slot: [*]mut u8, offset: u64, value: u32) void {
+    word : ^mut u32 = @ptrCast(^mut u32, ^slot[offset])
+    word^ = value
+}
+
+write_u64 :: proc(slot: [*]mut u8, offset: u64, value: u64) void {
+    word : ^mut u64 = @ptrCast(^mut u64, ^slot[offset])
+    word^ = value
+}
+
+take_region :: proc(fd: i32, length: u64, ring_offset: u64) i64 {
+    return sys.mmap(@null(^mut u8), length, PROT_READ_WRITE, MAP_SHARED bOr MAP_POPULATE, fd, @intCast(i64, ring_offset))
+}
+
+; Returns an inert ring value suitable for init.
+pub zero :: proc() Ring {
+    return Ring.{
+        fd: -1,
+        sq_base: @null(^mut u8),
+        cq_base: @null(^mut u8),
+        sqes_base: @null(^mut u8),
+        sq_ring_size: 0,
+        cq_ring_size: 0,
+        sqes_size: 0,
+        sq_entries: 0,
+        sq_mask: 0,
+        cq_mask: 0,
+        sq_tail_off: 0,
+        sq_head_off: 0,
+        sq_array_off: 0,
+        sq_dropped_off: 0,
+        cq_head_off: 0,
+        cq_tail_off: 0,
+        cq_cqes_off: 0,
+    }
+}
+
+; Creates and maps a ring, returning zero or a negative kernel errno.
+pub init :: proc(entries: u32, out: ^mut Ring) i32 {
+    params : mut types.IoUringParams = zero_params()
+    fd :: sys.io_uring_setup(entries, ^params)
+    match fd < 0 {
+        true => { return fd }
+        false => {}
+    }
+
+    sq_ring_size :: @intCast(u64, params.sq_off.array) + @intCast(u64, params.sq_entries) * 4
+    cq_ring_size :: @intCast(u64, params.cq_off.cqes) + @intCast(u64, params.cq_entries) * 16
+    sqes_size :: @intCast(u64, params.sq_entries) * SQE_BYTES
+
+    sq_mapping :: take_region(fd, sq_ring_size, IORING_OFF_SQ_RING)
+    match sys.is_error(sq_mapping) {
+        true => {
+            _ = sys.close(fd)
+            return @truncate(i32, sq_mapping)
+        }
+        false => {}
+    }
+    sq_base : ^mut u8 = sys.int_to_pointer(sq_mapping)
+    cq_mapping :: take_region(fd, cq_ring_size, IORING_OFF_CQ_RING)
+    match sys.is_error(cq_mapping) {
+        true => {
+            _ = sys.munmap(sq_base, sq_ring_size)
+            _ = sys.close(fd)
+            return @truncate(i32, cq_mapping)
+        }
+        false => {}
+    }
+    cq_base : ^mut u8 = sys.int_to_pointer(cq_mapping)
+    sqes_mapping :: take_region(fd, sqes_size, IORING_OFF_SQES)
+    match sys.is_error(sqes_mapping) {
+        true => {
+            _ = sys.munmap(sq_base, sq_ring_size)
+            _ = sys.munmap(cq_base, cq_ring_size)
+            _ = sys.close(fd)
+            return @truncate(i32, sqes_mapping)
+        }
+        false => {}
+    }
+    sqes_base : ^mut u8 = sys.int_to_pointer(sqes_mapping)
+
+    ; On current kernels every sq_off and cq_off entry is a byte offset into
+    ; the mapped ring, so masks and entry counts are read from ring memory.
+    sq_bytes : [*]mut u8 = @ptrCast([*]mut u8, sq_base)
+    cq_bytes : [*]mut u8 = @ptrCast([*]mut u8, cq_base)
+    sq_mask_ptr : ^mut u32 = u32_at(sq_bytes, @intCast(u64, params.sq_off.ring_mask))
+    cq_mask_ptr : ^mut u32 = u32_at(cq_bytes, @intCast(u64, params.cq_off.ring_mask))
+    sq_mask : u32 = sq_mask_ptr^
+    cq_mask : u32 = cq_mask_ptr^
+
+    out^ = Ring.{
+        fd: fd,
+        sq_base: sq_base,
+        cq_base: cq_base,
+        sqes_base: sqes_base,
+        sq_ring_size: sq_ring_size,
+        cq_ring_size: cq_ring_size,
+        sqes_size: sqes_size,
+        sq_entries: params.sq_entries,
+        sq_mask: sq_mask,
+        cq_mask: cq_mask,
+        sq_tail_off: @intCast(u64, params.sq_off.tail),
+        sq_head_off: @intCast(u64, params.sq_off.head),
+        sq_array_off: @intCast(u64, params.sq_off.array),
+        sq_dropped_off: @intCast(u64, params.sq_off.dropped),
+        cq_head_off: @intCast(u64, params.cq_off.head),
+        cq_tail_off: @intCast(u64, params.cq_off.tail),
+        cq_cqes_off: @intCast(u64, params.cq_off.cqes),
+    }
+    return 0
+}
+
+pub zero_params :: proc() types.IoUringParams {
+    return types.IoUringParams.{
+        sq_entries: 0,
+        cq_entries: 0,
+        flags: 0,
+        sq_thread_cpu: 0,
+        sq_thread_idle: 0,
+        features: 0,
+        wq_fd: 0,
+        resv: [0, 0, 0],
+        sq_off: types.IoUringSqOffset.{
+            head: 0,
+            tail: 0,
+            ring_mask: 0,
+            ring_entries: 0,
+            flags: 0,
+            dropped: 0,
+            array: 0,
+            resv1: 0,
+            user_addr: 0,
+        },
+        cq_off: types.IoUringCqOffset.{
+            head: 0,
+            tail: 0,
+            ring_mask: 0,
+            ring_entries: 0,
+            overflow: 0,
+            cqes: 0,
+            flags: 0,
+            resv1: 0,
+            user_addr: 0,
+        },
+    }
+}

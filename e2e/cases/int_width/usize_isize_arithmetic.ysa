@@ -1,0 +1,21 @@
+pub main :: proc() i64 {
+    values : [4]usize = [10, 20, 30, 40]
+    total : usize = 0
+    for 0..<4 |index| {
+        total = total + values[index]
+    }
+    signed : isize = -15
+    scaled : isize = signed * 2
+    match scaled == -30 {
+        true => {
+            match total == 100 {
+                true => {
+                    return 7
+                }
+                false => {}
+            }
+        }
+        false => {}
+    }
+    return 1
+}

@@ -1,0 +1,41 @@
+current :: @import("./current.ysa")
+backend :: current.sync
+
+pub Mutex :: backend.Mutex
+pub Condition :: backend.Condition
+
+pub mutex_create :: proc(alloc: Allocator, out: ^mut ^mut Mutex) i32 {
+    return backend.mutex_create(alloc, out)
+}
+
+pub mutex_destroy :: proc(alloc: Allocator, mutex: ^mut Mutex) i32 {
+    return backend.mutex_destroy(alloc, mutex)
+}
+
+pub mutex_lock :: proc(mutex: ^mut Mutex) i32 {
+    return backend.mutex_lock(mutex)
+}
+
+pub mutex_unlock :: proc(mutex: ^mut Mutex) i32 {
+    return backend.mutex_unlock(mutex)
+}
+
+pub condition_create :: proc(alloc: Allocator, out: ^mut ^mut Condition) i32 {
+    return backend.condition_create(alloc, out)
+}
+
+pub condition_destroy :: proc(alloc: Allocator, condition: ^mut Condition) i32 {
+    return backend.condition_destroy(alloc, condition)
+}
+
+pub condition_wait :: proc(condition: ^mut Condition, mutex: ^mut Mutex) i32 {
+    return backend.condition_wait(condition, mutex)
+}
+
+pub condition_signal :: proc(condition: ^mut Condition) i32 {
+    return backend.condition_signal(condition)
+}
+
+pub condition_broadcast :: proc(condition: ^mut Condition) i32 {
+    return backend.condition_broadcast(condition)
+}

@@ -1,0 +1,83 @@
+std :: @import("std")
+
+rejects_hostname :: proc(
+    io_value: std.io.Io,
+    hostname: string,
+) bool {
+    result : std.dns.Error!u32 = std.dns.resolve_ipv4(io_value, hostname)
+    match result {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                    return true
+                }
+                _ => {
+                    return false
+                }
+            }
+        }
+        .ok |_| => {
+            return false
+        }
+    }
+}
+
+pub run :: proc() i32 {
+    io_value :: std.io.sync()
+    address := std.dns.resolve_ipv4(io_value, "localhost") catch |_| {
+    return 1
+}
+    match address == std.net.loopback_ipv4 {
+        true => {
+        }
+        false => {
+            return 2
+        }
+    }
+    uppercase := std.dns.resolve_ipv4(io_value, "LOCALHOST") catch |_| {
+    return 3
+}
+    match uppercase == std.net.loopback_ipv4 {
+        true => {
+        }
+        false => {
+            return 4
+        }
+    }
+    match rejects_hostname(io_value, "") {
+        true => {
+        }
+        false => {
+            return 5
+        }
+    }
+    match rejects_hostname(io_value, "bad\0name") {
+        true => {
+        }
+        false => {
+            return 6
+        }
+    }
+    match rejects_hostname(io_value, "bad..name") {
+        true => {
+        }
+        false => {
+            return 7
+        }
+    }
+    match rejects_hostname(io_value, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test") {
+        true => {
+        }
+        false => {
+            return 8
+        }
+    }
+    match rejects_hostname(io_value, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee") {
+        true => {
+            return 0
+        }
+        false => {
+            return 9
+        }
+    }
+}

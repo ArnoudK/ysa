@@ -1,0 +1,59 @@
+pub platform :: @import("../platform/time.ysa")
+
+pub Clock :: tag {
+    real : void,
+    awake : void,
+    boot : void,
+    cpu_process : void,
+    cpu_thread : void,
+}
+
+pub Duration :: struct {
+    nanoseconds : i64,
+}
+
+pub Timestamp :: struct {
+    clock : Clock,
+    nanoseconds : i64,
+}
+
+pub Timeout :: tag {
+    none : void,
+    duration : Duration,
+    deadline : Timestamp,
+}
+
+pub clock_id :: proc(clock: Clock) i32 {
+    match clock {
+        .real => {
+            return platform.CLOCK_REALTIME
+        }
+        .awake => {
+            return platform.CLOCK_MONOTONIC
+        }
+        .boot => {
+            return platform.CLOCK_BOOTTIME
+        }
+        .cpu_process => {
+            return platform.CLOCK_PROCESS_CPUTIME_ID
+        }
+        .cpu_thread => {
+            return platform.CLOCK_THREAD_CPUTIME_ID
+        }
+    }
+}
+
+pub empty_timespec :: proc() platform.Timespec {
+    return platform.Timespec.{
+        seconds: 0,
+        nanoseconds: 0,
+    }
+}
+
+pub timespec_from_nanoseconds :: proc(nanoseconds: i64) platform.Timespec {
+    billion : i64 = 1000000000
+    return platform.Timespec.{
+        seconds: nanoseconds / billion,
+        nanoseconds: nanoseconds % billion,
+    }
+}

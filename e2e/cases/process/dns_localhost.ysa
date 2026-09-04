@@ -1,0 +1,17 @@
+std :: @import("std")
+
+pub main :: proc() i32 {
+    io :: std.io.sync()
+    hostname : string = "localhost"
+    address :: std.dns.resolve_ipv4(io, hostname) catch |err| {
+        return 1
+    }
+    match address == std.net.loopback_ipv4 {
+        true => {
+            return 42
+        }
+        false => {
+            return 2
+        }
+    }
+}

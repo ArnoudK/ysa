@@ -1,0 +1,30 @@
+[package]
+name = "ysa-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+ysa-sema = { path = "../crates/ysa-sema" }
+ysa-syntax = { path = "../crates/ysa-syntax" }
+
+[[bin]]
+name = "parser"
+path = "fuzz_targets/parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "typechecker"
+path = "fuzz_targets/typechecker.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

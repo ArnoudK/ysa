@@ -1,0 +1,65 @@
+pub platform :: @import("./platform/terminal.ysa")
+io :: @import("./io.ysa")
+
+pub Error :: error {
+    canceled,
+    system,
+}
+
+pub RawMode :: struct {
+    fd : i32,
+    original : platform.backend.Termios,
+
+    pub restore :: proc(self: ^mut RawMode, io_value: io.Io) Error!void {
+        result :: platform.backend.tcsetattr(self^.fd, platform.backend.TCSANOW, ^self^.original)
+        match result == 0 {
+            true => {
+                return
+            }
+            false => {
+                return Error.system
+            }
+        }
+    }
+}
+
+pub is_terminal :: proc(io_value: io.Io, fd: i32) Error!bool {
+    io.check_canceled(io_value) catch |err| { return Error.canceled }
+    return platform.backend.isatty(fd) == 1
+}
+
+pub raw_mode :: proc(io_value: io.Io, fd: i32) Error!RawMode {
+    io.check_canceled(io_value) catch |err| { return Error.canceled }
+    original : mut platform.backend.Termios = empty_termios()
+    result : i32 = platform.backend.tcgetattr(fd, ^original)
+    match result == 0 {
+        true => {}
+        false => {
+            return Error.system
+        }
+    }
+    raw : mut platform.backend.Termios = original
+    platform.backend.cfmakeraw(^raw)
+    result = platform.backend.tcsetattr(fd, platform.backend.TCSANOW, ^raw)
+    match result == 0 {
+        true => {
+            return RawMode.{fd: fd, original: original}
+        }
+        false => {
+            return Error.system
+        }
+    }
+}
+
+empty_termios :: proc() platform.backend.Termios {
+    return platform.backend.Termios.{
+        input_flags: 0,
+        output_flags: 0,
+        control_flags: 0,
+        local_flags: 0,
+        line: 0,
+        control_chars: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        input_speed: 0,
+        output_speed: 0,
+    }
+}

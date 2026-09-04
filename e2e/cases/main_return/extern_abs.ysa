@@ -1,0 +1,5 @@
+pub abs :: @extern(.c, "abs", proc(value: i32) i32)
+
+pub main :: proc() i32 {
+    return abs(-7)
+}

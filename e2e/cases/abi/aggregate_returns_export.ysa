@@ -1,0 +1,55 @@
+Bytes3 :: struct {
+    a: u8,
+    b: u8,
+    c: u8,
+}
+
+Triple :: struct {
+    a: u32,
+    b: u32,
+    c: u32,
+}
+
+Hfa4 :: struct {
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+}
+
+Mixed :: struct {
+    scale: f64,
+    code: i32,
+}
+
+Large :: struct {
+    a: u64,
+    b: u64,
+    c: u64,
+}
+
+@export(.c, "ysa_make_bytes3", make_bytes3)
+@export(.c, "ysa_make_triple", make_triple)
+@export(.c, "ysa_make_hfa4", make_hfa4)
+@export(.c, "ysa_make_mixed", make_mixed)
+@export(.c, "ysa_make_large", make_large)
+
+make_bytes3 :: proc() Bytes3 {
+    return Bytes3.{ a: 1, b: 2, c: 3 }
+}
+
+make_triple :: proc() Triple {
+    return Triple.{ a: 10, b: 20, c: 30 }
+}
+
+make_hfa4 :: proc() Hfa4 {
+    return Hfa4.{ a: 1.0, b: 2.0, c: 3.0, d: 4.0 }
+}
+
+make_mixed :: proc() Mixed {
+    return Mixed.{ scale: 2.5, code: 9 }
+}
+
+make_large :: proc() Large {
+    return Large.{ a: 100, b: 200, c: 300 }
+}

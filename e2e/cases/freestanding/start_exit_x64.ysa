@@ -1,0 +1,14 @@
+@export(.c, "_start", start)
+
+start :: proc() void {
+    @asm(
+        [
+            "movq $$60, %rax",
+            "xorl %edi, %edi",
+            "syscall",
+        ],
+        clobber ("rcx"),
+        clobber ("r11"),
+        noreturn,
+    )
+}

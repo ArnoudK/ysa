@@ -1,0 +1,58 @@
+raylib :: @import("./raylib.ysa")
+Color :: raylib.Color
+Rectangle :: raylib.Rectangle
+
+main :: proc() i32 {
+    title : string = "ysa raylib input demo"
+    background : Color = raylib.color_from_hex(219025663)
+    player_color : Color = raylib.color_from_hex(404232447)
+    text_color : Color = raylib.color_from_hex(3928694783)
+    player : mut Rectangle = raylib.rect(420.0, 220.0, 120.0, 90.0)
+    speed : f32 = 240.0
+
+    raylib.init_window(960, 540, title)
+    raylib.set_target_fps(60)
+
+    while not raylib.window_should_close() {
+        dt : f32 = raylib.get_frame_time()
+
+        match raylib.is_key_down(raylib.key_right()) {
+            true => {
+                player.x = player.x +. speed *. dt
+            }
+            false => {}
+        }
+
+        match raylib.is_key_down(raylib.key_left()) {
+            true => {
+                player.x = player.x -. speed *. dt
+            }
+            false => {}
+        }
+
+        match raylib.is_key_down(raylib.key_down()) {
+            true => {
+                player.y = player.y +. speed *. dt
+            }
+            false => {}
+        }
+
+        match raylib.is_key_down(raylib.key_up()) {
+            true => {
+                player.y = player.y -. speed *. dt
+            }
+            false => {}
+        }
+
+        raylib.begin_drawing()
+        raylib.clear_background(background)
+        raylib.draw_text("move with arrow keys", 24, 24, 24, text_color)
+        raylib.draw_text("this example uses Rectangle, f32, and input", 24, 56, 18, text_color)
+        raylib.draw_rectangle_rec(player, player_color)
+        raylib.draw_rectangle_lines_ex(player, 3.0, text_color)
+        raylib.end_drawing()
+    }
+
+    raylib.close_window()
+    return 0
+}

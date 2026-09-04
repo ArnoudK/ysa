@@ -1,0 +1,6 @@
+src/**
+tsconfig.json
+vite.config.ts
+pnpm-lock.yaml
+pnpm-workspace.yaml
+**/*.map

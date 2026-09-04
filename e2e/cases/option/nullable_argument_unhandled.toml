@@ -1,0 +1,5 @@
+kind = "compile_error"
+messages = [
+  "Expected `i32`. Found nullable `?i32` instead. Handle `?T` with `match` first.",
+  "/e2e/cases/option/nullable_argument_unhandled.ysa:5:11: error:",
+]

@@ -1,7 +1,0 @@
-main :: proc(args: []string) u64 {
-    count : u64 = 0
-    for args |index, item| {
-        count = index + 1
-    }
-    return count
-}

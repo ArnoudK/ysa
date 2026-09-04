@@ -1,0 +1,6 @@
+std :: @import("std")
+tool :: @import("./tool.ysa")
+
+pub main :: proc(arguments: []string) i32 {
+    return tool.run(arguments, std.io.sync(), std.mem.c_allocator)
+}

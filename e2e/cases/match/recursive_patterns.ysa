@@ -1,0 +1,25 @@
+pub Payload :: struct {
+    code : i32,
+}
+
+pub Message :: tag {
+    payload : Payload,
+    empty : void,
+}
+
+pub main :: proc() i32 {
+    payload : Payload = Payload.{ code: 42 }
+    message : Message = Message.payload{payload}
+    value : ?Message = Some(message)
+    match value {
+        Some(.payload |{ code: code }|) if code == 42 => {
+            return code
+        }
+        Some(_) => {
+            return 1
+        }
+        None => {
+            return 2
+        }
+    }
+}

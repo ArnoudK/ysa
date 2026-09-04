@@ -1,0 +1,9 @@
+pub main :: proc() i32 {
+    alloc :: @createAlloc(.c_alloc)
+    items :: alloc.alloc(i32, 2)
+    first : ^mut i32 = ^items[0]
+    first^ = 41
+    value :: items[0]
+    alloc.free(items)
+    return value
+}

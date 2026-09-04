@@ -1,0 +1,5 @@
+pub Counter :: struct {
+    pub answer :: proc() i32 {
+        return 42
+    }
+}

@@ -1,0 +1,4 @@
+stdout = "alpha.txt\nbeta.txt\n"
+args = ["examples/tests/fixtures/file_indexer"]
+interpreter = false
+interpreter_reason = "the MIR runtime does not execute native file operations"

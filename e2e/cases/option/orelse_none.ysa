@@ -1,0 +1,5 @@
+pub main :: proc() i32 {
+    maybe : ?i32 = None
+    value := maybe orelse 2
+    return value
+}

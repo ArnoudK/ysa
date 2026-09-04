@@ -1,0 +1,26 @@
+current :: @import("./current.ysa")
+
+backend :: current.environment
+
+pub Error :: backend.Error
+
+pub Value :: backend.Value
+
+pub get :: proc(
+    alloc: Allocator,
+    name: string,
+) Error!Value {
+    return backend.get(alloc, name)
+}
+
+pub set :: proc(
+    name: string,
+    value: string,
+    overwrite: bool,
+) Error!void {
+    return backend.set(name, value, overwrite)
+}
+
+pub unset :: proc(name: string) Error!void {
+    return backend.unset(name)
+}

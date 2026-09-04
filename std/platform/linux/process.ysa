@@ -1,0 +1,232 @@
+pub sys :: @import("./arch.ysa").sys
+
+environment :: @import("./environment.ysa")
+
+linux_result :: @import("./result.ysa")
+
+pub Error :: linux_result.Error
+
+pub ProcessId :: struct {
+    value : u32,
+}
+
+pub ParentId :: tag {
+    none : void,
+    known : ProcessId,
+}
+
+pub WaitResult :: struct {
+    process : ProcessId,
+    raw_status : i32,
+}
+
+ArgumentPointer :: struct {
+    value : [*]u8,
+}
+
+pub getpid :: proc() Error!ProcessId {
+    raw : i32 = sys.getpid()
+    match raw > 0 {
+        true => {
+            return ProcessId.{
+    value: @intCast(u32, raw),
+}
+        }
+        false => {
+            return Error.unexpected
+        }
+    }
+}
+
+pub getppid :: proc() Error!ParentId {
+    raw : i32 = sys.getppid()
+    match raw < 0 {
+        true => {
+            return linux_result.from_result(@intCast(i64, raw))
+        }
+        false => {
+        }
+    }
+    match raw == 0 {
+        true => {
+            return ParentId.none{}
+        }
+        false => {
+            return ParentId.known{ProcessId.{
+    value: @intCast(u32, raw),
+}}
+        }
+    }
+}
+
+pub spawn :: proc(
+    executable: string,
+    arguments: []string,
+    alloc: Allocator,
+) Error!ProcessId {
+    match contains_nul(executable) {
+        true => {
+            return Error.invalid_argument
+        }
+        false => {
+        }
+    }
+    match executable.len >= 9223372036854775807 {
+        true => {
+            return Error.invalid_argument
+        }
+        false => {
+        }
+    }
+    match arguments.len > 1152921504606846973 {
+        true => {
+            return Error.invalid_argument
+        }
+        false => {
+        }
+    }
+    byte_count : mut u64 = executable.len + 1
+    index : u64 = 0
+    while index < arguments.len {
+        argument :: arguments[index]
+        match contains_nul(argument) {
+            true => {
+                return Error.invalid_argument
+            }
+            false => {
+            }
+        }
+        match argument.len >= 9223372036854775807 - byte_count {
+            true => {
+                return Error.invalid_argument
+            }
+            false => {
+                byte_count = byte_count + argument.len + 1
+            }
+        }
+        index = index + 1
+    }
+    storage : mut []mut u8 = alloc.alloc(u8, byte_count)
+    storage_pointer : ^u8 = @ptrCast(^u8, storage.ptr)
+    match sys.pointer_to_int(storage_pointer) == 0 {
+        true => {
+            return Error.out_of_memory
+        }
+        false => {
+        }
+    }
+    pointers : mut []mut ArgumentPointer = alloc.alloc(ArgumentPointer, arguments.len + 2)
+    pointers_pointer : ^u8 = @ptrCast(^u8, pointers.ptr)
+    match sys.pointer_to_int(pointers_pointer) == 0 {
+        true => {
+            alloc.free(storage)
+            return Error.out_of_memory
+        }
+        false => {
+        }
+    }
+    offset : u64 = 0
+    pointers[0] = ArgumentPointer.{
+    value: @ptrCast([*]u8, ^storage[offset]),
+}
+    copy_index : u64 = 0
+    while copy_index < executable.len {
+        storage[offset] = executable.ptr[copy_index]
+        offset = offset + 1
+        copy_index = copy_index + 1
+    }
+    storage[offset] = 0
+    offset = offset + 1
+    index = 0
+    while index < arguments.len {
+        pointers[index + 1] = ArgumentPointer.{
+    value: @ptrCast([*]u8, ^storage[offset]),
+}
+        argument :: arguments[index]
+        copy_index = 0
+        while copy_index < argument.len {
+            storage[offset] = argument.ptr[copy_index]
+            offset = offset + 1
+            copy_index = copy_index + 1
+        }
+        storage[offset] = 0
+        offset = offset + 1
+        index = index + 1
+    }
+    pointers[arguments.len + 1] = ArgumentPointer.{
+    value: @null([*]u8),
+}
+    shared_path : ^u8 = @ptrCast(^u8, pointers[0].value)
+    argument_bytes : ^mut u8 = @ptrCast(^mut u8, pointers.ptr)
+    child := environment.fork_execve(shared_path, argument_bytes) catch |err| {
+    alloc.free(storage)
+    alloc.free(pointers)
+    return err
+}
+    alloc.free(storage)
+    alloc.free(pointers)
+    return ProcessId.{
+    value: child,
+}
+}
+
+contains_nul :: proc(value: string) bool {
+    index : u64 = 0
+    while index < value.len {
+        match value.ptr[index] == 0 {
+            true => {
+                return true
+            }
+            false => {
+                index = index + 1
+            }
+        }
+    }
+    return false
+}
+
+pub waitpid :: proc(pid: ProcessId) Error!WaitResult {
+    match pid.value == 0 {
+        true => {
+            return Error.invalid_argument
+        }
+        false => {
+        }
+    }
+    match pid.value > 2147483647 {
+        true => {
+            return Error.invalid_argument
+        }
+        false => {
+        }
+    }
+    status : mut i32 = 0
+    raw :: sys.wait4(@intCast(i32, pid.value), ^status, 0)
+    match raw < 0 {
+        true => {
+            return linux_result.from_result(@intCast(i64, raw))
+        }
+        false => {
+        }
+    }
+    match raw == @intCast(i32, pid.value) {
+        true => {
+            return WaitResult.{
+    process: pid,
+    raw_status: status,
+}
+        }
+        false => {
+            return Error.unexpected
+        }
+    }
+}
+
+pub exit :: proc(status: i32) void {
+    sys.exit_group(status)
+}
+
+pub abort :: proc() void {
+    _ = sys.kill(sys.getpid(), 6)
+    sys.exit_group(134)
+}

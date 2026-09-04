@@ -1,0 +1,27 @@
+pub main :: proc() i32 {
+    counter : mut @atomic(i32) = @atomicInit(i32, 10)
+    first : i32 = @atomicFetchAdd(^counter, 5, .relaxed)
+    observed : i32 = @atomicCompareExchange(^counter, 15, 39, .acq_rel, .acquire)
+    exchanged : i32 = @atomicExchange(^counter, 40, .seq_cst)
+    before_or : i32 = @atomicFetchOr(^counter, 2, .acq_rel)
+    before_sub : i32 = @atomicFetchSub(^counter, 2, .relaxed)
+    before_and : i32 = @atomicFetchAnd(^counter, 63, .seq_cst)
+    before_xor : i32 = @atomicFetchXor(^counter, 2, .acquire)
+    @atomicStore(^counter, 42, .release)
+    loaded : i32 = @atomicLoad(^counter, .acquire)
+
+    flag : mut @atomic(bool) = @atomicInit(bool, true)
+    was_true : bool = @atomicFetchXor(^flag, true, .seq_cst)
+    @atomicStore(^flag, true, .release)
+    before_flag_and : bool = @atomicFetchAnd(^flag, false, .acq_rel)
+    before_flag_or : bool = @atomicFetchOr(^flag, true, .relaxed)
+    flag_value : bool = @atomicLoad(^flag, .acquire)
+
+    first_target : mut i32 = 1
+    second_target : mut i32 = 2
+    pointer_value : mut @atomic(^mut i32) = @atomicInit(^mut i32, ^first_target)
+    previous_pointer : ^mut i32 = @atomicExchange(^pointer_value, ^second_target, .seq_cst)
+    loaded_pointer : ^mut i32 = @atomicLoad(^pointer_value, .acquire)
+
+    return loaded + first - observed + exchanged - before_or + before_sub - before_and + before_xor + previous_pointer^ + loaded_pointer^
+}

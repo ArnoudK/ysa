@@ -1,0 +1,416 @@
+use super::helpers::*;
+use crate::*;
+
+#[test]
+fn target_and_link_builtins_typecheck_inside_comptime_proc_matches() {
+    let source = r#"
+            builtin :: @import("builtin")
+
+            select_link :: comptime proc() Link {
+                match builtin.target.kind {
+                    .native => {
+                        return @systemLibrary("m")
+                    }
+                    .javascript => {
+                        return @jsModule("fs")
+                    }
+                }
+            }
+
+            main :: proc() i32 {
+                return 0
+            }
+        "#;
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let Decl::Proc(proc) = &analyzed.module.decls[1] else {
+        panic!("expected comptime proc");
+    };
+    assert!(proc.comptime);
+    assert_eq!(proc.return_type, Type::Link);
+
+    let Stmt::Match { value, arms, .. } = &proc.body.statements[0] else {
+        panic!("expected match statement");
+    };
+    assert_eq!(value.ty.display(), "Kind");
+    assert_eq!(arms.len(), 2);
+
+    let Stmt::Return {
+        value: Some(native_expr),
+        ..
+    } = &arms[0].block.statements[0]
+    else {
+        panic!("expected native return");
+    };
+    assert_eq!(native_expr.ty, Type::Link);
+
+    let Stmt::Return {
+        value: Some(js_expr),
+        ..
+    } = &arms[1].block.statements[0]
+    else {
+        panic!("expected javascript return");
+    };
+    assert_eq!(js_expr.ty, Type::Link);
+}
+#[test]
+fn comptime_matches_options_recursive_payloads_fields_and_guards() {
+    let source = r"
+        Payload :: struct { code: i32 }
+        Message :: tag { payload: Payload, empty: void }
+
+        Choose :: comptime proc(value: ?Message) type {
+            match value {
+                Some(.payload |{ code: code }|) if code == 7 => {
+                    return struct { selected: i32 }
+                }
+                Some(_) => {
+                    return struct { selected: u32 }
+                }
+                None => {
+                    return struct { selected: bool }
+                }
+            }
+        }
+
+        Holder :: struct {
+            value: Choose(Some(Message.payload{Payload.{ code: 7 }}))
+        }
+    ";
+
+    let parsed = parse(source);
+    let choose_syntax = parsed
+        .module
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syntax::ItemSyntax::Proc(proc) if proc.name == "Choose" => Some(proc),
+            _ => None,
+        })
+        .required_with("expected Choose syntax");
+    assert!(matches!(
+        choose_syntax.body.statements.first(),
+        Some(syntax::StmtSyntax::Match(_))
+    ));
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let selected = analyzed
+        .module
+        .decls
+        .iter()
+        .find_map(|decl| match decl {
+            Decl::Struct(item)
+                if item.generated_identity.is_some()
+                    && item.fields.iter().any(|field| field.name == "selected") =>
+            {
+                item.fields.iter().find(|field| field.name == "selected")
+            }
+            _ => None,
+        })
+        .required_with("expected generated selected field");
+    assert_eq!(selected.ty, Type::I32);
+}
+
+#[test]
+fn comptime_matches_error_union_payloads_and_guards() {
+    let source = r"
+        Failure :: error { bad }
+
+        Choose :: comptime proc(value: Failure!i32) type {
+            match value {
+                .err |failure| => {
+                    match failure {
+                        .bad => {
+                            return struct { selected: bool }
+                        }
+                    }
+                }
+                .ok |number| if number == 7 => {
+                    return struct { selected: i32 }
+                }
+                .ok |_| => {
+                    return struct { selected: u32 }
+                }
+            }
+        }
+
+        Holder :: struct {
+            failure: Choose(Failure.bad),
+            success: Choose(7),
+        }
+    ";
+
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let choose = analyzed
+        .module
+        .decls
+        .iter()
+        .find_map(|decl| match decl {
+            Decl::Proc(proc) if proc.name == "Choose" => Some(proc),
+            _ => None,
+        })
+        .required_with("expected Choose proc");
+    assert_eq!(choose.params[0].binding.ty.display(), "Failure!i32");
+    let selected_types = analyzed
+        .module
+        .decls
+        .iter()
+        .filter_map(|decl| match decl {
+            Decl::Struct(item) if item.generated_identity.is_some() => item
+                .fields
+                .iter()
+                .find(|field| field.name == "selected")
+                .map(|field| (item.canonical_path.clone(), field.ty.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        selected_types.iter().any(|(_, ty)| *ty == Type::Bool),
+        "{selected_types:?}"
+    );
+    assert!(
+        selected_types.iter().any(|(_, ty)| *ty == Type::I32),
+        "{selected_types:?}"
+    );
+}
+
+#[test]
+fn comptime_proc_syntax_is_resolved_by_source_identity_not_head_order() {
+    let source = r"
+        First :: comptime proc(value: i32) type {
+            return struct { selected: i32 }
+        }
+        Second :: comptime proc(value: i32) type {
+            return struct { selected: bool }
+        }
+        Holder :: struct { value: Second(7) }
+    ";
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let mut declared = build_declared_module(
+        &parsed.module,
+        ModuleId(0),
+        ModuleKey::SourcePath("identity.ysa".to_string().into()),
+    );
+    declared.source_heads.reverse();
+    let collected = collect_registration_requests(&parsed.module, &declared);
+    assert!(
+        collected.diagnostics.is_empty(),
+        "{:?}",
+        collected.diagnostics
+    );
+    assert!(collected.requests.iter().any(|request| {
+        matches!(
+            request,
+            RegistrationRequest::Struct { head, .. }
+                if head.fields.iter().any(|field| {
+                    field.name == "selected" && field.ty == Type::Bool
+                })
+        )
+    }));
+}
+#[test]
+fn invalid_typecheck_module_diagnostics_are_structured() {
+    let protocol_source = r"
+        Writer :: protocol {
+            write :: proc(bytes: []u8) u64
+        }
+
+        missing_constraint :: proc(T: @conforms(Missing)) void {
+        }
+        ";
+    let protocol_analyzed = analyze(&parse(protocol_source).module);
+    assert!(
+        protocol_analyzed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(
+                &diagnostic.kind,
+                DiagnosticKind::UnknownProtocol { protocol }
+                    if protocol == "Missing" && diagnostic.span.is_some()
+            )),
+        "{:?}",
+        protocol_analyzed.diagnostics
+    );
+}
+#[test]
+fn rejects_comptime_top_level_main_proc() {
+    let source = r"
+            main :: comptime proc() type {
+                return struct {
+                    value : i32,
+                }
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::TopLevelMainCannotBeComptime if diagnostic.span.is_some()
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::TopLevelMainReturnNotRuntime { actual }
+                if actual == "type" && diagnostic.span.is_some()
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+#[test]
+fn comptime_type_calls_feed_elaboration_without_hidden_runtime_filtering() {
+    let source = r"
+            Make :: comptime proc(T: type) type {
+                return struct {
+                    value: T,
+                }
+            }
+
+            main :: proc() i64 {
+                item : Make(i32) : Make(i32).{
+                    value: 1,
+                }
+                return 1
+            }
+        ";
+
+    let parsed = parse(source);
+    let module_key = ModuleKey::SourcePath("src/generated.ysa".to_string().into());
+    let declared = build_declared_module(
+        &parsed.module,
+        standalone_source_module_id(),
+        module_key.clone(),
+    );
+    let collected = collect_registration_requests(&parsed.module, &declared);
+    assert!(
+        collected.diagnostics.is_empty(),
+        "{:?}",
+        collected.diagnostics
+    );
+    assert_eq!(collected.requests.len(), 1);
+
+    let analyzed = analyze_with_module_key(&parsed.module, module_key);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert_eq!(analyzed.module.decls.len(), 3);
+
+    let Decl::Proc(main) = &analyzed.module.decls[1] else {
+        panic!("expected main proc");
+    };
+    assert_eq!(main.body.statements.len(), 2);
+    assert!(
+        analyzed
+            .module
+            .decls
+            .iter()
+            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == "Make(i32)"))
+    );
+}
+#[test]
+fn comptime_proc_type_calls_accept_mixed_type_and_value_arguments() {
+    let source = r"
+            Array :: comptime proc(T: type, N: i32) type {
+                return struct {
+                    items: []T,
+                    len: u64,
+                }
+            }
+
+            main :: proc(arr: Array(i32, 4)) u64 {
+                return arr.len
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/generated.ysa".to_string().into()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed
+            .module
+            .decls
+            .iter()
+            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == "Array(i32, 4)"))
+    );
+    let Decl::Proc(main) = &analyzed.module.decls[1] else {
+        panic!("expected proc");
+    };
+    assert!(
+        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == "Array(i32, 4)")
+    );
+}
+#[test]
+fn comptime_proc_type_calls_accept_allocator_arguments() {
+    let source = r"
+            ArrayList :: comptime proc(T: type, A: Allocator) type {
+                return struct {
+                    items: []T,
+                    len: u64,
+                }
+            }
+
+            main :: proc(list: ArrayList(i32, .c_alloc)) u64 {
+                return list.len
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/generated.ysa".to_string().into()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.module.decls.iter().any(
+            |decl| matches!(decl, Decl::Struct(item) if item.name == "ArrayList(i32, .c_alloc)")
+        )
+    );
+    let Decl::Proc(main) = &analyzed.module.decls[1] else {
+        panic!("expected proc");
+    };
+    assert!(
+        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == "ArrayList(i32, .c_alloc)")
+    );
+}

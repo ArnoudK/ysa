@@ -1,0 +1,100 @@
+hash_map :: @import("../hash_map.ysa")
+
+hash_set :: @import("../hash_set.ysa")
+
+hash_table :: @import("../hash_table.ysa")
+
+iter :: @import("../iter.ysa")
+
+search :: @import("../search.ysa")
+
+sort :: @import("../sort.ysa")
+
+testing :: @import("../test.ysa")
+
+hash_u64 :: proc(value: u64) u64 {
+    return value
+}
+
+equal_u64 :: proc(
+    left: u64,
+    right: u64,
+) bool {
+    return left == right
+}
+
+less_u64 :: proc(
+    left: u64,
+    right: u64,
+) bool {
+    return left < right
+}
+
+test "std hash collections update, deduplicate, collide, and grow" {
+    alloc :: @createAlloc(.c_alloc)
+    map : mut hash_map.Map(u64, u64) = hash_map.Map(u64, u64).init(alloc, hash_u64, equal_u64)
+    set : mut hash_set.Set(u64) = hash_set.Set(u64).init(alloc, hash_u64, equal_u64)
+    index : u64 = 0
+    while index < 20 {
+        map.put(index * 8, index)
+        set.insert(index * 8)
+        index = index + 1
+    }
+    map.put(16, 99)
+    set.insert(16)
+    testing.assert(map.len == 20)
+    testing.assert(set.len == 20)
+    testing.assert(map.contains(16))
+    testing.assert(set.contains(152))
+    match map.get(16) {
+        Some(value) => {
+            testing.assert(value == 99)
+        }
+        None => {
+            testing.assert(false)
+        }
+    }
+    map.deinit()
+    set.deinit()
+}
+
+test "std iter, search, sort, and hash table handle boundaries" {
+    alloc :: @createAlloc(.c_alloc)
+    values :: alloc.alloc(u64, 5)
+    values[0] = 5
+    values[1] = 1
+    values[2] = 3
+    values[3] = 3
+    values[4] = 2
+    sort.insertion(u64, values, less_u64)
+    testing.assert(values[0] == 1)
+    testing.assert(values[4] == 5)
+    testing.assert(sort.lower_bound(u64, values, 3, less_u64) == 2)
+    match search.find(u64, values, 5, equal_u64) {
+        Some(index) => {
+            testing.assert(index == 4)
+        }
+        None => {
+            testing.assert(false)
+        }
+    }
+    iterator : mut iter.Iterator(u64) = iter.Iterator(u64).init(values)
+    match iterator.next() {
+        Some(value) => {
+            testing.assert(value == 1)
+        }
+        None => {
+            testing.assert(false)
+        }
+    }
+    occupied :: alloc.alloc(bool, 3)
+    occupied[0] = true
+    occupied[1] = true
+    occupied[2] = true
+    hash_table.clear_occupied(occupied)
+    testing.assert(not occupied[0])
+    testing.assert(not occupied[1])
+    testing.assert(not occupied[2])
+    alloc.free(occupied)
+    alloc.free(values)
+}

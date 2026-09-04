@@ -1,0 +1,32 @@
+hash :: @import("../hash.ysa")
+
+random :: @import("../random.ysa")
+
+testing :: @import("../test.ysa")
+
+test "std.hash has stable known vectors" {
+    testing.assert(hash.fnv1a_32("") == 2166136261)
+    testing.assert(hash.fnv1a_32("hello") == 1335831723)
+    testing.assert(hash.combine(1, 2) == hash.combine(1, 2))
+}
+
+test "std.random is deterministic and respects bounds" {
+    first : mut random.Random = random.seeded(42)
+    second : mut random.Random = random.seeded(42)
+    testing.assert(first.next_u64() == second.next_u64())
+    match first.below(10) {
+        Some(value) => {
+            testing.assert(value < 10)
+        }
+        None => {
+            testing.assert(false)
+        }
+    }
+    match first.below(0) {
+        Some(_) => {
+            testing.assert(false)
+        }
+        None => {
+        }
+    }
+}

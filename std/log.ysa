@@ -1,0 +1,30 @@
+pub buffer :: @import("./buffer.ysa")
+
+pub Level :: tag {
+    debug : void,
+    info : void,
+    warning : void,
+    failure : void,
+}
+
+pub append :: proc(out: ^mut buffer.Buffer, level: Level, message: []u8) void {
+    out^.append_byte(91)
+    match level {
+        .debug => {
+            out^.append_byte(68)
+        }
+        .info => {
+            out^.append_byte(73)
+        }
+        .warning => {
+            out^.append_byte(87)
+        }
+        .failure => {
+            out^.append_byte(69)
+        }
+    }
+    out^.append_byte(93)
+    out^.append_byte(32)
+    out^.append(message)
+    out^.append_byte(10)
+}

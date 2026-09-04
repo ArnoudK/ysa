@@ -1,0 +1,99 @@
+model :: @import("../../io/model.ysa")
+
+pub Error :: model.Error
+
+; Converts a Linux kernel -errno result into the standard IO error model.
+pub from_result :: proc(result: i64) Error {
+    match result >= 0 {
+        true => {
+            return Error.unexpected
+        }
+        false => {
+        }
+    }
+    match result < -4095 {
+        true => {
+            return Error.unexpected
+        }
+        false => {
+        }
+    }
+    return from_code(@truncate(i32, 0 - result))
+}
+
+pub from_code :: proc(code: i32) Error {
+    match code {
+        4 => {
+            return Error.interrupted
+        }
+        9 => {
+            return Error.closed
+        }
+        11 => {
+            return Error.would_block
+        }
+        12 => {
+            return Error.out_of_memory
+        }
+        22 => {
+            return Error.invalid_argument
+        }
+        32 => {
+            return Error.broken_pipe
+        }
+        95 => {
+            return Error.unsupported
+        }
+        110 => {
+            return Error.timeout
+        }
+        125 => {
+            return Error.canceled
+        }
+        _ => {
+            return Error.unexpected
+        }
+    }
+}
+
+; Decodes a syscall whose successful result is a bounded byte count.
+pub count :: proc(
+    result: i64,
+    maximum: u64,
+) Error!u64 {
+    match result < 0 {
+        true => {
+            return from_result(result)
+        }
+        false => {
+        }
+    }
+    count : u64 = @intCast(u64, result)
+    match count > maximum {
+        true => {
+            return Error.unexpected
+        }
+        false => {
+            return count
+        }
+    }
+}
+
+; Decodes a syscall whose only successful result is zero.
+pub status :: proc(result: i64) Error!void {
+    match result < 0 {
+        true => {
+            return from_result(result)
+        }
+        false => {
+        }
+    }
+    match result == 0 {
+        true => {
+            return
+        }
+        false => {
+            return Error.unexpected
+        }
+    }
+}

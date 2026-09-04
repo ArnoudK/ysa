@@ -1,0 +1,8 @@
+pub main :: proc() i32 {
+    ran : i32 = 0
+    keep_going : bool = false
+    while keep_going {
+        ran = 1
+    }
+    return ran
+}

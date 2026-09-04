@@ -1,0 +1,5 @@
+pub math :: @import("./math_value_method.ysa")
+
+pub main :: proc() i32 {
+    return math.make_pair().sum()
+}

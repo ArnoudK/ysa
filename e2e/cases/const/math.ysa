@@ -1,0 +1,2 @@
+pub Name :: @This()
+pub Value :: 42

@@ -1,0 +1,1 @@
+pub c_allocator :: @createAlloc(.c_alloc)

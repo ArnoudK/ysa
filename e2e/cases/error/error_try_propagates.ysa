@@ -1,0 +1,30 @@
+pub MyError :: error {
+    not_found,
+}
+
+pub parse :: proc(flag: bool) MyError!i32 {
+    match flag {
+        true => {
+            return 7
+        }
+        false => {
+            return MyError.not_found
+        }
+    }
+}
+
+pub wrap :: proc(flag: bool) MyError!i32 {
+    value := try parse(flag)
+    return value + 1
+}
+
+pub main :: proc() i32 {
+    value := wrap(false) catch |err| {
+        match err {
+            .not_found => {
+                give 42
+            }
+        }
+    }
+    return value
+}

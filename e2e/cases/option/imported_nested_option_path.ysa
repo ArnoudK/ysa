@@ -1,0 +1,13 @@
+pub math :: @import("./math_nested_option_path.ysa")
+
+pub main :: proc() i32 {
+    maybe : ?math.List.Node = Some(math.make_node())
+    match maybe {
+        Some(node) => {
+            return node.value
+        }
+        None => {
+            return 0
+        }
+    }
+}

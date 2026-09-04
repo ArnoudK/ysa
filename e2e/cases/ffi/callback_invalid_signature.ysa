@@ -1,0 +1,10 @@
+pub register_callback :: @extern(.c, "register_callback", proc(callback: proc(text: string) void) void)
+
+callback :: proc(text: string) void {
+    _ = text
+}
+
+pub main :: proc() i32 {
+    register_callback(callback)
+    return 0
+}

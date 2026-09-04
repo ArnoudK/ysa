@@ -1,0 +1,5 @@
+indexer :: @import("../../file_indexer/indexer.ysa")
+
+pub main :: proc(arguments: []string) u8 {
+    return indexer.run(arguments)
+}

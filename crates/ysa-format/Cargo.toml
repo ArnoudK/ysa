@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 ysa-diagnostics.workspace = true
 ysa-syntax.workspace = true

@@ -1,0 +1,5 @@
+pub math :: @import("./math_nested.ysa")
+
+pub main :: proc() i32 {
+    return math.Outer.Inner.Value
+}

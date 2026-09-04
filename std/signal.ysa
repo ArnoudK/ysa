@@ -1,0 +1,31 @@
+pub platform :: @import("./platform/signal.ysa")
+io :: @import("./io.ysa")
+
+pub interrupt :: 2
+pub terminate :: 15
+pub user1 :: 10
+pub resume :: 18
+
+pub Error :: io.Error
+pub Mask :: platform.Mask
+pub Change :: platform.Change
+
+pub empty_mask :: proc() Mask { return platform.empty_mask() }
+pub mask_with :: proc(mask: Mask, signal: i32) Error!Mask { return platform.mask_with(mask, signal) }
+pub mask_without :: proc(mask: Mask, signal: i32) Error!Mask { return platform.mask_without(mask, signal) }
+pub mask_contains :: proc(mask: Mask, signal: i32) Error!bool { return platform.mask_contains(mask, signal) }
+
+pub current_mask :: proc(io_value: io.Io) Error!Mask {
+    try io.check_canceled(io_value)
+    return platform.current_mask()
+}
+
+pub update_mask :: proc(io_value: io.Io, change: Change, mask: Mask) Error!Mask {
+    try io.check_canceled(io_value)
+    return platform.update_mask(change, mask)
+}
+
+pub raise :: proc(io_value: io.Io, signal: i32) Error!void {
+    try io.check_canceled(io_value)
+    return platform.raise(signal)
+}

@@ -1,0 +1,6 @@
+pub Name :: @This()
+pub Value :: 42
+
+pub main :: proc() i32 {
+    return Name.Value
+}

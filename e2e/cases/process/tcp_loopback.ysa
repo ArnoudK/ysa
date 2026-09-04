@@ -1,0 +1,66 @@
+std :: @import("std")
+
+State :: struct {
+    port : u16,
+}
+
+client :: proc(raw: ^mut u8) ^mut u8 {
+    gc :: @createGC()
+    _ = gc.collect()
+    state : ^State = @ptrCast(^State, raw)
+    io :: std.io.sync()
+    stream : mut std.net.TcpStream = std.net.connect_tcp(io, std.net.loopback_ipv4, state^.port) catch |err| {
+        return raw
+    }
+    alloc :: @createAlloc(.c_alloc)
+    message :: alloc.alloc(u8, 1)
+    message[0] = 42
+    std.io.transfers.write_all(std.net.TcpStream, io, ^stream, message) catch |err| {
+        alloc.free(message)
+        return raw
+    }
+    stream.close(io) catch |err| {
+        alloc.free(message)
+        return raw
+    }
+    alloc.free(message)
+    return raw
+}
+
+pub main :: proc() i32 {
+    gc :: @createGC()
+    io :: std.io.sync()
+    listener : mut std.net.TcpListener = std.net.listen_tcp(io, std.net.any_ipv4, 0, 1) catch |err| {
+        return 1
+    }
+    port :: listener.local_port(io) catch |err| {
+        return 2
+    }
+    state : mut State = State.{port: port}
+    handle : mut u64 = 0
+    spawn_status :: gc.spawn(client, @ptrCast(^mut u8, ^state), ^handle)
+    match spawn_status == 0 {
+        true => {}
+        false => {
+            return 3
+        }
+    }
+    stream : mut std.net.TcpStream = listener.accept(io) catch |err| {
+        return 4
+    }
+    alloc :: @createAlloc(.c_alloc)
+    received :: alloc.alloc(u8, 1)
+    std.io.transfers.read_exact(std.net.TcpStream, io, ^stream, received) catch |err| {
+        return 5
+    }
+    std.thread.join(io, std.thread.Handle.{id: handle}) catch |err| { return 8 }
+    stream.close(io) catch |err| {
+        return 6
+    }
+    listener.close(io) catch |err| {
+        return 7
+    }
+    value :: received[0]
+    alloc.free(received)
+    return @intCast(i32, value)
+}

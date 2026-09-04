@@ -1,0 +1,23 @@
+platform :: @import("./platform/thread.ysa")
+io :: @import("./io.ysa")
+io_errors :: @import("./io/error.ysa")
+
+pub Handle :: platform.ThreadHandle
+pub Error :: io.Error
+
+pub self :: proc() Handle {
+    return platform.self()
+}
+
+pub equal :: proc(left: Handle, right: Handle) bool {
+    return platform.equal(left, right)
+}
+
+pub join :: proc(io_value: io.Io, handle: Handle) Error!void {
+    try io.check_canceled(io_value)
+    result :: platform.join(handle)
+    match result == 0 {
+        true => { return }
+        false => { return io_errors.from_code(result) }
+    }
+}

@@ -1,0 +1,14 @@
+@globalAsm([
+    ".text",
+    ".globl ysa_global_asm_value",
+    ".type ysa_global_asm_value,@function",
+    "ysa_global_asm_value:",
+    "movl $42, %eax",
+    "ret",
+])
+
+global_asm_value :: @extern(.c, "ysa_global_asm_value", proc() i32)
+
+pub main :: proc() i32 {
+    return global_asm_value() - 42
+}

@@ -1,0 +1,13 @@
+pub MyError :: error {
+    bad,
+}
+
+pub parse :: proc() MyError!i32 {
+    return MyError.bad
+}
+
+pub takes :: proc(value: i32) void {}
+
+pub main :: proc() void {
+    takes(parse())
+}

@@ -1,0 +1,41 @@
+pub insertion :: proc(T: type, items: []mut T, less: proc(left: T, right: T) bool) void {
+    outer : u64 = 1
+    while outer < items.len {
+        inner : u64 = outer
+        while inner > 0 {
+            left_index :: inner - 1
+            left :: items[left_index]
+            right :: items[inner]
+            match less(right, left) {
+                true => {
+                    items[left_index] = right
+                    items[inner] = left
+                    inner = inner - 1
+                }
+                false => {
+                    inner = 0
+                }
+            }
+        }
+        outer = outer + 1
+    }
+}
+
+pub lower_bound :: proc(T: type, items: []T, value: T, less: proc(left: T, right: T) bool) u64 {
+    first : u64 = 0
+    count : u64 = items.len
+    while count > 0 {
+        step :: count / 2
+        middle :: first + step
+        match less(items[middle], value) {
+            true => {
+                first = middle + 1
+                count = count - step - 1
+            }
+            false => {
+                count = step
+            }
+        }
+    }
+    return first
+}

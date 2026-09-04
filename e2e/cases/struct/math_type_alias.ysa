@@ -1,0 +1,11 @@
+pub Pair :: struct {
+    left : i32,
+    right : i32,
+}
+
+pub make_pair :: proc() Pair {
+    return Pair.{
+        left: 20,
+        right: 22,
+    }
+}

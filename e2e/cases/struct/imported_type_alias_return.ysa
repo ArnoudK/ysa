@@ -1,0 +1,15 @@
+pub math :: @import("./math_type_alias_return.ysa")
+pub Pair :: math.Pair
+
+pub sum_pair :: proc(pair: Pair) i32 {
+    return pair.left + pair.right
+}
+
+pub make_local :: proc() Pair {
+    return math.make_pair()
+}
+
+pub main :: proc() i32 {
+    pair : Pair = make_local()
+    return sum_pair(pair)
+}

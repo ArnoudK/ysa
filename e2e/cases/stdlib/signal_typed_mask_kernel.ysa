@@ -1,0 +1,5 @@
+shared :: @import("./signal_typed_mask_shared.ysa")
+
+pub main :: proc() i32 {
+    return shared.run()
+}

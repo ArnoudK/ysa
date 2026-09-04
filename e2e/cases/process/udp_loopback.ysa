@@ -1,0 +1,95 @@
+std :: @import("std")
+
+State :: struct {
+    port : u16,
+}
+
+sender :: proc(raw: ^mut u8) ^mut u8 {
+    gc :: @createGC()
+    _ = gc.collect()
+    state : ^State = @ptrCast(^State, raw)
+    io :: std.io.sync()
+    socket : mut std.net.UdpSocket = std.net.bind_udp(io, std.net.any_ipv4, 0) catch |err| {
+        return raw
+    }
+    alloc :: @createAlloc(.c_alloc)
+    message :: alloc.alloc(u8, 1)
+    message[0] = 42
+    _ = socket.send_to(io, std.net.loopback_ipv4, state^.port, message) catch |err| {
+        alloc.free(message)
+        return raw
+    }
+    socket.close(io) catch |err| {
+        alloc.free(message)
+        return raw
+    }
+    alloc.free(message)
+    return raw
+}
+
+pub main :: proc() i32 {
+    gc :: @createGC()
+    io :: std.io.sync()
+    socket : mut std.net.UdpSocket = std.net.bind_udp(io, std.net.loopback_ipv4, 0) catch |err| {
+        return 1
+    }
+    socket.set_nonblocking(io, true) catch |err| {
+        return 9
+    }
+    port :: socket.local_port(io) catch |err| {
+        return 2
+    }
+    state : mut State = State.{port: port}
+    handle : mut u64 = 0
+    spawn_status :: gc.spawn(sender, @ptrCast(^mut u8, ^state), ^handle)
+    match spawn_status == 0 {
+        true => {}
+        false => {
+            return 3
+        }
+    }
+    ready :: socket.wait_readable(io, 5000) catch |err| {
+        return 4
+    }
+    match ready {
+        true => {}
+        false => {
+            return 5
+        }
+    }
+    alloc :: @createAlloc(.c_alloc)
+    received :: alloc.alloc(u8, 1)
+    packet :: socket.receive_from(io, received) catch |err| {
+        alloc.free(received)
+        return 6
+    }
+    std.thread.join(io, std.thread.Handle.{id: handle}) catch |err| { return 10 }
+    socket.close(io) catch |err| {
+        alloc.free(received)
+        return 7
+    }
+    match packet.count == 1 {
+        true => {}
+        false => {
+            alloc.free(received)
+            return 8
+        }
+    }
+    match packet.address == std.net.loopback_ipv4 {
+        true => {}
+        false => {
+            alloc.free(received)
+            return 11
+        }
+    }
+    match packet.port > 0 {
+        true => {}
+        false => {
+            alloc.free(received)
+            return 12
+        }
+    }
+    value :: received[0]
+    alloc.free(received)
+    return @intCast(i32, value)
+}

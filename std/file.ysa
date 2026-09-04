@@ -1,0 +1,672 @@
+pub io :: @import("./io.ysa")
+pub file_platform :: @import("./platform/file.ysa")
+pub flags :: @import("./file/flags.ysa")
+pub linux_dirent :: @import("./file/linux_dirent.ysa")
+
+pub Error :: io.Error
+pub CLOSED_FD :: -1
+
+pub OpenMode :: flags.OpenMode
+pub OpenFlags :: flags.OpenFlags
+pub OpenOptions :: flags.OpenOptions
+pub CreateFlags :: flags.CreateFlags
+
+pub FileHandle :: struct {
+    fd : i32,
+}
+
+pub DirHandle :: struct {
+    fd : i32,
+}
+
+pub Process :: struct {
+    stdin : File,
+    stdout : File,
+    stderr : File,
+}
+
+pub StatKind :: tag {
+    file : void,
+    directory : void,
+    symlink : void,
+    other : void,
+}
+
+pub Stat :: struct {
+    kind : StatKind,
+    size : u64,
+}
+
+pub Entry :: struct {
+    name : []mut u8,
+    kind : StatKind,
+    eof : bool,
+}
+
+pub DirIterator :: struct {
+    handle : DirHandle,
+    buffer : []mut u8,
+    cursor : u64,
+    end : u64,
+
+    next :: proc(self: ^mut DirIterator, io_value: io.Io, scratch: []mut u8) Error!Entry {
+        match io_value.cancel_requested() {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+        match self^.handle.fd == CLOSED_FD {
+            true => {
+                return Error.closed
+            }
+            false => {}
+        }
+        match self^.buffer.len < 19 {
+            true => { return Error.invalid_argument }
+            false => {}
+        }
+
+        keep_going : bool = true
+        while keep_going {
+            match self^.cursor == self^.end {
+                true => {
+                    result :: try read_entries(io_value, self^.handle.fd, self^.buffer)
+                    zero : i64 : 0
+                    match result == zero {
+                        true => {
+                            return Entry.{
+                                name: scratch[0..0],
+                                kind: StatKind.other{},
+                                eof: true,
+                            }
+                        }
+                        false => {
+                            match @intCast(u64, result) > self^.buffer.len {
+                                true => { return Error.unexpected }
+                                false => {}
+                            }
+                            self^.cursor = 0
+                            self^.end = @intCast(u64, result)
+                        }
+                    }
+                }
+                false => {}
+            }
+
+            record_start :: self^.cursor
+            match self^.end - record_start < 19 {
+                true => { return Error.unexpected }
+                false => {}
+            }
+            record_len :: linux_dirent.record_length(self^.buffer, record_start)
+            match record_len < 19 {
+                true => {
+                    return Error.unexpected
+                }
+                false => {}
+            }
+            match record_len > self^.end - record_start {
+                true => { return Error.unexpected }
+                false => {}
+            }
+            name_start :: record_start + 19
+            name_end :: linux_dirent.name_end(self^.buffer, name_start, record_start + record_len)
+            name_len :: name_end - name_start
+            match linux_dirent.is_dot_name(self^.buffer, name_start, name_len) {
+                true => {
+                    self^.cursor = self^.cursor + record_len
+                }
+                false => {
+                    match scratch.len < name_len {
+                        true => { return Error.invalid_argument }
+                        false => {}
+                    }
+                    @memCopyN(scratch, self^.buffer[name_start..name_end], name_len)
+                    self^.cursor = self^.cursor + record_len
+                    return Entry.{
+                        name: scratch[0..name_len],
+                        kind: linux_dirent_kind(self^.buffer.ptr[record_start + 18]),
+                        eof: false,
+                    }
+                }
+            }
+        }
+        return Entry.{
+            name: scratch[0..0],
+            kind: StatKind.other{},
+            eof: true,
+        }
+    }
+}
+
+pub File :: struct {
+    handle : FileHandle,
+
+    read :: proc(self: ^mut File, io_value: io.Io, out: []mut u8) Error!u64 {
+        match io_value.cancel_requested() {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+        match self^.handle.fd == CLOSED_FD {
+            true => {
+                return Error.closed
+            }
+            false => {}
+        }
+        reading : bool = true
+        while reading {
+            result : Error!u64 = file_platform.read(self^.handle.fd, out)
+            match result {
+                .err |err| => {
+                    match err {
+                        .interrupted => { try io.check_canceled(io_value) }
+                        _ => { return err }
+                    }
+                }
+                .ok |count| => {
+                    return count
+                }
+            }
+        }
+        return Error.unexpected
+    }
+
+    write :: proc(self: ^mut File, io_value: io.Io, bytes: []u8) Error!u64 {
+        match io_value.cancel_requested() {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+        match self^.handle.fd == CLOSED_FD {
+            true => {
+                return Error.closed
+            }
+            false => {}
+        }
+        writing : bool = true
+        while writing {
+            result : Error!u64 = file_platform.write(self^.handle.fd, bytes)
+            match result {
+                .err |err| => {
+                    match err {
+                        .interrupted => { try io.check_canceled(io_value) }
+                        _ => { return err }
+                    }
+                }
+                .ok |count| => {
+                    return count
+                }
+            }
+        }
+        return Error.unexpected
+    }
+
+    flush :: proc(self: ^mut File, io_value: io.Io) Error!void {
+        match io_value.cancel_requested() {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+        match self^.handle.fd == CLOSED_FD {
+            true => {
+                return Error.closed
+            }
+            false => {}
+        }
+        result :: file_platform.fsync(self^.handle.fd)
+        zero : i32 : 0
+        match result < zero {
+            true => {
+                return error_from_result(result)
+            }
+            false => {
+                return
+            }
+        }
+    }
+
+    seek_to :: proc(self: ^mut File, io_value: io.Io, offset: u64) Error!void {
+        match io_value.cancel_requested() {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+        match self^.handle.fd == CLOSED_FD {
+            true => {
+                return Error.closed
+            }
+            false => {}
+        }
+        result :: file_platform.lseek(self^.handle.fd, @intCast(i64, offset), file_platform.SEEK_SET)
+        zero : i64 : 0
+        match result < zero {
+            true => {
+                return error_from_result(@truncate(i32, result))
+            }
+            false => {
+                return
+            }
+        }
+    }
+
+    seek_by :: proc(self: ^mut File, io_value: io.Io, offset: i64) Error!void {
+        match io_value.cancel_requested() {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+        match self^.handle.fd == CLOSED_FD {
+            true => {
+                return Error.closed
+            }
+            false => {}
+        }
+        result :: file_platform.lseek(self^.handle.fd, offset, file_platform.SEEK_CUR)
+        zero : i64 : 0
+        match result < zero {
+            true => {
+                return error_from_result(@truncate(i32, result))
+            }
+            false => {
+                return
+            }
+        }
+    }
+
+    stat :: proc(self: ^mut File, io_value: io.Io) Error!Stat {
+        match io_value.cancel_requested() {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+        match self^.handle.fd == CLOSED_FD {
+            true => {
+                return Error.closed
+            }
+            false => {}
+        }
+        raw : mut file_platform.StatBuffer = empty_stat_buffer()
+        result :: file_platform.fstat(self^.handle.fd, ^raw)
+        zero : i32 : 0
+        match result < zero {
+            true => {
+                return error_from_result(result)
+            }
+            false => {
+                return stat_from_platform(raw)
+            }
+        }
+    }
+
+    close :: proc(self: ^mut File, io_value: io.Io) Error!void {
+        match self^.handle.fd == CLOSED_FD {
+            true => {
+                return Error.closed
+            }
+            false => {
+                result :: file_platform.close(self^.handle.fd)
+                zero : i32 : 0
+                match result < zero {
+                    true => {
+                        return error_from_result(result)
+                    }
+                    false => {}
+                }
+                self^.handle.fd = CLOSED_FD
+                return
+            }
+        }
+    }
+}
+
+pub Dir :: struct {
+    handle : DirHandle,
+
+    open :: proc(self: ^mut Dir, io_value: io.Io, path: string, flags: OpenFlags) Error!File {
+        try io.check_canceled(io_value)
+        fd :: file_platform.openat(self^.handle.fd, path.ptr, open_flag_bits(flags), 0)
+        zero : i32 : 0
+        match fd < zero {
+            true => {
+                return error_from_result(fd)
+            }
+            false => {
+                return File.{
+                    handle: FileHandle.{
+                        fd: fd,
+                    },
+                }
+            }
+        }
+    }
+
+    create :: proc(self: ^mut Dir, io_value: io.Io, path: string, flags: CreateFlags) Error!File {
+        try io.check_canceled(io_value)
+        fd :: file_platform.openat(self^.handle.fd, path.ptr, create_flag_bits(flags), file_platform.DEFAULT_FILE_MODE)
+        zero : i32 : 0
+        match fd < zero {
+            true => {
+                return error_from_result(fd)
+            }
+            false => {
+                return File.{
+                    handle: FileHandle.{
+                        fd: fd,
+                    },
+                }
+            }
+        }
+    }
+
+    open_dir :: proc(self: ^mut Dir, io_value: io.Io, path: string) Error!Dir {
+        try io.check_canceled(io_value)
+        fd :: file_platform.openat(self^.handle.fd, path.ptr, file_platform.O_RDONLY + file_platform.O_DIRECTORY, 0)
+        zero : i32 : 0
+        match fd < zero {
+            true => {
+                return error_from_result(fd)
+            }
+            false => {
+                raw : mut file_platform.StatBuffer = empty_stat_buffer()
+                result :: file_platform.fstat(fd, ^raw)
+                match result < zero {
+                    true => {
+                        failure :: error_from_result(result)
+                        _ = file_platform.close(fd)
+                        return failure
+                    }
+                    false => {}
+                }
+                match stat_kind_from_mode(file_platform.stat_mode(raw)) {
+                    .directory => {}
+                    _ => {
+                        _ = file_platform.close(fd)
+                        return Error.unexpected
+                    }
+                }
+                return Dir.{
+                    handle: DirHandle.{
+                        fd: fd,
+                    },
+                }
+            }
+        }
+    }
+
+    make_dir :: proc(self: ^mut Dir, io_value: io.Io, path: string) Error!void {
+        match io_value.cancel_requested() {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+        result :: file_platform.mkdirat(self^.handle.fd, path.ptr, file_platform.DEFAULT_DIR_MODE)
+        zero : i32 : 0
+        match result < zero {
+            true => {
+                return error_from_result(result)
+            }
+            false => {
+                return
+            }
+        }
+    }
+
+    remove_file :: proc(self: ^mut Dir, io_value: io.Io, path: string) Error!void {
+        try io.check_canceled(io_value)
+        result :: file_platform.unlinkat(self^.handle.fd, path.ptr, 0)
+        zero : i32 : 0
+        match result < zero {
+            true => { return error_from_result(result) }
+            false => { return }
+        }
+    }
+
+    remove_dir :: proc(self: ^mut Dir, io_value: io.Io, path: string) Error!void {
+        try io.check_canceled(io_value)
+        result :: file_platform.unlinkat(self^.handle.fd, path.ptr, file_platform.AT_REMOVEDIR)
+        zero : i32 : 0
+        match result < zero {
+            true => { return error_from_result(result) }
+            false => { return }
+        }
+    }
+
+    rename :: proc(self: ^Dir, io_value: io.Io, old_path: string, destination: ^Dir, new_path: string) Error!void {
+        try io.check_canceled(io_value)
+        result :: file_platform.renameat(self^.handle.fd, old_path.ptr, destination^.handle.fd, new_path.ptr)
+        zero : i32 : 0
+        match result < zero {
+            true => { return error_from_result(result) }
+            false => { return }
+        }
+    }
+
+    stat_path :: proc(self: ^mut Dir, io_value: io.Io, path: string) Error!Stat {
+        match io_value.cancel_requested() {
+            true => {
+                return Error.canceled
+            }
+            false => {}
+        }
+        raw : mut file_platform.StatBuffer = empty_stat_buffer()
+        result :: file_platform.fstatat(self^.handle.fd, path.ptr, ^raw, 0)
+        zero : i32 : 0
+        match result < zero {
+            true => {
+                return error_from_result(result)
+            }
+            false => {
+                return stat_from_platform(raw)
+            }
+        }
+    }
+
+    close :: proc(self: ^mut Dir, io_value: io.Io) Error!void {
+        match self^.handle.fd == file_platform.AT_FDCWD {
+            true => {
+                return
+            }
+            false => {
+                match self^.handle.fd == CLOSED_FD {
+                    true => {
+                        return Error.closed
+                    }
+                    false => {
+                        result :: file_platform.close(self^.handle.fd)
+                        zero : i32 : 0
+                        match result < zero {
+                            true => {
+                                return error_from_result(result)
+                            }
+                            false => {}
+                        }
+                        self^.handle.fd = CLOSED_FD
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    iterate :: proc(self: ^mut Dir, buffer: []mut u8) DirIterator {
+        return DirIterator.{
+            handle: self^.handle,
+            buffer: buffer,
+            cursor: 0,
+            end: 0,
+        }
+    }
+}
+
+pub cwd :: proc() Dir {
+    return Dir.{
+        handle: DirHandle.{
+            fd: file_platform.AT_FDCWD,
+        },
+    }
+}
+
+pub process :: proc() Process {
+    return Process.{
+        stdin: File.{
+            handle: FileHandle.{
+                fd: file_platform.STDIN_FILENO,
+            },
+        },
+        stdout: File.{
+            handle: FileHandle.{
+                fd: file_platform.STDOUT_FILENO,
+            },
+        },
+        stderr: File.{
+            handle: FileHandle.{
+                fd: file_platform.STDERR_FILENO,
+            },
+        },
+    }
+}
+
+pub open_read_only :: proc() OpenFlags {
+    return flags.open_read_only()
+}
+
+pub open_write_only :: proc() OpenFlags {
+    return flags.open_write_only()
+}
+
+pub open_read_write :: proc() OpenFlags {
+    return flags.open_read_write()
+}
+
+pub open_directory :: proc() OpenFlags {
+    return flags.open_directory()
+}
+
+pub create_write_truncate :: proc() CreateFlags {
+    return flags.create_write_truncate()
+}
+
+pub create_read_write_truncate :: proc() CreateFlags {
+    return flags.create_read_write_truncate()
+}
+
+pub create_write_append :: proc() CreateFlags {
+    return flags.create_write_append()
+}
+
+pub create_write_exclusive :: proc() CreateFlags {
+    return flags.create_write_exclusive()
+}
+
+pub open_flag_bits :: proc(value: OpenFlags) i32 {
+    return flags.open_bits(value)
+}
+
+pub create_flag_bits :: proc(value: CreateFlags) i32 {
+    return flags.create_bits(value)
+}
+
+pub stat_from_platform :: proc(raw: file_platform.StatBuffer) Stat {
+    size : u64 = 0
+    raw_size :: file_platform.stat_size(raw)
+    zero : i64 : 0
+    match raw_size < zero {
+        true => {}
+        false => {
+            size = @intCast(u64, raw_size)
+        }
+    }
+    return Stat.{
+        kind: stat_kind_from_mode(file_platform.stat_mode(raw)),
+        size: size,
+    }
+}
+
+pub empty_timespec :: proc() file_platform.Timespec {
+    return file_platform.Timespec.{
+        seconds: 0,
+        nanoseconds: 0,
+    }
+}
+
+pub empty_stat_buffer :: proc() file_platform.StatBuffer {
+    return file_platform.zero_stat()
+}
+
+pub stat_kind_from_mode :: proc(mode: u32) StatKind {
+    permission_bits :: mode % 4096
+    kind_bits :: mode - permission_bits
+    match kind_bits == file_platform.S_IFREG {
+        true => {
+            return StatKind.file{}
+        }
+        false => {}
+    }
+    match kind_bits == file_platform.S_IFDIR {
+        true => {
+            return StatKind.directory{}
+        }
+        false => {}
+    }
+    match kind_bits == file_platform.S_IFLNK {
+        true => {
+            return StatKind.symlink{}
+        }
+        false => {}
+    }
+    return StatKind.other{}
+}
+
+pub linux_dirent_kind :: proc(kind: u8) StatKind {
+    match kind == 8 {
+        true => {
+            return StatKind.file{}
+        }
+        false => {}
+    }
+    match kind == 4 {
+        true => {
+            return StatKind.directory{}
+        }
+        false => {}
+    }
+    match kind == 10 {
+        true => {
+            return StatKind.symlink{}
+        }
+        false => {}
+    }
+    return StatKind.other{}
+}
+
+error_from_result :: proc(result: i32) Error {
+    return file_platform.error_from_result(result)
+}
+
+read_entries :: proc(io_value: io.Io, fd: i32, buffer: []mut u8) Error!i64 {
+    reading : bool = true
+    while reading {
+        try io.check_canceled(io_value)
+        result :: file_platform.getdents64(fd, buffer.ptr, buffer.len)
+        match result < 0 {
+            true => {
+                err :: error_from_result(@truncate(i32, result))
+                match err {
+                    .interrupted => {}
+                    _ => { return err }
+                }
+            }
+            false => { return result }
+        }
+    }
+    return Error.unexpected
+}

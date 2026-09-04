@@ -1,0 +1,5 @@
+kind = "compile_error"
+messages = [
+  "`orelse` fallback expects `i32`. Found `bool` instead.",
+  "/e2e/cases/option/orelse_type_mismatch.ysa:3:27: error:",
+]

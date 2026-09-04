@@ -1,0 +1,3 @@
+status = 42
+interpreter = false
+interpreter_reason = "gc.spawn and gc.join require native thread execution"

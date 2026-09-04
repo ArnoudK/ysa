@@ -1,13 +1,15 @@
 Vec2 :: struct {
-    x : isize,
-    y : isize,
+    x : i64,
+    y : i64,
 }
 
-main :: proc(
-    input: mut Vec2,
-) isize {
-    point : mut Vec2 : input
+main :: proc() i64 {
+    input : mut Vec2 = Vec2.{
+        x: 0,
+        y: 0,
+    }
+    point : mut Vec2 = input
     value :: 1
     point.x = value
-    return value
+    return 0
 }

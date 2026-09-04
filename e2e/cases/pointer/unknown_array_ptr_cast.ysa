@@ -1,0 +1,6 @@
+pub main :: proc() u8 {
+    value : mut u8 = 42
+    raw :: @ptrCast([*]mut u8, ^value)
+    typed :: @ptrCast(^mut u8, raw)
+    return typed^
+}
