@@ -13,15 +13,13 @@ fn builds_and_runs_std_sync_mutex_and_condition_lifecycle() {
             main :: proc() i32 {
                 alloc :: @createAlloc(.c_alloc)
                 io :: std.io.sync()
-                mutex : mut ^mut std.sync.Mutex = @null(^mut std.sync.Mutex)
-                condition : mut ^mut std.sync.Condition = @null(^mut std.sync.Condition)
-                std.sync.mutex_create(alloc, ^mutex) catch |err| { return 1 }
-                std.sync.condition_create(alloc, ^condition) catch |err| { return 2 }
+                mutex :: std.sync.mutex_create(alloc)
+                condition :: std.sync.condition_create(alloc)
                 std.sync.mutex_lock(io, mutex) catch |err| { return 3 }
                 std.sync.condition_signal(io, condition) catch |err| { return 4 }
                 std.sync.condition_broadcast(io, condition) catch |err| { return 5 }
                 std.sync.mutex_unlock(io, mutex) catch |err| { return 6 }
-                std.sync.condition_destroy(alloc, condition) catch |err| { return 7 }
+                std.sync.condition_destroy(alloc, condition)
                 std.sync.mutex_destroy(alloc, mutex) catch |err| { return 8 }
                 return 0
             }
@@ -80,13 +78,11 @@ fn std_condition_wait_coordinates_a_spawned_thread() {
                 alloc :: @createAlloc(.c_alloc)
                 io :: std.io.sync()
                 state : mut State = State.{
-                    mutex: @null(^mut std.sync.Mutex),
-                    condition: @null(^mut std.sync.Condition),
+                    mutex: std.sync.mutex_create(alloc),
+                    condition: std.sync.condition_create(alloc),
                     io: io,
                     ready: false,
                 }
-                std.sync.mutex_create(alloc, ^state.mutex) catch |err| { return 1 }
-                std.sync.condition_create(alloc, ^state.condition) catch |err| { return 2 }
                 std.sync.mutex_lock(io, state.mutex) catch |err| { return 3 }
                 handle : mut std.thread.Handle = std.thread.Handle.{ id: 0 }
                 result : i32 = gc.spawn(worker, @ptrCast(^mut u8, ^state), ^handle.id)
@@ -99,7 +95,7 @@ fn std_condition_wait_coordinates_a_spawned_thread() {
                 }
                 std.sync.mutex_unlock(io, state.mutex) catch |err| { return 6 }
                 std.thread.join(io, handle) catch |err| { return 7 }
-                std.sync.condition_destroy(alloc, state.condition) catch |err| { return 8 }
+                std.sync.condition_destroy(alloc, state.condition)
                 std.sync.mutex_destroy(alloc, state.mutex) catch |err| { return 9 }
                 return 0
             }
@@ -153,8 +149,7 @@ fn std_mutex_wakes_every_contended_worker_thread() {
             main :: proc() i32 {
                 alloc :: @createAlloc(.c_alloc)
                 io_value :: std.io.sync()
-                mutex : mut ^mut std.sync.Mutex = @null(^mut std.sync.Mutex)
-                std.sync.mutex_create(alloc, ^mutex) catch |err| { return 1 }
+                mutex :: std.sync.mutex_create(alloc)
                 state : mut State = State.{mutex: mutex, io: io_value, count: 0}
                 std.sync.mutex_lock(io_value, mutex) catch |err| { return 2 }
                 handles : mut [3]u64 = [0, 0, 0]

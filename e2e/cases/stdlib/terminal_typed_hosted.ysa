@@ -1,0 +1,5 @@
+shared :: @import("./terminal_typed_shared.ysa")
+
+pub main :: proc() i32 {
+    return shared.run()
+}

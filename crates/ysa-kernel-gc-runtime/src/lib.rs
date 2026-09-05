@@ -48,6 +48,7 @@ struct Runtime {
     allocation_lock: AtomicU32,
     thread_lock: AtomicU32,
     collecting: AtomicU32,
+    collection_epoch: AtomicU64,
     unsafe_ffi: AtomicU32,
     threads: *mut ThreadRecord,
     worker_lock: AtomicU32,
@@ -70,6 +71,7 @@ struct Allocation {
 struct ThreadLocal {
     runtime: *mut Runtime,
     previous_thread_pointer: usize,
+    collecting: AtomicU32,
     record: ThreadRecord,
 }
 
@@ -172,6 +174,7 @@ struct StackMapSection {
 
 struct RecordMatch {
     record_offset: usize,
+    #[cfg(target_arch = "x86_64")]
     stack_size: usize,
     constant_count: usize,
     constants_offset: usize,
@@ -395,6 +398,7 @@ pub extern "C" fn ysa_gc_runtime_create() -> *mut c_void {
             allocation_lock: AtomicU32::new(0),
             thread_lock: AtomicU32::new(0),
             collecting: AtomicU32::new(0),
+            collection_epoch: AtomicU64::new(0),
             unsafe_ffi: AtomicU32::new(0),
             threads: ptr::null_mut(),
             worker_lock: AtomicU32::new(0),
@@ -443,6 +447,7 @@ pub extern "C" fn ysa_gc_register_current_thread(runtime: *mut c_void) {
         tls.write(ThreadLocal {
             runtime: runtime.as_ptr(),
             previous_thread_pointer: previous,
+            collecting: AtomicU32::new(0),
             record: ThreadRecord {
                 next: ptr::null_mut(),
                 state: AtomicU32::new(THREAD_RUNNING),
@@ -592,7 +597,7 @@ pub extern "C" fn ysa_gc_enter_managed() {
     }
     // SAFETY: registered threads own their TLS record and runtime remains live.
     unsafe {
-        enter_managed(tls);
+        enter_managed(tls, true);
     }
 }
 
@@ -677,7 +682,10 @@ extern "C" fn ysa_gc_safepoint_poll_impl(context: *const SafepointContext) {
         {
             fail();
         }
-        if (*(*tls).runtime).collecting.load(Ordering::Acquire) != 0 {
+        let runtime = (*tls).runtime;
+        if (*runtime).collecting.load(Ordering::Acquire) != 0
+            && (*tls).collecting.load(Ordering::Acquire) == 0
+        {
             park_current(tls);
         }
     }
@@ -698,6 +706,7 @@ extern "C" fn ysa_gc_collect_impl(context: *const SafepointContext) -> usize {
     if tls.is_null() {
         fail();
     }
+    let observed_epoch = unsafe { (*runtime.as_ptr()).collection_epoch.load(Ordering::Acquire) };
     // SAFETY: the current thread owns its record and context is live for this call.
     unsafe {
         (*(*tls).record.context.get()).clone_from(&context);
@@ -706,6 +715,15 @@ extern "C" fn ysa_gc_collect_impl(context: *const SafepointContext) -> usize {
         (*tls).record.state.store(THREAD_PARKED, Ordering::Release);
         futex_wake(ptr::addr_of!((*tls).record.state), usize::MAX);
         acquire_collection_exclusion(runtime.as_ptr());
+    }
+    if unsafe { (*runtime.as_ptr()).collection_epoch.load(Ordering::Acquire) != observed_epoch } {
+        unsafe {
+            (*tls).record.state.store(THREAD_RUNNING, Ordering::Release);
+            (*tls).record.context_valid.store(0, Ordering::Release);
+            (*(*tls).record.roots.get()).len = 0;
+            release_collection_exclusion(runtime.as_ptr());
+        }
+        return 0;
     }
     // The exclusion word serializes collectors, so a failed transition is an invariant breach.
     let acquired = unsafe {
@@ -720,6 +738,7 @@ extern "C" fn ysa_gc_collect_impl(context: *const SafepointContext) -> usize {
     // SAFETY: tls is the current live registration block.
     let collector_record = unsafe { ptr::addr_of_mut!((*tls).record) };
     unsafe {
+        (*tls).collecting.store(1, Ordering::Release);
         (*tls).record.state.store(THREAD_RUNNING, Ordering::Release);
         snapshot_stack_roots(collector_record, &stack_maps(), &context);
         (*tls).record.context_valid.store(1, Ordering::Release);
@@ -742,6 +761,10 @@ extern "C" fn ysa_gc_collect_impl(context: *const SafepointContext) -> usize {
     unlock(unsafe { &(*runtime.as_ptr()).allocation_lock });
     // Publish completion before waking parked threads.
     unsafe {
+        (*tls).collecting.store(0, Ordering::Release);
+        (*runtime.as_ptr())
+            .collection_epoch
+            .fetch_add(1, Ordering::Release);
         (*runtime.as_ptr()).collecting.store(0, Ordering::Release);
         (*tls).record.state.store(THREAD_RUNNING, Ordering::Release);
     }
@@ -791,11 +814,6 @@ fn snapshot_stack_roots(thread: *mut ThreadRecord, maps: &StackMaps, context: &S
         |register| context_register(context, register),
         &mut append,
     );
-    #[cfg(target_arch = "aarch64")]
-    let mut continuation_sp = context.sp;
-    #[cfg(target_arch = "aarch64")]
-    let mut current_stack_size = immediate_record.stack_size;
-
     let mut frame = context_frame_pointer(context);
     let mut depth = 0usize;
     while frame != 0 && depth < 4096 {
@@ -809,20 +827,23 @@ fn snapshot_stack_roots(thread: *mut ThreadRecord, maps: &StackMaps, context: &S
             break;
         }
         if let Some(record) = maps.find_record(return_address) {
-            #[cfg(target_arch = "x86_64")]
-            let caller_sp = ancestor_stack_pointer(parent, record.stack_size);
             #[cfg(target_arch = "aarch64")]
-            let caller_sp = {
-                continuation_sp = continuation_sp
-                    .checked_add(current_stack_size)
-                    .unwrap_or_else(|| fail());
-                current_stack_size = record.stack_size;
-                continuation_sp
-            };
+            let caller_sp = frame
+                .checked_add(size_of::<usize>() * 2)
+                .unwrap_or_else(|| fail());
             resolve_record(
                 maps,
                 &record,
-                |register| ancestor_register(register, parent, caller_sp),
+                |register| {
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        ancestor_register(register, parent, record.stack_size)
+                    }
+                    #[cfg(target_arch = "aarch64")]
+                    {
+                        ancestor_register(register, parent, caller_sp)
+                    }
+                },
                 &mut append,
             );
         } else {
@@ -1003,6 +1024,7 @@ impl StackMaps {
             for function_index in 0..section.function_count {
                 let function = section.functions_offset + function_index * 24;
                 let address = usize::try_from(self.u64(function)).ok()?;
+                #[cfg(target_arch = "x86_64")]
                 let stack_size = usize::try_from(self.u64(function + 8)).ok()?;
                 let count = usize::try_from(self.u64(function + 16)).ok()?;
                 for _ in 0..count {
@@ -1013,6 +1035,7 @@ impl StackMaps {
                     if address.checked_add(instruction_offset) == Some(pc) {
                         return Some(RecordMatch {
                             record_offset,
+                            #[cfg(target_arch = "x86_64")]
                             stack_size,
                             constant_count: section.constant_count,
                             constants_offset: section.constants_offset,
@@ -1166,50 +1189,6 @@ fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     ))
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn memcpy(destination: *mut u8, source: *const u8, count: usize) -> *mut u8 {
-    let mut index = 0usize;
-    while index < count {
-        // SAFETY: the caller guarantees both ranges are valid for count bytes and do not overlap.
-        unsafe {
-            destination
-                .add(index)
-                .write_volatile(source.add(index).read_volatile());
-        }
-        index += 1;
-    }
-    destination
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn memmove(destination: *mut u8, source: *const u8, count: usize) -> *mut u8 {
-    if destination.addr() <= source.addr() {
-        // SAFETY: forward copying is valid when the destination begins before the source.
-        return unsafe { memcpy(destination, source, count) };
-    }
-    let mut index = count;
-    while index != 0 {
-        index -= 1;
-        // SAFETY: reverse copying preserves overlapping ranges when destination follows source.
-        unsafe {
-            destination
-                .add(index)
-                .write_volatile(source.add(index).read_volatile());
-        }
-    }
-    destination
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn strlen(value: *const u8) -> usize {
-    let mut length = 0usize;
-    // SAFETY: the C ABI requires value to reference a terminated byte string.
-    while unsafe { value.add(length).read_volatile() } != 0 {
-        length += 1;
-    }
-    length
-}
-
 #[cfg(target_arch = "aarch64")]
 #[unsafe(no_mangle)]
 extern "C" fn getauxval(_kind: usize) -> usize {
@@ -1279,10 +1258,10 @@ fn ancestor_stack_pointer(frame: usize, stack_size: usize) -> usize {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn ancestor_register(register: u16, frame: usize, stack_pointer: usize) -> Option<usize> {
+fn ancestor_register(register: u16, frame: usize, stack_size: usize) -> Option<usize> {
     match register {
         6 => Some(frame),
-        7 => Some(stack_pointer),
+        7 => Some(ancestor_stack_pointer(frame, stack_size)),
         _ => None,
     }
 }
@@ -1463,11 +1442,11 @@ unsafe fn park_current(tls: *mut ThreadLocal) {
         while (*runtime).collecting.load(Ordering::Acquire) != 0 {
             futex_wait(ptr::addr_of!((*runtime).collecting), 1);
         }
-        enter_managed(tls);
+        enter_managed(tls, false);
     }
 }
 
-unsafe fn enter_managed(tls: *mut ThreadLocal) {
+unsafe fn enter_managed(tls: *mut ThreadLocal, clear_snapshot: bool) {
     // SAFETY: tls is owned by the current registered thread and keeps runtime live.
     unsafe {
         let runtime = (*tls).runtime;
@@ -1475,8 +1454,10 @@ unsafe fn enter_managed(tls: *mut ThreadLocal) {
             wait_for_collection(runtime);
             (*tls).record.state.store(THREAD_RUNNING, Ordering::Release);
             if (*runtime).collecting.load(Ordering::Acquire) == 0 {
-                (*tls).record.context_valid.store(0, Ordering::Release);
-                (*(*tls).record.roots.get()).len = 0;
+                if clear_snapshot {
+                    (*tls).record.context_valid.store(0, Ordering::Release);
+                    (*(*tls).record.roots.get()).len = 0;
+                }
                 return;
             }
             (*tls).record.state.store(THREAD_PARKED, Ordering::Release);
@@ -1645,6 +1626,7 @@ fn spawn_thread(
             tls: ThreadLocal {
                 runtime,
                 previous_thread_pointer: 0,
+                collecting: AtomicU32::new(0),
                 record: ThreadRecord {
                     next: ptr::null_mut(),
                     state: AtomicU32::new(THREAD_EXITED),
@@ -1693,7 +1675,7 @@ unsafe extern "C" fn ysa_kernel_gc_thread_entry(control: *mut ThreadControl) -> 
         add_thread((*control).runtime, ptr::addr_of_mut!((*tls).record));
         (*control).registered.store(1, Ordering::Release);
         futex_wake(ptr::addr_of!((*control).registered), 1);
-        enter_managed(tls);
+        enter_managed(tls, true);
         ((*control).start)((*control).argument, (*control).runtime.cast());
         (*tls)
             .record
@@ -1719,7 +1701,16 @@ fn futex_wait(word: *const AtomicU32, expected: u32) {
 }
 
 fn futex_wake(word: *const AtomicU32, count: usize) {
-    let _ = syscall6(futex_number(), word.addr(), FUTEX_WAKE, count, 0, 0, 0);
+    let bounded_count = count.min(i32::MAX as usize);
+    let _ = syscall6(
+        futex_number(),
+        word.addr(),
+        FUTEX_WAKE,
+        bounded_count,
+        0,
+        0,
+        0,
+    );
 }
 
 fn thread_exit(status: usize) -> ! {

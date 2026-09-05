@@ -1,0 +1,4 @@
+status = 42
+nolibc = true
+interpreter = false
+interpreter_reason = "kernel-direct GC workers require native Linux thread support"

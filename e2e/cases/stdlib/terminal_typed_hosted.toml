@@ -1,0 +1,5 @@
+status = 0
+stdout = ""
+stderr = ""
+interpreter = false
+interpreter_reason = "terminal settings require Linux ioctls and /dev/ptmx"

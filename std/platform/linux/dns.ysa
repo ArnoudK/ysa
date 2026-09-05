@@ -1,6 +1,7 @@
 pub sys :: @import("./arch.ysa").sys
 
 types :: @import("./types.ysa")
+event :: @import("./event.ysa")
 
 testing :: @import("../../test.ysa")
 
@@ -98,7 +99,10 @@ pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
         }
     }
     _ = alloc.free(conf_view)
-    return query_nameserver(unwrap_u32(server), @ptrCast(^u8, hostname.ptr), hostname.len)
+    identification := question_identifier() catch |err| {
+    return err
+}
+    return query_nameserver(unwrap_u32(server), @ptrCast(^u8, hostname.ptr), hostname.len, identification)
 }
 
 valid_hostname :: proc(hostname: string) bool {
@@ -644,6 +648,7 @@ query_nameserver :: proc(
     server: u32,
     hostname: ^u8,
     hostname_length: u64,
+    identification: u16,
 ) Error!u32 {
     alloc :: @createAlloc(.c_alloc)
     packet : []mut u8 = alloc.alloc(u8, 512)
@@ -665,7 +670,6 @@ query_nameserver :: proc(
         false => {
         }
     }
-    identification : u16 = question_identifier()
     packet[0] = high_byte(identification)
     packet[1] = low_byte(identification)
     packet[2] = 1
@@ -715,15 +719,20 @@ query_nameserver :: proc(
             return Error.temporary_failure
         }
     }
-    descriptor : mut types.PollFd = types.PollFd.{
+    descriptor :: event.PollFd.{
     fd: fd,
     events: POLLIN,
     returned_events: 0,
 }
-    descriptor_pointer : ^mut types.PollFd = @ptrCast(^mut types.PollFd, ^descriptor)
-    raw_descriptor : ^mut u8 = @ptrCast(^mut u8, descriptor_pointer)
-    ready : i32 = sys.poll(raw_descriptor, 1, QUERY_TIMEOUT_MS)
-    match ready <= 0 {
+    stack :: @createAlloc(.stack)
+    descriptors :: stack.alloc(event.PollFd, 1)
+    descriptors[0] = descriptor
+    ready := event.poll(descriptors, QUERY_TIMEOUT_MS) catch |_| {
+        _ = sys.close(fd)
+        free_query(alloc, packet, response)
+        return Error.temporary_failure
+    }
+    match ready == 0 {
         true => {
             _ = sys.close(fd)
             free_query(alloc, packet, response)
@@ -771,11 +780,6 @@ write_question :: proc(
     hostname: ^u8,
     hostname_length: u64,
 ) u64 {
-    identification : u16 = question_identifier()
-    packet[0] = high_byte(identification)
-    packet[1] = low_byte(identification)
-    packet[2] = 1
-    packet[5] = 1
     cursor : u64 = 12
     label_start : u64 = 0
     building : bool = true
@@ -899,7 +903,7 @@ first_answer :: proc(
     }
     question_index : u64 = 0
     while question_index < question_length {
-        match message[12 + question_index] == question[12 + question_index] {
+        match lowercased(message[12 + question_index]) == lowercased(question[12 + question_index]) {
             true => {
                 question_index = question_index + 1
             }
@@ -990,11 +994,35 @@ first_answer :: proc(
     return Error.not_found
 }
 
-question_identifier :: proc() u16 {
-    seed : u16 = 43690
-    noise : i32 = sys.getpid()
-    mixed : u16 = @truncate(u16, @intCast(i64, noise))
-    return seed +% mixed
+question_identifier :: proc() Error!u16 {
+    bytes : mut [2]u8 = [0, 0]
+    filled : u64 = 0
+    while filled < 2 {
+        result : i64 = sys.getrandom(^bytes[filled], 2 - filled, 0)
+        match result == -4 {
+            true => {
+            }
+            false => {
+                match result < 0 {
+                    true => {
+                        return Error.temporary_failure
+                    }
+                    false => {
+                    }
+                }
+                match result == 0 {
+                    true => {
+                        return Error.unexpected
+                    }
+                    false => {
+                        filled = filled + @intCast(u64, result)
+                    }
+                }
+            }
+        }
+    }
+    high : u16 = @intCast(u16, bytes[0]) bShl 8
+    return high bOr @intCast(u16, bytes[1])
 }
 
 high_byte :: proc(value: u16) u8 {
@@ -1103,19 +1131,35 @@ skip_name :: proc(
                                         return message.len + 1
                                     }
                                     false => {
-                                        cursor = cursor + 2
+                                        high : u64 = @intCast(u64, length bAnd 63) bShl 8
+                                        target : u64 = high bOr @intCast(u64, message[cursor + 1])
+                                        match target >= message.len {
+                                            true => {
+                                                return message.len + 1
+                                            }
+                                            false => {
+                                                cursor = cursor + 2
+                                            }
+                                        }
                                     }
                                 }
                                 walking = false
                             }
                             false => {
-                                step : u64 = @intCast(u64, length) + 1
-                                match step > message.len - cursor {
+                                match masked == 0 {
                                     true => {
-                                        return message.len + 1
+                                        step : u64 = @intCast(u64, length) + 1
+                                        match step > message.len - cursor {
+                                            true => {
+                                                return message.len + 1
+                                            }
+                                            false => {
+                                                cursor = cursor + step
+                                            }
+                                        }
                                     }
                                     false => {
-                                        cursor = cursor + step
+                                        return message.len + 1
                                     }
                                 }
                             }
@@ -1190,6 +1234,17 @@ test "DNS responses require the expected transaction and question" {
             testing.assert(false)
         }
     }
+    response[13] = 69
+    case_changed : Error!u32 = first_answer(response, question, 4660)
+    match case_changed {
+        .ok |address| => {
+            testing.assert(address == 2130706433)
+        }
+        .err |_| => {
+            testing.assert(false)
+        }
+    }
+    response[13] = 101
     response[1] = 53
     wrong_transaction : Error!u32 = first_answer(response, question, 4660)
     match wrong_transaction {
@@ -1224,6 +1279,23 @@ test "DNS responses require the expected transaction and question" {
         }
     }
     response[13] = 101
+    response[26] = 255
+    invalid_pointer : Error!u32 = first_answer(response, question, 4660)
+    match invalid_pointer {
+        .err |err| => {
+            match err {
+                .temporary_failure => {
+                }
+                _ => {
+                    testing.assert(false)
+                }
+            }
+        }
+        .ok |_| => {
+            testing.assert(false)
+        }
+    }
+    response[26] = 12
     response[3] = 131
     missing : Error!u32 = first_answer(response, question, 4660)
     match missing {

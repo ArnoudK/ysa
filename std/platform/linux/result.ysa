@@ -38,15 +38,22 @@ pub from_code :: proc(code: i32) Error {
         22 => {
             return Error.invalid_argument
         }
+        25 => {
+            return Error.not_terminal
+        }
         32 => {
             return Error.broken_pipe
         }
         95 => {
             return Error.unsupported
         }
+        98 => { return Error.address_in_use }
+        104 => { return Error.connection_reset }
         110 => {
             return Error.timeout
         }
+        111 => { return Error.connection_refused }
+        115 => { return Error.in_progress }
         125 => {
             return Error.canceled
         }

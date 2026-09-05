@@ -47,3 +47,19 @@ pending signal may deliver it before the update returns.
 `std.terminal` operations receive `Io`. `raw_mode` returns the original terminal
 state in an explicit handle. Call `restore(io)` after use. No terminal mode
 changes implicitly.
+
+Terminal operations return `std.io.Error` values. `is_terminal(io, fd)` returns
+false for an open nonterminal descriptor and `closed` for an invalid descriptor.
+`raw_mode` reports `not_terminal` when the descriptor does not support terminal
+settings. Detection and raw-mode entry check cancellation before the syscall.
+Restoration runs even when IO is canceled, so cleanup can restore the terminal.
+Restoration failures remain visible to the caller.
+
+`std.platform.terminal.get_settings(fd)` returns a `Settings` value.
+`set_settings(fd, settings)` applies it immediately and returns `Error!void`.
+`make_raw(settings)` returns a modified copy with one-byte minimum reads and no
+read timer. The Linux settings value follows the kernel `TCGETS`/`TCSETS`
+[termios layout](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/termbits.h),
+including 19 control characters. It does not contain libc speed fields.
+The executable `e2e/cases/stdlib/terminal_typed_shared.ysa` example exercises
+these operations on a pseudo-terminal in hosted and kernel-direct builds.

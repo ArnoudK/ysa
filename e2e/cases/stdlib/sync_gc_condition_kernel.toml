@@ -1,0 +1,6 @@
+status = 0
+stdout = ""
+stderr = ""
+nolibc = true
+interpreter = false
+interpreter_reason = "GC-thread condition coordination requires native Linux futex waits"

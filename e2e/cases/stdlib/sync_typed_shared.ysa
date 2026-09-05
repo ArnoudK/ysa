@@ -1,0 +1,87 @@
+std :: @import("std")
+worker_thread :: std.platform.thread.worker
+
+State :: struct {
+    mutex : ^mut std.sync.Mutex,
+    condition : ^mut std.sync.Condition,
+    io : std.io.Io,
+    count : u32,
+}
+
+worker :: proc(raw: [*]mut u8) [*]mut u8 {
+    state : ^mut State = @ptrCast(^mut State, raw)
+    std.sync.mutex_lock(state^.io, state^.mutex) catch |_| { return raw }
+    state^.count = state^.count + 1
+    std.sync.condition_signal(state^.io, state^.condition) catch |_| { return raw }
+    std.sync.mutex_unlock(state^.io, state^.mutex) catch |_| { return raw }
+    return raw
+}
+
+pub run :: proc() i32 {
+    iteration : mut u64 = 0
+    while iteration < 5 {
+        lifecycle() catch |_| { return 1 }
+        iteration = iteration + 1
+    }
+    return 0
+}
+
+lifecycle :: proc() std.sync.Error!void {
+    alloc :: @createAlloc(.c_alloc)
+    io_value :: std.io.sync()
+    mutex :: std.sync.mutex_create(alloc)
+    condition :: std.sync.condition_create(alloc)
+    try invalid(std.sync.mutex_unlock(io_value, mutex))
+    try invalid(std.sync.condition_wait(io_value, condition, mutex))
+    canceled : mut std.io.Io = io_value
+    canceled.canceled = true
+    match std.sync.mutex_lock(canceled, mutex) {
+        .ok => { return std.sync.Error.unexpected }
+        .err |err| => {
+            match err {
+                .canceled => {}
+                _ => { return err }
+            }
+        }
+    }
+    try std.sync.mutex_lock(io_value, mutex)
+    try invalid(std.sync.mutex_destroy(alloc, mutex))
+    state : mut State = State.{mutex: mutex, condition: condition, io: io_value, count: 0}
+    handles : mut [3]u64 = [0, 0, 0]
+    index : mut u64 = 0
+    while index < 3 {
+        result :: worker_thread.create(^handles[index], @null(^worker_thread.ThreadAttributes), worker, @ptrCast([*]mut u8, ^state))
+        match result == 0 {
+            true => { index = index + 1 }
+            false => { return std.sync.Error.unexpected }
+        }
+    }
+    while state.count < 3 {
+        try std.sync.condition_wait(io_value, condition, mutex)
+    }
+    try std.sync.condition_broadcast(canceled, condition)
+    try std.sync.mutex_unlock(canceled, mutex)
+    try invalid(std.sync.mutex_unlock(io_value, mutex))
+    index = 0
+    while index < 3 {
+        match worker_thread.join(handles[index], @null(^mut [*]mut u8)) == 0 {
+            true => { index = index + 1 }
+            false => { return std.sync.Error.unexpected }
+        }
+    }
+    std.sync.condition_destroy(alloc, condition)
+    try std.sync.mutex_destroy(alloc, mutex)
+    return
+}
+
+invalid :: proc(result: std.sync.Error!void) std.sync.Error!void {
+    match result {
+        .ok => { return std.sync.Error.unexpected }
+        .err |err| => {
+            match err {
+                .invalid_argument => { return }
+                _ => { return err }
+            }
+        }
+    }
+}

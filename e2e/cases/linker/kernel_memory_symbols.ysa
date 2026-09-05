@@ -1,0 +1,14 @@
+main :: proc() i32 {
+    value : string = "kernel"
+    match value {
+        "hosted" => {
+            return 1
+        }
+        "kernel" => {
+            return 0
+        }
+        _ => {
+            return 2
+        }
+    }
+}

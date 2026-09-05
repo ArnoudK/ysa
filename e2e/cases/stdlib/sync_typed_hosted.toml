@@ -1,0 +1,5 @@
+status = 0
+stdout = ""
+stderr = ""
+interpreter = false
+interpreter_reason = "contended mutexes and condition waits require native threads and futex syscalls"

@@ -1,0 +1,6 @@
+status = 0
+stdout = ""
+stderr = ""
+nolibc = true
+interpreter = false
+interpreter_reason = "the kernel-direct internal io_uring backend is native-only"

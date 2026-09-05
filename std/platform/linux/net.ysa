@@ -1,29 +1,20 @@
-pub sys :: @import("./arch.ysa").sys
+sys :: @import("./arch.ysa").sys
 
 linux_result :: @import("./result.ysa")
 
 pub Error :: linux_result.Error
 
-pub AF_INET :: 2
-pub SOCK_STREAM :: 1
-pub SOCK_DGRAM :: 2
-pub POLLIN :: 1
-pub POLLOUT :: 4
-pub F_GETFL :: 3
-pub F_SETFL :: 4
-pub O_NONBLOCK :: 2048
+AF_INET :: 2
+SOCK_STREAM :: 1
+SOCK_DGRAM :: 2
+O_NONBLOCK :: 2048
+MSG_NOSIGNAL :: 16384
 
-pub SockAddrIn :: struct {
+SockAddrIn :: struct {
     family : u16,
     port : u16,
     address : u32,
     zero : [8]u8,
-}
-
-pub PollFd :: struct {
-    fd : i32,
-    events : i16,
-    returned_events : i16,
 }
 
 pub Datagram :: struct {
@@ -44,29 +35,74 @@ kernel_mut_address :: proc(address: ^mut SockAddrIn) ^mut sys.SockAddrIn {
     return @ptrCast(^mut sys.SockAddrIn, raw)
 }
 
-pub socket :: proc(domain: i32, socket_kind: i32, protocol_value: i32) i32 {
-    return sys.socket(domain, socket_kind, protocol_value)
+pub SocketKind :: tag {
+    stream : void,
+    datagram : void,
 }
 
-pub bind :: proc(fd: i32, address: ^SockAddrIn, length: u32) i32 {
-    return sys.bind(fd, kernel_address(address), length)
+pub Endpoint :: struct {
+    address : u32,
+    port : u16,
 }
 
-pub listen :: proc(fd: i32, backlog: i32) i32 {
-    return sys.listen(fd, backlog)
+descriptor :: proc(result: i32) Error!i32 {
+    match result < 0 {
+        true => { return linux_result.from_result(@intCast(i64, result)) }
+        false => { return result }
+    }
 }
 
-; accept4 with zero flags is exactly the classic accept.
-pub accept :: proc(fd: i32, address: ^mut SockAddrIn, length: ^mut u32) i32 {
-    return sys.accept4(fd, kernel_mut_address(address), length, 0)
+pub socket :: proc(kind: SocketKind) Error!i32 {
+    match kind {
+        .stream => { return descriptor(sys.socket(AF_INET, SOCK_STREAM, 0)) }
+        .datagram => { return descriptor(sys.socket(AF_INET, SOCK_DGRAM, 0)) }
+    }
 }
 
-pub getsockname :: proc(fd: i32, address: ^mut SockAddrIn, length: ^mut u32) i32 {
-    return sys.getsockname(fd, kernel_mut_address(address), length)
+encode_address :: proc(endpoint: Endpoint) SockAddrIn {
+    return SockAddrIn.{
+        family: @intCast(u16, AF_INET),
+        port: htons(endpoint.port),
+        address: htonl(endpoint.address),
+        zero: [0, 0, 0, 0, 0, 0, 0, 0],
+    }
 }
 
-pub connect :: proc(fd: i32, address: ^SockAddrIn, length: u32) i32 {
-    return sys.connect(fd, kernel_address(address), length)
+pub bind :: proc(fd: i32, endpoint: Endpoint) Error!void {
+    address :: encode_address(endpoint)
+    return linux_result.status(@intCast(i64, sys.bind(fd, kernel_address(^address), 16)))
+}
+
+pub listen :: proc(fd: i32, backlog: u32) Error!void {
+    match backlog > 2147483647 {
+        true => { return Error.invalid_argument }
+        false => {}
+    }
+    return linux_result.status(@intCast(i64, sys.listen(fd, @intCast(i32, backlog))))
+}
+
+pub accept :: proc(fd: i32) Error!i32 {
+    return descriptor(sys.accept4(fd, @null(^mut sys.SockAddrIn), @null(^mut u32), 0))
+}
+
+pub local_address :: proc(fd: i32) Error!Endpoint {
+    address : mut SockAddrIn = encode_address(Endpoint.{address: 0, port: 0})
+    length : mut u32 = 16
+    try linux_result.status(@intCast(i64, sys.getsockname(fd, kernel_mut_address(^address), ^length)))
+    match length == 16 {
+        false => { return Error.unexpected }
+        true => {}
+    }
+    match address.family == @intCast(u16, AF_INET) {
+        false => { return Error.unexpected }
+        true => {}
+    }
+    return Endpoint.{address: ntohl(address.address), port: ntohs(address.port)}
+}
+
+pub connect :: proc(fd: i32, endpoint: Endpoint) Error!void {
+    address :: encode_address(endpoint)
+    return linux_result.status(@intCast(i64, sys.connect(fd, kernel_address(^address), 16)))
 }
 
 ; The kernel has no bare recv or send on these architectures; the any-address
@@ -85,7 +121,7 @@ pub send :: proc(
     bytes: []u8,
 ) Error!u64 {
     head : ^u8 = @ptrCast(^u8, bytes.ptr)
-    result :: sys.sendto(fd, head, bytes.len, 0, @null(^sys.SockAddrIn), 0)
+    result :: sys.sendto(fd, head, bytes.len, MSG_NOSIGNAL, @null(^sys.SockAddrIn), 0)
     return linux_result.count(result, bytes.len)
 }
 
@@ -144,43 +180,40 @@ pub send_to :: proc(
         zero: [0, 0, 0, 0, 0, 0, 0, 0],
     }
     head : ^u8 = @ptrCast(^u8, bytes.ptr)
-    raw :: sys.sendto(fd, head, bytes.len, 0, kernel_address(^destination), 16)
+    raw :: sys.sendto(fd, head, bytes.len, MSG_NOSIGNAL, kernel_address(^destination), 16)
     return linux_result.count(raw, bytes.len)
 }
 
-pub poll :: proc(fds: ^mut PollFd, count: u64, timeout_ms: i32) i32 {
-    raw : ^mut u8 = @ptrCast(^mut u8, fds)
-    return sys.poll(raw, count, timeout_ms)
+pub set_nonblocking :: proc(fd: i32, enabled: bool) Error!void {
+    flags := try descriptor(sys.fcntl_getfl(fd))
+    updated : mut i32 = flags
+    match enabled {
+        true => { updated = flags bOr O_NONBLOCK }
+        false => { updated = flags bAnd -2049 }
+    }
+    return linux_result.status(@intCast(i64, sys.fcntl_setfl(fd, updated)))
 }
 
-pub fcntl_getfl :: proc(fd: i32) i32 {
-    return sys.fcntl_getfl(fd)
-}
-
-pub fcntl_setfl :: proc(fd: i32, flags: i32) i32 {
-    return sys.fcntl_setfl(fd, flags)
-}
-
-pub close :: proc(fd: i32) i32 {
-    return sys.close(fd)
+pub close :: proc(fd: i32) Error!void {
+    return linux_result.status(@intCast(i64, sys.close(fd)))
 }
 
 ; Byte-order helpers replace the libc htonl family; the network byte order is
 ; big-endian, so every swap is its own inverse and one helper serves both
 ; directions per width.
 
-pub htons :: proc(value: u16) u16 {
+htons :: proc(value: u16) u16 {
     high : u16 = value bAnd 255
     low : u16 = value bShr 8
     swapped : u16 = high bShl 8
     return swapped bOr low
 }
 
-pub ntohs :: proc(value: u16) u16 {
+ntohs :: proc(value: u16) u16 {
     return htons(value)
 }
 
-pub htonl :: proc(value: u32) u32 {
+htonl :: proc(value: u32) u32 {
     byte0 : u32 = value bAnd 255
     part0 : u32 = byte0 bShl 24
     masked1 : u32 = value bAnd 65280
@@ -193,6 +226,6 @@ pub htonl :: proc(value: u32) u32 {
     return lower bOr upper
 }
 
-pub ntohl :: proc(value: u32) u32 {
+ntohl :: proc(value: u32) u32 {
     return htonl(value)
 }

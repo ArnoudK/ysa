@@ -67,6 +67,7 @@ pub SYS_munmap :: 11
 pub SYS_getpid :: 39
 pub SYS_getppid :: 110
 pub SYS_gettid :: 186
+pub SYS_getrandom :: 318
 pub SYS_futex :: 202
 pub SYS_io_uring_setup :: 425
 pub SYS_io_uring_enter :: 426
@@ -322,6 +323,21 @@ pub clock_gettime :: proc(clock_id: i32, time: ^mut types.Timespec) i32 {
         clobber ("memory"),
     )
     return @truncate(i32, nr)
+}
+
+pub getrandom :: proc(buffer: ^mut u8, length: u64, flags: u32) i64 {
+    nr : mut i64 = SYS_getrandom
+    @asm(
+        ["syscall"],
+        inout ("rax") nr,
+        in ("rdi") buffer,
+        in ("rsi") length,
+        in ("rdx") @intCast(u64, flags),
+        clobber ("rcx"),
+        clobber ("r11"),
+        clobber ("memory"),
+    )
+    return nr
 }
 
 pub rt_sigprocmask :: proc(how: i32, set: ^u64, old_set: ^mut u64, set_size: u64) i32 {

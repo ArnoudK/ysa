@@ -196,6 +196,11 @@ future_error_code :: proc(err: Error) u8 {
         .invalid_argument => { return 8 }
         .out_of_memory => { return 9 }
         .unexpected => { return 10 }
+        .not_terminal => { return 11 }
+        .address_in_use => { return 12 }
+        .connection_refused => { return 13 }
+        .connection_reset => { return 14 }
+        .in_progress => { return 15 }
     }
 }
 
@@ -212,6 +217,11 @@ future_error_from_code :: proc(code: u8) Error {
         8 => { return Error.invalid_argument }
         9 => { return Error.out_of_memory }
         10 => { return Error.unexpected }
+        11 => { return Error.not_terminal }
+        12 => { return Error.address_in_use }
+        13 => { return Error.connection_refused }
+        14 => { return Error.connection_reset }
+        15 => { return Error.in_progress }
         _ => { return Error.unexpected }
     }
 }

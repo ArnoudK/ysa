@@ -48,6 +48,20 @@ Layering, bottom-up:
 - Current-process signal delivery validates signal numbers and converts the
   zero-or-negative `kill` result at the Linux platform boundary; `std.signal`
   no longer calls syscall veneers directly.
+- Event polling accepts mutable slices and returns typed readiness counts and
+  IO errors. Networking and DNS share this boundary and its kernel layout.
+- IPv4 socket control accepts typed socket kinds and host-order endpoints.
+  Creation, bind, listen, connect, accept, local-address queries, nonblocking
+  changes, and close return typed errors. Failed setup releases descriptors,
+  and socket sends suppress SIGPIPE so broken pipes remain errors as values.
+- Terminal queries and updates use value-based settings and typed IO errors.
+  Settings match the Linux kernel layout; raw mode configures one-byte reads
+  without a timer, and explicit restoration remains available after cancellation.
+- Mutexes and conditions use initialized atomic storage and return opaque handles
+  directly. The Linux boundary checks futex results and returns typed errors;
+  condition waits reacquire the mutex before returning a wait failure.
+  AArch64 futex veneers initialize the timeout and unused argument registers,
+  preventing stale-register `EFAULT` failures during contended GC-thread waits.
 - Signal masks use typed per-thread query and update operations over direct
   `rt_sigprocmask`, returning the previous mask for explicit restoration.
 - Current and parent process identities are validated at the Linux boundary;
@@ -60,13 +74,18 @@ Layering, bottom-up:
   copy-on-write and invalid names or values return typed errors.
 - IPv4 DNS lookup accepts validated hostnames and returns typed resolver errors;
   raw name pointers, status codes, query buffers, and DNS packet parsing remain
-  inside the Linux resolver boundary.
+  inside the Linux resolver boundary. Queries use `getrandom` transaction IDs,
+  connected UDP sockets, and validated response metadata.
+- Internal Linux virtual memory uses a typed `Mapping` owner with bounded byte
+  access, explicit protection state, and checked release. Kernel workers and
+  io_uring own mappings rather than raw pointer/length pairs. A public mapping
+  owner remains blocked on a representation that callers cannot forge.
 - Clock reads and sleeps return typed platform results. Durations use monotonic
   absolute deadlines, timestamps retain their clock identity, and
   `clock_nanosleep` retries cannot accumulate relative-delay drift.
 - `std/platform/linux/arch.ysa` dispatches on the target architecture at
   compile time; upper layers see target-independent signatures.
-- `std/platform/linux/{file,time,terminal,event,net,process,sync,signal,dns}.ysa`
+- `std/platform/linux/{file,time,terminal,event,net,process,sync,signal,dns,memory}.ysa`
   are converted. Networking uses socket/connect/bind/listen/accept4 with
   pure-ysa byte-order helpers and fcntl for non-blocking mode; process
   control uses fork/execve/wait4 with `/bin/sh -c` behind `run_shell`;
@@ -76,19 +95,42 @@ Layering, bottom-up:
   format. Environment operations use a locked copy-on-write table without
   libc. Child processes inherit the current table. Threaded I/O uses pthreads
   in hosted builds and guarded clone threads in kernel-direct builds.
-- `std/platform/linux/iouring.ysa` maps the submission and completion rings
-  directly and supports NOP, READ, and WRITE operations with release/acquire
-  tail publication; it reads ring masks and entry counts from mapped memory,
-  matching current-kernel offset layouts.
+- The internal `std/platform/linux/iouring.ysa` backend owns its submission and
+  completion mappings. It supports lifetime-safe NOP operations and synchronous
+  READ and WRITE operations through ring-owned transfer mappings, with typed
+  results and release/acquire tail publication. It reads ring masks and entry
+  counts from mapped memory, matching current-kernel offset layouts.
 - Inline-assembly-written locals may now escape their frame: assembly is the
   documented external-contract boundary alongside FFI, which lets syscall
   wrappers mint pointers from kernel results.
 - Non-GC allocation works without libc: kernel mode emits mmap-backed
   allocator symbols (`ysa_kernel_*`) from the backend, so `@createAlloc`
   policies need no runtime archive.
+- Every kernel-direct root object owns the complete freestanding memory-symbol
+  family (`memset`, `memcpy`, `memmove`, `memcmp`, and `strlen`), including
+  string-match support in non-GC and GC executables.
 - GC allocation works without libc. The kernel GC uses mmap-backed allocation,
   futex-based stop-the-world coordination, clone-based registered threads, and
-  frame-pointer stack walks over a retained LLVM stack-map section.
+  frame-pointer stack walks over a retained LLVM stack-map section. Concurrent
+  collection requests coalesce, dynamic stack frames resolve through retained
+  frame pointers, and futex broadcasts use Linux's bounded 32-bit wake count.
+
+## Manual Memory and Raw Capability
+
+The roadmap for reaching C/Zig-grade low-level power lives in
+[docs/roadmap-raw-and-nogc.md](docs/roadmap-raw-and-nogc.md). It tracks four
+workstreams: manual-memory parity (zero-GC executables), an opt-in raw
+capability layer with defined behavior, the performance work that falls out of
+both, and their sequencing.
+
+Open items feeding into that roadmap:
+
+- The public virtual-memory mapping owner remains blocked on a representation
+  that callers cannot forge; the raw pointer-minting builtin in the roadmap is
+  its designated solution.
+- Self-referential and intrusive data structures (linked lists, graphs) need
+  either documented arena patterns or targeted compiler work; findings go to
+  workstream A4.
 
 ## Release Gate
 

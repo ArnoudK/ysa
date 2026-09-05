@@ -1,0 +1,163 @@
+std :: @import("std")
+terminal :: std.platform.terminal
+file :: std.platform.file.backend
+
+pub run :: proc() i32 {
+    match @sizeOf(terminal.Settings) == 36 {
+        false => { return 21 }
+        true => {}
+    }
+    match @offsetOf(terminal.Settings, "control_chars") == 17 {
+        false => { return 22 }
+        true => {}
+    }
+    io_value :: std.io.sync()
+    future : mut std.io.Future(u64) = std.io.async_value(io_value, u64, nonterminal_task) catch |_| { return 25 }
+    match std.io.await_value(io_value, u64, ^future) {
+        .ok |_| => { return 26 }
+        .err |err| => {
+            match err {
+                .not_terminal => {}
+                _ => { return 27 }
+            }
+        }
+    }
+    match std.terminal.is_terminal(io_value, -1) {
+        .ok |_| => { return 1 }
+        .err |err| => {
+            match err {
+                .closed => {}
+                _ => { return 2 }
+            }
+        }
+    }
+    null_path : string = "/dev/null"
+    null_fd :: file.openat(file.AT_FDCWD, null_path.ptr, file.O_RDWR, 0)
+    match null_fd < 0 {
+        true => { return 3 }
+        false => {}
+    }
+    defer { _ = file.close(null_fd) }
+    ordinary := try_not_terminal(io_value, null_fd)
+    match ordinary {
+        false => { return 4 }
+        true => {}
+    }
+    path : string = "/dev/ptmx"
+    fd :: file.openat(file.AT_FDCWD, path.ptr, file.O_RDWR, 0)
+    match fd < 0 {
+        true => { return 5 }
+        false => {}
+    }
+    defer { _ = file.close(fd) }
+    detected := std.terminal.is_terminal(io_value, fd) catch |_| { return 6 }
+    match detected {
+        false => { return 7 }
+        true => {}
+    }
+    original : mut terminal.Settings = terminal.get_settings(fd) catch |_| { return 8 }
+    original.control_chars[5] = 3
+    original.control_chars[6] = 7
+    terminal.set_settings(fd, original) catch |_| { return 9 }
+    expected := terminal.get_settings(fd) catch |_| { return 10 }
+    iteration : mut u64 = 0
+    while iteration < 3 {
+        mode : mut std.terminal.RawMode = std.terminal.raw_mode(io_value, fd) catch |_| { return 11 }
+        raw := terminal.get_settings(fd) catch |_| { return 12 }
+        match raw.control_chars[5] == 0 {
+            false => { return 13 }
+            true => {}
+        }
+        match raw.control_chars[6] == 1 {
+            false => { return 14 }
+            true => {}
+        }
+        local_bits :: raw.local_flags bAnd 32843
+        match local_bits == 0 {
+            false => { return 15 }
+            true => {}
+        }
+        canceled : mut std.io.Io = io_value
+        canceled.canceled = true
+        mode.restore(canceled) catch |_| { return 16 }
+        restored := terminal.get_settings(fd) catch |_| { return 17 }
+        match same_settings(expected, restored) {
+            false => { return 18 }
+            true => {}
+        }
+        match std.terminal.raw_mode(canceled, fd) {
+            .ok |_| => { return 19 }
+            .err |err| => {
+                match err {
+                    .canceled => {}
+                    _ => { return 20 }
+                }
+            }
+        }
+        mode.fd = -1
+        match mode.restore(io_value) {
+            .ok => { return 23 }
+            .err |err| => {
+                match err {
+                    .closed => {}
+                    _ => { return 24 }
+                }
+            }
+        }
+        iteration = iteration + 1
+    }
+    return 0
+}
+
+nonterminal_task :: proc(io_value: std.io.Io) std.io.Error!u64 {
+    return std.io.Error.not_terminal
+}
+
+try_not_terminal :: proc(io_value: std.io.Io, fd: i32) bool {
+    result := std.terminal.is_terminal(io_value, fd) catch |_| { return false }
+    match result {
+        true => { return false }
+        false => {}
+    }
+    match std.terminal.raw_mode(io_value, fd) {
+        .ok |_| => { return false }
+        .err |err| => {
+            match err {
+                .not_terminal => { return true }
+                _ => { return false }
+            }
+        }
+    }
+}
+
+same_settings :: proc(expected: terminal.Settings, actual: terminal.Settings) bool {
+    match expected.input_flags == actual.input_flags {
+        false => { return false }
+        true => {}
+    }
+    match expected.output_flags == actual.output_flags {
+        false => { return false }
+        true => {}
+    }
+    match expected.control_flags == actual.control_flags {
+        false => { return false }
+        true => {}
+    }
+    match expected.local_flags == actual.local_flags {
+        false => { return false }
+        true => {}
+    }
+    match expected.line == actual.line {
+        false => { return false }
+        true => {}
+    }
+    index : mut u64 = 0
+    while index < 19 {
+        match expected.control_chars[index] == actual.control_chars[index] {
+            false => { return false }
+            true => {}
+        }
+        index = index + 1
+    }
+    return true
+}

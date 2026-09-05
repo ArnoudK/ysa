@@ -1,6 +1,6 @@
-pub sys :: @import("./arch.ysa").sys
-
-pub TCSANOW :: 0
+sys :: @import("./arch.ysa").sys
+linux_result :: @import("./result.ysa")
+pub Error :: linux_result.Error
 
 TCGETS :: 21505
 TCSETS :: 21506
@@ -29,50 +29,43 @@ pub Termios :: struct {
     control_flags : u32,
     local_flags : u32,
     line : u8,
-    control_chars : [32]u8,
-    input_speed : u32,
-    output_speed : u32,
+    control_chars : [19]u8,
 }
 
-; Reports whether the descriptor refers to a terminal device.
-pub isatty :: proc(fd: i32) i32 {
-    scratch : mut Termios = empty_termios()
-    result :: ioctl(fd, TCGETS, @ptrCast(^mut u8, ^scratch))
-    match result == 0 {
-        true => { return 1 }
-        false => { return 0 }
-    }
-}
-
-pub tcgetattr :: proc(fd: i32, settings: ^mut Termios) i32 {
-    return ioctl(fd, TCGETS, @ptrCast(^mut u8, settings))
-}
-
-; Applies pending terminal changes. Only TCSANOW is supported; any other
-; action reports an invalid argument.
-pub tcsetattr :: proc(fd: i32, action: i32, settings: ^mut Termios) i32 {
-    match action == TCSANOW {
-        true => {
-            return ioctl(fd, TCSETS, @ptrCast(^mut u8, settings))
-        }
-        false => {
-            return -22
+pub is_terminal :: proc(fd: i32) Error!bool {
+    match get_settings(fd) {
+        .ok |_| => { return true }
+        .err |err| => {
+            match err {
+                .not_terminal => { return false }
+                _ => { return err }
+            }
         }
     }
 }
 
-pub ioctl :: proc(fd: i32, request: u64, settings: ^mut u8) i32 {
-    return sys.ioctl(fd, request, settings)
+pub get_settings :: proc(fd: i32) Error!Termios {
+    settings : mut Termios = empty_termios()
+    try linux_result.status(@intCast(i64, sys.ioctl(fd, TCGETS, @ptrCast(^mut u8, ^settings))))
+    return settings
 }
 
-; Configures the terminal for raw mode, matching the behavior programs
-; expect from the classic cfmakeraw helper.
-pub cfmakeraw :: proc(settings: ^mut Termios) void {
+pub set_settings :: proc(fd: i32, settings: Termios) Error!void {
+    storage : mut Termios = settings
+    return linux_result.status(@intCast(i64, sys.ioctl(fd, TCSETS, @ptrCast(^mut u8, ^storage))))
+}
+
+pub make_raw :: proc(original: Termios) Termios {
+    storage : mut Termios = original
+    settings :: ^storage
     settings^.input_flags = clear_bits(settings^.input_flags, IGNBRK bOr BRKINT bOr PARMRK bOr ISTRIP bOr INLCR bOr IGNCR bOr ICRNL bOr IXON)
     settings^.output_flags = clear_bits(settings^.output_flags, OPOST)
     settings^.local_flags = clear_bits(settings^.local_flags, ECHO bOr ECHONL bOr ICANON bOr ISIG bOr IEXTEN)
     settings^.control_flags = clear_bits(settings^.control_flags, CSIZE bOr PARENB)
     settings^.control_flags = settings^.control_flags bOr CS8
+    settings^.control_chars[5] = 0
+    settings^.control_chars[6] = 1
+    return storage
 }
 
 clear_bits :: proc(flags: u32, mask: u32) u32 {
@@ -90,8 +83,6 @@ empty_termios :: proc() Termios {
         control_flags: 0,
         local_flags: 0,
         line: 0,
-        control_chars: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        input_speed: 0,
-        output_speed: 0,
+        control_chars: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     }
 }

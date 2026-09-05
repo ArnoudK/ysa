@@ -67,6 +67,7 @@ pub SYS_munmap :: 215
 pub SYS_getpid :: 172
 pub SYS_getppid :: 173
 pub SYS_gettid :: 178
+pub SYS_getrandom :: 278
 pub SYS_futex :: 98
 pub SYS_io_uring_setup :: 425
 pub SYS_io_uring_enter :: 426
@@ -297,6 +298,21 @@ pub clock_gettime :: proc(clock_id: i32, time: ^mut types.Timespec) i32 {
     return @truncate(i32, first)
 }
 
+pub getrandom :: proc(buffer: ^mut u8, length: u64, flags: u32) i64 {
+    first : mut ^mut u8 = buffer
+    result : mut i64 = 0
+    @asm(
+        ["svc #0", "mov x7, x0"],
+        inout ("x0") first,
+        in ("x1") length,
+        in ("x2") @intCast(u64, flags),
+        out ("x7") result,
+        in ("x8") SYS_getrandom,
+        clobber ("memory"),
+    )
+    return result
+}
+
 pub rt_sigprocmask :: proc(how: i32, set: ^u64, old_set: ^mut u64, set_size: u64) i32 {
     first : mut i64 = @intCast(i64, how)
     @asm(
@@ -470,6 +486,9 @@ pub futex :: proc(word: ^mut types.AtomicU32, operation: i32, value: u32) i32 {
         inout ("x0") first,
         in ("x1") @intCast(i64, operation),
         in ("x2") @intCast(i64, value),
+        in ("x3") @null(^u8),
+        in ("x4") @null(^u8),
+        in ("x5") @intCast(i64, 0),
         out ("x7") result,
         in ("x8") SYS_futex,
         clobber ("memory"),

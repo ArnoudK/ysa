@@ -131,6 +131,8 @@ freestanding `_start`.
 
 The kernel runtime provides process startup, allocation, files, time,
 networking, processes, signals, synchronization, threaded I/O, and io_uring.
+Kernel root objects define `memset`, `memcpy`, `memmove`, `memcmp`, and `strlen`
+so LLVM-generated operations and string matches never require libc symbols.
 The standard library sends system calls through architecture-specific modules.
 Raw veneers receive failures as Linux values from -1 through -4095. The Linux
 result boundary validates that range and maps file and socket byte-transfer
@@ -140,7 +142,9 @@ host-libc error helper is used.
 GC builds link a separate `no_std` kernel runtime. It uses `mmap` for storage,
 futexes for synchronization, and `clone` for registered workers. A retained
 linker section exposes LLVM stack maps without `/proc` or executable-file I/O.
-Collection walks generated frame-pointer chains on x86-64 and AArch64.
+Collection walks generated frame-pointer chains on x86-64 and AArch64,
+including dynamically sized frames. Concurrent collection requests coalesce
+after the active cycle and futex broadcasts wake every parked managed thread.
 
 ### Kernel workers
 
@@ -153,40 +157,15 @@ dereferencing the supplied integer.
 
 `std.platform.thread.worker` is a low-level native worker backend. Its callback
 runs with an empty thread-local-storage base and cannot use the managed garbage
-collector. `join` waits for the worker, writes the callback result when the
-result pointer is not null, and releases the worker stack mapping.
+collector. Join waits for the worker and releases its stack mapping. The
+integer worker ABI cannot reject forged or repeated joins; application code
+must use `std.io` or `gc.spawn` instead.
 
 ### io_uring
 
-The Linux io_uring wrapper queues NOP, READ, and WRITE operations. A queued
-buffer must remain live until its completion is consumed. `peek` and `wait_one`
-do not release a completion. Call `advance` exactly once after consuming it.
-
-```ysa
-std :: @import("std")
-ring :: std.platform.linux.iouring
-
-main :: proc() u8 {
-    queue : mut ring.Ring = ring.zero()
-    match ring.init(4, ^queue) == 0 {
-        true => {}
-        false => { return 1 }
-    }
-    match queue.prep_nop(42) == 0 {
-        true => {}
-        false => { return 2 }
-    }
-    match queue.submit() == 1 {
-        true => {}
-        false => { return 3 }
-    }
-    completion : mut ring.Cqe = ring.Cqe.{user_data: 0, result: 0, flags: 0}
-    match queue.wait_one(^completion) == 0 {
-        true => {}
-        false => { return 4 }
-    }
-    queue.advance()
-    queue.deinit()
-    return 0
-}
-```
+The internal Linux io_uring backend queues NOP operations with typed setup,
+submission, completion, and cleanup results. Completion consumption is tracked
+so duplicate or premature advancement is rejected. Synchronous READ and WRITE
+operations use ring-owned transfer mappings, which keep kernel buffers live
+through completion without a caller lifetime contract. The backend is not
+exported until its resource representation can be hidden.

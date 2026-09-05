@@ -13,7 +13,3 @@ pub dns :: @import("./linux/dns.ysa")
 pub signal :: @import("./linux/signal.ysa")
 
 pub terminal :: @import("./linux/terminal.ysa")
-
-pub iouring :: @import("./linux/iouring.ysa")
-
-pub arch :: @import("./linux/arch.ysa")

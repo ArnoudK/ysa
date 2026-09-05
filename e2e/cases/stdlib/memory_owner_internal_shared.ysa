@@ -1,0 +1,182 @@
+memory :: @import("../../../std/platform/linux/memory.ysa")
+
+fail :: proc(
+    mapping: ^mut memory.Mapping,
+    code: i32,
+) i32 {
+    result : memory.Error!void = mapping^.deinit()
+    match result {
+        .err |_| => {
+        }
+        .ok => {
+        }
+    }
+    return code
+}
+
+pub run :: proc() i32 {
+    zero : memory.Error!memory.Mapping = memory.map_zeroed(0)
+    match zero {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                }
+                _ => {
+                    return 1
+                }
+            }
+        }
+        .ok |_| => {
+            return 2
+        }
+    }
+    huge_len : u64 = @intCast(u64, 9223372036854775807) + 1
+    huge : memory.Error!memory.Mapping = memory.map_zeroed(huge_len)
+    match huge {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                }
+                _ => {
+                    return 27
+                }
+            }
+        }
+        .ok |_| => {
+            return 28
+        }
+    }
+    mapping : mut memory.Mapping = memory.map_zeroed(65536) catch |_| {
+    return 3
+}
+    match mapping.len() == 65536 {
+        true => {
+        }
+        false => {
+            return 4
+        }
+    }
+    fresh := mapping.read(0) catch |_| {
+    return fail(^mapping, 5)
+}
+    match fresh == 0 {
+        true => {
+        }
+        false => {
+            return fail(^mapping, 6)
+        }
+    }
+    mapping.write(65535, 42) catch |_| {
+    return fail(^mapping, 7)
+}
+    last := mapping.read(65535) catch |_| {
+    return fail(^mapping, 8)
+}
+    match last == 42 {
+        true => {
+        }
+        false => {
+            return fail(^mapping, 9)
+        }
+    }
+    outside : memory.Error!u8 = mapping.read(65536)
+    match outside {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                }
+                _ => {
+                    return fail(^mapping, 10)
+                }
+            }
+        }
+        .ok |_| => {
+            return fail(^mapping, 11)
+        }
+    }
+    mapping.protect(memory.Protection.read{}) catch |_| {
+    return fail(^mapping, 12)
+}
+    readonly_write : memory.Error!void = mapping.write(0, 1)
+    match readonly_write {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                }
+                _ => {
+                    return fail(^mapping, 13)
+                }
+            }
+        }
+        .ok => {
+            return fail(^mapping, 14)
+        }
+    }
+    match mapping.read(65535) catch |_| {
+    return fail(^mapping, 15)
+} == 42 {
+        true => {
+        }
+        false => {
+            return fail(^mapping, 16)
+        }
+    }
+    mapping.protect(memory.Protection.none{}) catch |_| {
+    return fail(^mapping, 17)
+}
+    inaccessible : memory.Error!u8 = mapping.read(0)
+    match inaccessible {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                }
+                _ => {
+                    return fail(^mapping, 18)
+                }
+            }
+        }
+        .ok |_| => {
+            return fail(^mapping, 19)
+        }
+    }
+    mapping.protect(memory.Protection.read_write{}) catch |_| {
+    return fail(^mapping, 20)
+}
+    mapping.write(0, 7) catch |_| {
+    return fail(^mapping, 21)
+}
+    mapping.deinit() catch |_| {
+    return 22
+}
+    closed : memory.Error!u8 = mapping.read(0)
+    match closed {
+        .err |err| => {
+            match err {
+                .closed => {
+                }
+                _ => {
+                    return 23
+                }
+            }
+        }
+        .ok |_| => {
+            return 24
+        }
+    }
+    second_release : memory.Error!void = mapping.deinit()
+    match second_release {
+        .err |err| => {
+            match err {
+                .closed => {
+                    return 0
+                }
+                _ => {
+                    return 25
+                }
+            }
+        }
+        .ok => {
+            return 26
+        }
+    }
+}

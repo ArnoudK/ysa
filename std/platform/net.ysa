@@ -6,6 +6,41 @@ pub Error :: backend.Error
 
 pub Datagram :: backend.Datagram
 
+pub SocketKind :: backend.SocketKind
+pub Endpoint :: backend.Endpoint
+
+pub socket :: proc(kind: SocketKind) Error!i32 {
+    return backend.socket(kind)
+}
+
+pub bind :: proc(fd: i32, endpoint: Endpoint) Error!void {
+    return backend.bind(fd, endpoint)
+}
+
+pub listen :: proc(fd: i32, backlog: u32) Error!void {
+    return backend.listen(fd, backlog)
+}
+
+pub accept :: proc(fd: i32) Error!i32 {
+    return backend.accept(fd)
+}
+
+pub local_address :: proc(fd: i32) Error!Endpoint {
+    return backend.local_address(fd)
+}
+
+pub connect :: proc(fd: i32, endpoint: Endpoint) Error!void {
+    return backend.connect(fd, endpoint)
+}
+
+pub set_nonblocking :: proc(fd: i32, enabled: bool) Error!void {
+    return backend.set_nonblocking(fd, enabled)
+}
+
+pub close :: proc(fd: i32) Error!void {
+    return backend.close(fd)
+}
+
 pub recv :: proc(
     fd: i32,
     out: []mut u8,

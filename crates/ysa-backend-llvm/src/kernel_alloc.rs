@@ -42,6 +42,10 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         self.define_kernel_calloc(realloc)?;
         self.define_kernel_arena(realloc)?;
         self.define_kernel_memset()?;
+        self.define_kernel_memcpy()?;
+        self.define_kernel_memmove()?;
+        self.define_kernel_memcmp()?;
+        self.define_kernel_strlen_symbol()?;
         // GC optimization runs before statepoint rewriting. Keep syscall-backed allocator
         // assembly behind leaf calls so LLVM never tries to turn inline assembly into a
         // statepoint after inlining it into managed code.
@@ -54,6 +58,10 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 KERNEL_CALLOC_SYMBOL,
                 KERNEL_ARENA_SYMBOL,
                 "memset",
+                "memcpy",
+                "memmove",
+                "memcmp",
+                "strlen",
             ] {
                 if let Some(function) = self.module.get_function(symbol) {
                     self.set_noinline_attribute(function);
@@ -69,11 +77,16 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         let pointer_ty = self.context.ptr_type(AddressSpace::default());
         let i64_ty = self.context.i64_type();
         let i32_ty = self.context.i32_type();
-        let function = self.module.add_function(
-            "memset",
-            pointer_ty.fn_type(&[pointer_ty.into(), i32_ty.into(), i64_ty.into()], false),
-            None,
-        );
+        let function = self.module.get_function("memset").unwrap_or_else(|| {
+            self.module.add_function(
+                "memset",
+                pointer_ty.fn_type(&[pointer_ty.into(), i32_ty.into(), i64_ty.into()], false),
+                None,
+            )
+        });
+        if function.count_basic_blocks() != 0 {
+            return Ok(());
+        }
         let entry = self.context.append_basic_block(function, "entry");
         let builder = self.context.create_builder();
         builder.position_at_end(entry);
@@ -124,6 +137,309 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         builder.position_at_end(done_block);
         builder
             .build_return(Some(&destination))
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(())
+    }
+
+    fn define_kernel_memcpy(&mut self) -> Result<(), BackendError> {
+        let pointer_ty = self.context.ptr_type(AddressSpace::default());
+        let i64_ty = self.context.i64_type();
+        let function = self.module.get_function("memcpy").unwrap_or_else(|| {
+            self.module.add_function(
+                "memcpy",
+                pointer_ty.fn_type(
+                    &[pointer_ty.into(), pointer_ty.into(), i64_ty.into()],
+                    false,
+                ),
+                None,
+            )
+        });
+        if function.count_basic_blocks() != 0 {
+            return Ok(());
+        }
+        let entry = self.context.append_basic_block(function, "entry");
+        let builder = self.context.create_builder();
+        builder.position_at_end(entry);
+        let params: Vec<_> = function.get_param_iter().collect();
+        let destination = params[0].into_pointer_value();
+        let source = params[1].into_pointer_value();
+        let count = params[2].into_int_value();
+        self.emit_byte_copy(function, &builder, entry, destination, source, count)?;
+        builder
+            .build_return(Some(&destination))
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "defines both overlap-safe copy directions in one LLVM function"
+    )]
+    fn define_kernel_memmove(&mut self) -> Result<(), BackendError> {
+        let pointer_ty = self.context.ptr_type(AddressSpace::default());
+        let i64_ty = self.context.i64_type();
+        let i8_ty = self.context.i8_type();
+        let function = self.module.get_function("memmove").unwrap_or_else(|| {
+            self.module.add_function(
+                "memmove",
+                pointer_ty.fn_type(
+                    &[pointer_ty.into(), pointer_ty.into(), i64_ty.into()],
+                    false,
+                ),
+                None,
+            )
+        });
+        if function.count_basic_blocks() != 0 {
+            return Ok(());
+        }
+        let entry = self.context.append_basic_block(function, "entry");
+        let choose = self.context.append_basic_block(function, "move_choose");
+        let forward = self.context.append_basic_block(function, "move_forward");
+        let reverse = self.context.append_basic_block(function, "move_reverse");
+        let done = self.context.append_basic_block(function, "move_done");
+        let builder = self.context.create_builder();
+        builder.position_at_end(entry);
+        let params: Vec<_> = function.get_param_iter().collect();
+        let destination = params[0].into_pointer_value();
+        let source = params[1].into_pointer_value();
+        let count = params[2].into_int_value();
+        let zero = i64_ty.const_zero();
+        let one = i64_ty.const_int(1, false);
+        let empty = builder
+            .build_int_compare(IntPredicate::EQ, count, zero, "move_empty")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_conditional_branch(empty, done, choose)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+        builder.position_at_end(choose);
+        let destination_bits = builder
+            .build_ptr_to_int(destination, i64_ty, "move_destination_bits")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let source_bits = builder
+            .build_ptr_to_int(source, i64_ty, "move_source_bits")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let copy_forward = builder
+            .build_int_compare(
+                IntPredicate::ULE,
+                destination_bits,
+                source_bits,
+                "move_copy_forward",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_conditional_branch(copy_forward, forward, reverse)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+        builder.position_at_end(forward);
+        let index = builder
+            .build_phi(i64_ty, "move_forward_index")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        index.add_incoming(&[(&zero, choose)]);
+        let current = index.as_basic_value().into_int_value();
+        let source_slot = unsafe {
+            builder
+                .build_gep(i8_ty, source, &[current], "move_forward_source")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+        };
+        let byte = builder
+            .build_load(i8_ty, source_slot, "move_forward_byte")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let destination_slot = unsafe {
+            builder
+                .build_gep(i8_ty, destination, &[current], "move_forward_destination")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+        };
+        builder
+            .build_store(destination_slot, byte)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let next = builder
+            .build_int_add(current, one, "move_forward_next")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let forward_more = builder
+            .build_int_compare(IntPredicate::ULT, next, count, "move_forward_more")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_conditional_branch(forward_more, forward, done)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        index.add_incoming(&[(&next, forward)]);
+
+        builder.position_at_end(reverse);
+        let remaining = builder
+            .build_phi(i64_ty, "move_reverse_remaining")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        remaining.add_incoming(&[(&count, choose)]);
+        let reverse_index = builder
+            .build_int_sub(
+                remaining.as_basic_value().into_int_value(),
+                one,
+                "move_reverse_index",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let reverse_source = unsafe {
+            builder
+                .build_gep(i8_ty, source, &[reverse_index], "move_reverse_source")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+        };
+        let reverse_byte = builder
+            .build_load(i8_ty, reverse_source, "move_reverse_byte")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let reverse_destination = unsafe {
+            builder
+                .build_gep(
+                    i8_ty,
+                    destination,
+                    &[reverse_index],
+                    "move_reverse_destination",
+                )
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+        };
+        builder
+            .build_store(reverse_destination, reverse_byte)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let reverse_more = builder
+            .build_int_compare(IntPredicate::NE, reverse_index, zero, "move_reverse_more")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_conditional_branch(reverse_more, reverse, done)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        remaining.add_incoming(&[(&reverse_index, reverse)]);
+
+        builder.position_at_end(done);
+        builder
+            .build_return(Some(&destination))
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(())
+    }
+
+    fn define_kernel_memcmp(&mut self) -> Result<(), BackendError> {
+        let pointer_ty = self.context.ptr_type(AddressSpace::default());
+        let i64_ty = self.context.i64_type();
+        let i32_ty = self.context.i32_type();
+        let i8_ty = self.context.i8_type();
+        let function = self.module.get_function("memcmp").unwrap_or_else(|| {
+            self.module.add_function(
+                "memcmp",
+                i32_ty.fn_type(
+                    &[pointer_ty.into(), pointer_ty.into(), i64_ty.into()],
+                    false,
+                ),
+                None,
+            )
+        });
+        if function.count_basic_blocks() != 0 {
+            return Ok(());
+        }
+        let entry = self.context.append_basic_block(function, "entry");
+        let compare = self.context.append_basic_block(function, "compare");
+        let equal_byte = self.context.append_basic_block(function, "equal_byte");
+        let different = self.context.append_basic_block(function, "different");
+        let equal = self.context.append_basic_block(function, "equal");
+        let builder = self.context.create_builder();
+        builder.position_at_end(entry);
+        let params: Vec<_> = function.get_param_iter().collect();
+        let left = params[0].into_pointer_value();
+        let right = params[1].into_pointer_value();
+        let count = params[2].into_int_value();
+        let zero = i64_ty.const_zero();
+        let one = i64_ty.const_int(1, false);
+        let empty = builder
+            .build_int_compare(IntPredicate::EQ, count, zero, "compare_empty")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_conditional_branch(empty, equal, compare)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+        builder.position_at_end(compare);
+        let index = builder
+            .build_phi(i64_ty, "compare_index")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        index.add_incoming(&[(&zero, entry)]);
+        let current = index.as_basic_value().into_int_value();
+        let left_slot = unsafe {
+            builder
+                .build_gep(i8_ty, left, &[current], "compare_left_slot")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+        };
+        let right_slot = unsafe {
+            builder
+                .build_gep(i8_ty, right, &[current], "compare_right_slot")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+        };
+        let left_byte = builder
+            .build_load(i8_ty, left_slot, "compare_left")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_int_value();
+        let right_byte = builder
+            .build_load(i8_ty, right_slot, "compare_right")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_int_value();
+        let differs = builder
+            .build_int_compare(IntPredicate::NE, left_byte, right_byte, "compare_differs")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_conditional_branch(differs, different, equal_byte)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+        builder.position_at_end(equal_byte);
+        let next = builder
+            .build_int_add(current, one, "compare_next")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let complete = builder
+            .build_int_compare(IntPredicate::EQ, next, count, "compare_complete")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_conditional_branch(complete, equal, compare)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        index.add_incoming(&[(&next, equal_byte)]);
+
+        builder.position_at_end(different);
+        let left_wide = builder
+            .build_int_z_extend(left_byte, i32_ty, "compare_left_wide")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let right_wide = builder
+            .build_int_z_extend(right_byte, i32_ty, "compare_right_wide")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let difference = builder
+            .build_int_sub(left_wide, right_wide, "compare_difference")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder
+            .build_return(Some(&difference))
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+
+        builder.position_at_end(equal);
+        builder
+            .build_return(Some(&i32_ty.const_zero()))
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(())
+    }
+
+    fn define_kernel_strlen_symbol(&mut self) -> Result<(), BackendError> {
+        let helper = self.define_kernel_strlen()?;
+        let pointer_ty = self.context.ptr_type(AddressSpace::default());
+        let i64_ty = self.context.i64_type();
+        let function = self.module.get_function("strlen").unwrap_or_else(|| {
+            self.module
+                .add_function("strlen", i64_ty.fn_type(&[pointer_ty.into()], false), None)
+        });
+        if function.count_basic_blocks() != 0 {
+            return Ok(());
+        }
+        let entry = self.context.append_basic_block(function, "entry");
+        let builder = self.context.create_builder();
+        builder.position_at_end(entry);
+        let value = function
+            .get_first_param()
+            .ok_or_else(|| BackendError::InvalidMir("strlen is missing its input".into()))?;
+        let call = builder
+            .build_call(helper, &[value.into()], "strlen_result")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let result = call
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| BackendError::InvalidMir("kernel strlen produced no value".into()))?;
+        builder
+            .build_return(Some(&result))
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
         Ok(())
     }

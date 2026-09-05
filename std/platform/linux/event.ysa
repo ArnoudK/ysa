@@ -1,4 +1,6 @@
-pub sys :: @import("./arch.ysa").sys
+sys :: @import("./arch.ysa").sys
+linux_result :: @import("./result.ysa")
+pub Error :: linux_result.Error
 pub POLLIN :: 1
 pub POLLPRI :: 2
 pub POLLOUT :: 4
@@ -6,15 +8,15 @@ pub POLLERR :: 8
 pub POLLHUP :: 16
 pub POLLNVAL :: 32
 
-pub PollFd :: struct {
-    fd : i32,
-    events : i16,
-    revents : i16,
-}
+pub PollFd :: @import("./types.ysa").PollFd
 
 pub Event :: PollFd
 
-pub poll :: proc(fds: [*]mut PollFd, count: u64, timeout_ms: i32) i32 {
-    kernel_fds : ^mut u8 = @ptrCast(^mut u8, fds)
-    return sys.poll(kernel_fds, count, timeout_ms)
+pub poll :: proc(fds: []mut PollFd, timeout_ms: i32) Error!u64 {
+    match fds.len > 2147483647 {
+        true => { return Error.invalid_argument }
+        false => {}
+    }
+    kernel_fds : ^mut u8 = @ptrCast(^mut u8, fds.ptr)
+    return linux_result.count(@intCast(i64, sys.poll(kernel_fds, fds.len, timeout_ms)), fds.len)
 }

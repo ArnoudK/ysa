@@ -1,52 +1,44 @@
 platform :: @import("./platform/sync.ysa")
 io :: @import("./io.ysa")
-io_errors :: @import("./io/error.ysa")
 
 pub Mutex :: platform.Mutex
 pub Condition :: platform.Condition
 pub Error :: io.Error
 
-status :: proc(code: i32) Error!void {
-    match code == 0 {
-        true => { return }
-        false => { return io_errors.from_code(code) }
-    }
-}
-
-pub mutex_create :: proc(alloc: Allocator, out: ^mut ^mut Mutex) Error!void {
-    return status(platform.mutex_create(alloc, out))
+pub mutex_create :: proc(alloc: Allocator) ^mut Mutex {
+    return platform.mutex_create(alloc)
 }
 
 pub mutex_destroy :: proc(alloc: Allocator, mutex: ^mut Mutex) Error!void {
-    return status(platform.mutex_destroy(alloc, mutex))
+    return platform.mutex_destroy(alloc, mutex)
 }
 
 pub mutex_lock :: proc(io_value: io.Io, mutex: ^mut Mutex) Error!void {
     try io.check_canceled(io_value)
-    return status(platform.mutex_lock(mutex))
+    return platform.mutex_lock(mutex)
 }
 
 pub mutex_unlock :: proc(io_value: io.Io, mutex: ^mut Mutex) Error!void {
-    return status(platform.mutex_unlock(mutex))
+    return platform.mutex_unlock(mutex)
 }
 
-pub condition_create :: proc(alloc: Allocator, out: ^mut ^mut Condition) Error!void {
-    return status(platform.condition_create(alloc, out))
+pub condition_create :: proc(alloc: Allocator) ^mut Condition {
+    return platform.condition_create(alloc)
 }
 
-pub condition_destroy :: proc(alloc: Allocator, condition: ^mut Condition) Error!void {
-    return status(platform.condition_destroy(alloc, condition))
+pub condition_destroy :: proc(alloc: Allocator, condition: ^mut Condition) void {
+    platform.condition_destroy(alloc, condition)
 }
 
 pub condition_wait :: proc(io_value: io.Io, condition: ^mut Condition, mutex: ^mut Mutex) Error!void {
     try io.check_canceled(io_value)
-    return status(platform.condition_wait(condition, mutex))
+    return platform.condition_wait(condition, mutex)
 }
 
 pub condition_signal :: proc(io_value: io.Io, condition: ^mut Condition) Error!void {
-    return status(platform.condition_signal(condition))
+    return platform.condition_signal(condition)
 }
 
 pub condition_broadcast :: proc(io_value: io.Io, condition: ^mut Condition) Error!void {
-    return status(platform.condition_broadcast(condition))
+    return platform.condition_broadcast(condition)
 }

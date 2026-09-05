@@ -1,0 +1,5 @@
+status = 0
+stdout = ""
+stderr = ""
+interpreter = false
+interpreter_reason = "socket lifecycle, readiness, and error handling require native Linux sockets"

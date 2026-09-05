@@ -59,6 +59,21 @@ return `invalid_argument`. Deadline sleeps use `clock_nanosleep` with an
 absolute real, awake, or boot timestamp. CPU-clock deadlines are rejected.
 Interrupted sleeps check cancellation and retry the same absolute deadline.
 
+`std.platform.event.poll(events, timeout_ms)` accepts a mutable `[]Event` slice
+and returns `std.io.Error!u64`. The result counts descriptors with returned
+events; zero means the timeout expired. Each event contains `fd: i32`,
+`events: i16`, and `returned_events: i16`. Use the module's `POLL*` constants
+to select and inspect event bits. Negative descriptors are ignored. Invalid
+nonnegative descriptors report `POLLNVAL` in `returned_events`.
+
+A zero timeout checks readiness immediately. Positive timeouts use milliseconds;
+negative timeouts wait indefinitely. An empty slice waits without descriptors.
+Kernel failures return typed errors, including `interrupted`; this platform
+operation does not retry them. Networking and DNS use this shared boundary.
+The executable `e2e/cases/stdlib/event_typed_poll_shared.ysa` example covers
+timeouts, ignored descriptors, socket readiness, and closed descriptors in
+hosted and kernel-direct builds.
+
 ## Transfers And Buffers
 
 Reads and writes can complete short. A zero-byte read means EOF when the reader
@@ -156,6 +171,15 @@ outputs. One Linux result decoder validates the kernel error range and each
 successful byte count. Cleanup cannot overwrite the error from the failed
 operation. The compiler does not contain an alternate IO implementation.
 
+The internal Linux memory owner wraps anonymous mappings used by kernel workers
+and io_uring. Mapping, protection, and release failures pass through the same
+validated result decoder. It is not public until YSA can hide resource
+representations and prevent forged mapping state.
+
+The internal io_uring owner exposes typed NOP completion handling and
+synchronous READ and WRITE operations. Transfer bytes live in ring-owned
+mappings until the kernel completion is consumed.
+
 Current-process signal delivery also crosses this boundary. The platform
 validates signal numbers and converts the zero-or-negative Linux status into a
 typed `std.io.Error!void` result.
@@ -170,4 +194,24 @@ the architecture-specific syscall veneers.
 
 `std.sync` is separate from `std.io`. It exposes allocator-owned opaque mutex
 and condition handles. Lock, unlock, wait, signal, and broadcast receive `Io`.
-All public operations return `std.io.Error!void` instead of raw status codes.
+`mutex_create(alloc)` and `condition_create(alloc)` return typed handles directly;
+allocation follows the allocator's failure policy. No null output slot is needed.
+Lock, unlock, wait, signal, broadcast, and mutex destruction return
+`std.io.Error!void`. Condition destruction returns `void`.
+
+An unlock of an unlocked mutex, a wait with an unlocked mutex, and destruction
+of a locked mutex return `invalid_argument`. The caller must own a mutex before
+unlocking it or passing it to a condition wait. Ownership is not tracked per
+thread. Destroy handles only after all users have stopped accessing them.
+
+Linux storage contains explicitly initialized atomic words. Futex errors are
+decoded at the platform boundary. Interrupted waits and changed sequence words
+allow another predicate check; other wait and wake failures return typed errors.
+A condition wait reacquires the mutex before returning a wait failure. If that
+reacquisition fails, it returns the lock error. Always test the condition in a
+loop while holding the mutex, because
+[futex waits can wake spuriously](https://man7.org/linux/man-pages/man2/FUTEX_WAIT.2const.html).
+Lock and wait check cancellation before starting. Unlock, signal, and broadcast
+remain available during cleanup after cancellation.
+The executable `e2e/cases/stdlib/sync_typed_shared.ysa` example covers these
+contracts with contended workers in hosted and kernel-direct builds.

@@ -11,7 +11,8 @@ pub POLLNVAL :: backend.POLLNVAL
 pub Event :: backend.Event
 
 pub PollFd :: backend.PollFd
+pub Error :: backend.Error
 
-pub poll :: proc(events: []mut Event, timeout_ms: i32) i32 {
-    return backend.poll(events.ptr, events.len, timeout_ms)
+pub poll :: proc(events: []mut Event, timeout_ms: i32) Error!u64 {
+    return backend.poll(events, timeout_ms)
 }

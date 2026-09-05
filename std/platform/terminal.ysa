@@ -1,2 +1,21 @@
 pub current :: @import("./current.ysa")
 pub backend :: current.terminal
+
+pub Error :: backend.Error
+pub Settings :: backend.Termios
+
+pub is_terminal :: proc(fd: i32) Error!bool {
+    return backend.is_terminal(fd)
+}
+
+pub get_settings :: proc(fd: i32) Error!Settings {
+    return backend.get_settings(fd)
+}
+
+pub set_settings :: proc(fd: i32, settings: Settings) Error!void {
+    return backend.set_settings(fd, settings)
+}
+
+pub make_raw :: proc(settings: Settings) Settings {
+    return backend.make_raw(settings)
+}

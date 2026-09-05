@@ -1,0 +1,200 @@
+ring :: @import("../../../std/platform/linux/iouring.ysa")
+
+file :: @import("../../../std/platform/linux/file.ysa")
+
+fail :: proc(
+    queue: ^mut ring.Ring,
+    code: i32,
+) i32 {
+    result : ring.Error!void = queue^.deinit()
+    match result {
+        .err |_| => {
+        }
+        .ok => {
+        }
+    }
+    return code
+}
+
+finish :: proc(
+    queue: ^mut ring.Ring,
+    null_fd: i32,
+    zero_fd: i32,
+    alloc: Allocator,
+    message: []mut u8,
+    output: []mut u8,
+    code: i32,
+) i32 {
+    alloc.free(message)
+    alloc.free(output)
+    _ = file.close(null_fd)
+    _ = file.close(zero_fd)
+    return fail(queue, code)
+}
+
+pub run :: proc() i32 {
+    queue : mut ring.Ring = ring.zero()
+    ring.init(4, ^queue) catch |err| {
+    match err {
+        .unsupported => {
+            return 0
+        }
+        _ => {
+            return 1
+        }
+    }
+}
+    queue.prep_nop(42) catch |_| {
+    return fail(^queue, 2)
+}
+    submitted := queue.submit() catch |_| {
+    return fail(^queue, 3)
+}
+    match submitted == 1 {
+        true => {
+        }
+        false => {
+            return fail(^queue, 4)
+        }
+    }
+    completion := queue.wait_one() catch |_| {
+    return fail(^queue, 5)
+}
+    match completion.user_data == 42 {
+        true => {
+        }
+        false => {
+            return fail(^queue, 6)
+        }
+    }
+    match completion.result {
+        .value |value| => {
+            match value == 0 {
+                true => {
+                }
+                false => {
+                    return fail(^queue, 7)
+                }
+            }
+        }
+        .failure |_| => {
+            return fail(^queue, 8)
+        }
+    }
+    queue.advance() catch |_| {
+    return fail(^queue, 9)
+}
+    second_advance : ring.Error!void = queue.advance()
+    match second_advance {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                }
+                _ => {
+                    return fail(^queue, 11)
+                }
+            }
+        }
+        .ok => {
+            return fail(^queue, 12)
+        }
+    }
+    null_path :: "/dev/null"
+    null_fd : i32 = file.openat(file.AT_FDCWD, @ptrCast([*]u8, null_path.ptr), file.O_WRONLY, 0)
+    match null_fd < 0 {
+        true => {
+            return fail(^queue, 13)
+        }
+        false => {
+        }
+    }
+    zero_path :: "/dev/zero"
+    zero_fd : i32 = file.openat(file.AT_FDCWD, @ptrCast([*]u8, zero_path.ptr), file.O_RDONLY, 0)
+    match zero_fd < 0 {
+        true => {
+            _ = file.close(null_fd)
+            return fail(^queue, 14)
+        }
+        false => {
+        }
+    }
+    alloc :: @createAlloc(.c_alloc)
+    message :: alloc.alloc(u8, 4)
+    output :: alloc.alloc(u8, 4)
+    message[0] = 49
+    message[1] = 50
+    message[2] = 51
+    message[3] = 52
+    current_offset : u64 = @intCast(u64, 9223372036854775807) + @intCast(u64, 9223372036854775807) + 1
+    written := queue.write(null_fd, message, current_offset, 2002) catch |_| {
+    return finish(^queue, null_fd, zero_fd, alloc, message, output, 15)
+}
+    match written.user_data == 2002 {
+        true => {
+        }
+        false => {
+            return finish(^queue, null_fd, zero_fd, alloc, message, output, 16)
+        }
+    }
+    match written.result {
+        .value |value| => {
+            match value == 4 {
+                true => {
+                }
+                false => {
+                    return finish(^queue, null_fd, zero_fd, alloc, message, output, 17)
+                }
+            }
+        }
+        .failure |_| => {
+            return finish(^queue, null_fd, zero_fd, alloc, message, output, 18)
+        }
+    }
+    output[0] = 1
+    output[1] = 1
+    output[2] = 1
+    output[3] = 1
+    read := queue.read(zero_fd, output, current_offset, 2003) catch |_| {
+    return finish(^queue, null_fd, zero_fd, alloc, message, output, 19)
+}
+    match read.user_data == 2003 {
+        true => {
+        }
+        false => {
+            return finish(^queue, null_fd, zero_fd, alloc, message, output, 20)
+        }
+    }
+    match read.result {
+        .value |value| => {
+            match value == 4 {
+                true => {
+                }
+                false => {
+                    return finish(^queue, null_fd, zero_fd, alloc, message, output, 21)
+                }
+            }
+        }
+        .failure |_| => {
+            return finish(^queue, null_fd, zero_fd, alloc, message, output, 22)
+        }
+    }
+    index : u64 = 0
+    while index < 4 {
+        match output[index] == 0 {
+            true => {
+            }
+            false => {
+                return finish(^queue, null_fd, zero_fd, alloc, message, output, 23)
+            }
+        }
+        index = index + 1
+    }
+    alloc.free(message)
+    alloc.free(output)
+    _ = file.close(null_fd)
+    _ = file.close(zero_fd)
+    queue.deinit() catch |_| {
+    return 10
+}
+    return 0
+}

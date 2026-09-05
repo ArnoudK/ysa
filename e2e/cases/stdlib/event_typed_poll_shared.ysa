@@ -1,0 +1,81 @@
+std :: @import("std")
+event :: std.platform.event
+
+pub run :: proc() i32 {
+    ignored :: event.Event.{fd: -1, events: event.POLLIN, returned_events: 99}
+    alloc :: @createAlloc(.stack)
+    descriptors :: alloc.alloc(event.Event, 1)
+    descriptors[0] = ignored
+    iteration : mut u64 = 0
+    while iteration < 3 {
+        empty := event.poll(descriptors[0..0], 0) catch |_| { return 1 }
+        match empty == 0 {
+            false => { return 2 }
+            true => {}
+        }
+        count := event.poll(descriptors[0..1], 1) catch |_| { return 3 }
+        match count == 0 {
+            false => { return 4 }
+            true => {}
+        }
+        match descriptors[0].returned_events == 0 {
+            false => { return 4 }
+            true => {}
+        }
+        iteration = iteration + 1
+    }
+    descriptors[0].fd = 2147483647
+    invalid := event.poll(descriptors[0..1], 0) catch |_| { return 5 }
+    match invalid == 1 {
+        false => { return 6 }
+        true => {}
+    }
+    match descriptors[0].returned_events == event.POLLNVAL {
+        false => { return 6 }
+        true => {}
+    }
+    io_value :: std.io.sync()
+    socket : mut std.net.UdpSocket = std.net.bind_udp(io_value, std.net.loopback_ipv4, 0) catch |_| { return 7 }
+    descriptors[0].fd = socket.fd
+    descriptors[0].events = event.POLLOUT
+    ready := event.poll(descriptors[0..1], 0) catch |_| { return 8 }
+    match ready == 1 {
+        false => { return 9 }
+        true => {}
+    }
+    writable :: descriptors[0].returned_events bAnd event.POLLOUT
+    match writable == event.POLLOUT {
+        false => { return 9 }
+        true => {}
+    }
+    socket.close(io_value) catch |_| { return 10 }
+    closed := event.poll(descriptors[0..1], 0) catch |_| { return 11 }
+    match closed == 1 {
+        false => { return 12 }
+        true => {}
+    }
+    match descriptors[0].returned_events == event.POLLNVAL {
+        false => { return 12 }
+        true => {}
+    }
+    match socket.wait_readable(io_value, -1) {
+        .err |err| => {
+            match err {
+                .closed => {}
+                _ => { return 13 }
+            }
+        }
+        .ok |_| => { return 14 }
+    }
+    socket.fd = descriptors[0].fd
+    match socket.wait_writable(io_value, 0) {
+        .err |err| => {
+            match err {
+                .closed => {}
+                _ => { return 15 }
+            }
+        }
+        .ok |_| => { return 16 }
+    }
+    return 0
+}
