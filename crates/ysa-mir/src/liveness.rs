@@ -164,8 +164,20 @@ fn mark_memory_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "rvalue dispatch is exhaustive in one place"
+)]
 fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
     match value {
+        Rvalue::Assert {
+            condition, info, ..
+        } => {
+            mark_operand(condition, live);
+            for capture in &info.captures {
+                mark_operand(&capture.snapshot, live);
+            }
+        }
         Rvalue::Use { operand, .. }
         | Rvalue::AtomicInit { value: operand, .. }
         | Rvalue::AtomicLoad {

@@ -1,8 +1,6 @@
-//! Shared paths and native target labels for repository commands.
+//! Shared paths for repository commands.
 
 use std::{env, fs, path::PathBuf, time::SystemTime};
-
-use ysa_target::Target;
 
 pub(super) fn unique_temp_dir(prefix: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -24,12 +22,4 @@ pub(super) fn repo_root() -> PathBuf {
         .parent()
         .unwrap_or_else(|| panic!("xtask manifest directory must have a workspace parent"))
         .to_path_buf()
-}
-
-pub(super) fn format_target(target: Target) -> &'static str {
-    match target {
-        Target::LINUX_X86_64 => "x86_64-linux",
-        Target::LINUX_AARCH64 => "aarch64-linux",
-        _ => panic!("target `{target:?}` does not have a native xtask label"),
-    }
 }

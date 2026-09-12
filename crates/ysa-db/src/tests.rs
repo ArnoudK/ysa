@@ -1,3 +1,5 @@
+mod checks;
+mod source_limits;
 use std::sync::Arc;
 
 trait RequiredOption<T> {
@@ -39,6 +41,7 @@ use super::{
     program_graph_query,
 };
 
+mod effects;
 mod program_graph;
 
 #[test]
@@ -942,25 +945,29 @@ fn lsp_workspace_completes_local_bindings_and_params() {
 
 #[test]
 fn lsp_workspace_completes_builtin_names() {
-    let source = r"
-            main :: proc() i32 {
-                value :: @imp
+    for (prefix, label) in [("@imp", "@import"), ("@ass", "@assert")] {
+        let source = format!(
+            r"
+            main :: proc() i32 {{
+                value :: {prefix}
                 return 0
-            }
-        ";
+            }}
+        "
+        );
 
-    let mut workspace = LspWorkspace::new().required();
-    workspace.open_document("src/main.ysa", source);
-    let offset = source.find("@imp").required() + "@imp".len();
-    let completions = workspace.completions_at("src/main.ysa", offset);
+        let mut workspace = LspWorkspace::new().required();
+        workspace.open_document("src/main.ysa", &source);
+        let offset = source.find(prefix).required() + prefix.len();
+        let completions = workspace.completions_at("src/main.ysa", offset);
 
-    assert_eq!(
-        completions
-            .iter()
-            .map(|item| item.label.as_str())
-            .collect::<Vec<_>>(),
-        vec!["@import"]
-    );
+        assert_eq!(
+            completions
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![label]
+        );
+    }
 }
 
 #[test]

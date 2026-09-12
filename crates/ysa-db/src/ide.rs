@@ -127,9 +127,10 @@ pub struct CodeAction {
 
 /// Database representation of `LspWorkspace`.
 pub struct LspWorkspace {
-    db: Database,
-    open_documents: HashMap<String, SourceId>,
-    import_error: Option<String>,
+    pub(super) db: Database,
+    pub(super) open_documents: HashMap<String, SourceId>,
+    pub(super) project_diagnostics: HashMap<String, Vec<Diagnostic>>,
+    pub(super) import_error: Option<String>,
 }
 
 impl LspWorkspace {
@@ -153,6 +154,7 @@ impl LspWorkspace {
             db,
             open_documents: HashMap::new(),
             import_error: None,
+            project_diagnostics: HashMap::new(),
         })
     }
 
@@ -166,11 +168,7 @@ impl LspWorkspace {
         let path = path.into();
         let source_id = self.upsert_source(path.clone(), text);
         self.open_documents.insert(path, source_id);
-        self.import_error = self
-            .db
-            .load_source_imports_from_disk(source_id)
-            .err()
-            .map(|error| error.to_string());
+        self.refresh_projects();
         source_id
     }
 
@@ -178,11 +176,7 @@ impl LspWorkspace {
     pub fn change_document(&mut self, path: &str, text: impl Into<String>) -> SourceId {
         let source_id = self.upsert_source(path.to_string(), text);
         self.open_documents.insert(path.to_string(), source_id);
-        self.import_error = self
-            .db
-            .load_source_imports_from_disk(source_id)
-            .err()
-            .map(|error| error.to_string());
+        self.refresh_projects();
         source_id
     }
 
@@ -193,7 +187,15 @@ impl LspWorkspace {
 
     /// Performs the database `close_document` operation.
     pub fn close_document(&mut self, path: &str) -> Option<SourceId> {
-        self.open_documents.remove(path)
+        let closed = self.open_documents.remove(path);
+        if closed.is_some()
+            && let Ok(text) = std::fs::read_to_string(path)
+            && let Some(id) = self.db.source_id_for_path(path)
+        {
+            self.db.update_source(id, text);
+        }
+        self.refresh_projects();
+        closed
     }
 
     /// Performs the database `source_id_for_path` operation.
@@ -201,7 +203,7 @@ impl LspWorkspace {
         self.open_documents
             .get(path)
             .copied()
-            .or_else(|| self.db.source_id_for_path(path))
+            .or_else(|| self.db.source_id_for_origin(path))
     }
 
     /// Performs the database `diagnostics` operation.
@@ -231,7 +233,11 @@ impl LspWorkspace {
     /// Performs the database `located_full_diagnostics` operation.
     pub fn located_full_diagnostics(&self, path: &str) -> Option<Vec<LocatedDiagnostic>> {
         let source_id = self.source_id_for_path(path)?;
-        Some(self.db.located_full_diagnostics(source_id))
+        let mut diagnostics = self.db.full_diagnostics(source_id);
+        if let Some(errors) = self.project_diagnostics.get(path) {
+            diagnostics.extend(errors.iter().cloned());
+        }
+        Some(self.db.locate_diagnostics(source_id, diagnostics))
     }
 
     /// Performs the database `hover_at` operation.

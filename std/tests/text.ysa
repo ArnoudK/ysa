@@ -1,13 +1,11 @@
 bytes :: @import("../bytes.ysa")
 
-testing :: @import("../test.ysa")
-
 text :: @import("../text.ysa")
 
 validation_fails :: proc(input: []u8) bool {
     _ = text.validate(input) catch |_| {
-    return true
-}
+        return true
+    }
     return false
 }
 
@@ -19,24 +17,24 @@ test "std.text validates and iterates UTF-8 scalars" {
     encoded[2] = 130
     encoded[3] = 172
     validated :: text.validate(encoded) catch |_| {
-    testing.assert(false)
-    return
-}
+        @assert(false)
+        return
+    }
     scalars : mut text.Scalars = text.scalars(validated)
     match scalars.next() {
         Some(value) => {
-            testing.assert(value == 65)
+            @assert(value == 65)
         }
         None => {
-            testing.assert(false)
+            @assert(false)
         }
     }
     match scalars.next() {
         Some(value) => {
-            testing.assert(value == 8364)
+            @assert(value == 8364)
         }
         None => {
-            testing.assert(false)
+            @assert(false)
         }
     }
     alloc.free(encoded)
@@ -46,20 +44,20 @@ test "std.text builder encodes scalars and rejects invalid UTF-8" {
     alloc :: @createAlloc(.c_alloc)
     builder : mut text.builders.Builder = text.builder(alloc)
     builder.append_scalar(65) catch |_| {
-    testing.assert(false)
-    return
-}
+        @assert(false)
+        return
+    }
     builder.append_scalar(8364) catch |_| {
-    testing.assert(false)
-    return
-}
-    testing.assert(bytes.equal(builder.bytes(), "A€"))
+        @assert(false)
+        return
+    }
+    @assert(bytes.equal(builder.bytes(), "A€"))
     invalid :: alloc.alloc(u8, 2)
     invalid[0] = 192
     invalid[1] = 128
-    testing.assert(validation_fails(invalid))
+    @assert(validation_fails(invalid))
     alloc.free(invalid)
     builder.clear()
-    testing.assert(builder.bytes().len == 0)
+    @assert(builder.bytes().len == 0)
     builder.deinit()
 }

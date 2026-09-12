@@ -27,9 +27,10 @@ pub use builtins::{
     source_module_info_with_imports, standard_library_source_path,
 };
 pub use comptime::{
-    ComptimeModuleInput, collect_link_directives_with_modules, collect_registration_requests,
-    collect_registration_requests_for_proc_with_modules,
-    collect_registration_requests_with_modules, instantiate_proc_syntax_with_type_args,
+    ComptimeModuleInput, ComptimeValue, collect_link_directives_with_modules,
+    collect_registration_requests, collect_registration_requests_for_proc_with_modules,
+    collect_registration_requests_with_modules, evaluate_comptime_proc_with_modules,
+    instantiate_proc_syntax_with_type_args,
 };
 pub use decls::{collect_containers, collect_decl_heads, collect_decl_table, normalize_decl_heads};
 pub use elaboration::{

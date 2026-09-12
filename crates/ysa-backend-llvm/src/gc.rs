@@ -61,6 +61,7 @@ fn terminator_uses_gc(terminator: &Terminator) -> bool {
 
 fn rvalue_uses_gc(value: &Rvalue) -> bool {
     match value {
+        Rvalue::Assert { .. } => false,
         Rvalue::Use { ty, operand, .. } => ty.uses_gc_managed_refs() || operand_uses_gc(operand),
         Rvalue::AtomicInit { .. }
         | Rvalue::AtomicLoad { .. }

@@ -1,14 +1,8 @@
 //! Typed ELF output metadata and executable startup linker policy.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use ysa_target::TargetOs;
-
-use crate::types::{NativeBuildError, NativeToolchain};
-
-use super::{
-    NativeLinkInputs, kernel_gc_linker_script, native_linker_command, run_native_output_command,
-};
+use crate::types::NativeBuildError;
 
 pub(crate) fn shared_library_soname(
     output_path: &Path,
@@ -58,99 +52,6 @@ pub(crate) fn validate_dynamic_linker(path: &Path) -> Result<(), NativeBuildErro
         ));
     }
     Ok(())
-}
-
-pub(crate) fn link_shared_library(
-    toolchain: &NativeToolchain,
-    object_paths: &[PathBuf],
-    link_inputs: &NativeLinkInputs,
-    runtime_archive: Option<&Path>,
-    soname: &str,
-    output_path: &Path,
-) -> Result<(), NativeBuildError> {
-    let mut command = native_linker_command(toolchain)?;
-    command
-        .arg("-shared")
-        .arg("-Xlinker")
-        .arg("-soname")
-        .arg("-Xlinker")
-        .arg(soname)
-        .args(object_paths)
-        .args(&link_inputs.object_files)
-        .args(&link_inputs.library_files);
-    if let Some(runtime_archive) = runtime_archive {
-        command.arg(runtime_archive);
-    }
-    for library in &link_inputs.system_libraries {
-        command.arg(format!("-l{library}"));
-    }
-    command.arg("-o").arg(output_path);
-    run_native_output_command(&mut command)
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum NativeExecutableLink<'a> {
-    Hosted { shim_path: &'a Path },
-    StaticOwnedStartup,
-    DynamicOwnedStartup { dynamic_linker: &'a Path },
-}
-
-pub(crate) fn link_native_executable(
-    toolchain: &NativeToolchain,
-    object_paths: &[PathBuf],
-    link_inputs: &NativeLinkInputs,
-    gc_runtime_archive: Option<&Path>,
-    link: NativeExecutableLink<'_>,
-    executable_path: &Path,
-) -> Result<(), NativeBuildError> {
-    let mut command = native_linker_command(toolchain)?;
-    if matches!(toolchain.target.os(), TargetOs::Linux)
-        && !matches!(link, NativeExecutableLink::DynamicOwnedStartup { .. })
-    {
-        command.arg("-no-pie");
-    }
-    match link {
-        NativeExecutableLink::Hosted { shim_path } => {
-            command.arg(shim_path);
-        }
-        NativeExecutableLink::StaticOwnedStartup => {
-            command
-                .arg("-nostdlib")
-                .arg("-static")
-                .arg("-Xlinker")
-                .arg("-e")
-                .arg("-Xlinker")
-                .arg("_start");
-        }
-        NativeExecutableLink::DynamicOwnedStartup { dynamic_linker } => {
-            command
-                .arg("-pie")
-                .arg("-nostdlib")
-                .arg("-Xlinker")
-                .arg("-e")
-                .arg("-Xlinker")
-                .arg("_start")
-                .arg("-Xlinker")
-                .arg("--dynamic-linker")
-                .arg("-Xlinker")
-                .arg(dynamic_linker);
-        }
-    }
-    command
-        .args(object_paths)
-        .args(&link_inputs.object_files)
-        .args(&link_inputs.library_files);
-    if let Some(gc_runtime_archive) = gc_runtime_archive {
-        command.arg(gc_runtime_archive);
-    }
-    if !matches!(link, NativeExecutableLink::Hosted { .. }) && gc_runtime_archive.is_some() {
-        command.arg("-Wl,-T").arg(kernel_gc_linker_script()?);
-    }
-    for library in &link_inputs.system_libraries {
-        command.arg(format!("-l{library}"));
-    }
-    command.arg("-o").arg(executable_path);
-    run_native_output_command(&mut command)
 }
 
 #[cfg(test)]

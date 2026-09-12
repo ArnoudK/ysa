@@ -1,0 +1,40 @@
+std :: @import("std")
+
+invalid :: proc(result: std.file.Error!void) bool {
+    match result {
+        .err |err| => { match err { .invalid_argument => { return true } _ => { return false } } }
+        .ok => { return false }
+    }
+}
+
+main :: proc() u8 {
+    io :: std.io.sync()
+    dir : mut std.file.Dir = std.file.cwd()
+    file : mut std.file.File = dir.create(io, "path-string.bin", std.file.create_read_write_truncate()) catch |_| { return 1 }
+    file.close(io) catch |_| { return 2 }
+    bad :: "path-string.bin\0ignored"
+    opened :: dir.open(io, bad, std.file.open_read_only())
+    match opened {
+        .err |err| => { match err { .invalid_argument => {} _ => { return 3 } } }
+        .ok |_| => { return 4 }
+    }
+    created :: dir.create(io, bad, std.file.create_read_write_truncate())
+    match created {
+        .err |err| => { match err { .invalid_argument => {} _ => { return 5 } } }
+        .ok |_| => { return 6 }
+    }
+    metadata :: dir.stat_path(io, bad)
+    match metadata {
+        .err |err| => { match err { .invalid_argument => {} _ => { return 7 } } }
+        .ok |_| => { return 8 }
+    }
+    match invalid(dir.remove_file(io, bad)) { true => {} false => { return 9 } }
+    match invalid(dir.rename(io, bad, ^dir, "path-renamed.bin")) { true => {} false => { return 10 } }
+    match invalid(dir.rename(io, "path-string.bin", ^dir, bad)) { true => {} false => { return 11 } }
+    match invalid(dir.make_dir(io, "path-string-dir\0ignored")) { true => {} false => { return 12 } }
+    dir.make_dir(io, "path-string-dir") catch |_| { return 13 }
+    match invalid(dir.remove_dir(io, "path-string-dir\0ignored")) { true => {} false => { return 14 } }
+    dir.remove_dir(io, "path-string-dir") catch |_| { return 15 }
+    dir.remove_file(io, "path-string.bin") catch |_| { return 16 }
+    return 0
+}

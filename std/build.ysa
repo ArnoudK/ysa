@@ -1,0 +1,131 @@
+; A project may declare a `build.ysa` file at its root. The file imports this
+; module, receives a `Config` value, and returns a `Graph` describing the
+; package, its targets, and its build options. The driver evaluates the script
+; at compile time with no filesystem, environment, or network access, so a
+; script's output is determined by its source and the host target. The graph
+; is evaluated before output defaults and command-line overrides are applied.
+; Use named fields to set Defaults, TargetOptions, and LlvmOptions. Omitted
+; fields use their documented defaults. Projects without a `build.ysa` use
+; their directory name, sources in `src`, tests in `tests`, and an executable
+; at `src/main.ysa`.
+pub Config :: struct {
+    ; Host target used to evaluate the graph.
+    target: Target,
+    ; Graph evaluation profile, always `dev`. Output profiles are set by Defaults.
+    profile: string,
+}
+
+; Native targets supported by the compiler. The spelling maps to the target
+; key shown by the command line, such as `x86_64-linux`.
+pub Target :: tag {
+    x86_64_linux: void,
+    aarch64_linux: void,
+    x86_64_windows: void,
+}
+
+pub Executable :: struct {
+    ; Executable name selected by `--bin`.
+    name: string,
+    ; Root source file relative to the package source root.
+    path: string,
+}
+
+pub Library :: struct {
+    ; Root library source file relative to the package source root.
+    path: string,
+    ; Optional ELF shared-object identity for shared outputs.
+    soname: string,
+}
+
+pub Dependency :: struct {
+    ; Import alias used by `@import` in package sources.
+    alias: string,
+    ; Path source directory relative to the declaring script.
+    path: string,
+    ; Git repository URL, empty for path dependencies.
+    git: string,
+    ; Full commit id for Git dependencies.
+    rev: string,
+}
+
+pub LlvmOptions :: struct {
+    ; LLVM CPU name; empty selects `generic`.
+    cpu: string,
+    ; LLVM target feature strings.
+    features: []string,
+    ; LLVM relocation model name; empty selects the default.
+    relocation_model: string,
+    ; LLVM code model name; empty selects the default.
+    code_model: string,
+}
+
+pub TargetOptions :: struct {
+    ; Target to configure.
+    target: Target,
+    ; ELF interpreter for kernel-direct dynamic executables; empty omits it.
+    dynamic_linker: string,
+    ; Command prefix. Empty selects the target runner, including Wine for Windows.
+    runner: []string,
+    ; Per-target LLVM code generation options.
+    llvm: LlvmOptions,
+}
+
+pub Defaults :: struct {
+    ; Target used when no `--target` flag is given. Omit this field to use the host.
+    default_target: Target,
+    ; Backend name; empty selects `llvm`.
+    backend: string,
+    ; Profile used when no `--profile` or `--release` flag is given.
+    profile: string,
+}
+
+; Checks apply to every output, target, and profile.
+; Source limits use each package's own settings; the compiler standard library is exempt.
+pub Checks :: struct {
+    ; Default false. Reject recursion and calls whose recursion behavior is unknown.
+    forbid_recursion: bool,
+    ; Default false. Reject Git packages, including transitive dependencies. Allow path packages.
+    no_external_dependencies: bool,
+    ; Default None. Source columns; tabs advance to four-column stops.
+    max_line_width: ?u32,
+    ; Default None. Physical body lines, including braces, comments, and blank lines.
+    max_function_body_length: ?u32,
+}
+
+pub Graph :: struct {
+    ; Compiler and editor checks for the output and its reachable dependencies.
+    checks: Checks,
+    ; Package name used for target defaults and dependency identity.
+    name: string,
+    ; Source root relative to the script directory.
+    source: string,
+    ; Test root relative to the script directory.
+    tests: string,
+    ; Executable targets in declaration order. An empty array declares none.
+    ; If omitted, defaults to main.ysa only when there is no library target.
+    executables: []Executable,
+    ; Optional library target.
+    library: ?Library,
+    ; Dependencies in declaration order.
+    dependencies: []Dependency,
+    ; Default backend and profile selection.
+    defaults: Defaults,
+    ; Per-target options.
+    targets: []TargetOptions,
+}
+
+pub executable :: comptime proc(name: string, path: string) Executable {
+    return Executable.{name: name, path: path}
+}
+
+pub library :: comptime proc(path: string, soname: string) Library {
+    return Library.{path: path, soname: soname}
+}
+
+pub pathDependency :: comptime proc(alias: string, path: string) Dependency {
+    return Dependency.{alias: alias, path: path, git: "", rev: ""}
+}
+
+pub gitDependency :: comptime proc(alias: string, git: string, rev: string) Dependency {
+    return Dependency.{alias: alias, path: "", git: git, rev: rev}
+}

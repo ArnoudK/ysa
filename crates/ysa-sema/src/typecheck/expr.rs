@@ -78,7 +78,9 @@ impl Analyzer {
                 self.analyze_deref_expr(expr_id, inner, span, ctx, env)
             }
             syntax::ExprSyntax::Field(base, field) => {
-                self.analyze_field_expr(expr_id, base, field, ctx, env)
+                let mut value = self.analyze_field_expr(expr_id, base, field, ctx, env);
+                value.span = syntax::syntax_expr_span(expr);
+                value
             }
             syntax::ExprSyntax::Index(base, index, span) => {
                 self.analyze_index_expr(expr_id, base, index, span, ctx, env)
@@ -99,8 +101,10 @@ impl Analyzer {
             syntax::ExprSyntax::TagValue(callee, value, span) => {
                 self.analyze_tag_value_expr(expr_id, callee, value.as_deref(), span, ctx, env)
             }
-            syntax::ExprSyntax::Call(callee, args) => {
-                self.analyze_call_expr(expr_id, callee, args, ctx, env)
+            syntax::ExprSyntax::Call(callee, args, span) => {
+                let mut call = self.analyze_call_expr(expr_id, callee, args, ctx, env);
+                call.span = *span;
+                call
             }
             syntax::ExprSyntax::Try(inner, span) => {
                 self.analyze_try_expr(expr_id, inner, span, ctx, env)

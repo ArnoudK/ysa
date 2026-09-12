@@ -12,6 +12,7 @@ use ysa_sema::{
     Expr, ExprKind, ForSource, MatchPattern, ParamMode, SemanticModule, Stmt, Type,
 };
 
+mod assertion;
 mod calls;
 mod cfg;
 mod control;
@@ -231,6 +232,7 @@ fn lower_function_to_mir(
         }],
         defer_scopes: Vec::new(),
         loop_targets: Vec::new(),
+        assertion_captures: None,
     };
     let end_block = lowerer.lower_block(&proc.body, BasicBlockId(0), &mut local_ids)?;
     finish_lowered_function(

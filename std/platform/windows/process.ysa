@@ -1,0 +1,105 @@
+pub Stdio :: @import("../process_io.ysa").Stdio
+
+
+result :: @import("../result.ysa")
+
+pub Error :: result.Error
+
+pub ProcessId :: struct {
+    value : u32,
+}
+
+pub ParentId :: tag {
+    none : void,
+    known : ProcessId,
+}
+
+pub WaitResult :: struct {
+    process : ProcessId,
+    raw_status : i32,
+}
+
+get_id :: @extern(.c, "GetCurrentProcessId", proc() u32)
+
+native_parent :: @extern(.c, "ysa_windows_parent_id", proc(out: ^mut u32) i32)
+
+native_spawn :: @extern(.c, "ysa_windows_spawn", proc(executable: [*]u8, length: u64, arguments: [*]string, count: u64, stdio: ^Stdio, out: ^mut u32) i32)
+
+native_wait :: @extern(.c, "ysa_windows_wait", proc(id: u32, blocking: i32, out: ^mut i32, ready: ^mut i32) i32)
+
+pub exit :: @extern(.c, "exit", proc(code: i32) void)
+
+pub abort :: @extern(.c, "abort", proc() void)
+
+pub getpid :: proc() Error!ProcessId {
+    return ProcessId.{
+    value: get_id(),
+}
+}
+
+pub getppid :: proc() Error!ParentId {
+    id : mut u32 = 0
+    try result.status(@intCast(i64, native_parent(^id)))
+    match id == 0 {
+        true => {
+            return ParentId.none{}
+        }
+        false => {
+            return ParentId.known{ProcessId.{
+    value: id,
+}}
+        }
+    }
+}
+
+pub spawn :: proc(
+    executable: string,
+    arguments: []string,
+    alloc: Allocator,
+    stdio: Stdio,
+) Error!ProcessId {
+    _ = alloc
+    id : mut u32 = 0
+    try result.status(@intCast(i64, native_spawn(executable.ptr, executable.len, arguments.ptr, arguments.len, ^stdio, ^id)))
+    return ProcessId.{
+    value: id,
+}
+}
+
+pub waitpid :: proc(process: ProcessId, blocking: bool) Error!WaitState {
+    code : mut i32 = 0
+    wait : i32 = 0
+    match blocking { true => { wait = 1 } false => {} }
+    ready : mut i32 = 0
+    try result.status(@intCast(i64, native_wait(process.value, wait, ^code, ^ready)))
+    match ready == 0 { true => { return WaitState.pending{} } false => {} }
+    return WaitState.ready{WaitResult.{
+    process: process,
+    raw_status: code,
+}}
+}
+
+pub shell_executable :: "cmd.exe"
+
+pub shell_argument :: "/C"
+
+pub exited :: proc(status: i32) bool {
+    _ = status
+    return true
+}
+
+pub exit_code :: proc(status: i32) ?u32 {
+    return Some(@truncate(u32, @intCast(i64, status)))
+}
+
+
+pub WaitState :: tag {
+    pending : void,
+    ready : WaitResult,
+}
+
+native_terminate :: @extern(.c, "ysa_windows_terminate", proc(id: u32) i32)
+
+pub terminate :: proc(process: ProcessId) Error!void {
+    return result.status(@intCast(i64, native_terminate(process.value)))
+}

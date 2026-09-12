@@ -1,0 +1,85 @@
+std :: @import("std")
+
+State :: struct {
+    mutex : ^mut std.sync.Mutex,
+    condition : ^mut std.sync.Condition,
+    io : std.io.Io,
+    ready : bool,
+}
+
+worker :: proc(raw: ^mut u8) ^mut u8 {
+    gc :: @createGC()
+    live :: gc.allocator().create(i32)
+    live^ = 42
+    state : mut ^mut State = @ptrCast(^mut State, raw)
+    std.sync.mutex_lock(state^.io, state^.mutex) catch |err| {
+    return raw
+}
+    state^.ready = true
+    std.sync.condition_signal(state^.io, state^.condition) catch |err| {
+    return raw
+}
+    std.sync.mutex_unlock(state^.io, state^.mutex) catch |err| {
+    return raw
+}
+    _ = gc.collect()
+    match live^ == 42 {
+        false => {
+            @panic("worker lost its GC root")
+        }
+        true => {
+        }
+    }
+    return raw
+}
+
+main :: proc() i32 {
+    gc :: @createGC()
+    live :: gc.allocator().alloc(i32, 128)
+    live[64] = 42
+    alloc :: @createAlloc(.c_alloc)
+    io :: std.io.sync()
+    state : mut State = State.{
+    mutex: std.sync.mutex_create(alloc),
+    condition: std.sync.condition_create(alloc),
+    io: io,
+    ready: false,
+}
+    std.sync.mutex_lock(io, state.mutex) catch |err| {
+    return 3
+}
+    handle : mut std.thread.Handle = std.thread.Handle.{
+    id: 0,
+}
+    result : i32 = gc.spawn(worker, @ptrCast(^mut u8, ^state), ^handle.id)
+    match result == 0 {
+        true => {
+        }
+        false => {
+            return 4
+        }
+    }
+    while state.ready == false {
+        std.sync.condition_wait(io, state.condition, state.mutex) catch |err| {
+    return 5
+}
+    }
+    std.sync.mutex_unlock(io, state.mutex) catch |err| {
+    return 6
+}
+    std.thread.join(io, handle) catch |err| {
+    return 7
+}
+    match live[64] == 42 {
+        false => {
+            return 8
+        }
+        true => {
+        }
+    }
+    std.sync.condition_destroy(alloc, state.condition)
+    std.sync.mutex_destroy(alloc, state.mutex) catch |err| {
+    return 9
+}
+    return 0
+}

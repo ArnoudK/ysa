@@ -15,10 +15,9 @@ use super::{
     comptime_arg_display_in_frame, comptime_instantiation_display, comptime_proc_param_mode,
     comptime_tag_name, comptime_value_from_semantic_value, display_comptime_value,
     display_string_segments, instantiate_const_syntax, instantiate_proc_syntax,
-    lower_comptime_body, lower_comptime_expr, lower_comptime_type, lower_type,
-    proc_syntax_from_head, resolve_comptime_proc, resolve_named_comptime_value,
-    substitute_this_type, syntax, syntax_expr_span, type_syntax_from_comptime_expr_in_frame,
-    type_syntax_from_comptime_value,
+    lower_comptime_body, lower_comptime_expr, lower_comptime_type, proc_syntax_from_head,
+    resolve_comptime_proc, resolve_named_comptime_value, substitute_this_type, syntax,
+    syntax_expr_span, type_syntax_from_comptime_expr_in_frame, type_syntax_from_comptime_value,
 };
 
 pub(super) struct GeneratedStructLiteral {
@@ -52,6 +51,8 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         diagnostics: &'b mut Vec<Diagnostic>,
     ) -> Self {
         Self {
+            assertion_captures: None,
+            assertion_stack: Vec::new(),
             module_envs,
             seen_instantiations,
             next_decl_id,
@@ -100,7 +101,15 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
             call_span: call.call_span,
         };
         let mut effects = Vec::new();
+        let captures = self.assertion_captures.take();
+        self.assertion_stack.push((
+            call.proc_head.canonical_path.mangle(),
+            call.caller_module_key.clone(),
+            call.call_span,
+        ));
         let result = self.execute_block(&body, &mut frame, &mut effects);
+        self.assertion_stack.pop();
+        self.assertion_captures = captures;
 
         Some(ComptimeVmResult {
             value: result?,
@@ -178,10 +187,14 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                                 }
                             }
                             matched_arm = true;
+                            let diagnostic_count = self.diagnostics.len();
                             if let Some(result) =
                                 self.execute_block(&arm.block, &mut arm_frame, effects)
                             {
                                 return Some(result);
+                            }
+                            if self.diagnostics.len() != diagnostic_count {
+                                return None;
                             }
                             break;
                         }
@@ -207,7 +220,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         frame: &ComptimeFrame,
         effects: &mut Vec<VmEffect>,
     ) -> Option<Vec<LinkDirective>> {
-        let syntax::ExprSyntax::Call(callee, args) = expr else {
+        let syntax::ExprSyntax::Call(callee, args, _) = expr else {
             return None;
         };
         let syntax::ExprSyntax::Builtin(name) = callee.as_ref() else {
@@ -260,7 +273,36 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         frame: &ComptimeFrame,
         effects: &mut Vec<VmEffect>,
     ) -> Option<ComptimeValue> {
+        let value = self.eval_uncaptured_expr(expr, frame, effects)?;
+        if let Some(captures) = &mut self.assertion_captures
+            && let Some(label) = super::assertion::capture_label(expr)
+        {
+            if captures.len() == ysa_diagnostics::assertion::ASSERT_CAPTURE_LIMIT {
+                self.diagnostics.push(Diagnostic::invalid_builtin_use(
+                    "@assert",
+                    "exceeds 64 captured expressions; split the condition",
+                    Some(frame.call_span),
+                ));
+                return None;
+            }
+            captures.push((label, value.clone()));
+        }
+        Some(value)
+    }
+
+    fn eval_uncaptured_expr(
+        &mut self,
+        expr: &ComptimeExprIr,
+        frame: &ComptimeFrame,
+        effects: &mut Vec<VmEffect>,
+    ) -> Option<ComptimeValue> {
         match expr {
+            ComptimeExprIr::Assert {
+                condition,
+                text,
+                message,
+                span,
+            } => self.eval_assertion(condition, text, message.as_deref(), *span, frame, effects),
             ComptimeExprIr::Int(value) => Some(ComptimeValue::Int(*value)),
             ComptimeExprIr::Bool(value) => Some(ComptimeValue::Bool(*value)),
             ComptimeExprIr::String(value) => Some(ComptimeValue::String(value.clone())),
@@ -309,10 +351,27 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
             ComptimeExprIr::Call { callee, args, span } => {
                 self.eval_comptime_proc_call(callee, args, *span, frame, effects)
             }
-            ComptimeExprIr::CompareEq(lhs, rhs) => {
+            ComptimeExprIr::Compare(lhs, op, rhs, span) => {
                 let lhs = self.eval_expr(lhs, frame, effects)?;
                 let rhs = self.eval_expr(rhs, frame, effects)?;
-                self.compare_eq(&lhs, &rhs, frame.call_span)
+                if *op == syntax::BinaryOpSyntax::Eq {
+                    return self.compare_eq(&lhs, &rhs, *span);
+                }
+                let (ComptimeValue::Int(lhs), ComptimeValue::Int(rhs)) = (lhs, rhs) else {
+                    self.diagnostics.push(Diagnostic::invalid_builtin_use(
+                        "comptime comparison",
+                        "requires two integers for an ordered comparison",
+                        Some(*span),
+                    ));
+                    return None;
+                };
+                Some(ComptimeValue::Bool(match op {
+                    syntax::BinaryOpSyntax::Lt => lhs < rhs,
+                    syntax::BinaryOpSyntax::Le => lhs <= rhs,
+                    syntax::BinaryOpSyntax::Gt => lhs > rhs,
+                    syntax::BinaryOpSyntax::Ge => lhs >= rhs,
+                    _ => return None,
+                }))
             }
             ComptimeExprIr::Neg(inner) => match self.eval_expr(inner, frame, effects)? {
                 ComptimeValue::Int(value) => Some(ComptimeValue::Int(-value)),
@@ -1138,6 +1197,16 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         })))
     }
 
+    fn invalid_generated_signature(&mut self, span: Span, frame: &ComptimeFrame) {
+        self.diagnostics.push(
+            Diagnostic::compile_error(
+                "could not resolve generated procedure signature",
+                Some(span),
+            )
+            .with_source_path(frame.scope_module.display()),
+        );
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "generated member dispatch keeps each declaration registration transaction explicit"
@@ -1166,20 +1235,21 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 syntax::ItemSyntax::Directive(_)
                 | syntax::ItemSyntax::Test(_)
                 | syntax::ItemSyntax::Union(_) => {}
-                syntax::ItemSyntax::Proc(proc) => {
-                    let proc = instantiate_proc_syntax(proc, frame);
+                syntax::ItemSyntax::Proc(proc_syntax) => {
+                    // Resolve the original signature in the generic frame so type parameters
+                    // retain their defining module before syntax substitution.
+                    let proc = instantiate_proc_syntax(proc_syntax, frame);
                     let decl_id = DeclId(*self.next_decl_id);
                     *self.next_decl_id += 1;
                     let mut param_interner = SymbolInterner::new();
-                    let params = proc
+                    let params = proc_syntax
                         .params
                         .iter()
                         .map(|param| {
-                            let mut ty = lower_comptime_type(&param.ty)
-                                .and_then(|ty| self.lower_type_in_frame(&ty, frame, effects))
-                                .unwrap_or_else(|| lower_type(&param.ty));
+                            let ty = lower_comptime_type(&param.ty)?;
+                            let mut ty = self.lower_type_in_frame(&ty, frame, effects)?;
                             substitute_this_type(&mut ty, ctx.this_ty);
-                            ProcParam {
+                            Some(ProcParam {
                                 name: param_interner.name(&param.name, param.name_span),
                                 mode: comptime_proc_param_mode(proc.comptime, &ty),
                                 binding: Binding {
@@ -1191,18 +1261,24 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                                     mutable: param.mutable,
                                 },
                                 constraints: ProtocolConstraints::new(),
-                            }
+                            })
                         })
-                        .collect::<Vec<_>>();
-                    let mut return_type = proc
-                        .return_type
-                        .as_ref()
-                        .and_then(|ty| {
-                            lower_comptime_type(ty)
-                                .and_then(|ty| self.lower_type_in_frame(&ty, frame, effects))
-                        })
-                        .or_else(|| proc.return_type.as_ref().map(lower_type))
-                        .unwrap_or(Type::Unit);
+                        .collect::<Option<Vec<_>>>();
+                    let Some(params) = params else {
+                        self.invalid_generated_signature(proc.name_span, frame);
+                        return;
+                    };
+                    let mut return_type = if let Some(ty) = &proc_syntax.return_type {
+                        let Some(ty) = lower_comptime_type(ty)
+                            .and_then(|ty| self.lower_type_in_frame(&ty, frame, effects))
+                        else {
+                            self.invalid_generated_signature(proc.name_span, frame);
+                            return;
+                        };
+                        ty
+                    } else {
+                        Type::Unit
+                    };
                     substitute_this_type(&mut return_type, ctx.this_ty);
                     let head = ProcHead {
                         decl_id,

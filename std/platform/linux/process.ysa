@@ -1,8 +1,11 @@
+pub Stdio :: @import("../process_io.ysa").Stdio
+
+
 pub sys :: @import("./arch.ysa").sys
 
 environment :: @import("./environment.ysa")
 
-linux_result :: @import("./result.ysa")
+linux_result :: @import("../result.ysa")
 
 pub Error :: linux_result.Error
 
@@ -63,6 +66,7 @@ pub spawn :: proc(
     executable: string,
     arguments: []string,
     alloc: Allocator,
+    stdio: Stdio,
 ) Error!ProcessId {
     match contains_nul(executable) {
         true => {
@@ -158,7 +162,7 @@ pub spawn :: proc(
 }
     shared_path : ^u8 = @ptrCast(^u8, pointers[0].value)
     argument_bytes : ^mut u8 = @ptrCast(^mut u8, pointers.ptr)
-    child := environment.fork_execve(shared_path, argument_bytes) catch |err| {
+    child := environment.fork_execve(shared_path, argument_bytes, stdio) catch |err| {
     alloc.free(storage)
     alloc.free(pointers)
     return err
@@ -185,7 +189,7 @@ contains_nul :: proc(value: string) bool {
     return false
 }
 
-pub waitpid :: proc(pid: ProcessId) Error!WaitResult {
+pub waitpid :: proc(pid: ProcessId, blocking: bool) Error!WaitState {
     match pid.value == 0 {
         true => {
             return Error.invalid_argument
@@ -201,7 +205,10 @@ pub waitpid :: proc(pid: ProcessId) Error!WaitResult {
         }
     }
     status : mut i32 = 0
-    raw :: sys.wait4(@intCast(i32, pid.value), ^status, 0)
+    options : i32 = 0
+    match blocking { true => {} false => { options = 1 } }
+    raw :: sys.wait4(@intCast(i32, pid.value), ^status, options)
+    match raw == 0 { true => { return WaitState.pending{} } false => {} }
     match raw < 0 {
         true => {
             return linux_result.from_result(@intCast(i64, raw))
@@ -211,10 +218,10 @@ pub waitpid :: proc(pid: ProcessId) Error!WaitResult {
     }
     match raw == @intCast(i32, pid.value) {
         true => {
-            return WaitResult.{
+            return WaitState.ready{WaitResult.{
     process: pid,
     raw_status: status,
-}
+}}
         }
         false => {
             return Error.unexpected
@@ -229,4 +236,35 @@ pub exit :: proc(status: i32) void {
 pub abort :: proc() void {
     _ = sys.kill(sys.getpid(), 6)
     sys.exit_group(134)
+}
+
+pub shell_executable :: "/bin/sh"
+
+pub shell_argument :: "-c"
+
+pub exited :: proc(status: i32) bool {
+    return status bAnd 127 == 0
+}
+
+pub exit_code :: proc(status: i32) ?u32 {
+    match exited(status) {
+        true => {
+            return Some(@intCast(u32, @truncate(u8, status bShr 8)))
+        }
+        false => {
+            return None
+        }
+    }
+}
+
+
+pub WaitState :: tag {
+    pending : void,
+    ready : WaitResult,
+}
+
+pub terminate :: proc(pid: ProcessId) Error!void {
+    match pid.value == 0 { true => { return Error.invalid_argument } false => {} }
+    match pid.value > 2147483647 { true => { return Error.invalid_argument } false => {} }
+    return linux_result.status(@intCast(i64, sys.kill(@intCast(i32, pid.value), 9)))
 }

@@ -2,8 +2,8 @@ pub sys :: @import("./arch.ysa").sys
 
 types :: @import("./types.ysa")
 event :: @import("./event.ysa")
+file :: @import("./file.ysa")
 
-testing :: @import("../../test.ysa")
 
 AF_INET :: 2
 
@@ -53,11 +53,10 @@ pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
         false => {
         }
     }
-    hosts_path : ^u8 = file_bytes(HOSTS_FILE)
-    hosts_len : i64 = read_file(hosts_path, hosts_view)
+    hosts_len : i64 = read_file(HOSTS_FILE, hosts_view)
     match hosts_len > 0 {
         true => {
-            found := hosts_lookup(hosts_view[0..@intCast(u64, hosts_len)], @ptrCast(^u8, hostname.ptr), hostname.len)
+            found := hosts_lookup(hosts_view[0..@intCast(u64, hosts_len)], hostname)
             match found {
                 Some(address) => {
                     _ = alloc.free(hosts_view)
@@ -80,8 +79,7 @@ pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
         false => {
         }
     }
-    conf_path : ^u8 = file_bytes(RESOLV_CONF)
-    conf_len : i64 = read_file(conf_path, conf_view)
+    conf_len : i64 = read_file(RESOLV_CONF, conf_view)
     server : ?u32 = None
     match conf_len > 0 {
         true => {
@@ -102,7 +100,7 @@ pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
     identification := question_identifier() catch |err| {
     return err
 }
-    return query_nameserver(unwrap_u32(server), @ptrCast(^u8, hostname.ptr), hostname.len, identification)
+    return query_nameserver(unwrap_u32(server), hostname, identification)
 }
 
 valid_hostname :: proc(hostname: string) bool {
@@ -166,10 +164,10 @@ valid_hostname :: proc(hostname: string) bool {
 }
 
 read_file :: proc(
-    path: ^u8,
+    path: string,
     out: []mut u8,
 ) i64 {
-    fd : i32 = sys.openat(-100, path, 0, 0)
+    fd : i32 = file.openat(file.AT_FDCWD, path, file.O_RDONLY, 0)
     match fd < 0 {
         true => {
             return -1
@@ -194,8 +192,7 @@ read_file :: proc(
             }
             true => {
                 chunk : []mut u8 = out[filled..out.len]
-                head : ^mut u8 = @ptrCast(^mut u8, chunk.ptr)
-                got : i64 = sys.read(fd, head, chunk.len)
+                got : i64 = sys.read(fd, chunk.ptr, chunk.len)
                 match sys.is_error(got) {
                     true => {
                         _ = sys.close(fd)
@@ -230,15 +227,14 @@ read_file :: proc(
 ; Finds the address token whose following name token equals the hostname.
 hosts_lookup :: proc(
     lines: []u8,
-    hostname: ^u8,
-    hostname_length: u64,
+    hostname: string,
 ) ?u32 {
     position : u64 = 0
     scanning : bool = true
     while scanning {
         line_end : u64 = find_byte(lines, position, 10)
         line_start : u64 = skip_line_noise(lines, position)
-        found := try_host_line(lines, line_start, line_end, hostname, hostname_length)
+        found := try_host_line(lines, line_start, line_end, hostname)
         match found {
             Some(address) => {
                 return Some(address)
@@ -262,8 +258,7 @@ try_host_line :: proc(
     bytes: []u8,
     start: u64,
     end: u64,
-    hostname: ^u8,
-    hostname_length: u64,
+    hostname: string,
 ) ?u32 {
     match end <= start {
         true => {
@@ -286,7 +281,7 @@ try_host_line :: proc(
     name_start : u64 = skip_blanks(line, address_end)
     name_end : u64 = token_end(line, name_start)
     name : []u8 = line[name_start..name_end]
-    match matches_name(name, hostname, hostname_length) {
+    match matches_name(name, hostname) {
         true => {
             return parsed
         }
@@ -511,20 +506,18 @@ token_end :: proc(
 
 matches_name :: proc(
     name: []u8,
-    hostname: ^u8,
-    hostname_length: u64,
+    hostname: string,
 ) bool {
-    match name.len == hostname_length {
+    match name.len == hostname.len {
         false => {
             return false
         }
         true => {
         }
     }
-    shared : [*]u8 = @ptrCast([*]u8, hostname)
     index : u64 = 0
     while index < name.len {
-        match lowercased(name[index]) == lowercased(shared[index]) {
+        match lowercased(name[index]) == lowercased(hostname.ptr[index]) {
             true => {
                 index = index + 1
             }
@@ -646,8 +639,7 @@ parse_ipv4 :: proc(text: []u8) ?u32 {
 ; the response.
 query_nameserver :: proc(
     server: u32,
-    hostname: ^u8,
-    hostname_length: u64,
+    hostname: string,
     identification: u16,
 ) Error!u32 {
     alloc :: @createAlloc(.c_alloc)
@@ -674,7 +666,7 @@ query_nameserver :: proc(
     packet[1] = low_byte(identification)
     packet[2] = 1
     packet[5] = 1
-    cursor : u64 = write_question(packet, hostname, hostname_length)
+    cursor : u64 = write_question(packet, hostname)
     fd : i32 = sys.socket(AF_INET, SOCK_DGRAM, 0)
     match fd < 0 {
         true => {
@@ -700,7 +692,7 @@ query_nameserver :: proc(
         false => {
         }
     }
-    sent : i64 = sys.sendto(fd, @ptrCast(^u8, packet.ptr), cursor, 0, @ptrCast(^sys.SockAddrIn, ^destination), 16)
+    sent : i64 = sys.sendto(fd, packet.ptr, cursor, 0, @ptrCast(^sys.SockAddrIn, ^destination), 16)
     match sys.is_error(sent) {
         true => {
             _ = sys.close(fd)
@@ -741,8 +733,7 @@ query_nameserver :: proc(
         false => {
         }
     }
-    response_head : ^mut u8 = @ptrCast(^mut u8, response.ptr)
-    received : i64 = sys.recvfrom(fd, response_head, 1024, 0, @null(^mut sys.SockAddrIn), @null(^mut u32))
+    received : i64 = sys.recvfrom(fd, response.ptr, 1024, 0, @null(^mut sys.SockAddrIn), @null(^mut u32))
     _ = sys.close(fd)
     match sys.is_error(received) {
         true => {
@@ -777,14 +768,13 @@ free_query :: proc(
 
 write_question :: proc(
     packet: []mut u8,
-    hostname: ^u8,
-    hostname_length: u64,
+    hostname: string,
 ) u64 {
     cursor : u64 = 12
     label_start : u64 = 0
     building : bool = true
     while building {
-        match label_start > hostname_length {
+        match label_start > hostname.len {
             true => {
                 building = false
             }
@@ -795,8 +785,7 @@ write_question :: proc(
             false => {
             }
             true => {
-                shared : [*]u8 = @ptrCast([*]u8, hostname)
-                label_end : u64 = find_hostname_dot(shared, label_start, hostname_length)
+                label_end : u64 = find_hostname_dot(hostname, label_start)
                 label_length : u64 = label_end - label_start
                 match label_length == 0 {
                     true => {
@@ -812,11 +801,11 @@ write_question :: proc(
                         packet[cursor] = @truncate(u8, label_length)
                         offset : u64 = 0
                         while offset < label_length {
-                            packet[cursor + 1 + offset] = shared[label_start + offset]
+                            packet[cursor + 1 + offset] = hostname.ptr[label_start + offset]
                             offset = offset + 1
                         }
                         cursor = cursor + label_length + 1
-                        match label_end >= hostname_length {
+                        match label_end >= hostname.len {
                             true => {
                                 building = false
                             }
@@ -998,7 +987,7 @@ question_identifier :: proc() Error!u16 {
     bytes : mut [2]u8 = [0, 0]
     filled : u64 = 0
     while filled < 2 {
-        result : i64 = sys.getrandom(^bytes[filled], 2 - filled, 0)
+        result : i64 = sys.getrandom(@ptrCast([*]mut u8, ^bytes[filled]), 2 - filled, 0)
         match result == -4 {
             true => {
             }
@@ -1054,23 +1043,15 @@ swap_u32 :: proc(value: u32) u32 {
     return lower bOr upper
 }
 
-find_hostname_dot :: proc(
-    hostname: [*]u8,
-    start: u64,
-    length: u64,
-) u64 {
+find_hostname_dot :: proc(hostname: string, start: u64) u64 {
     index : u64 = start
-    while index < length {
-        match hostname[index] == 46 {
-            true => {
-                return index
-            }
-            false => {
-                index = index + 1
-            }
+    while index < hostname.len {
+        match hostname.ptr[index] == 46 {
+            true => { return index }
+            false => { index = index + 1 }
         }
     }
-    return length
+    return hostname.len
 }
 
 write_be16 :: proc(
@@ -1183,10 +1164,63 @@ unwrap_u32 :: proc(maybe: ?u32) u32 {
     }
 }
 
-; String constants end with an unknown-length u8 array; hand callers a raw
-; pointer form for the syscall wrappers.
-file_bytes :: proc(constant: string) ^u8 {
-    return @ptrCast(^u8, constant.ptr)
+test "DNS hostname strings retain length and label boundaries" {
+    @assert(valid_hostname("Example.com"))
+    @assert(valid_hostname("example.com."))
+    @assert(valid_hostname("") == false)
+    @assert(valid_hostname(".example") == false)
+    @assert(valid_hostname("example..com") == false)
+    @assert(valid_hostname("example\0.com") == false)
+    @assert(valid_hostname("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com") == false)
+    alloc :: @createAlloc(.c_alloc)
+    packet :: alloc.alloc(u8, 32)
+    @memSet(packet, 85)
+    end :: write_question(packet, "Example.com")
+    @assert(end == 29)
+    @assert(packet[11] == 85)
+    @assert(packet[12] == 7)
+    @assert(packet[13] == 69)
+    @assert(packet[20] == 3)
+    @assert(packet[21] == 99)
+    @assert(packet[24] == 0)
+    @assert(be16(packet, 25) == TYPE_A)
+    @assert(be16(packet, 27) == CLASS_IN)
+    @assert(packet[29] == 85)
+    trailing :: alloc.alloc(u8, 32)
+    @memSet(trailing, 85)
+    trailing_end :: write_question(trailing, "Example.com.")
+    @assert(trailing_end == end)
+    index : u64 = 0
+    while index < 32 {
+        @assert(packet[index] == trailing[index])
+        index = index + 1
+    }
+    alloc.free(trailing)
+    alloc.free(packet)
+}
+
+test "DNS hosts matching compares complete hostname strings" {
+    alloc :: @createAlloc(.c_alloc)
+    source :: "127.0.0.1 Example.com\n"
+    lines :: alloc.alloc(u8, source.len)
+    index : u64 = 0
+    while index < source.len {
+        lines[index] = source.ptr[index]
+        index = index + 1
+    }
+    match hosts_lookup(lines, "example.COM") {
+        Some(address) => { @assert(address == 2130706433) }
+        None => { @assert(false) }
+    }
+    match hosts_lookup(lines, "example") {
+        Some(_) => { @assert(false) }
+        None => {}
+    }
+    match hosts_lookup(lines, "example.com\0ignored") {
+        Some(_) => { @assert(false) }
+        None => {}
+    }
+    alloc.free(lines)
 }
 
 test "DNS responses require the expected transaction and question" {
@@ -1228,20 +1262,20 @@ test "DNS responses require the expected transaction and question" {
     accepted : Error!u32 = first_answer(response, question, 4660)
     match accepted {
         .ok |address| => {
-            testing.assert(address == 2130706433)
+            @assert(address == 2130706433)
         }
         .err |_| => {
-            testing.assert(false)
+            @assert(false)
         }
     }
     response[13] = 69
     case_changed : Error!u32 = first_answer(response, question, 4660)
     match case_changed {
         .ok |address| => {
-            testing.assert(address == 2130706433)
+            @assert(address == 2130706433)
         }
         .err |_| => {
-            testing.assert(false)
+            @assert(false)
         }
     }
     response[13] = 101
@@ -1253,12 +1287,12 @@ test "DNS responses require the expected transaction and question" {
                 .temporary_failure => {
                 }
                 _ => {
-                    testing.assert(false)
+                    @assert(false)
                 }
             }
         }
         .ok |_| => {
-            testing.assert(false)
+            @assert(false)
         }
     }
     response[1] = 52
@@ -1270,12 +1304,12 @@ test "DNS responses require the expected transaction and question" {
                 .temporary_failure => {
                 }
                 _ => {
-                    testing.assert(false)
+                    @assert(false)
                 }
             }
         }
         .ok |_| => {
-            testing.assert(false)
+            @assert(false)
         }
     }
     response[13] = 101
@@ -1287,12 +1321,12 @@ test "DNS responses require the expected transaction and question" {
                 .temporary_failure => {
                 }
                 _ => {
-                    testing.assert(false)
+                    @assert(false)
                 }
             }
         }
         .ok |_| => {
-            testing.assert(false)
+            @assert(false)
         }
     }
     response[26] = 12
@@ -1304,12 +1338,12 @@ test "DNS responses require the expected transaction and question" {
                 .not_found => {
                 }
                 _ => {
-                    testing.assert(false)
+                    @assert(false)
                 }
             }
         }
         .ok |_| => {
-            testing.assert(false)
+            @assert(false)
         }
     }
     response[3] = 128
@@ -1320,12 +1354,12 @@ test "DNS responses require the expected transaction and question" {
                 .temporary_failure => {
                 }
                 _ => {
-                    testing.assert(false)
+                    @assert(false)
                 }
             }
         }
         .ok |_| => {
-            testing.assert(false)
+            @assert(false)
         }
     }
     alloc.free(question)

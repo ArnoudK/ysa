@@ -1,0 +1,49 @@
+std :: @import("std")
+
+main :: proc() u8 {
+    alloc :: @createAlloc(.c_alloc)
+    io :: std.io.sync()
+    buffer :: alloc.alloc(u8, 258)
+    @memSet(buffer, 17)
+    std.random.fill(io, buffer[1..257]) catch |_| { return 1 }
+    match buffer[0] == 17 { true => {} false => { return 2 } }
+    match buffer[257] == 17 { true => {} false => { return 3 } }
+    std.random.fill(io, buffer[0..0]) catch |_| { return 4 }
+    dir : mut std.file.Dir = std.file.cwd()
+    file : mut std.file.File = dir.create(io, "positioned.bin", std.file.create_read_write_truncate()) catch |_| { return 5 }
+    file.resize(io, 256) catch |_| { return 6 }
+    size :: file.stat(io) catch |_| { return 7 }
+    match size.size == 256 { true => {} false => { return 8 } }
+    file.seek_to(io, 19) catch |_| { return 9 }
+    buffer[0] = 42
+    count :: file.write_at(io, buffer[0..1], 99) catch |_| { return 10 }
+    match count == 1 { true => {} false => { return 11 } }
+    position :: file.position(io) catch |_| { return 12 }
+    match position == 19 { true => {} false => { return 13 } }
+    buffer[0] = 0
+    read :: file.read_at(io, buffer[0..1], 99) catch |_| { return 14 }
+    match read == 1 { true => {} false => { return 15 } }
+    match buffer[0] == 42 { true => {} false => { return 16 } }
+    after :: file.position(io) catch |_| { return 17 }
+    match after == 19 { true => {} false => { return 18 } }
+    end :: file.seek_from_end(io, -1) catch |_| { return 19 }
+    match end == 255 { true => {} false => { return 20 } }
+    file.resize(io, 100) catch |_| { return 21 }
+    eof :: file.read_at(io, buffer[0..1], 100) catch |_| { return 22 }
+    match eof == 0 { true => {} false => { return 23 } }
+    duplicate : mut std.file.File = file.duplicate(io) catch |_| { return 30 }
+    duplicate.seek_to(io, 42) catch |_| { return 31 }
+    shared_position :: file.position(io) catch |_| { return 32 }
+    match shared_position == 42 { true => {} false => { return 33 } }
+    file.close(io) catch |_| { return 24 }
+    retained :: duplicate.read_at(io, buffer[0..1], 99) catch |_| { return 34 }
+    match retained == 1 { true => {} false => { return 35 } }
+    duplicate.close(io) catch |_| { return 36 }
+    append : mut std.file.File = dir.create(io, "positioned.bin", std.file.create_write_append()) catch |_| { return 25 }
+    rejected : std.file.Error!u64 = append.write_at(io, buffer[0..1], 0)
+    match rejected { .err |err| => { match err { .invalid_argument => {} _ => { return 26 } } } .ok |_| => { return 27 } }
+    append.close(io) catch |_| { return 28 }
+    dir.remove_file(io, "positioned.bin") catch |_| { return 29 }
+    alloc.free(buffer)
+    return 0
+}

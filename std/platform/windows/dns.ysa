@@ -1,0 +1,32 @@
+pub Error :: error {
+    canceled,
+    invalid_argument,
+    out_of_memory,
+    not_found,
+    temporary_failure,
+    unexpected,
+}
+
+native_resolve :: @extern(.c, "ysa_windows_dns", proc(name: [*]u8, length: u64, address: ^mut u32) i32)
+
+pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
+    address : mut u32 = 0
+    code :: native_resolve(hostname.ptr, hostname.len, ^address)
+    match 0 - code {
+        0 => {
+            return address
+        }
+        22 => {
+            return Error.invalid_argument
+        }
+        12 => {
+            return Error.out_of_memory
+        }
+        2 => {
+            return Error.not_found
+        }
+        _ => {
+            return Error.temporary_failure
+        }
+    }
+}

@@ -272,6 +272,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 Rvalue::GcEnable { .. } => Ok(()),
                 Rvalue::Call {
                     ty: Type::Unit,
+                    params,
                     callee,
                     abi,
                     args,
@@ -281,8 +282,13 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 } => {
                     let callee_symbol = self.module.call_target_display(callee)?;
                     let function = self.module.call_target_function(callee)?;
-                    let args =
-                        self.lower_call_arguments(callee, function, *abi, args, &callee_symbol)?;
+                    let args = self.lower_call_arguments(
+                        callee,
+                        function,
+                        *abi,
+                        (args, params),
+                        &callee_symbol,
+                    )?;
                     if matches!(abi, CallAbi::NativeC | CallAbi::NativeCUnsafe) {
                         self.begin_native_call(source, matches!(abi, CallAbi::NativeCUnsafe))?;
                     }

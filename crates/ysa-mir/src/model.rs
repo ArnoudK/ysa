@@ -438,9 +438,26 @@ impl MirStats {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "rvalue dispatch is exhaustive in one place"
+    )]
     fn count_rvalue(&mut self, value: &Rvalue) {
         self.rvalue_count += 1;
         match value {
+            Rvalue::Assert {
+                condition, info, ..
+            } => {
+                self.count_operand(condition);
+                if let Some(report) = &info.report {
+                    self.string_bytes += report.condition_text.len();
+                    self.string_bytes +=
+                        report.capture_labels.iter().map(String::len).sum::<usize>();
+                }
+                for capture in &info.captures {
+                    self.count_operand(&capture.snapshot);
+                }
+            }
             Rvalue::Use { operand, .. }
             | Rvalue::AtomicInit { value: operand, .. }
             | Rvalue::AtomicLoad {

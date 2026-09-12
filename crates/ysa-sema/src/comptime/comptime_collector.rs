@@ -242,7 +242,7 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                     self.collect_expr(value, container_id);
                 }
             }
-            syntax::ExprSyntax::Call(callee, args) => {
+            syntax::ExprSyntax::Call(callee, args, _) => {
                 for arg in args {
                     self.collect_expr(arg, container_id);
                 }

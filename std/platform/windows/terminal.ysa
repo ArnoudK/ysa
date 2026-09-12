@@ -1,0 +1,82 @@
+pub Error :: @import("../../io/model.ysa").Error
+
+pub Termios :: struct {
+    mode : u32,
+}
+
+get_handle :: @extern(.c, "GetStdHandle", proc(which: u32) ^mut u8)
+
+get_mode :: @extern(.c, "GetConsoleMode", proc(handle: ^mut u8, mode: ^mut u32) i32)
+
+set_mode :: @extern(.c, "SetConsoleMode", proc(handle: ^mut u8, mode: u32) i32)
+
+handle :: proc(fd: i32) Error!^mut u8 {
+    match fd {
+        0 => {
+            return get_handle(4294967286)
+        }
+        1 => {
+            return get_handle(4294967285)
+        }
+        2 => {
+            return get_handle(4294967284)
+        }
+        _ => {
+            return Error.not_terminal
+        }
+    }
+}
+
+pub get_settings :: proc(fd: i32) Error!Termios {
+    console := try handle(fd)
+    settings : mut Termios = Termios.{
+    mode: 0,
+}
+    match get_mode(console, ^settings.mode) {
+        0 => {
+            return Error.not_terminal
+        }
+        _ => {
+            return settings
+        }
+    }
+}
+
+pub is_terminal :: proc(fd: i32) Error!bool {
+    match get_settings(fd) {
+        .ok |_| => {
+            return true
+        }
+        .err |err| => {
+            match err {
+                .not_terminal => {
+                    return false
+                }
+                _ => {
+                    return err
+                }
+            }
+        }
+    }
+}
+
+pub set_settings :: proc(
+    fd: i32,
+    settings: Termios,
+) Error!void {
+    console := try handle(fd)
+    match set_mode(console, settings.mode) {
+        0 => {
+            return Error.unexpected
+        }
+        _ => {
+            return
+        }
+    }
+}
+
+pub make_raw :: proc(original: Termios) Termios {
+    return Termios.{
+    mode: original.mode bAnd 4294967288,
+}
+}

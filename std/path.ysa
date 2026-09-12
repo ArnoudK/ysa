@@ -1,28 +1,185 @@
 pub byte_buffer :: @import("./buffer.ysa")
 
+builtin :: @import("builtin")
+
+windows_path :: @import("./platform/windows/path.ysa")
+
+posix_path :: @import("./platform/linux/path.ysa")
+
+path_options :: comptime proc() type {
+    match builtin.target.os {
+        .windows => {
+            return windows_path
+        }
+        .linux => {
+            return posix_path
+        }
+        .none => {
+            return posix_path
+        }
+    }
+}
+
+options :: path_options()
+
 pub is_separator :: proc(byte: u8) bool {
-    slash : u8 : 47
-    return byte == slash
+    match byte == 47 {
+        true => {
+            return true
+        }
+        false => {
+        }
+    }
+    match options.windows {
+        true => {
+            return byte == 92
+        }
+        false => {
+            return false
+        }
+    }
+}
+
+root_length :: proc(path: []u8) u64 {
+    match path.len == 0 {
+        true => {
+            return 0
+        }
+        false => {
+        }
+    }
+    match options.windows {
+        true => {
+            match path.len >= 3 {
+                true => {
+                    match drive_prefix(path) {
+                        true => {
+                            match is_separator(path.ptr[2]) {
+                                true => {
+                                    return 3
+                                }
+                                false => {
+                                }
+                            }
+                        }
+                        false => {
+                        }
+                    }
+                }
+                false => {
+                }
+            }
+            match path.len >= 2 {
+                true => {
+                    match network_path(path) {
+                        true => {
+                            return unc_root_length(path)
+                        }
+                        false => {
+                        }
+                    }
+                }
+                false => {
+                }
+            }
+        }
+        false => {
+        }
+    }
+    match is_separator(path.ptr[0]) {
+        true => {
+            return 1
+        }
+        false => {
+            return 0
+        }
+    }
+}
+
+unc_root_length :: proc(path: []u8) u64 {
+    start : u64 = 2
+    match extended_unc(path) {
+        true => {
+            start = 8
+        }
+        false => {
+        }
+    }
+    index : u64 = start
+    while index < path.len {
+        match is_separator(path.ptr[index]) {
+            true => {
+                match index == start {
+                    true => {
+                        return 0
+                    }
+                    false => {
+                    }
+                }
+                share_start :: index + 1
+                index = share_start
+                while index < path.len {
+                    match is_separator(path.ptr[index]) {
+                        true => {
+                            match index == share_start {
+                                true => {
+                                    return 0
+                                }
+                                false => {
+                                    return index + 1
+                                }
+                            }
+                        }
+                        false => {
+                            index = index + 1
+                        }
+                    }
+                }
+                match index > share_start {
+                    true => {
+                        return index
+                    }
+                    false => {
+                        return 0
+                    }
+                }
+            }
+            false => {
+                index = index + 1
+            }
+        }
+    }
+    return 0
 }
 
 pub is_absolute :: proc(path: []u8) bool {
-    match path.len == 0 {
-        true => { return false }
-        false => { return is_separator(path.ptr[0]) }
+    root :: root_length(path)
+    match options.windows {
+        true => {
+            return root > 1
+        }
+        false => {
+            return root > 0
+        }
     }
 }
 
 pub is_root :: proc(path: []u8) bool {
-    trimmed :: trim_trailing_separators(path)
-    match trimmed.len == 1 {
-        true => { return is_absolute(trimmed) }
-        false => { return false }
+    root :: root_length(path)
+    match root > 0 {
+        true => {
+            return trim_trailing_separators(path).len == root
+        }
+        false => {
+            return false
+        }
     }
 }
 
 pub trim_trailing_separators :: proc(path: []u8) []u8 {
+    root :: root_length(path)
     end : u64 = path.len
-    while end > 1 {
+    while end > root {
         match is_separator(path.ptr[end - 1]) {
             true => {
                 end = end - 1
@@ -37,6 +194,13 @@ pub trim_trailing_separators :: proc(path: []u8) []u8 {
 
 pub basename :: proc(path: []u8) []u8 {
     trimmed :: trim_trailing_separators(path)
+    match is_root(trimmed) {
+        true => {
+            return trimmed[trimmed.len..trimmed.len]
+        }
+        false => {
+        }
+    }
     index : u64 = trimmed.len
     while index > 0 {
         index = index - 1
@@ -44,7 +208,8 @@ pub basename :: proc(path: []u8) []u8 {
             true => {
                 return trimmed[index + 1..trimmed.len]
             }
-            false => {}
+            false => {
+            }
         }
     }
     return trimmed
@@ -57,16 +222,17 @@ pub dirname :: proc(path: []u8) []u8 {
         index = index - 1
         match is_separator(trimmed.ptr[index]) {
             true => {
-                match index == 0 {
+                match index < root_length(trimmed) {
                     true => {
-                        return trimmed[0..1]
+                        return trimmed[0..root_length(trimmed)]
                     }
                     false => {
                         return trim_trailing_separators(trimmed[0..index])
                     }
                 }
             }
-            false => {}
+            false => {
+            }
         }
     }
     return path[0..0]
@@ -89,7 +255,8 @@ pub extension :: proc(path: []u8) ?[]u8 {
                     }
                 }
             }
-            false => {}
+            false => {
+            }
         }
     }
     return None
@@ -98,29 +265,58 @@ pub extension :: proc(path: []u8) ?[]u8 {
 pub stem :: proc(path: []u8) []u8 {
     name :: basename(path)
     match extension(name) {
-        Some(ext) => { return name[0..name.len - ext.len - 1] }
-        None => { return name }
+        Some(ext) => {
+            return name[0..name.len - ext.len - 1]
+        }
+        None => {
+            return name
+        }
     }
 }
 
-pub join_needs_separator :: proc(left: []u8, right: []u8) bool {
+pub join_needs_separator :: proc(
+    left: []u8,
+    right: []u8,
+) bool {
+    match options.windows {
+        true => {
+            match left.len == 2 {
+                true => {
+                    match drive_prefix(left) {
+                        true => {
+                            return false
+                        }
+                        false => {
+                        }
+                    }
+                }
+                false => {
+                }
+            }
+        }
+        false => {
+        }
+    }
     match left.len == 0 {
         true => {
             return false
         }
-        false => {}
+        false => {
+        }
     }
     match right.len == 0 {
         true => {
             return false
         }
-        false => {}
+        false => {
+        }
     }
     match is_separator(right.ptr[0]) {
         true => {
             return false
         }
-        false => {}
+        false => {
+        }
     }
     match is_separator(left.ptr[left.len - 1]) {
         true => {
@@ -132,19 +328,172 @@ pub join_needs_separator :: proc(left: []u8, right: []u8) bool {
     }
 }
 
-pub append_join :: proc(out: ^mut byte_buffer.Buffer, left: []u8, right: []u8) void {
+pub append_join :: proc(
+    out: ^mut byte_buffer.Buffer,
+    left: []u8,
+    right: []u8,
+) void {
+    match root_relative(right) {
+        true => {
+            prefix : u64 = root_length(left)
+            match prefix > 0 {
+                true => {
+                    match is_separator(left.ptr[prefix - 1]) {
+                        true => {
+                            prefix = prefix - 1
+                        }
+                        false => {
+                        }
+                    }
+                }
+                false => {
+                    match drive_prefix(left) {
+                        true => {
+                            prefix = 2
+                        }
+                        false => {
+                        }
+                    }
+                }
+            }
+            out^.append(left[0..prefix])
+            out^.append(right)
+            return
+        }
+        false => {
+        }
+    }
     match is_absolute(right) {
         true => {
             out^.append(right)
             return
         }
-        false => {}
+        false => {
+        }
     }
     out^.append(left)
     match join_needs_separator(left, right) {
-        true => { out^.append_byte(47) }
-        false => {}
+        true => {
+            out^.append_byte(47)
+        }
+        false => {
+        }
     }
     out^.append(right)
     return
+}
+
+drive_prefix :: proc(path: []u8) bool {
+    match path.len < 2 {
+        true => {
+            return false
+        }
+        false => {
+        }
+    }
+    match path.ptr[1] == 58 {
+        false => {
+            return false
+        }
+        true => {
+        }
+    }
+    first :: path.ptr[0]
+    match first < 65 {
+        true => {
+            return false
+        }
+        false => {
+        }
+    }
+    match first <= 90 {
+        true => {
+            return true
+        }
+        false => {
+        }
+    }
+    match first < 97 {
+        true => {
+            return false
+        }
+        false => {
+        }
+    }
+    return first <= 122
+}
+
+network_path :: proc(path: []u8) bool {
+    match path.len < 2 {
+        true => {
+            return false
+        }
+        false => {
+        }
+    }
+    match is_separator(path.ptr[0]) {
+        false => {
+            return false
+        }
+        true => {
+        }
+    }
+    return is_separator(path.ptr[1])
+}
+
+extended_unc :: proc(path: []u8) bool {
+    match path.len < 8 {
+        true => {
+            return false
+        }
+        false => {
+        }
+    }
+    match path.ptr[2] == 63 {
+        false => {
+            return false
+        }
+        true => {
+        }
+    }
+    match is_separator(path.ptr[3]) {
+        false => {
+            return false
+        }
+        true => {
+        }
+    }
+    match path.ptr[4] == 85 {
+        false => {
+            return false
+        }
+        true => {
+        }
+    }
+    match path.ptr[5] == 78 {
+        false => {
+            return false
+        }
+        true => {
+        }
+    }
+    match path.ptr[6] == 67 {
+        false => {
+            return false
+        }
+        true => {
+        }
+    }
+    return is_separator(path.ptr[7])
+}
+
+root_relative :: proc(path: []u8) bool {
+    match options.windows {
+        false => {
+            return false
+        }
+        true => {
+        }
+    }
+    return root_length(path) == 1
 }

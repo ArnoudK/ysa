@@ -315,8 +315,10 @@ fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
             }
             out.push_str(&" ".repeat(indent + 4));
             out.push_str("],\n");
+            out.push_str(&" ".repeat(indent + 4));
+            out.push_str("[\n");
             for operand in &asm.operands {
-                out.push_str(&" ".repeat(indent + 4));
+                out.push_str(&" ".repeat(indent + 8));
                 match operand.direction {
                     AsmOperandDirection::In => out.push_str("in"),
                     AsmOperandDirection::Out => out.push_str("out"),
@@ -328,15 +330,21 @@ fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
                 format_expr(out, &operand.value);
                 out.push_str(",\n");
             }
+            out.push_str(&" ".repeat(indent + 4));
+            out.push_str("],\n");
+            out.push_str(&" ".repeat(indent + 4));
+            out.push_str("[\n");
             for (clobber, _) in &asm.clobbers {
-                out.push_str(&" ".repeat(indent + 4));
-                out.push_str("clobber (\"");
+                out.push_str(&" ".repeat(indent + 8));
+                out.push('"');
                 out.push_str(clobber);
-                out.push_str("\"),\n");
+                out.push_str("\",\n");
             }
+            out.push_str(&" ".repeat(indent + 4));
+            out.push_str("],\n");
             if asm.noreturn {
                 out.push_str(&" ".repeat(indent + 4));
-                out.push_str("noreturn,\n");
+                out.push_str("[.noreturn],\n");
             }
             out.push_str(&" ".repeat(indent));
             out.push(')');
@@ -553,6 +561,14 @@ fn format_place(out: &mut String, place: &PlaceSyntax) {
     }
 }
 
+fn current_line_indent(out: &str) -> usize {
+    let start = out.rfind('\n').map_or(0, |index| index + 1);
+    out[start..]
+        .bytes()
+        .take_while(|byte| *byte == b' ')
+        .count()
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "exhaustive syntax formatting table keeps every expression variant visibly covered"
@@ -574,20 +590,24 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             out.push(']');
         }
         ExprSyntax::StructType(members, _) => {
+            let indent = current_line_indent(out);
             out.push_str("struct {\n");
             for member in members {
-                format_struct_member(out, member, 4);
+                format_struct_member(out, member, indent + 4);
             }
+            out.push_str(&" ".repeat(indent));
             out.push('}');
         }
         ExprSyntax::StructValue(ty, fields, _) => {
+            let indent = current_line_indent(out);
             format_type(out, ty);
             out.push_str(".{\n");
             for field in fields {
-                out.push_str("    ");
+                out.push_str(&" ".repeat(indent + 4));
                 format_struct_value_field(out, field);
                 out.push_str(",\n");
             }
+            out.push_str(&" ".repeat(indent));
             out.push('}');
         }
         ExprSyntax::FlagsValue(ty, members, _) => {
@@ -654,7 +674,7 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             }
             out.push('}');
         }
-        ExprSyntax::Call(callee, args) => {
+        ExprSyntax::Call(callee, args, _) => {
             format_expr(out, callee);
             out.push('(');
             for (index, arg) in args.iter().enumerate() {
@@ -680,6 +700,7 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             block,
             ..
         } => {
+            let indent = current_line_indent(out);
             format_expr(out, expr);
             out.push_str(" catch");
             if let Some(binding) = binding {
@@ -691,7 +712,8 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
                 out.push('|');
             }
             out.push_str(" {\n");
-            format_block(out, block, 4);
+            format_block(out, block, indent + 4);
+            out.push_str(&" ".repeat(indent));
             out.push('}');
         }
         ExprSyntax::Neg(expr, _) => {

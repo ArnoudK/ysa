@@ -1,13 +1,21 @@
 //! Incremental compiler database and IDE query APIs.
-use std::{collections::HashSet, fs, io, sync::Arc};
+use std::{collections::HashSet, io, sync::Arc};
 
+mod assertion;
+mod checks;
+pub mod project;
+pub use checks::BuildChecks;
 mod completion_context;
 mod completions;
+mod effects;
 mod ide;
+mod ide_project;
 mod ide_queries;
 mod module_registry;
 mod program_graph;
 mod source;
+pub mod source_loading;
+mod test_entry;
 
 use completion_context::{
     builtin_prefix_at, collect_local_completions_from_block, completion_struct_table,
@@ -15,6 +23,7 @@ use completion_context::{
     member_completion_context, tag_variant_completions,
 };
 use completions::builtin_completions;
+pub use effects::RuntimeEffectsQueryResult;
 pub use ide::{
     CodeAction, CompletionItem, DefinitionLocation, HoverInfo, InlayHint, LineColumn,
     LocatedDiagnostic, LspWorkspace, SemanticToken, SemanticTokenKind, SignatureHelp, SourceRange,
@@ -24,7 +33,7 @@ use module_registry::imported_module_registry_query;
 use program_graph::{duplicate_native_export_diagnostics, program_graph_query};
 use salsa::Setter;
 pub use source::{QueryResult, SourceId};
-use source::{SourceCatalog, SourceProgram, SourcePrograms};
+use source::{SourceCatalog, SourceProgram, SourcePrograms, diagnostic_source_path, parse_query};
 use ysa_diagnostics::{Diagnostic, ProcSyntaxAction, SourceFile, Span};
 use ysa_midend::optimize;
 use ysa_mir::{MirModule, lower_to_mir_with_imports};
@@ -42,7 +51,7 @@ use ysa_sema::{
     typecheck_elaborated_module_headers, validate_reference_safety, validate_semantic_module,
 };
 use ysa_sema::{sema_visit::SemaVisitor, syntax_visit::SyntaxVisitor};
-use ysa_syntax::{ModuleSyntax, ParseResult, parse};
+use ysa_syntax::ModuleSyntax;
 use ysa_target::Target;
 
 /// Result of MIR construction. Invalid MIR is reported as a diagnostic and no
@@ -64,11 +73,6 @@ struct MirPipelineResult {
 fn query_index(index: usize, context: &str) -> u32 {
     u32::try_from(index)
         .unwrap_or_else(|_| panic!("{context} exceeds the supported u32 query index space"))
-}
-
-#[salsa::tracked]
-fn parse_query(db: &dyn Db, source: SourceProgram) -> Arc<ParseResult> {
-    Arc::new(parse(&source.text(db)))
 }
 
 #[salsa::tracked]
@@ -116,10 +120,12 @@ fn registration_requests_query(db: &dyn Db, source: SourceProgram) -> Arc<Reques
 fn elaborated_module_query(db: &dyn Db, source: SourceProgram) -> Arc<ElaborationResult> {
     let declared = declared_module_query(db, source);
     let requests = registration_requests_query(db, source);
-    Arc::new(elaborate_declared_module_with_requests(
-        &declared,
-        requests.requests.iter().cloned(),
-    ))
+    let mut elaborated =
+        elaborate_declared_module_with_requests(&declared, requests.requests.iter().cloned());
+    elaborated
+        .diagnostics
+        .extend_from_slice(&requests.diagnostics);
+    Arc::new(elaborated)
 }
 
 #[salsa::tracked]
@@ -533,6 +539,12 @@ fn mir_query(db: &dyn Db, source: SourceProgram) -> Arc<MirPipelineResult> {
         }
     };
     mir.line_starts = compute_line_starts(&source.text(db));
+    if let Err(diagnostic) = assertion::resolve_sources(db, &graph, &mut mir) {
+        return Arc::new(MirPipelineResult {
+            mir: None,
+            diagnostic: Some(*diagnostic),
+        });
+    }
     Arc::new(match optimize(mir) {
         Ok(mir) => MirPipelineResult {
             mir: Some(mir),
@@ -571,7 +583,7 @@ fn mir_diagnostics_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<Diagnost
                 .diagnostics
                 .iter()
                 .cloned()
-                .map(|diagnostic| diagnostic.with_source_path(source_path.clone())),
+                .map(|diagnostic| diagnostic_source_path(diagnostic, &source_path)),
         );
     }
     diagnostics.extend(validate_reference_safety(
@@ -593,7 +605,7 @@ fn diagnostics_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<Diagnostic>>
     Arc::new(dedup_diagnostics(
         diagnostics
             .into_iter()
-            .map(|diagnostic| diagnostic.with_source_path(source_path.clone()))
+            .map(|diagnostic| diagnostic_source_path(diagnostic, &source_path))
             .collect(),
     ))
 }
@@ -619,7 +631,7 @@ fn full_diagnostics_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<Diagnos
                 .diagnostics
                 .iter()
                 .cloned()
-                .map(|diagnostic| diagnostic.with_source_path(source_path.clone())),
+                .map(|diagnostic| diagnostic_source_path(diagnostic, &source_path)),
         );
     }
     diagnostics.extend(validate_reference_safety(
@@ -735,7 +747,7 @@ struct ImportPathCollector<'a> {
 
 impl<'a> SyntaxVisitor<'a> for ImportPathCollector<'_> {
     fn visit_expr(&mut self, expr: &'a ysa_syntax::ExprSyntax) {
-        if let ysa_syntax::ExprSyntax::Call(callee, args) = expr
+        if let ysa_syntax::ExprSyntax::Call(callee, args, _) = expr
             && let ysa_syntax::ExprSyntax::Builtin(builtin) = callee.as_ref()
             && builtin.kind == ysa_syntax::BuiltinKind::Import
             && let [ysa_syntax::ExprSyntax::String(path, _)] = args.as_slice()
@@ -772,20 +784,7 @@ fn normalize_relative_import_path(current_path: &str, target: &str) -> String {
     let base_dir = current_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new(""));
-    let joined = base_dir.join(target);
-    let mut normalized = std::path::PathBuf::new();
-    for component in joined.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            std::path::Component::Normal(part) => normalized.push(part),
-            std::path::Component::RootDir => normalized.push("/"),
-            std::path::Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-        }
-    }
-    normalized.to_string_lossy().replace('\\', "/")
+    project::normalize_path(&base_dir.join(target))
 }
 
 fn nth_proc_syntax<'a>(
@@ -944,7 +943,15 @@ impl Database {
     /// Performs the database `insert_source` operation.
     pub fn insert_source(&mut self, path: impl Into<String>, text: impl Into<String>) -> SourceId {
         let path = path.into();
-        let source = SourceProgram::new(self, path.clone(), text.into());
+        let source = SourceProgram::new(
+            self,
+            path.clone(),
+            path.clone(),
+            text.into(),
+            None,
+            BuildChecks::default(),
+            None,
+        );
         let source_id = self.source_programs.insert(path, source);
         self.bump_source_catalog();
         source_id
@@ -1051,14 +1058,16 @@ impl Database {
         let pipeline = mir_query(self, source);
         MirQueryResult {
             value: pipeline.mir.clone().map(Arc::new),
-            diagnostics: mir_diagnostics_query(self, source).as_ref().clone(),
+            diagnostics: self.mir_diagnostics(source_id),
         }
     }
 
     /// Performs the database `mir_diagnostics` operation.
     pub fn mir_diagnostics(&self, source_id: SourceId) -> Vec<Diagnostic> {
         let source = self.lookup_source(source_id);
-        mir_diagnostics_query(self, source).as_ref().clone()
+        let mut diagnostics = mir_diagnostics_query(self, source).as_ref().clone();
+        diagnostics.extend(self.check_diagnostics(source_id));
+        dedup_diagnostics(diagnostics)
     }
 
     /// Performs the database `located_mir_diagnostics` operation.
@@ -1080,7 +1089,9 @@ impl Database {
     /// Performs the database `full_diagnostics` operation.
     pub fn full_diagnostics(&self, source_id: SourceId) -> Vec<Diagnostic> {
         let source = self.lookup_source(source_id);
-        (*full_diagnostics_query(self, source)).clone()
+        let mut diagnostics = (*full_diagnostics_query(self, source)).clone();
+        diagnostics.extend(self.check_diagnostics(source_id));
+        dedup_diagnostics(diagnostics)
     }
 
     /// Performs the database `located_full_diagnostics` operation.
@@ -1099,7 +1110,7 @@ impl Database {
                 let source = diagnostic
                     .source_path
                     .as_deref()
-                    .and_then(|path| self.source_id_for_path(path))
+                    .and_then(|path| self.source_id_for_origin(path))
                     .map_or_else(
                         || self.source(fallback_source_id),
                         |source_id| self.source(source_id),
@@ -1124,47 +1135,6 @@ impl Database {
     ) -> Option<Value> {
         let source = self.lookup_source(source_id);
         (*comptime_value_query(self, source, proc_index, expr_id)).clone()
-    }
-
-    fn load_standard_library_sources(&mut self) -> io::Result<()> {
-        let std_path = standard_library_source_path();
-        self.load_source_tree_from_disk(&std_path)
-    }
-
-    fn load_source_tree_from_disk(&mut self, path: &str) -> io::Result<()> {
-        if self.source_id_for_path(path).is_some() {
-            return Ok(());
-        }
-        let text = if path == builtin_module_path() {
-            let target = self.target.ok_or_else(|| {
-                io::Error::other("the builtin module requires an explicit compilation target")
-            })?;
-            builtin_module_source_for_runtime(target, self.runtime)
-        } else {
-            fs::read_to_string(path).map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("failed to read source `{path}`: {error}"),
-                )
-            })?
-        };
-        let source_id = self.insert_source(path.to_string(), text.clone());
-        for import in collect_import_paths(self, self.lookup_source(source_id)) {
-            if self.source_id_for_path(&import).is_none() {
-                self.load_source_tree_from_disk(&import)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn load_source_imports_from_disk(&mut self, source_id: SourceId) -> io::Result<()> {
-        let source = self.lookup_source(source_id);
-        for import in collect_import_paths(self, source) {
-            if !import.starts_with("package:") && self.source_id_for_path(&import).is_none() {
-                self.load_source_tree_from_disk(&import)?;
-            }
-        }
-        Ok(())
     }
 
     fn bump_source_catalog(&mut self) {

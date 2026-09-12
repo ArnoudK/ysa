@@ -1,0 +1,305 @@
+# Roadmap: Assertions and Build-Controlled Checks
+
+This roadmap records the agreed direction for TigerStyle support in YSA.
+It tracks implemented assertion support and the remaining compiler checks.
+`checks.forbid_recursion`, `no_external_dependencies`, `max_line_width`, and `max_function_body_length` are implemented.
+Other build policy fields remain proposals.
+The [language reference](reference.md) remains the current language contract.
+
+## Implementation status
+
+The first assertion milestone provides `@assert` in native code, the interpreter,
+and compile-time evaluation. Native reports need no application allocator or libc.
+Tests use the intrinsic directly. Test selection preserves original source spans.
+The [reference](reference.md#assertions) defines capture limits and current behavior.
+
+Remaining assertion work includes effect checks for predicates, full native
+stack unwinding, and line information for all compile-time and interpreter frames.
+Native traces currently identify the assertion frame and caller return address,
+with an explicit partial-trace message. Duplicate expression labels appear in
+source evaluation order; distinct occurrence locations remain planned.
+Compile-time reports still need exact call labels, value types, and skipped
+expression entries. Reference snapshots retain addresses; bounded deep copies
+of mutable string contents remain a separate design question.
+
+Shared runtime effect analysis is available through `Database::runtime_effects`.
+It records direct operations, transitive effects, source witnesses, and known
+synchronous recursion groups. It keeps native, indirect, protocol, and assembly
+effects unknown. Worker entries propagate effects on separate call stacks.
+The [compiler architecture](compiler-architecture.md#runtime-effect-analysis)
+describes the analysis and its limits.
+
+The first build policy is available as `std.build.Graph.checks.forbid_recursion`.
+The CLI and LSP share project evaluation, source loading, and recursion diagnostics.
+Checks apply to runtime code, including imports, generated methods, and selected tests.
+Unresolved procedure pointers, protocol calls, native calls, and assembly prevent acceptance.
+Build-script edits invalidate editor diagnostics. Native caches include the effective checks.
+The [project guide](projects-and-packages.md#semantic-checks) defines current behavior and limits.
+
+Source limits cover original procedure and test bodies, physical line widths, and the build script.
+Dependencies use their own source limits. Git restrictions propagate through local path packages and reject Git declarations before checkout.
+Other build policies and deterministic application testing remain unimplemented.
+Allocation enforcement still needs the lifecycle boundary and external effect contracts.
+
+## Agreed scope
+
+- Add `@assert` with automatic variable values, source locations, and stack
+  traces where the execution target supports them.
+- Let applications supply their own standard libraries and allocators.
+  New collections are not a prerequisite for this work.
+- Configure allocation restrictions in `build.ysa`.
+- Configure recursion, loop-bound, and stack-budget checks in `build.ysa`.
+- Enforce the selected checks in the compiler and LSP.
+- Track deterministic application testing as TODO work.
+
+The checks restrict accepted programs. They do not change arithmetic, memory
+safety, or assertion behavior between build profiles.
+
+## A. Assertions with captured values
+
+The call forms are `@assert(condition)` and
+`@assert(condition, "message")`. The condition must have type `bool`.
+The optional message must be a compile-time string.
+
+A false condition terminates execution through a defined assertion failure.
+The failure report contains the condition text, message, source path, line,
+column, enclosing procedure, and captured values. A compile-time failure
+produces a compiler diagnostic with the same applicable information.
+
+Assertions remain active in release builds. The compiler can remove an
+assertion only when it proves that the assertion cannot fail.
+
+### Value capture
+
+The compiler records variables and value projections used by the condition.
+For example, this call needs no explicit list of values:
+
+```ysa
+@assert(index < items.len, "index must fit in items")
+```
+
+A target report after full stack unwinding support is:
+
+```text
+src/parser.ysa:42:5: assertion failed in parse_record
+  index < items.len
+  message: index must fit in items
+  index: u64 = 12
+  items: []u8 = { length: 8 }
+  items.len: u64 = 8
+  stack:
+    parse_record at src/parser.ysa:42:5
+    process_batch at src/main.ysa:18:9
+    main at src/main.ysa:6:5
+```
+
+Capture must preserve the condition's meaning:
+
+- Evaluate each operand once, in the normal evaluation order.
+- Capture values when the condition reads them. Do not read them again after
+  failure or depend on debugger reconstruction of optimized variables.
+- Preserve short-circuit evaluation. Mark skipped operands as not evaluated.
+  Never evaluate a skipped index, dereference, or call for the report.
+- Preserve distinct evaluated occurrences when the same expression appears
+  more than once. Labels must identify each occurrence without ambiguity.
+- Record field, index, and dereference results only when the condition
+  evaluates those operations. Keep the source expression as the value label.
+- Reject condition effects that mutate observable state or perform I/O.
+  Reuse compiler effect analysis to check called procedures.
+
+Compiler-owned formatting prints scalar values and bounded aggregate
+representations. Pointer values do not authorize extra dereferences. Slices
+include their length, and aggregates include their type and active tag.
+Formatting has explicit depth, element, and output limits. Truncation is
+visible in the report. Inactive union storage is never read.
+
+Capture and reporting must not call user formatters or allocate dynamic memory.
+They must not extend a borrow or change the program's allocation policy.
+Snapshot storage contributes to the procedure's stack budget. Passing
+assertions do not format values or collect a stack trace.
+
+### Stack traces and termination
+
+The interpreter and compile-time evaluator retain YSA call locations.
+Native execution requires retained unwind or frame information and source
+metadata. Stack traces must work in optimized builds where the target permits
+them. Document the effect of inlining, tail calls, stripped symbols, and FFI.
+
+Trace depth is bounded. A partial trace identifies its stopping reason.
+When a target cannot provide a trace, the report states that limitation.
+The assertion location and captured values remain required.
+
+Reporting must work with a custom standard library and without libc or GC.
+Use a compiler-owned diagnostic path with narrow platform shims. Reporting
+must not acquire application locks or execute application cleanup callbacks.
+The runtime terminates even if the diagnostic output operation fails.
+
+Standard-library tests now use the intrinsic directly. The C-abort assertion
+helper has been removed. Any future testing wrapper must preserve the original
+call site and capture metadata.
+
+### Acceptance checks
+
+- Passing assertions preserve values, evaluation order, and short-circuiting.
+- Failed assertions report scalar values, projections, messages, and locations.
+- Skipped operands, inactive payloads, and invalid pointer targets are not read.
+- Bounded formatting marks truncation and does not call user code.
+- Optimized builds retain required values even without ordinary debug symbols.
+- Nested calls produce traces or an explicit target limitation.
+- Compile-time failures report assertion details through located diagnostics.
+- Hosted and kernel-direct execution need no application allocator for reports.
+- Failed assertions terminate consistently and do not unwind through `defer`.
+
+## B. Allocation checks from build.ysa
+
+Add an optional build policy that forbids dynamic allocation after
+initialization. The compiler must enforce the policy through the complete
+reachable call graph, including custom libraries and allocators.
+
+The policy requires an explicit initialization boundary. The build API must
+identify initialization and restricted execution roots. The compiler must
+reject an invalid or unprovable transition between those phases. A procedure
+name such as `init` does not establish a phase boundary.
+
+Before implementation, settle how the build graph expresses this lifecycle.
+The representation must prevent later calls into unrestricted initialization
+code. It must also define shutdown and worker-thread entry behavior.
+A check on selected procedures alone must not claim a whole-program guarantee.
+
+Within restricted execution, the policy forbids dynamic allocation,
+reallocation, freeing backing storage, and GC collection. Fixed-size local
+storage remains permitted. Variable-size stack storage needs a proven maximum.
+Operations on existing buffers or pool slots remain permitted when they do not
+request or release backing storage.
+
+Checks follow operations and callees, not allocator names or imports. A custom
+allocator that requests memory through FFI or assembly needs an explicit
+external effect contract. Unknown effects prevent the guarantee. Trusted
+external contracts remain visible in diagnostics and analysis reports.
+
+Indirect calls and dynamic protocol calls require complete effect information
+for every possible target. Dependency configuration cannot weaken a caller's
+restriction. Compiler-generated code and assertion reporting also participate.
+
+An allocation violation identifies the configured root, the call chain, and
+the offending operation. Each step retains its source location. Reuse the
+existing program graph and MIR allocation operations for this analysis.
+
+The [manual-memory roadmap](roadmap-raw-and-nogc.md) covers GC runtime removal.
+An absent GC runtime does not prove the absence of other dynamic allocation.
+
+## C. Execution bounds from build.ysa
+
+Provide independent build checks for recursion, loop bounds, and stack budgets.
+An enabled check rejects a program when the required property remains unknown.
+
+### Recursion
+
+Implemented: detect known cycles after generic specialization and call-target resolution.
+Dependency code and generated methods participate. Diagnostics identify each call within a recursive group.
+Unresolved calls, native calls, and assembly produce errors while the check is enabled.
+Complete target sets for dynamic dispatch and callbacks remain planned.
+Trusted external recursion contracts also remain planned.
+
+### Loop bounds
+
+Start with constant ranges, validated length limits, and explicit iteration
+budgets. Require a preset maximum that the compiler can prove. A finite integer
+type alone does not establish an application workload limit.
+
+For data-dependent loops, support an explicit bound with defined failure
+behavior. Exhaustion must produce an error or assertion failure. It must never
+silently truncate the work. The bound applies across `continue` and nested
+control flow, including compiler-generated loops.
+
+Settle the source representation of explicit bounds before implementation.
+`build.ysa` selects enforcement. Source code expresses its local bounds and
+the intended response to exhaustion.
+
+Intentional nonterminating event loops need an explicit declaration and a
+separate check for bounded work per iteration. An exemption must not suppress
+checks on nested loops or callees. A timeout alone does not prove a loop bound.
+
+### Stack budgets
+
+Account for call depth, local storage, temporary values, assertion snapshots,
+and bounded dynamic stack storage. Use target-specific frame information.
+Reject unknown callee requirements when a stack budget is required.
+
+Keep iteration bounds, stack bounds, and timing guarantees distinct.
+Bounded loops do not prove bounded waiting in I/O, locks, or external calls.
+
+## D. Shared build and editor enforcement
+
+`std.build.Graph.checks` accepts the four implemented fields below.
+Unimplemented rows remain proposals and are rejected as build options:
+
+| Setting | Type | Default | Effect when configured |
+| --- | --- | --- | --- |
+| `forbid_allocation_after_init` | `bool` | `false` | Requires the lifecycle boundary and allocation proof from B. |
+| `forbid_recursion` (implemented) | `bool` | `false` | Rejects runtime call cycles and unresolved boundaries. |
+| `require_loop_bounds` | `bool` | `false` | Requires proven loop bounds and explicit event-loop treatment. |
+| `max_stack_bytes` | `?u64` | `None` | Requires a per-thread stack bound within the budget. |
+| `no_external_dependencies` (implemented) | `bool` | `false` | Rejects direct and transitive Git packages; permits local path packages. |
+| `max_line_width` (implemented) | `?u32` | `None` | Limits physical source columns, with four-column tab stops. |
+| `max_function_body_length` (implemented) | `?u32` | `None` | Limits physical body lines, including braces, comments, and blank lines. |
+| `max_nesting` | `?u32` | `None` | Rejects control-flow nesting beyond the configured depth. |
+| `forbid_shadowing` | `bool` | `false` | Rejects a binding that hides another visible binding. |
+| `require_fixed_width_integers` | `bool` | `false` | Requires explicit-width integers in application declarations. |
+| `warnings_as_errors` | `bool` | `false` | Makes compiler warnings fail the build. |
+
+The initial API applies at the project boundary. Define lifecycle fields before publishing allocation options.
+The project guide defines the implemented source counting rules.
+Compiler-owned layout queries retain their target-specific meaning.
+Optional assertion-density reporting can aid review. It does not establish
+that the assertions check useful invariants.
+
+Use one shared analysis through the compiler database. The CLI, LSP,
+interpreter, tests, and native builds consume the same resolved configuration.
+`ysa check`, `ysa build`, `ysa run`, and `ysa test` must enforce applicable rules.
+Checking a file within a project must discover its governing `build.ysa`.
+
+Include configuration in incremental query and artifact-cache dependencies.
+The LSP must update diagnostics after a build-script change. An invalid build
+script must produce an error rather than silently disable enforcement.
+Target and profile selection must not silently disable project checks.
+
+Semantic restrictions follow reachable code across package boundaries.
+Source checks apply to the declaring package and original definitions used for generated procedures.
+Dependencies retain their own source-style configuration.
+
+Each violation reports its source span, the governing build setting, and an
+unambiguous correction when one exists. Unknown effects and unproven bounds
+must remain errors while the corresponding check is enabled.
+
+## E. Implementation sequence
+
+1. Settle assertion capture, formatting limits, and target trace capabilities.
+2. Add one assertion representation across semantic analysis, MIR, compile-time
+   execution, interpretation, and native code generation. The initial implementation
+   is complete; the gaps in the implementation status remain open.
+3. Define the build lifecycle boundary and shared effect summaries. Initial
+   summaries and known recursion groups are implemented. Lifecycle boundaries,
+   external contracts, and indirect target refinement remain open.
+4. Add typed build settings, shared database inputs, and CLI/LSP enforcement
+   together with the corresponding analysis. The four implemented settings include CLI and LSP enforcement.
+   Do not accept ineffective options.
+5. Extend recursion target resolution and add loop-bound analysis and target stack accounting.
+6. Extend source checks beyond the implemented line-width and body-length limits, with permanent conformance cases.
+
+Each stage needs applicable parser, diagnostic, semantic, MIR, interpreter,
+and supported native-target coverage. Assertion cases need development and
+release coverage. Build-policy cases need custom allocators, imported calls,
+indirect calls, generated code, and build-script changes in the LSP.
+Run tests with no more than 10 threads.
+
+Deterministic application testing remains a separate
+[TODO](../TODO.md#deterministic-application-testing). It includes replayable
+inputs, controlled failures, and an application with bounded steady-state work.
+
+## Design sources
+
+[TigerStyle](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md)
+and [The Power of Ten](https://spinroot.com/gerard/pdf/P10.pdf) motivate the
+resource and control-flow checks. The requirements in this roadmap define
+the proposed YSA behavior.

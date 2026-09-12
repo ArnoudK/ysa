@@ -226,7 +226,7 @@ pub(crate) fn resolve_type_reference_in_expr(
         syntax::ExprSyntax::ArrayValue(values, _) => values.iter().find_map(|value| {
             resolve_type_reference_in_expr(value, struct_table, decl_table, current_container_id)
         }),
-        syntax::ExprSyntax::Call(callee, args) => {
+        syntax::ExprSyntax::Call(callee, args, _) => {
             resolve_call_reference(callee, args, struct_table, decl_table, current_container_id)
         }
         syntax::ExprSyntax::TagValue(callee, value, _) => {

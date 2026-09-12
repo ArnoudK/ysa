@@ -21,3 +21,5 @@ pub dns :: @import("./platform/dns.ysa")
 pub signal :: @import("./platform/signal.ysa")
 
 pub terminal :: @import("./platform/terminal.ysa")
+
+pub random :: @import("./platform/random.ysa")

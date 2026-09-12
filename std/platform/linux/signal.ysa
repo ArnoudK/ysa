@@ -1,7 +1,7 @@
 pub sys :: @import("./arch.ysa").sys
 pub builtin :: @import("builtin")
 
-linux_result :: @import("./result.ysa")
+linux_result :: @import("../result.ysa")
 
 pub Error :: linux_result.Error
 

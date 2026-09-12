@@ -1,0 +1,38 @@
+collector :: @import("./collector.ysa")
+
+abs :: @extern(.c, "abs", proc(value: i32) i32)
+
+Result :: struct {
+    value : i32,
+    first : i64,
+    second : i64,
+}
+
+native_helper :: proc(value: i32) Result {
+    return Result.{
+    value: abs(value),
+    first: 1,
+    second: 2,
+}
+}
+
+main :: proc() i32 {
+    @withGC()
+    gc :: @createGC()
+    live :: gc.allocator().alloc(i32, 128)
+    iteration : mut i32 = 0
+    while iteration < 128 {
+        live[64] = 42
+        result := native_helper(0 - live[64])
+        _ = collector.collect()
+        match live[64] == result.value {
+            false => {
+                return 1
+            }
+            true => {
+            }
+        }
+        iteration = iteration + 1
+    }
+    return 0
+}

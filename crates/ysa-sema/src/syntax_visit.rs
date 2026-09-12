@@ -216,7 +216,7 @@ where
                 visitor.visit_expr(value);
             }
         }
-        syntax::ExprSyntax::Call(callee, args) => {
+        syntax::ExprSyntax::Call(callee, args, _) => {
             visitor.visit_expr(callee);
             for arg in args {
                 visitor.visit_expr(arg);

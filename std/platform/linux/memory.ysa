@@ -1,6 +1,6 @@
 sys :: @import("./arch.ysa").sys
 
-linux_result :: @import("./result.ysa")
+linux_result :: @import("../result.ysa")
 
 pub Error :: linux_result.Error
 

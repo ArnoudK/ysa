@@ -7,8 +7,9 @@ start :: proc() void {
             "xorl %edi, %edi",
             "syscall",
         ],
-        clobber ("rcx"),
-        clobber ("r11"),
-        noreturn,
+        [
+        ],
+        ["rcx", "r11"],
+        [.noreturn],
     )
 }

@@ -23,6 +23,9 @@ impl<'a> FunctionLowerer<'a, '_> {
     ) -> Result<Rvalue, MirLowerError> {
         use ysa_syntax::BuiltinKind;
         match &callee.kind {
+            ExprKind::Builtin(BuiltinKind::Assert) => {
+                self.lower_assertion(expr, args, current, local_ids)
+            }
             ExprKind::Builtin(BuiltinKind::WithGc) => Ok(Self::lower_with_gc_call(expr)),
             ExprKind::Builtin(BuiltinKind::CreateGc) => Ok(Self::lower_create_gc_call(expr)),
             ExprKind::Builtin(BuiltinKind::GcAllocator) => {
@@ -530,6 +533,27 @@ impl<'a> FunctionLowerer<'a, '_> {
         let Some((callee_target, safepoint)) = self.direct_call_target(expr, callee)? else {
             return self.lower_indirect_call(expr, callee, args, current, local_ids);
         };
+        let params = match &callee_target {
+            CallTarget::Function(function) => self
+                .runtime_proc_param_types
+                .get(function.0 as usize)
+                .ok_or_else(|| self.error(Some(expr.span), "missing direct call parameter types"))?
+                .iter()
+                .map(|ty| (*ty).clone())
+                .collect::<Vec<_>>()
+                .into(),
+            CallTarget::Extern(_) => {
+                let Type::Proc { params, .. } = &callee.ty else {
+                    return Err(self.error(Some(callee.span), "external callee is not a procedure"));
+                };
+                params
+                    .iter()
+                    .filter(|param| param.ty != Type::Type)
+                    .map(|param| param.ty.clone())
+                    .collect::<Vec<_>>()
+                    .into()
+            }
+        };
         let args =
             self.lower_direct_call_args(expr, callee, args, &callee_target, current, local_ids)?;
         Ok(Rvalue::Call {
@@ -539,6 +563,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             abi: Self::call_abi(callee),
             safepoint,
             args: Box::new(args),
+            params,
         })
     }
 

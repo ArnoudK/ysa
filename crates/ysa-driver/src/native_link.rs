@@ -13,25 +13,25 @@ use ysa_sema::{
     ComptimeModuleInput, LinkDirective, LinkDirectiveKind, ModuleKey,
     collect_link_directives_with_modules,
 };
-use ysa_target::Target;
+use ysa_target::{Target, TargetOs};
 
 use crate::{
     alloc_runtime_usage::{module_uses_alloc_runtime, module_uses_gc_runtime},
-    config::resolve_project_manifest_if_present,
+    config::resolve_project_if_present,
     native_validation::validated_mir,
     source::normalize_path,
     toolchain::native_target_triple,
     types::{
         BuildProfile, CompileOutput, NativeBuildError, NativeBuildOptions, NativeLibraryKind,
-        NativeToolchain,
+        NativeToolchain, ProjectManifest,
     },
 };
 
 mod elf;
-pub(crate) use elf::{
-    NativeExecutableLink, link_native_executable, link_shared_library, shared_library_soname,
-    validate_dynamic_linker,
-};
+mod gnu;
+
+pub(crate) use elf::{shared_library_soname, validate_dynamic_linker};
+pub(crate) use gnu::{NativeExecutableLink, link_native_executable, link_shared_library};
 
 pub(crate) fn ensure_no_library_file_inputs(
     kind: NativeLibraryKind,
@@ -49,6 +49,7 @@ pub(crate) fn ensure_no_library_file_inputs(
 pub(crate) fn default_library_output_path(
     input_path: &str,
     kind: NativeLibraryKind,
+    target: Target,
 ) -> Result<PathBuf, NativeBuildError> {
     let stem = Path::new(input_path)
         .file_stem()
@@ -59,9 +60,19 @@ pub(crate) fn default_library_output_path(
             ))
         })?;
     Ok(match kind {
-        NativeLibraryKind::Object => PathBuf::from("out").join(stem).with_extension("o"),
-        NativeLibraryKind::Static => PathBuf::from("out").join(format!("lib{stem}.a")),
-        NativeLibraryKind::Shared => PathBuf::from("out").join(format!("lib{stem}.so")),
+        NativeLibraryKind::Object => PathBuf::from("out")
+            .join(target.config_name())
+            .join(stem)
+            .with_extension("o"),
+        NativeLibraryKind::Static => PathBuf::from("out")
+            .join(target.config_name())
+            .join(format!("lib{stem}.a")),
+        NativeLibraryKind::Shared if target.os() == TargetOs::Windows => PathBuf::from("out")
+            .join(target.config_name())
+            .join(format!("{stem}.dll")),
+        NativeLibraryKind::Shared => PathBuf::from("out")
+            .join(target.config_name())
+            .join(format!("lib{stem}.so")),
     })
 }
 
@@ -193,8 +204,12 @@ pub(crate) struct NativeLinkInputs {
 pub(crate) fn collect_native_link_inputs(
     input_path: &str,
     directives: &[LinkDirective],
+    project: Option<&ProjectManifest>,
 ) -> Result<NativeLinkInputs, NativeBuildError> {
-    let project = resolve_project_manifest_if_present(Path::new(input_path))?;
+    let project = match project {
+        Some(project) => Some(project.clone()),
+        None => resolve_project_if_present(Path::new(input_path))?,
+    };
     let mut inputs = NativeLinkInputs::default();
     let mut seen = HashSet::new();
     let mut diagnostics = Vec::new();
@@ -317,7 +332,7 @@ fn build_alloc_runtime_staticlib(
     let workspace_root = workspace_root()?;
     let mut command = Command::new("cargo");
     command.current_dir(&workspace_root);
-    command.arg("build");
+    command.args(["build", "-j", "10"]);
     command.arg("-p");
     command.arg("ysa-alloc-runtime");
     command.arg("--target");

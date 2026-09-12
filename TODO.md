@@ -132,6 +132,40 @@ Open items feeding into that roadmap:
   either documented arena patterns or targeted compiler work; findings go to
   workstream A4.
 
+## Assertions and Build-Controlled Checks
+
+[docs/roadmap-tigerstyle.md](docs/roadmap-tigerstyle.md) tracks TigerStyle support.
+`@assert` is implemented across native, interpreter, and compile-time execution.
+Shared runtime effect summaries and known recursion groups are also implemented.
+`build.ysa` supports recursion checks, Git dependency restrictions, line-width limits, and function-body length limits.
+The compiler and language server enforce these settings.
+The remaining work includes:
+
+- Complete assertion effect checks, native unwinding, and compile-time report metadata.
+- Configure allocation restrictions, loop bounds, stack
+  budgets, and additional source checks through `build.ysa`.
+- Add external recursion contracts and complete indirect-target analysis.
+- Extend shared compiler and LSP enforcement with each additional check.
+- Support custom standard libraries and allocators without special exemptions.
+
+Allocation and bound policies remain planned. The roadmap records unresolved
+lifecycle and external-effect contracts, plus the required conformance work.
+
+## Deterministic Application Testing
+
+Planned work for applications that use TigerStyle:
+
+- Provide explicit time, randomness, and I/O inputs for deterministic tests.
+- Record the seed and event sequence so a failing run can be replayed.
+- Support controlled short reads, timeouts, interrupted operations, and I/O
+  failures without real network or clock dependencies.
+- Exercise fixed-capacity exhaustion and allocation failure during startup.
+  Custom libraries and allocators must be usable in these tests.
+- Add an example that allocates storage during initialization, then processes
+  bounded batches without further dynamic allocation.
+- Exercise invariant failures and resource limits in the interpreter and each
+  supported native target. Retain each corrected failure as a regression case.
+
 ## Release Gate
 
 Run these commands before an alpha release:

@@ -27,7 +27,7 @@ pub fn collect_export_decls(
         let ItemSyntax::Directive(directive) = item else {
             continue;
         };
-        let ExprSyntax::Call(callee, args) = &directive.expr else {
+        let ExprSyntax::Call(callee, args, _) = &directive.expr else {
             continue;
         };
         let ExprSyntax::Builtin(builtin) = callee.as_ref() else {
@@ -196,7 +196,7 @@ fn collect_export_options(expr: &ExprSyntax) -> Result<ExportOptions, Box<Diagno
                 }
                 options.hidden = true;
             }
-            ExprSyntax::Call(callee, args) => {
+            ExprSyntax::Call(callee, args, _) => {
                 let ExprSyntax::InferredMember(control) = callee.as_ref() else {
                     return Err(Box::new(invalid_export_control(item)));
                 };
@@ -275,34 +275,7 @@ fn valid_c_symbol(symbol: &str) -> bool {
         && chars.all(|character| character == '_' || character.is_ascii_alphanumeric())
 }
 
-fn expr_span(expr: &ExprSyntax) -> Span {
-    match expr {
-        ExprSyntax::Int(_, span)
-        | ExprSyntax::Float(_, span)
-        | ExprSyntax::Bool(_, span)
-        | ExprSyntax::String(_, span)
-        | ExprSyntax::ArrayValue(_, span)
-        | ExprSyntax::StructType(_, span)
-        | ExprSyntax::StructValue(_, _, span)
-        | ExprSyntax::FlagsValue(_, _, span)
-        | ExprSyntax::AddressOf(_, span)
-        | ExprSyntax::Deref(_, span)
-        | ExprSyntax::Index(_, _, span)
-        | ExprSyntax::TagValue(_, _, span)
-        | ExprSyntax::Not(_, span)
-        | ExprSyntax::Try(_, span)
-        | ExprSyntax::OrElse(_, _, span)
-        | ExprSyntax::Neg(_, span)
-        | ExprSyntax::Binary(_, _, _, span)
-        | ExprSyntax::SliceRange { span, .. }
-        | ExprSyntax::Catch { span, .. } => *span,
-        ExprSyntax::Type(ty) => crate::typecheck::syntax_type_span(ty),
-        ExprSyntax::Name(name) | ExprSyntax::InferredMember(name) => name.span,
-        ExprSyntax::Builtin(builtin) => builtin.span,
-        ExprSyntax::Field(_, field) => field.span,
-        ExprSyntax::Call(callee, _) => expr_span(callee),
-    }
-}
+use ysa_syntax::syntax_expr_span as expr_span;
 
 /// Collects `@globalAsm([...])` module-level assembly lines.
 #[must_use]
@@ -313,7 +286,7 @@ pub fn collect_global_asm(module: &ModuleSyntax) -> (Vec<GlobalAsmLine>, Vec<Dia
         let ItemSyntax::Directive(directive) = item else {
             continue;
         };
-        let ExprSyntax::Call(callee, args) = &directive.expr else {
+        let ExprSyntax::Call(callee, args, _) = &directive.expr else {
             continue;
         };
         let ExprSyntax::Builtin(builtin) = callee.as_ref() else {

@@ -32,7 +32,7 @@ pub run :: proc() i32 {
         }
     }
     null_path : string = "/dev/null"
-    null_fd :: file.openat(file.AT_FDCWD, null_path.ptr, file.O_RDWR, 0)
+    null_fd :: file.openat(file.AT_FDCWD, null_path, file.O_RDWR, 0)
     match null_fd < 0 {
         true => { return 3 }
         false => {}
@@ -44,7 +44,7 @@ pub run :: proc() i32 {
         true => {}
     }
     path : string = "/dev/ptmx"
-    fd :: file.openat(file.AT_FDCWD, path.ptr, file.O_RDWR, 0)
+    fd :: file.openat(file.AT_FDCWD, path, file.O_RDWR, 0)
     match fd < 0 {
         true => { return 5 }
         false => {}

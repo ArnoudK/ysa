@@ -1,3 +1,5 @@
+pub Shutdown :: @import("./platform/socket_options.ysa").Shutdown
+
 pub io_module :: @import("./io.ysa")
 pub platform :: @import("./platform/net.ysa")
 event :: @import("./platform/event.ysa")
@@ -103,6 +105,31 @@ pub TcpStream :: struct {
         return set_nonblocking_fd(io, self^.fd, enabled)
     }
 
+    pub shutdown :: proc(self: ^mut TcpStream, io: io_module.Io, direction: Shutdown) io_module.Error!void {
+        try io_module.check_canceled(io)
+        return platform.shutdown(self^.fd, direction)
+    }
+
+    pub set_no_delay :: proc(self: ^mut TcpStream, io: io_module.Io, enabled: bool) io_module.Error!void {
+        try io_module.check_canceled(io)
+        return platform.set_boolean_option(self^.fd, platform.BooleanOption.no_delay{}, enabled)
+    }
+
+    pub no_delay :: proc(self: ^mut TcpStream, io: io_module.Io) io_module.Error!bool {
+        try io_module.check_canceled(io)
+        return platform.boolean_option(self^.fd, platform.BooleanOption.no_delay{})
+    }
+
+    pub set_keep_alive :: proc(self: ^mut TcpStream, io: io_module.Io, enabled: bool) io_module.Error!void {
+        try io_module.check_canceled(io)
+        return platform.set_boolean_option(self^.fd, platform.BooleanOption.keep_alive{}, enabled)
+    }
+
+    pub keep_alive :: proc(self: ^mut TcpStream, io: io_module.Io) io_module.Error!bool {
+        try io_module.check_canceled(io)
+        return platform.boolean_option(self^.fd, platform.BooleanOption.keep_alive{})
+    }
+
     pub close :: proc(self: ^mut TcpStream, io: io_module.Io) io_module.Error!void {
         try io_module.check_canceled(io)
         fd :: self^.fd
@@ -172,6 +199,16 @@ pub UdpSocket :: struct {
 
     pub set_nonblocking :: proc(self: ^mut UdpSocket, io: io_module.Io, enabled: bool) io_module.Error!void {
         return set_nonblocking_fd(io, self^.fd, enabled)
+    }
+
+    pub set_broadcast :: proc(self: ^mut UdpSocket, io: io_module.Io, enabled: bool) io_module.Error!void {
+        try io_module.check_canceled(io)
+        return platform.set_boolean_option(self^.fd, platform.BooleanOption.broadcast{}, enabled)
+    }
+
+    pub broadcast :: proc(self: ^mut UdpSocket, io: io_module.Io) io_module.Error!bool {
+        try io_module.check_canceled(io)
+        return platform.boolean_option(self^.fd, platform.BooleanOption.broadcast{})
     }
 
     pub close :: proc(self: ^mut UdpSocket, io: io_module.Io) io_module.Error!void {

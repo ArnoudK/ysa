@@ -170,7 +170,9 @@ fn type_span(ty: &TypeSyntax) -> Span {
     }
 }
 
-fn syntax_expr_span(expr: &ExprSyntax) -> Span {
+/// Returns the complete source extent of an expression.
+#[must_use]
+pub fn syntax_expr_span(expr: &ExprSyntax) -> Span {
     match expr {
         ExprSyntax::Int(_, span)
         | ExprSyntax::Float(_, span)
@@ -190,14 +192,12 @@ fn syntax_expr_span(expr: &ExprSyntax) -> Span {
         | ExprSyntax::OrElse(_, _, span)
         | ExprSyntax::Catch { span, .. }
         | ExprSyntax::Neg(_, span)
-        | ExprSyntax::Binary(_, _, _, span) => *span,
+        | ExprSyntax::Binary(_, _, _, span)
+        | ExprSyntax::Call(_, _, span) => *span,
         ExprSyntax::Type(ty) => type_span(ty),
         ExprSyntax::Name(name) | ExprSyntax::InferredMember(name) => name.span,
         ExprSyntax::Builtin(name) => name.span,
-        ExprSyntax::Field(_, field) => field.span,
-        ExprSyntax::Call(callee, args) => args
-            .last()
-            .map_or_else(|| syntax_expr_span(callee), syntax_expr_span),
+        ExprSyntax::Field(base, field) => Span::new(syntax_expr_span(base).start, field.span.end),
     }
 }
 

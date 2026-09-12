@@ -81,6 +81,7 @@ fn volatile_rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
 
 fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
     match value {
+        Rvalue::Assert { .. } => false,
         Rvalue::Use { ty, operand, .. } => {
             ty.uses_gc_managed_refs() || operand_uses_alloc_runtime(operand)
         }
@@ -149,21 +150,8 @@ fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
                 || element_ty.uses_gc_managed_refs()
                 || operand_uses_alloc_runtime(count)
         }
-        Rvalue::Call { ty, args, .. } => typed_operands_use_alloc_runtime(ty, args.iter()),
-        Rvalue::CallPtr {
-            ty,
-            callee: receiver,
-            args,
-            ..
-        }
-        | Rvalue::ProtocolCall {
-            ty,
-            object: receiver,
-            args,
-            ..
-        } => {
-            typed_operands_use_alloc_runtime(ty, args.iter())
-                || operand_uses_alloc_runtime(receiver)
+        Rvalue::Call { .. } | Rvalue::CallPtr { .. } | Rvalue::ProtocolCall { .. } => {
+            call_uses_alloc_runtime(value)
         }
         Rvalue::Closure {
             ty,
@@ -221,5 +209,32 @@ fn alloc_value_uses_alloc_runtime(operand: &Operand) -> bool {
         }
         Operand::Const(_) => false,
         Operand::Copy(_) => true,
+    }
+}
+
+fn call_uses_alloc_runtime(value: &Rvalue) -> bool {
+    match value {
+        Rvalue::Call {
+            ty, args, callee, ..
+        } => {
+            matches!(callee, ysa_mir::CallTarget::Extern(symbol) if symbol.starts_with("ysa_windows_"))
+                || typed_operands_use_alloc_runtime(ty, args.iter())
+        }
+        Rvalue::CallPtr {
+            ty,
+            callee: receiver,
+            args,
+            ..
+        }
+        | Rvalue::ProtocolCall {
+            ty,
+            object: receiver,
+            args,
+            ..
+        } => {
+            typed_operands_use_alloc_runtime(ty, args.iter())
+                || operand_uses_alloc_runtime(receiver)
+        }
+        _ => false,
     }
 }

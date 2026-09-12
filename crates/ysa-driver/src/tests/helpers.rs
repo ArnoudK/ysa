@@ -1,4 +1,5 @@
 pub(crate) use std::{fmt::Debug, fs, path::PathBuf, process::Command, sync::Arc};
+pub(crate) use ysa_db::project::{ProjectLinkConfig, ProjectLlvmConfig, ProjectRuntimeConfig};
 
 pub(crate) use ysa_backend_llvm::{
     BackendError, BackendFailure, LlvmCodeModel, LlvmRelocationModel,
@@ -13,9 +14,8 @@ pub(crate) use crate::{
     },
     compile::compile_path,
     config::{
-        load_project_config_for_input, merge_link_options, merge_llvm_options,
-        merge_toolchain_options, resolve_project_manifest, target_config_key,
-        write_project_lockfile,
+        merge_link_options, merge_llvm_options, merge_toolchain_options, resolve_project,
+        target_config_key, write_project_lockfile,
     },
     native_validation::persist_backend_failure,
     toolchain::{
@@ -24,8 +24,7 @@ pub(crate) use crate::{
     types::{
         BackendKind, BuildProfile, LinkMode, NativeBuildError, NativeBuildOptions,
         NativeLibraryKind, NativeLinkOptions, NativeLlvmOptions, NativeRunner,
-        NativeToolchainOptions, ProjectLinkConfig, ProjectLlvmConfig, ProjectRuntimeConfig,
-        ProjectTargetConfig,
+        NativeToolchainOptions, ProjectTargetConfig,
     },
 };
 pub(crate) use ysa_diagnostics::Span;

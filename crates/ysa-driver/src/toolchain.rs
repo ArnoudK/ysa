@@ -25,51 +25,27 @@ pub fn host_target() -> Result<Target, NativeBuildError> {
 /// Performs the driver `parse_target_name` operation.
 #[must_use]
 pub fn parse_target_name(value: &str) -> Option<Target> {
-    match value {
-        "x86_64-linux" => Some(Target::LINUX_X86_64),
-        "aarch64-linux" => Some(Target::LINUX_AARCH64),
-        _ => None,
-    }
+    Target::parse_native(value)
 }
 
 /// Performs the driver `parse_backend_name` operation.
 #[must_use]
 pub fn parse_backend_name(value: &str) -> Option<BackendKind> {
-    match value {
-        "llvm" => Some(BackendKind::Llvm),
-        _ => None,
-    }
+    BackendKind::parse(value)
 }
 
 /// Performs the driver `parse_profile_name` operation.
 #[must_use]
 pub fn parse_profile_name(value: &str) -> Option<BuildProfile> {
-    match value {
-        "dev" => Some(BuildProfile::Dev),
-        "release" => Some(BuildProfile::Release),
-        _ => None,
-    }
+    BuildProfile::parse(value)
 }
 
 pub(crate) fn parse_llvm_relocation_model_name(value: &str) -> Option<LlvmRelocationModel> {
-    match value {
-        "default" => Some(LlvmRelocationModel::Default),
-        "static" => Some(LlvmRelocationModel::Static),
-        "pic" => Some(LlvmRelocationModel::Pic),
-        "dynamic-no-pic" => Some(LlvmRelocationModel::DynamicNoPic),
-        _ => None,
-    }
+    LlvmRelocationModel::parse(value)
 }
 
 pub(crate) fn parse_llvm_code_model_name(value: &str) -> Option<LlvmCodeModel> {
-    match value {
-        "default" => Some(LlvmCodeModel::Default),
-        "small" => Some(LlvmCodeModel::Small),
-        "kernel" => Some(LlvmCodeModel::Kernel),
-        "medium" => Some(LlvmCodeModel::Medium),
-        "large" => Some(LlvmCodeModel::Large),
-        _ => None,
-    }
+    LlvmCodeModel::parse(value)
 }
 
 pub(crate) fn host_target_for(arch: &str, os: &str) -> Result<Target, NativeBuildError> {
@@ -91,7 +67,7 @@ pub(crate) fn resolve_toolchain(
     target: Target,
     options: &NativeToolchainOptions,
 ) -> Result<NativeToolchain, NativeBuildError> {
-    let linker = default_linker_for_target(target);
+    let linker = default_linker_for_target(target)?;
     let sysroot = match discover_default_sysroot(target) {
         Some(sysroot) => {
             if !sysroot.is_dir() {
@@ -114,11 +90,18 @@ pub(crate) fn resolve_toolchain(
     })
 }
 
-fn default_linker_for_target(target: Target) -> PathBuf {
-    match target {
-        Target::LINUX_AARCH64 => PathBuf::from("aarch64-linux-gnu-gcc"),
-        _ => PathBuf::from("clang"),
-    }
+fn default_linker_for_target(target: Target) -> Result<PathBuf, NativeBuildError> {
+    let program = match target {
+        Target::LINUX_X86_64 => "clang",
+        Target::LINUX_AARCH64 => "aarch64-linux-gnu-gcc",
+        Target::WINDOWS_X86_64 => "x86_64-w64-mingw32-gcc",
+        Target::JAVASCRIPT => {
+            return Err(NativeBuildError::Unsupported(
+                "JavaScript has no native linker".to_string(),
+            ));
+        }
+    };
+    Ok(PathBuf::from(program))
 }
 
 fn discover_default_sysroot(target: Target) -> Option<PathBuf> {
@@ -172,6 +155,10 @@ fn resolve_runner(
     }
 
     match target {
+        Target::WINDOWS_X86_64 => Ok(NativeRunner::Command {
+            program: "wine".to_string(),
+            args: Vec::new(),
+        }),
         Target::LINUX_AARCH64 => {
             let Some(sysroot) = sysroot else {
                 return Err(NativeBuildError::Unsupported(format!(
@@ -196,9 +183,10 @@ pub(crate) fn build_execution_plan(
     executable_path: &Path,
 ) -> ExecutionPlan {
     match &toolchain.runner {
-        NativeRunner::Direct => {
-            ExecutionPlan::for_binary(toolchain.target, executable_path.to_string_lossy())
-        }
+        NativeRunner::Direct => ExecutionPlan {
+            program: executable_path.to_string_lossy().into_owned(),
+            args: Vec::new(),
+        },
         NativeRunner::Command { program, args } => {
             let mut full_args = args.clone();
             full_args.push(executable_path.to_string_lossy().into_owned());

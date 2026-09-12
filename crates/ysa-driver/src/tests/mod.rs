@@ -1,3 +1,5 @@
+pub(crate) mod assertions;
+pub(crate) mod build_scripts;
 pub(crate) mod config_tests;
 pub(crate) mod diagnostics;
 pub(crate) mod e2e_basic;
@@ -11,3 +13,4 @@ pub(crate) mod std_file;
 pub(crate) mod std_future;
 pub(crate) mod std_io;
 pub(crate) mod std_sync;
+pub(crate) mod windows;

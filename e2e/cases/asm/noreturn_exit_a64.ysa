@@ -5,7 +5,9 @@ pub main :: proc() i64 {
             "mov x0, #9",
             "svc #0",
         ],
-        clobber ("memory"),
-        noreturn,
+        [
+        ],
+        ["memory"],
+        [.noreturn],
     )
 }

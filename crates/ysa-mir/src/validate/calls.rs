@@ -11,12 +11,26 @@ pub(crate) fn validate_direct_call(
     function: &MirFunction,
     block: BasicBlockId,
     callee: &CallTarget,
-    arguments: &[Operand],
+    call_arguments: (&[Operand], &[Type]),
     result_ty: &Type,
     span: Option<Span>,
 ) -> Result<(), MirValidationError> {
-    for argument in arguments {
-        validate_operand(module, function, block, argument, span)?;
+    let (arguments, params) = call_arguments;
+    if arguments.len() != params.len() {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            format!(
+                "direct call has {} arguments for {} declared parameters",
+                arguments.len(),
+                params.len()
+            ),
+        ));
+    }
+    for (argument, param) in arguments.iter().zip(params) {
+        validate_operand_has_type(module, function, block, argument, param, span)?;
     }
     let CallTarget::Function(target) = callee else {
         return Ok(());

@@ -89,54 +89,24 @@ impl Default for LlvmTargetOptions {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// LLVM relocation model selection.
-pub enum LlvmRelocationModel {
-    /// LLVM's default relocation model.
-    Default,
-    /// Static relocation.
-    Static,
-    /// Position-independent code.
-    Pic,
-    /// Dynamic linking without position-independent code.
-    DynamicNoPic,
-}
+pub use ysa_target::{LlvmCodeModel, LlvmRelocationModel};
 
-impl LlvmRelocationModel {
-    fn into_inkwell(self) -> RelocMode {
-        match self {
-            Self::Default => RelocMode::Default,
-            Self::Static => RelocMode::Static,
-            Self::Pic => RelocMode::PIC,
-            Self::DynamicNoPic => RelocMode::DynamicNoPic,
-        }
+fn relocation_mode(value: LlvmRelocationModel) -> RelocMode {
+    match value {
+        LlvmRelocationModel::Default => RelocMode::Default,
+        LlvmRelocationModel::Static => RelocMode::Static,
+        LlvmRelocationModel::Pic => RelocMode::PIC,
+        LlvmRelocationModel::DynamicNoPic => RelocMode::DynamicNoPic,
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// LLVM code model selection.
-pub enum LlvmCodeModel {
-    /// LLVM's default code model.
-    Default,
-    /// Small code model.
-    Small,
-    /// Kernel code model.
-    Kernel,
-    /// Medium code model.
-    Medium,
-    /// Large code model.
-    Large,
-}
-
-impl LlvmCodeModel {
-    fn into_inkwell(self) -> CodeModel {
-        match self {
-            Self::Default => CodeModel::Default,
-            Self::Small => CodeModel::Small,
-            Self::Kernel => CodeModel::Kernel,
-            Self::Medium => CodeModel::Medium,
-            Self::Large => CodeModel::Large,
-        }
+fn code_model(value: LlvmCodeModel) -> CodeModel {
+    match value {
+        LlvmCodeModel::Default => CodeModel::Default,
+        LlvmCodeModel::Small => CodeModel::Small,
+        LlvmCodeModel::Kernel => CodeModel::Kernel,
+        LlvmCodeModel::Medium => CodeModel::Medium,
+        LlvmCodeModel::Large => CodeModel::Large,
     }
 }
 
@@ -169,11 +139,11 @@ pub struct ExecutionPlan {
 pub const ENTRY_WRAPPER_NAME: &str = "ysa_main_entry";
 
 impl ExecutionPlan {
-    /// Builds the explicit host or QEMU execution plan for a target binary.
+    /// Builds the explicit host or emulated execution plan for a target binary.
     #[must_use]
     pub fn for_binary(target: Target, path: impl Into<String>) -> Self {
         let path = path.into();
-        match target.qemu_binary() {
+        match target.runner_program() {
             Some(qemu) => Self {
                 program: qemu.to_string(),
                 args: vec![path],
@@ -216,8 +186,8 @@ pub(crate) fn create_target_machine(
             &llvm_options.cpu,
             &llvm_options.features.join(","),
             optimization,
-            llvm_options.reloc_model.into_inkwell(),
-            llvm_options.code_model.into_inkwell(),
+            relocation_mode(llvm_options.reloc_model),
+            code_model(llvm_options.code_model),
         )
         .ok_or_else(|| {
             BackendError::Llvm(format!(

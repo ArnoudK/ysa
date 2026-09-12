@@ -281,7 +281,7 @@ fn parses_import_calls_and_string_literals() {
     match &result.module.items[0] {
         ItemSyntax::Proc(proc) => match &proc.body.statements[0] {
             super::StmtSyntax::Binding(binding) => match &binding.value {
-                super::ExprSyntax::Call(callee, args) => {
+                super::ExprSyntax::Call(callee, args, _) => {
                     assert!(matches!(callee.as_ref(), super::ExprSyntax::Builtin(_)));
                     assert!(matches!(args[0], super::ExprSyntax::String(_, _)));
                 }
@@ -697,6 +697,30 @@ fn parses_qualified_type_paths_and_wrappers() {
                 }
             ))
     ));
+}
+
+#[test]
+fn parses_arrays_of_typed_value_literals() {
+    for value in [
+        "[Options.{key: 1}, Options.{key: 2}]",
+        "[std.build.TargetOptions.{target: 1}]",
+        "[[Options.{key: 1}]]",
+        "[Flags.{read, write}]",
+    ] {
+        let result = parse(&format!("values :: {value}"));
+        assert!(
+            result.diagnostics.is_empty(),
+            "{value}: {:?}",
+            result.diagnostics
+        );
+        let ItemSyntax::Const(item) = &result.module.items[0] else {
+            panic!("expected constant");
+        };
+        assert!(
+            matches!(item.value, super::ExprSyntax::ArrayValue(..)),
+            "{value}"
+        );
+    }
 }
 
 #[test]
@@ -1205,7 +1229,7 @@ fn parses_explicit_dynamic_protocol_types_and_values() {
     let ItemSyntax::Const(alias) = &result.module.items[1] else {
         panic!("expected dynamic protocol type alias");
     };
-    let super::ExprSyntax::Call(callee, args) = &alias.value else {
+    let super::ExprSyntax::Call(callee, args, _) = &alias.value else {
         panic!("expected @protocol type call");
     };
     assert_eq!(args.len(), 1);
@@ -1407,7 +1431,7 @@ fn parses_extern_proc_signature_type() {
     let ItemSyntax::Const(item) = &parsed.module.items[0] else {
         panic!("expected const");
     };
-    let super::ExprSyntax::Call(_, args) = &item.value else {
+    let super::ExprSyntax::Call(_, args, _) = &item.value else {
         panic!("expected call");
     };
     assert!(matches!(
@@ -1424,7 +1448,7 @@ fn parses_cast_builtin_type_argument() {
     let ItemSyntax::Const(item) = &parsed.module.items[0] else {
         panic!("expected const");
     };
-    let super::ExprSyntax::Call(_, args) = &item.value else {
+    let super::ExprSyntax::Call(_, args, _) = &item.value else {
         panic!("expected call");
     };
     assert!(matches!(
@@ -1535,7 +1559,7 @@ fn parses_atomic_types_operations_and_orderings() {
 }
 
 #[test]
-fn parses_asm_statements_across_lines_with_all_clauses() {
+fn parses_asm_statements_across_lines_with_all_arrays() {
     let source = r#"
         main :: proc() i64 {
             a : mut i64 = 6
@@ -1546,12 +1570,13 @@ fn parses_asm_statements_across_lines_with_all_clauses() {
                     "movq $1, $0",
                     "addq $2, $0",
                 ],
-                out ("rax") sum,
-                in ("rdi") a,
-                in ("rsi") b,
-                clobber ("memory"),
-                clobber ("rcx"),
-                noreturn,
+                [
+                    out ("rax") sum,
+                    in ("rdi") a,
+                    in ("rsi") b,
+                ],
+                ["memory", "rcx"],
+                [.noreturn],
             )
         }
     "#;
@@ -1568,5 +1593,49 @@ fn parses_asm_statements_across_lines_with_all_clauses() {
             other => panic!("expected asm statement, found {other:?}"),
         },
         _ => panic!("expected proc"),
+    }
+}
+
+#[test]
+fn asm_arrays_accept_empty_groups_and_trailing_commas() {
+    for call in [
+        r#"@asm(["nop"], [], [])"#,
+        r#"@asm(["nop",], [], [],)"#,
+        r#"@asm(["nop"], [], [], [])"#,
+        r#"@asm(["ud2"], [], ["memory",], [.noreturn,],)"#,
+    ] {
+        let parsed = parse(&format!("main :: proc() void {{ {call} }}"));
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "{call}: {:?}",
+            parsed.diagnostics
+        );
+    }
+}
+
+#[test]
+fn asm_rejects_mixed_clauses_and_malformed_arrays_at_source_locations() {
+    for call in [
+        r#"@asm(["nop"], in("rax") value)"#,
+        r#"@asm(["nop"])"#,
+        r#"@asm(["nop"], [])"#,
+        r#"@asm(["nop"], [], clobber("memory"))"#,
+        r#"@asm(["nop"], [], [], noreturn)"#,
+        r#"@asm(["nop"], [], [], [.unknown])"#,
+        r#"@asm(["nop"], [], [], [.noreturn, .noreturn])"#,
+        r#"@asm(["nop"], [in("rax") value out("rdx") value], [])"#,
+        r#"@asm(["nop"], [], ["memory" "rcx"])"#,
+        r#"@asm(["nop"], [], [], [], [])"#,
+        r#"@asm(["nop"], [)"#,
+    ] {
+        let parsed = parse(&format!("main :: proc() void {{ {call} }}"));
+        assert!(!parsed.diagnostics.is_empty(), "{call}");
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.span.is_some()),
+            "{call}"
+        );
     }
 }

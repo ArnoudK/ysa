@@ -1,0 +1,5 @@
+status = 0
+stdout = ""
+stderr = ""
+interpreter = false
+interpreter_reason = "File operations and threaded futures require native platform services"

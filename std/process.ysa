@@ -23,48 +23,53 @@ check_canceled :: proc(io_value: io.Io) Error!void {
 pub Exit :: struct {
     raw_status : i32,
     pub exited :: proc(self: Exit) bool {
-        return self.raw_status bAnd 127 == 0
+        return platform.backend.exited(self.raw_status)
     }
-    pub code :: proc(self: Exit) ?u8 {
-        match self.exited() {
-            true => {
-                shifted :: self.raw_status bShr 8
-                return Some(@truncate(u8, shifted))
-            }
-            false => {
-                return None
-            }
-        }
+    pub code :: proc(self: Exit) ?u32 {
+        return platform.backend.exit_code(self.raw_status)
     }
 }
 
-pub Command :: struct {
-    executable : string,
-    arguments : []string,
-    pub run :: proc(
-    self: Command,
-    io_value: io.Io,
-    alloc: Allocator,
-) Error!Exit {
+file :: @import("./file.ysa")
+
+pub Child :: struct {
+    id : ProcessId,
+    waited : bool,
+    pub try_wait :: proc(self: ^mut Child, io_value: io.Io) Error!Poll {
         try check_canceled(io_value)
-        child := platform.spawn(self.executable, self.arguments, alloc) catch |err| {
-    match err {
-        .invalid_argument => {
-            return Error.invalid_argument
-        }
-        .out_of_memory => {
-            return Error.out_of_memory
-        }
-        _ => {
-            return Error.launch_failed
+        match self^.waited { true => { return Error.invalid_argument } false => {} }
+        result := platform.try_wait(self^.id) catch |_| { return Error.launch_failed }
+        match result {
+            .pending => { return Poll.running{} }
+            .ready |value| => {
+                self^.waited = true
+                return Poll.exited{Exit.{ raw_status: value.raw_status }}
+            }
         }
     }
-}
+
+    pub terminate :: proc(self: ^mut Child, io_value: io.Io) Error!void {
+        try check_canceled(io_value)
+        match self^.waited { true => { return Error.invalid_argument } false => {} }
+        return platform.terminate(self^.id) catch |_| { return Error.launch_failed }
+    }
+
+    pub wait :: proc(
+    self: ^mut Child,
+    io_value: io.Io,
+) Error!Exit {
+        match self^.waited {
+            true => {
+                return Error.invalid_argument
+            }
+            false => {
+            }
+        }
         status : mut i32 = 0
         waiting : bool = true
         canceled : bool = false
         while waiting {
-            waited : platform.Error!platform.WaitResult = platform.wait(child)
+            waited : platform.Error!platform.WaitResult = platform.wait(self^.id)
             match waited {
                 .err |err| => {
                     match err {
@@ -89,6 +94,7 @@ pub Command :: struct {
                 }
             }
         }
+        self^.waited = true
         match canceled {
             true => {
                 return Error.canceled
@@ -102,6 +108,68 @@ pub Command :: struct {
     }
 }
 
+pub Command :: struct {
+    executable : string,
+    arguments : []string,
+    stdin : ?file.FileHandle,
+    stdout : ?file.FileHandle,
+    stderr : ?file.FileHandle,
+    pub spawn :: proc(
+    self: Command,
+    io_value: io.Io,
+    alloc: Allocator,
+) Error!Child {
+        try check_canceled(io_value)
+        input :: try stdio_descriptor(self.stdin)
+        output :: try stdio_descriptor(self.stdout)
+        error_output :: try stdio_descriptor(self.stderr)
+        stdio :: platform.Stdio.{
+    stdin: input,
+    stdout: output,
+    stderr: error_output,
+}
+        id := platform.spawn(self.executable, self.arguments, alloc, stdio) catch |err| {
+    match err {
+        .invalid_argument => {
+            return Error.invalid_argument
+        }
+        .out_of_memory => {
+            return Error.out_of_memory
+        }
+        _ => {
+            return Error.launch_failed
+        }
+    }
+}
+        return Child.{
+    id: id,
+    waited: false,
+}
+    }
+    pub run :: proc(
+    self: Command,
+    io_value: io.Io,
+    alloc: Allocator,
+) Error!Exit {
+        child : mut Child = try self.spawn(io_value, alloc)
+        return child.wait(io_value)
+    }
+}
+
+stdio_descriptor :: proc(handle: ?file.FileHandle) Error!i32 {
+    match handle {
+        Some(value) => {
+            match value.fd < 0 {
+                true => { return Error.invalid_argument }
+                false => { return value.fd }
+            }
+        }
+        None => {
+            return -2
+        }
+    }
+}
+
 pub command :: proc(
     executable: string,
     arguments: []string,
@@ -109,6 +177,9 @@ pub command :: proc(
     return Command.{
     executable: executable,
     arguments: arguments,
+    stdin: None,
+    stdout: None,
+    stderr: None,
 }
 }
 
@@ -132,9 +203,10 @@ pub run_shell :: proc(
     command_text: string,
 ) Error!Exit {
     arguments : mut []mut string = alloc.alloc(string, 2)
-    arguments[0] = "-c"
+    arguments[0] = platform.backend.shell_argument
+    executable :: platform.backend.shell_executable
     arguments[1] = command_text
-    shell :: command("/bin/sh", arguments)
+    shell :: command(executable, arguments)
     result := shell.run(io_value, alloc) catch |err| {
     alloc.free(arguments)
     return err
@@ -149,4 +221,10 @@ pub exit :: proc(status: u8) void {
 
 pub abort :: proc() void {
     platform.backend.abort()
+}
+
+
+pub Poll :: tag {
+    running : void,
+    exited : Exit,
 }

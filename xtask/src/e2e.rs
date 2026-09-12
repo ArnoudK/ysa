@@ -17,7 +17,7 @@ use ysa_driver::{
 use ysa_runtime::RuntimeValue;
 use ysa_target::Target;
 
-use crate::support::{format_target, repo_root, unique_temp_dir};
+use crate::support::{repo_root, unique_temp_dir};
 
 pub(super) fn run(args: Vec<String>) -> Result<(), String> {
     let options = parse_e2e_options(args)?;
@@ -75,7 +75,7 @@ impl E2eCase {
         self.expectation
             .targets
             .as_deref()
-            .is_none_or(|targets| targets.iter().any(|name| name == format_target(target)))
+            .is_none_or(|targets| targets.iter().any(|name| name == target.config_name()))
     }
 }
 
@@ -327,7 +327,7 @@ fn run_cases_for_targets(
 
         println!(
             "e2e: {passed} case(s) passed for target {}",
-            format_target(target)
+            target.config_name()
         );
     }
 
@@ -347,7 +347,7 @@ fn run_case(
 
     println!(
         "pass [{}] {}/{}",
-        format_target(target),
+        target.config_name(),
         case.suite,
         case.name
     );

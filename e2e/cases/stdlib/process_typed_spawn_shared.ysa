@@ -28,24 +28,19 @@ pub run :: proc() i32 {
     }
     no_arguments : mut []mut string = alloc.alloc(string, 0)
     missing :: std.process.command("/ysa-missing-process-test", no_arguments)
-    missing_result := missing.run(io_value, alloc) catch |_| {
-    alloc.free(no_arguments)
-    return 4
-}
-    match missing_result.code() {
-        Some(code) => {
-            match code == 127 {
-                true => {
+    missing_result : std.process.Error!std.process.Exit = missing.run(io_value, alloc)
+    match missing_result {
+        .err |err| => {
+            match err {
+                .launch_failed => {
                 }
-                false => {
-                    alloc.free(no_arguments)
-                    return 5
+                _ => {
+                    return 4
                 }
             }
         }
-        None => {
-            alloc.free(no_arguments)
-            return 6
+        .ok |_| => {
+            return 5
         }
     }
     invalid :: std.process.command("/bin/\0sh", no_arguments)

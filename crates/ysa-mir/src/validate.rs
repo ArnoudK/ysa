@@ -346,6 +346,22 @@ fn mir_types_compatible(expected: &Type, actual: &Type) -> bool {
                 && mir_types_compatible(expected_pointee, actual_pointee)
         }
         (
+            Type::UnknownArray {
+                element: expected_element,
+                zero_terminated: expected_zero,
+                mutable: expected_mutable,
+                gc_managed: expected_gc,
+                allocator: expected_allocator,
+            },
+            Type::UnknownArray {
+                element: actual_element,
+                zero_terminated: actual_zero,
+                mutable: actual_mutable,
+                gc_managed: actual_gc,
+                allocator: actual_allocator,
+            },
+        )
+        | (
             Type::Slice {
                 element: expected_element,
                 zero_terminated: expected_zero,
@@ -552,6 +568,36 @@ mod tests {
     use crate::{
         BasicBlock, Local, LocalId, MirStructTable, PlaceProjections, Projection, SourceInfo,
     };
+
+    #[test]
+    fn unknown_array_compatibility_preserves_access_and_storage_constraints() {
+        let array = |mutable, allocator, zero_terminated, gc_managed| Type::UnknownArray {
+            element: Arc::new(Type::U8),
+            mutable,
+            allocator,
+            zero_terminated,
+            gc_managed,
+        };
+        let read = array(false, None, false, false);
+        let write = array(true, None, false, false);
+        let stack = array(true, Some(ysa_sema::AllocatorKind::Stack), false, false);
+        assert!(mir_types_compatible(&read, &stack));
+        assert!(mir_types_compatible(&write, &stack));
+        assert!(!mir_types_compatible(&write, &read));
+        assert!(!mir_types_compatible(&stack, &write));
+        assert!(!mir_types_compatible(
+            &stack,
+            &array(true, Some(ysa_sema::AllocatorKind::C), false, false),
+        ));
+        assert!(!mir_types_compatible(
+            &read,
+            &array(false, None, true, false)
+        ));
+        assert!(!mir_types_compatible(
+            &read,
+            &array(false, None, false, true)
+        ));
+    }
 
     fn module_with_terminator(terminator: Terminator) -> MirModule {
         MirModule {

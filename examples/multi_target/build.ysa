@@ -1,0 +1,13 @@
+std :: @import("std")
+
+build :: comptime proc(config: std.build.Config) std.build.Graph {
+    _ = config
+    return std.build.Graph.{
+        name: "multi_target",
+        targets: [
+            std.build.TargetOptions.{target: std.build.Target.x86_64_linux},
+            std.build.TargetOptions.{target: std.build.Target.aarch64_linux},
+            std.build.TargetOptions.{target: std.build.Target.x86_64_windows, runner: ["wine"]},
+        ],
+    }
+}

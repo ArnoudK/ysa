@@ -1,12 +1,5 @@
-use std::{
-    collections::{BTreeMap, HashMap},
-    fmt, io,
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
-};
+use std::{fmt, io, path::PathBuf, sync::Arc, time::Duration};
 
-use serde::Deserialize;
 use ysa_backend_llvm::{
     BackendError, BackendFailure, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel,
 };
@@ -19,77 +12,10 @@ use ysa_target::Target;
 
 use crate::alloc_metrics::AllocationMetrics;
 
-/// Driver constant `PROJECT_CONFIG_FILE`.
-pub const PROJECT_CONFIG_FILE: &str = "ysa.toml";
-/// Project dependency lockfile name.
-pub const PROJECT_LOCK_FILE: &str = "ysa.lock";
-
-/// A validated YSA project and its source targets.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectManifest {
-    /// Absolute or input-relative path to `ysa.toml`.
-    pub manifest_path: PathBuf,
-    /// Package name used for target defaults and dependency identity.
-    pub package_name: String,
-    /// Root directory containing the package's YSA sources.
-    pub source_root: PathBuf,
-    /// Directory containing isolated executable test cases.
-    pub test_root: PathBuf,
-    /// Executable targets in manifest order.
-    pub executables: Vec<ProjectExecutable>,
-    /// Optional library target.
-    pub library: Option<ProjectLibrary>,
-    /// Deterministically ordered, validated path dependencies.
-    pub dependencies: BTreeMap<String, ProjectDependency>,
-}
-
-/// A named executable target from a project manifest.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectExecutable {
-    /// Target name.
-    pub name: String,
-    /// Root source file.
-    pub path: PathBuf,
-}
-
-/// A library target from a project manifest.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectLibrary {
-    /// Root source file.
-    pub path: PathBuf,
-    /// Optional ELF shared-object identity.
-    pub soname: Option<String>,
-}
-
-/// A resolved local package dependency.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectDependency {
-    /// Dependency package name declared by the dependency itself.
-    pub package_name: String,
-    /// Dependency manifest path.
-    pub manifest_path: PathBuf,
-    /// Root library source loaded by `@import`.
-    pub library_path: PathBuf,
-    /// Reproducible source recorded for this dependency.
-    pub source: ProjectDependencySource,
-}
-
-/// Source of a resolved project dependency.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProjectDependencySource {
-    /// A manifest-relative local directory.
-    Path {
-        /// Path as declared in the root manifest.
-        declared: PathBuf,
-    },
-    /// A Git repository pinned to an exact resolved commit.
-    Git {
-        /// Repository URL.
-        url: String,
-        /// Full commit identifier returned by Git.
-        commit: String,
-    },
-}
+pub use ysa_db::project::{
+    ProjectBuildConfig, ProjectDependency, ProjectDependencySource, ProjectExecutable,
+    ProjectLibrary, ProjectManifest, ProjectTargetConfig,
+};
 
 /// Driver representation of `CompileOutput`.
 pub struct CompileOutput {
@@ -282,21 +208,7 @@ pub struct NativeToolchain {
     pub runner: NativeRunner,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// Driver alternatives for `BackendKind`.
-pub enum BackendKind {
-    /// The `Llvm` alternative.
-    Llvm,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// Driver alternatives for `BuildProfile`.
-pub enum BuildProfile {
-    /// The `Dev` alternative.
-    Dev,
-    /// The `Release` alternative.
-    Release,
-}
+pub use ysa_target::{BackendKind, BuildProfile};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Driver alternatives for `NativeRunner`.
@@ -310,103 +222,6 @@ pub enum NativeRunner {
         /// Arguments placed before the compiled program path.
         args: Vec<String>,
     },
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProjectConfigFile {
-    pub(crate) package: Option<ProjectPackageConfig>,
-    #[serde(default, rename = "executable")]
-    pub(crate) executables: Vec<ProjectExecutableConfig>,
-    pub(crate) library: Option<ProjectLibraryConfig>,
-    #[serde(default)]
-    pub(crate) dependencies: BTreeMap<String, ProjectDependencyConfig>,
-    #[serde(default)]
-    pub(crate) build: ProjectBuildConfig,
-    #[serde(default)]
-    pub(crate) targets: HashMap<String, ProjectTargetConfig>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProjectPackageConfig {
-    pub(crate) name: String,
-    #[serde(default = "default_source_root")]
-    pub(crate) source: PathBuf,
-    #[serde(default = "default_test_root")]
-    pub(crate) tests: PathBuf,
-}
-
-fn default_source_root() -> PathBuf {
-    PathBuf::from("src")
-}
-
-fn default_test_root() -> PathBuf {
-    PathBuf::from("tests")
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProjectExecutableConfig {
-    pub(crate) name: String,
-    pub(crate) path: PathBuf,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProjectLibraryConfig {
-    pub(crate) path: PathBuf,
-    pub(crate) soname: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProjectDependencyConfig {
-    pub(crate) path: Option<PathBuf>,
-    pub(crate) git: Option<String>,
-    pub(crate) rev: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProjectBuildConfig {
-    pub(crate) default_target: Option<String>,
-    pub(crate) backend: Option<String>,
-    pub(crate) profile: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProjectTargetConfig {
-    pub(crate) backend: Option<String>,
-    #[serde(default)]
-    pub(crate) runtime: ProjectRuntimeConfig,
-    #[serde(default)]
-    pub(crate) llvm: ProjectLlvmConfig,
-    #[serde(default)]
-    pub(crate) link: ProjectLinkConfig,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProjectRuntimeConfig {
-    pub(crate) runner: Option<Vec<String>>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProjectLinkConfig {
-    pub(crate) dynamic_linker: Option<PathBuf>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProjectLlvmConfig {
-    pub(crate) cpu: Option<String>,
-    #[serde(default)]
-    pub(crate) features: Vec<String>,
-    pub(crate) relocation_model: Option<String>,
-    pub(crate) code_model: Option<String>,
 }
 
 #[derive(Debug)]
@@ -486,6 +301,18 @@ impl From<BackendFailure> for NativeBuildError {
             span: value.span,
             llvm_ir_path: None,
             llvm_ir_write_error: None,
+        }
+    }
+}
+
+impl From<ysa_db::project::ProjectError> for NativeBuildError {
+    fn from(error: ysa_db::project::ProjectError) -> Self {
+        use ysa_db::project::ProjectError;
+        match error {
+            ProjectError::Config(message) => Self::Config(message),
+            ProjectError::Diagnostics(diagnostics) => Self::Diagnostics(diagnostics),
+            ProjectError::Io(error) => Self::Io(error),
+            ProjectError::Unsupported(message) => Self::Unsupported(message),
         }
     }
 }

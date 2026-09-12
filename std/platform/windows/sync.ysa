@@ -1,0 +1,95 @@
+result :: @import("../result.ysa")
+
+pub Error :: result.Error
+
+pub Mutex :: opaque
+
+MutexStorage :: struct {
+    value : u64,
+}
+
+pub Condition :: opaque
+
+ConditionStorage :: struct {
+    value : u64,
+}
+
+acquire :: @extern(.c, "AcquireSRWLockExclusive", proc(mutex: ^mut Mutex) void)
+
+release :: @extern(.c, "ReleaseSRWLockExclusive", proc(mutex: ^mut Mutex) void)
+
+wait :: @extern(.c, "SleepConditionVariableSRW", proc(condition: ^mut Condition, mutex: ^mut Mutex, timeout: u32, flags: u32) i32)
+
+signal :: @extern(.c, "WakeConditionVariable", proc(condition: ^mut Condition) void)
+
+broadcast :: @extern(.c, "WakeAllConditionVariable", proc(condition: ^mut Condition) void)
+
+pub mutex_create :: proc(alloc: Allocator) ^mut Mutex {
+    storage :: alloc.create(MutexStorage)
+    storage^.value = 0
+    return @ptrCast(^mut Mutex, @ptrCast([*]mut u8, storage))
+}
+
+pub mutex_destroy :: proc(
+    alloc: Allocator,
+    mutex: ^mut Mutex,
+) Error!void {
+    storage :: @ptrCast(^mut MutexStorage, @ptrCast([*]mut u8, mutex))
+    match storage^.value == 0 {
+        false => {
+            return Error.invalid_argument
+        }
+        true => {
+        }
+    }
+    alloc.free(storage)
+    return
+}
+
+pub mutex_lock :: proc(mutex: ^mut Mutex) Error!void {
+    acquire(mutex)
+    return
+}
+
+pub mutex_unlock :: proc(mutex: ^mut Mutex) Error!void {
+    release(mutex)
+    return
+}
+
+pub condition_create :: proc(alloc: Allocator) ^mut Condition {
+    storage :: alloc.create(ConditionStorage)
+    storage^.value = 0
+    return @ptrCast(^mut Condition, @ptrCast([*]mut u8, storage))
+}
+
+pub condition_destroy :: proc(
+    alloc: Allocator,
+    condition: ^mut Condition,
+) void {
+    storage :: @ptrCast(^mut ConditionStorage, @ptrCast([*]mut u8, condition))
+    alloc.free(storage)
+}
+
+pub condition_wait :: proc(
+    condition: ^mut Condition,
+    mutex: ^mut Mutex,
+) Error!void {
+    match wait(condition, mutex, 4294967295, 0) {
+        0 => {
+            return Error.unexpected
+        }
+        _ => {
+            return
+        }
+    }
+}
+
+pub condition_signal :: proc(condition: ^mut Condition) Error!void {
+    signal(condition)
+    return
+}
+
+pub condition_broadcast :: proc(condition: ^mut Condition) Error!void {
+    broadcast(condition)
+    return
+}

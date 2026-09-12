@@ -1,0 +1,3 @@
+shared :: @import("./pipe_signals_shared.ysa")
+
+main :: proc() i32 { return shared.run() }

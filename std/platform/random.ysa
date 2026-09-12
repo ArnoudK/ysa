@@ -1,0 +1,6 @@
+backend :: @import("./current.ysa").random
+pub Error :: backend.Error
+
+pub read :: proc(out: []mut u8) Error!u64 {
+    return backend.read(out)
+}

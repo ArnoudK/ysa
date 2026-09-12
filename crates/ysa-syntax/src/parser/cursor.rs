@@ -118,11 +118,6 @@ impl Parser<'_> {
         self.tokens[self.index.saturating_sub(1)].span.end
     }
 
-    pub(crate) fn error_at(&mut self, span: crate::Span, message: &str) {
-        self.diagnostics
-            .push(Diagnostic::parse_error(message, Some(span)));
-    }
-
     pub(crate) fn expect_builtin_with_span(&mut self, message: &str) -> Option<(String, Span)> {
         if self.current_kind() == &TokenKind::Builtin {
             let name = self.current_builtin_name();

@@ -70,3 +70,19 @@ pub send_to :: proc(
 ) Error!u64 {
     return backend.send_to(fd, address, port, bytes)
 }
+
+
+pub Shutdown :: backend.Shutdown
+pub BooleanOption :: backend.BooleanOption
+
+pub shutdown :: proc(fd: i32, direction: Shutdown) Error!void {
+    return backend.shutdown(fd, direction)
+}
+
+pub set_boolean_option :: proc(fd: i32, option: BooleanOption, enabled: bool) Error!void {
+    return backend.set_boolean_option(fd, option, enabled)
+}
+
+pub boolean_option :: proc(fd: i32, option: BooleanOption) Error!bool {
+    return backend.boolean_option(fd, option)
+}

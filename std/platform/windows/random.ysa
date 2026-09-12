@@ -1,0 +1,7 @@
+result :: @import("../result.ysa")
+pub Error :: result.Error
+native_read :: @extern(.c, "ysa_windows_random", proc(out: [*]mut u8, count: u64) i64)
+
+pub read :: proc(out: []mut u8) Error!u64 {
+    return result.count(native_read(out.ptr, out.len), out.len)
+}

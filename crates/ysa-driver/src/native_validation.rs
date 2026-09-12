@@ -33,6 +33,18 @@ pub(crate) fn validate_native_c_extern_signatures(
             );
             continue;
         };
+        if target.os() == ysa_target::TargetOs::Windows {
+            for function in &mir.functions {
+                if let Some(export) = &function.export
+                    && (export.weak || !export.aliases.is_empty())
+                {
+                    diagnostics.push(Diagnostic::unsupported_target_feature(
+                        "weak exports and export aliases are not implemented for Windows",
+                        Some(export.span),
+                    ));
+                }
+            }
+        }
         diagnostics.extend(validate_native_extern_declarations(&typed, &mir, target));
         diagnostics.extend(validate_native_exports(&typed, &mir, target));
         for diagnostic in &mut diagnostics[first_source_diagnostic..] {

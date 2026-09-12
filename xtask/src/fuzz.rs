@@ -180,6 +180,7 @@ fn mutate_first_statement(
             index: Operand::Const(Constant::Int(0)),
         },
         8 => Rvalue::Call {
+            params: std::sync::Arc::from([]),
             source,
             ty: Type::I32,
             callee: CallTarget::Function(FunctionId(u32::MAX)),

@@ -15,9 +15,10 @@ exit :: proc(code : u64) void {
             "movq $0, %rdi",
             "syscall",
         ],
-        in ("rdi") code,
-        clobber ("rcx"),
-        clobber ("r11"),
-        noreturn,
+        [
+            in ("rdi") code,
+        ],
+        ["rcx", "r11"],
+        [.noreturn],
     )
 }

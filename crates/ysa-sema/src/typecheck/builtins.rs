@@ -26,6 +26,10 @@ fn evaluate_gc_collect(
     evaluate_gc_receiver_builtin("gc.collect", Type::U64, None, span, args, diagnostics)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "builtin dispatch remains exhaustive in one place"
+)]
 pub(crate) fn evaluate_builtin_call(
     callee: &Expr,
     args: &[Expr],
@@ -55,6 +59,9 @@ pub(crate) fn evaluate_builtin_call(
         }
         ExprKind::Builtin(BuiltinKind::CompileError) => {
             evaluate_compile_error_builtin(callee.span, args, diagnostics)
+        }
+        ExprKind::Builtin(BuiltinKind::Assert) => {
+            evaluate_assert_builtin(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(
             kind @ (BuiltinKind::IntCast | BuiltinKind::Truncate | BuiltinKind::PtrCast),

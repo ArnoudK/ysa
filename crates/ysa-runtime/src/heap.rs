@@ -18,6 +18,7 @@ pub(crate) struct RuntimeFrame {
     pub(crate) allocations: Vec<RuntimeAllocationId>,
     pub(crate) gc_enabled: bool,
     pub(crate) function: FunctionId,
+    pub(crate) current_span: Option<Span>,
     live_locals: Vec<bool>,
 }
 
@@ -30,6 +31,9 @@ pub(crate) struct RuntimeState {
 }
 
 impl RuntimeState {
+    pub(crate) fn frames(&self) -> &[RuntimeFrame] {
+        &self.frames
+    }
     pub(crate) fn new(function_liveness: Vec<FunctionLiveness>) -> Self {
         Self {
             heap: RuntimeHeap::default(),
@@ -65,6 +69,7 @@ impl RuntimeState {
             allocations: Vec::new(),
             gc_enabled,
             function,
+            current_span: None,
         });
         Ok(id)
     }

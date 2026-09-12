@@ -23,16 +23,16 @@ static TEST_ALLOCATOR: alloc_metrics::CountingAllocator<std::alloc::System> =
     alloc_metrics::CountingAllocator::new(std::alloc::System);
 
 pub use build::{
-    build_defaults_for_input, build_native_executable, build_native_executable_from_source,
-    build_native_library,
+    build_defaults_for_input, build_native_executable, build_native_library,
+    build_native_test_executable,
 };
 pub use compile::{compile_path, compile_path_for_target, compile_text};
-pub use config::{resolve_project_manifest, write_project_lockfile};
+pub use config::{resolve_project, write_project_lockfile};
 pub use toolchain::{host_target, parse_backend_name, parse_profile_name, parse_target_name};
 pub use types::{
     BackendKind, BuildProfile, CompileMetrics, CompileOutput, LinkMode, NativeBuildArtifact,
     NativeBuildDefaults, NativeBuildError, NativeBuildMetrics, NativeBuildOptions,
     NativeLibraryArtifact, NativeLibraryKind, NativeLinkOptions, NativeLlvmOptions,
-    NativeRunOptions, NativeRunner, NativeToolchain, NativeToolchainOptions, ProjectDependency,
-    ProjectDependencySource, ProjectExecutable, ProjectLibrary, ProjectManifest,
+    NativeRunOptions, NativeRunner, NativeToolchain, NativeToolchainOptions, ProjectBuildConfig,
+    ProjectDependency, ProjectDependencySource, ProjectExecutable, ProjectLibrary, ProjectManifest,
 };

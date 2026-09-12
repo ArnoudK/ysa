@@ -112,6 +112,11 @@ new storage also receives an `Allocator`.
 `std.file` contains concrete `File`, `Dir`, and `DirIterator` types. Their
 blocking methods receive `std.io.Io`.
 
+Filesystem failures use shared errors on Linux and Windows: `not_found`,
+`already_exists`, `permission_denied`, `not_directory`, `is_directory`,
+`directory_not_empty`, `no_space`, and `read_only_filesystem`.
+Typed futures preserve these errors when an operation runs on a worker thread.
+
 `File` conforms to `Reader`, `Writer`, `Flusher`, `Seekable`, and `Closable`.
 The generic transfer operations work without a duplicate file API.
 
@@ -215,3 +220,69 @@ Lock and wait check cancellation before starting. Unlock, signal, and broadcast
 remain available during cleanup after cancellation.
 The executable `e2e/cases/stdlib/sync_typed_shared.ysa` example covers these
 contracts with contended workers in hosted and kernel-direct builds.
+
+
+## Positioned file I/O
+
+`File.read_at(io, buffer, offset)` and `File.write_at(io, bytes, offset)` use an explicit `u64` byte offset.
+They return the transferred byte count and preserve the sequential file position.
+Transfers can be partial. A read at end-of-file returns zero.
+Offsets above `i64::MAX` return `invalid_argument`.
+Positioned writes reject append-mode handles with `invalid_argument`.
+This prevents Linux append semantics from silently overriding the requested offset.
+
+`File.resize(io, length)` truncates or extends a writable file.
+`File.position(io)` returns the current byte position.
+`File.seek_from_end(io, offset)` accepts a signed offset and returns the new position.
+`File.duplicate(io)` returns another owned handle with the same sequential file position.
+Closing either handle leaves the other handle usable.
+
+On Windows, positioned I/O reopens the retained file object with an independent overlapped handle.
+Each operation waits for completion before releasing its buffer or handle.
+It does not reopen a stored pathname or temporarily move the original file position.
+
+## Socket controls
+
+`TcpStream.shutdown(io, direction)` accepts `Shutdown.read`, `Shutdown.write`, or `Shutdown.both`.
+Write shutdown sends end-of-stream after queued output. The stream can still receive a response.
+Shutdown does not close the owned socket. Call `close` to release it.
+
+`TcpStream.set_no_delay(io, enabled)` controls TCP_NODELAY.
+`TcpStream.set_keep_alive(io, enabled)` controls SO_KEEPALIVE.
+The corresponding `no_delay` and `keep_alive` methods return the current boolean values.
+Keepalive timing uses the OS defaults.
+`UdpSocket.set_broadcast(io, enabled)` controls SO_BROADCAST. `broadcast(io)` returns its current value.
+Socket options retain their OS defaults until explicitly changed.
+
+The native getters validate the returned option-buffer length before decoding a boolean.
+The [Winsock contract](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-getsockopt)
+reports the initialized byte count through `optlen`.
+
+## Secure random bytes
+
+`std.random.fill(io, buffer)` fills a mutable byte slice from the OS cryptographic random source.
+It handles short reads and interruptions. Empty buffers succeed after the cancellation check.
+Linux uses `getrandom`. Windows uses `BCryptGenRandom` with the system-preferred provider.
+An OS failure returns an error. The function does not substitute a seeded generator.
+After an error or cancellation, part of the buffer can contain new bytes.
+
+`std.random.seeded(seed)` remains a deterministic, noncryptographic generator.
+Do not use its output for keys, secrets, or security tokens.
+
+## Pathname strings
+
+File and directory operations accept `string`, including the platform layer.
+Callers do not add a trailing NUL or cast the string pointer.
+Embedded NUL bytes return `invalid_argument` without performing the operation.
+
+Linux copies the string into a stack buffer and adds the required NUL.
+Paths of 4096 bytes or more return `invalid_argument`.
+The [Linux pathname contract](https://man7.org/linux/man-pages/man7/pathname.7.html)
+requires the terminator and forbids embedded NUL bytes.
+Windows receives `path.ptr` and `path.len` and validates the complete string.
+
+File data uses `[]u8` or `[]mut u8`.
+Native Windows file buffers use `[*]u8` or `[*]mut u8` with an explicit length.
+Linux file, socket, socket-option, and random syscall buffers use these types too.
+Raw Linux pathname syscall parameters use `[*]u8` and require a trailing NUL.
+The platform file layer handles this requirement for string callers.

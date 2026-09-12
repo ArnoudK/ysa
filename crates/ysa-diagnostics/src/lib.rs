@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+pub mod assertion;
 mod constructors;
 mod kinds;
 
@@ -33,6 +34,23 @@ pub struct SourceLocation {
     pub column: usize,
 }
 
+impl SourceLocation {
+    /// Locates the position immediately after a valid UTF-8 source prefix.
+    #[must_use]
+    pub fn after_prefix(prefix: &str) -> Self {
+        let mut location = Self { line: 1, column: 1 };
+        for ch in prefix.chars() {
+            if ch == '\n' {
+                location.line += 1;
+                location.column = 1;
+            } else {
+                location.column += 1;
+            }
+        }
+        location
+    }
+}
+
 /// Diagnostic severity used by compiler and editor clients.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -60,6 +78,21 @@ pub struct Diagnostic {
 /// Machine-readable diagnostic categories emitted by the compiler pipeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiagnosticKind {
+    /// Reports a feature that is unavailable for the selected target.
+    UnsupportedTargetFeature {
+        /// Target capability violation.
+        message: String,
+    },
+    /// A semantic restriction selected by the build script was violated.
+    BuildCheckViolation {
+        /// Explanation with the selected check name.
+        message: String,
+    },
+    /// Reports an invalid build-script entry point or returned graph.
+    InvalidBuildScript {
+        /// Build-script contract violation.
+        message: String,
+    },
     /// Reports malformed compiler MIR without terminating the compiler process.
     InvalidMir {
         /// Structural validation failure.
@@ -1039,19 +1072,7 @@ impl SourceFile {
     #[must_use]
     pub fn line_col(&self, offset: usize) -> SourceLocation {
         let clamped = offset.min(self.text.len());
-        let mut line = 1usize;
-        let mut column = 1usize;
-
-        for ch in self.text[..clamped].chars() {
-            if ch == '\n' {
-                line += 1;
-                column = 1;
-            } else {
-                column += 1;
-            }
-        }
-
-        SourceLocation { line, column }
+        SourceLocation::after_prefix(&self.text[..clamped])
     }
 
     /// Formats the start of a span as `path:line:column`.
@@ -1107,7 +1128,7 @@ impl Diagnostic {
                 let caret_marks = "^".repeat(caret_width);
                 format!(
                     "{path}:{line_no}:{column}: {severity}: {message}\n{line_no:>4} | {source_line}\n     | {indent}{carets}",
-                    path = source.path,
+                    path = self.source_path.as_deref().unwrap_or(&source.path),
                     line_no = location.line,
                     column = location.column,
                     severity = self.severity.label(),

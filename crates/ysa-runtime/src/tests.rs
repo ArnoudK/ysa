@@ -58,6 +58,78 @@ fn function_path(path: &str) -> CanonicalPath {
 }
 
 #[test]
+fn assertion_captures_values_and_location() {
+    let source = "main :: proc() i32 {\n    index : u64 = 12\n    count : u64 = 8\n    @assert(index < count, \"index must fit\")\n    return 0\n}\n";
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mut mir = lower_to_mir(&analysis.module).required();
+    let unresolved = run_main(&mir).required_error();
+    assert!(
+        unresolved
+            .render(None)
+            .contains("assertion source metadata is unresolved")
+    );
+    assert_eq!(
+        unresolved.span,
+        Some(Span::new(
+            source
+                .find("@assert")
+                .unwrap_or_else(|| panic!("assertion missing")),
+            source
+                .find("@assert")
+                .unwrap_or_else(|| panic!("assertion missing"))
+                + "@assert(index < count, \"index must fit\")".len()
+        ))
+    );
+    let path = mir
+        .source_path
+        .clone()
+        .unwrap_or_else(|| panic!("source path missing"));
+    mir.resolve_assertion_source(&path, source).required();
+    let report = run_main(&mir).required_error().render(None);
+    assert!(report.contains(":4:5: assertion failed"), "{report}");
+    assert!(report.contains("index < count"), "{report}");
+    assert!(report.contains("index: u64 = 12"), "{report}");
+    assert!(report.contains("count: u64 = 8"), "{report}");
+    assert!(report.contains("message: index must fit"), "{report}");
+}
+
+#[test]
+fn assertion_preserves_lazy_orelse_and_single_evaluation() {
+    let source = r"
+        bump :: proc(value: ^mut i32) bool { value^ = value^ + 1 return true }
+        main :: proc() i32 {
+            count : mut i32 = 0
+            present : ?bool = Some(true)
+            @assert(present orelse bump(^count))
+            @assert(bump(^count))
+            return count
+        }
+    ";
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mut mir = lower_to_mir(&analysis.module).required();
+    let path = mir
+        .source_path
+        .clone()
+        .unwrap_or_else(|| panic!("source path missing"));
+    mir.resolve_assertion_source(&path, source).required();
+    assert_eq!(run_main(&mir).required(), RuntimeValue::Int(1));
+}
+
+#[test]
 fn runtime_error_renders_path_line_and_column() {
     let source = SourceFile::new("demo.ysa", "main :: proc() i32 {\n    return 1 / 0\n}\n");
     let error =
@@ -962,6 +1034,7 @@ fn run_main_errors_on_extern_call() {
                         projections: ysa_mir::PlaceProjections::new(),
                     },
                     value: Rvalue::Call {
+                        params: std::sync::Arc::from([]),
                         source: SourceInfo {
                             span: Span::new(0, 0),
                         },
@@ -1401,4 +1474,47 @@ fn run_main_executes_empty_tag_variant() {
     let mir = lower_to_mir(&analysis.module).required();
 
     assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(0)));
+}
+
+#[test]
+fn assertion_formats_bounded_values_in_the_interpreter() {
+    let source = r#"
+        inspect :: proc(text: string, values: [10]i32, nested: ???i32) bool { return false }
+        main :: proc() i32 {
+            text : string = "LONG_TEXT"
+            values : [10]i32 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+            number : i32 = 7
+            nested : ???i32 = Some(Some(Some(number)))
+            @assert(inspect(text, values, nested))
+            return 0
+        }
+    "#
+    .replace("LONG_TEXT", &"x".repeat(129));
+    let parsed = parse(&source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mut mir = lower_to_mir(&analysis.module).required();
+    let path = mir
+        .source_path
+        .clone()
+        .unwrap_or_else(|| panic!("missing source path"));
+    mir.resolve_assertion_source(&path, &source).required();
+    let report = run_main(&mir).required_error().render(None);
+    assert!(
+        report.contains(&format!("\"{}<truncated>\"", "x".repeat(128))),
+        "{report}"
+    );
+    assert!(
+        report.contains("[0, 1, 2, 3, 4, 5, 6, 7, <truncated>]"),
+        "{report}"
+    );
+    assert!(
+        report.contains("Some(Some(Some(<depth limit>)))"),
+        "{report}"
+    );
 }

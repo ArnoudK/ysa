@@ -47,17 +47,17 @@ fn run() -> Result<(), String> {
 fn print_usage() {
     println!("usage:");
     println!(
-        "  cargo run -p xtask -- e2e [--target <x86_64-linux|aarch64-linux>] [--runner <cmd...>] [--release] [--list] [case...]"
+        "  cargo run -p xtask -- e2e [--target <x86_64-linux|aarch64-linux|x86_64-windows>] [--runner <cmd...>] [--release] [--list] [case...]"
     );
     println!(
-        "  cargo run -p xtask -- e2e-matrix [--target <x86_64-linux|aarch64-linux>] [--runner <cmd...>] [--release] [--list]"
+        "  cargo run -p xtask -- e2e-matrix [--target <x86_64-linux|aarch64-linux|x86_64-windows>] [--runner <cmd...>] [--release] [--list]"
     );
     println!("  cargo run -p xtask -- test-all-platforms");
     println!("  cargo run -p xtask -- fuzz-front-end [--iterations <count>] [--seed <u64>]");
     println!("  cargo run -p xtask -- fuzz-mir [--iterations <count>] [--seed <u64>]");
     println!("  cargo run -p xtask -- benchmark [--quick] [--no-check]");
     println!(
-        "  cargo run -p xtask -- gc-stress [--iterations <count>] [--target <x86_64-linux|aarch64-linux>] [--runner <cmd...>]"
+        "  cargo run -p xtask -- gc-stress [--iterations <count>] [--target <x86_64-linux|aarch64-linux|x86_64-windows>] [--runner <cmd...>]"
     );
     println!(
         "  cargo run -p xtask -- release-bundle --target <x86_64-linux|aarch64-linux> [--output <directory>]"
@@ -68,7 +68,7 @@ fn print_usage() {
         "  - `e2e` and `e2e-matrix` run the full discovered corpus unless cases are selected explicitly"
     );
     println!("  - aarch64 runs use the runtime discovered from the installed cross toolchain");
-    println!("  - `--runner` overrides the default QEMU resolution entirely");
+    println!("  - `--runner` overrides the default native, QEMU, or Wine runner");
 }
 
 #[cfg(test)]

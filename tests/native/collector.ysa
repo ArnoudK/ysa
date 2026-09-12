@@ -1,0 +1,5 @@
+pub collect :: proc() u64 {
+    @withGC()
+    gc :: @createGC()
+    return gc.collect()
+}

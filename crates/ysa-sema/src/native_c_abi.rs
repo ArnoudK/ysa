@@ -92,7 +92,7 @@ where
         &mut pieces,
     )
     .map_err(|message| format!("extern C aggregate ABI for `{}` {message}", aggregate.name))?;
-    classify_sysv_x86_64_aggregate(aggregate.name.as_ref(), layout, &pieces, target)
+    classify_aggregate_pass_mode(aggregate.name.as_ref(), layout, &pieces, target)
 }
 
 /// Classifies how a native C aggregate is returned on the selected target.
@@ -129,9 +129,18 @@ where
             align: layout.align,
         }),
         Target::LINUX_X86_64 => {
-            classify_sysv_x86_64_aggregate(aggregate.name.as_ref(), layout, &pieces, target)
+            classify_aggregate_pass_mode(aggregate.name.as_ref(), layout, &pieces, target)
                 .map(NativeCAggregateReturnMode::Registers)
         }
+        Target::WINDOWS_X86_64 if !matches!(layout.size, 1 | 2 | 4 | 8) => {
+            Ok(NativeCAggregateReturnMode::Indirect {
+                size: layout.size,
+                align: layout.align,
+            })
+        }
+        Target::WINDOWS_X86_64 => Ok(NativeCAggregateReturnMode::Registers(
+            NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Integer { size: layout.size }),
+        )),
         Target::LINUX_AARCH64 => Ok(classify_aarch64_aggregate_return(layout, &pieces)),
         _ => Err(format!(
             "for `{}` is not supported yet on target `{}`",
@@ -154,7 +163,7 @@ pub fn classify_native_c_aggregate_fields_pass_mode(
     let mut pieces = Vec::new();
     let layout = fields_layout(field_types, 0, target, |_aggregate| None, &mut pieces)
         .map_err(|message| format!("extern C aggregate ABI for `{aggregate_name}` {message}"))?;
-    classify_sysv_x86_64_aggregate(aggregate_name, layout, &pieces, target)
+    classify_aggregate_pass_mode(aggregate_name, layout, &pieces, target)
 }
 
 /// Classifies a native C aggregate return from field types without a declaration lookup.
@@ -181,9 +190,18 @@ pub fn classify_native_c_aggregate_fields_return_mode(
             align: layout.align,
         }),
         Target::LINUX_X86_64 => {
-            classify_sysv_x86_64_aggregate(aggregate_name, layout, &pieces, target)
+            classify_aggregate_pass_mode(aggregate_name, layout, &pieces, target)
                 .map(NativeCAggregateReturnMode::Registers)
         }
+        Target::WINDOWS_X86_64 if !matches!(layout.size, 1 | 2 | 4 | 8) => {
+            Ok(NativeCAggregateReturnMode::Indirect {
+                size: layout.size,
+                align: layout.align,
+            })
+        }
+        Target::WINDOWS_X86_64 => Ok(NativeCAggregateReturnMode::Registers(
+            NativeCAggregatePassMode::Direct(NativeCAbiRegisterKind::Integer { size: layout.size }),
+        )),
         Target::LINUX_AARCH64 => Ok(classify_aarch64_aggregate_return(layout, &pieces)),
         _ => Err(format!(
             "for `{aggregate_name}` is not supported yet on target `{}`",
@@ -338,6 +356,25 @@ where
             other.display()
         )),
     }
+}
+
+fn classify_aggregate_pass_mode(
+    aggregate_name: &str,
+    layout: Layout,
+    pieces: &[ScalarPiece],
+    target: Target,
+) -> Result<NativeCAggregatePassMode, String> {
+    if target == Target::WINDOWS_X86_64 {
+        if matches!(layout.size, 1 | 2 | 4 | 8) {
+            return Ok(NativeCAggregatePassMode::Direct(
+                NativeCAbiRegisterKind::Integer { size: layout.size },
+            ));
+        }
+        return Err(format!(
+            "for `{aggregate_name}` requires an indirect Windows argument; pass a pointer explicitly"
+        ));
+    }
+    classify_sysv_x86_64_aggregate(aggregate_name, layout, pieces, target)
 }
 
 fn classify_sysv_x86_64_aggregate(

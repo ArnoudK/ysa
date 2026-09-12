@@ -381,7 +381,8 @@ pub(super) fn builtin_call_uses_gc_directly(callee: &Expr, args: &[Expr]) -> boo
 
 pub(super) fn value_source_span(value: &Rvalue) -> Span {
     match value {
-        Rvalue::Use { source, .. }
+        Rvalue::Assert { source, .. }
+        | Rvalue::Use { source, .. }
         | Rvalue::AtomicInit { source, .. }
         | Rvalue::AtomicLoad { source, .. }
         | Rvalue::VolatileLoad { source, .. }
@@ -937,7 +938,10 @@ mod tests {
             main :: proc() i64 {
                 @asm(
                     ["ud2"],
-                    noreturn,
+                    [
+                    ],
+                    [],
+                    [.noreturn],
                 )
             }
         "#;

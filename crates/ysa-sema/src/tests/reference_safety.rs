@@ -277,8 +277,11 @@ fn allows_returning_a_pointer_minted_by_inline_assembly() {
                 result : mut ^mut u8 = @null(^mut u8)
                 @asm(
                     ["movq $$1, $$0"],
-                    out ("rax") result,
-                    in ("rdi") bits,
+                    [
+                        out ("rax") result,
+                        in ("rdi") bits,
+                    ],
+                    [],
                 )
                 return result
             }

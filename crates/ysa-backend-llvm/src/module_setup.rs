@@ -45,6 +45,8 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             debug,
             debug_aggregate_types: RefCell::new(HashMap::new()),
             gc_trace_functions: RefCell::new(HashMap::new()),
+            assertion_writer: std::cell::Cell::new(None),
+            assertion_integer_writer: std::cell::Cell::new(None),
             struct_types,
             mir_function_values: Vec::new(),
             symbol_function_values: HashMap::new(),
@@ -318,6 +320,11 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         export: &ysa_mir::MirExport,
         llvm_function: FunctionValue<'ctx>,
     ) -> Result<(), BackendError> {
+        if self.target.os() == ysa_target::TargetOs::Windows && !export.hidden {
+            llvm_function
+                .as_global_value()
+                .set_dll_storage_class(inkwell::DLLStorageClass::Export);
+        }
         if export.weak {
             llvm_function.set_linkage(Linkage::WeakAny);
         }

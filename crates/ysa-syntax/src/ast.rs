@@ -266,6 +266,8 @@ pub struct ProcSyntax {
     pub params_trailing_comma: bool,
     /// The `return_type` component of this syntax node.
     pub return_type: Option<TypeSyntax>,
+    /// Source range from the opening through closing brace, absent for signatures.
+    pub body_span: Option<Span>,
     /// The `body` component of this syntax node.
     pub body: BlockSyntax,
 }
@@ -609,7 +611,7 @@ pub enum ExprSyntax {
     /// Represents tag value syntax.
     TagValue(Box<ExprSyntax>, Option<Box<ExprSyntax>>, Span),
     /// Represents call syntax.
-    Call(Box<ExprSyntax>, Vec<ExprSyntax>),
+    Call(Box<ExprSyntax>, Vec<ExprSyntax>, Span),
     /// Represents not syntax.
     Not(Box<ExprSyntax>, Span),
     /// Represents try syntax.
@@ -745,6 +747,8 @@ pub enum BuiltinKind {
     Null,
     /// Represents compile error syntax.
     CompileError,
+    /// Checks a condition and reports its captured values on failure.
+    Assert,
     /// Represents int cast syntax.
     IntCast,
     /// Represents truncate syntax.
@@ -851,6 +855,7 @@ impl BuiltinKind {
             "createAlloc" => Self::CreateAlloc,
             "null" => Self::Null,
             "compileError" => Self::CompileError,
+            "assert" => Self::Assert,
             "intCast" => Self::IntCast,
             "truncate" => Self::Truncate,
             "ptrCast" => Self::PtrCast,
@@ -912,6 +917,7 @@ impl BuiltinKind {
             Self::CreateAlloc => "createAlloc",
             Self::Null => "null",
             Self::CompileError => "compileError",
+            Self::Assert => "assert",
             Self::IntCast => "intCast",
             Self::Truncate => "truncate",
             Self::PtrCast => "ptrCast",

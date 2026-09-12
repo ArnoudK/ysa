@@ -12,7 +12,7 @@ use ysa_sema::{AllocatorKind, Type};
 
 use super::{
     BackendError, ExternAbiKind, ExternParamAbi, ExternReturnAbi, FunctionLowerer, allocator_tag,
-    lower_variant_value, mir_struct_shape, operand_type,
+    lower_variant_value, mir_struct_shape,
 };
 
 impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
@@ -57,6 +57,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         expected_ty: Option<&Type>,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         match rvalue {
+            Rvalue::Assert {
+                condition, info, ..
+            } => self.lower_assertion(condition, info),
             Rvalue::Use { operand, ty, .. } => self.lower_use(operand, ty, expected_ty),
             Rvalue::AtomicInit { .. }
             | Rvalue::AtomicLoad { .. }
@@ -121,7 +124,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 abi,
                 safepoint,
                 args,
-            } => self.lower_direct_call_rvalue(source, ty, callee, *abi, *safepoint, args),
+                params,
+            } => {
+                self.lower_direct_call_rvalue(source, ty, callee, *abi, *safepoint, (args, params))
+            }
             Rvalue::CallPtr { .. } => self.lower_indirect_call_rvalue(rvalue),
             Rvalue::Closure {
                 function,
@@ -691,7 +697,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         callee: &CallTarget,
         abi: CallAbi,
         safepoint: bool,
-        args: &CallOperands,
+        arguments: (&CallOperands, &[Type]),
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         if ty == &Type::Unit {
             return Err(BackendError::InvalidMir(
@@ -701,7 +707,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         let callee_symbol = self.module.call_target_display(callee)?;
         let function = self.module.call_target_function(callee)?;
         let mut llvm_args =
-            self.lower_call_arguments(callee, function, abi, args, &callee_symbol)?;
+            self.lower_call_arguments(callee, function, abi, arguments, &callee_symbol)?;
+        if matches!(abi, CallAbi::Ysa) && self.module.gc_call_needs_result_storage(function) {
+            return self.lower_gc_aggregate_call(function, llvm_args, source, &callee_symbol);
+        }
         let native_call = matches!(abi, CallAbi::NativeC | CallAbi::NativeCUnsafe);
         let native_unsafe = matches!(abi, CallAbi::NativeCUnsafe);
         let native_return = native_call
@@ -795,9 +804,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         callee: &CallTarget,
         function: FunctionValue<'ctx>,
         abi: CallAbi,
-        args: &CallOperands,
+        arguments: (&CallOperands, &[Type]),
         callee_symbol: &str,
     ) -> Result<Vec<BasicMetadataValueEnum<'ctx>>, BackendError> {
+        let (args, params) = arguments;
         if matches!(abi, CallAbi::Ysa) {
             let mut llvm_args = args
                 .iter()
@@ -826,11 +836,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             return Ok(llvm_args);
         }
         let mut llvm_args = Vec::new();
-        for operand in args {
-            let operand_ty = operand_type(self.function, operand, self.module.mir)?;
+        for (operand, operand_ty) in args.iter().zip(params) {
             if matches!(operand_ty, Type::Proc { .. }) {
                 let callable = self
-                    .lower_operand_with_type(operand, Some(&operand_ty))?
+                    .lower_operand_with_type(operand, Some(operand_ty))?
                     .into_struct_value();
                 let code = self
                     .builder
@@ -841,7 +850,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             }
             match self
                 .module
-                .lower_extern_param_abi(ExternAbiKind::NativeC, &operand_ty)?
+                .lower_extern_param_abi(ExternAbiKind::NativeC, operand_ty)?
             {
                 ExternParamAbi::Direct(param_ty) => {
                     llvm_args.push(self.lower_operand_with_llvm_type(operand, param_ty)?.into());
@@ -853,7 +862,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                     let coerced = self
                         .lower_extern_split_arg(
                             operand,
-                            &operand_ty,
+                            operand_ty,
                             coercion_ty,
                             field_types.as_slice(),
                         )?

@@ -1,6 +1,6 @@
 pub sys :: @import("./arch.ysa").sys
 
-linux_result :: @import("./result.ysa")
+linux_result :: @import("../result.ysa")
 
 pub Timespec :: @import("./types.ysa").Timespec
 pub Error :: linux_result.Error

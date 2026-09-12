@@ -4,21 +4,19 @@ bytes :: @import("../bytes.ysa")
 
 parse :: @import("../parse.ysa")
 
-testing :: @import("../test.ysa")
-
 parse_fails :: proc(input: string) bool {
     _ = parse.u64_decimal(input) catch |_| {
-    return true
-}
+        return true
+    }
     return false
 }
 
 test "std.bytes compares and clones byte slices" {
-    testing.assert(bytes.compare("abc", "abd") < 0)
-    testing.assert(bytes.less("abc", "abd"))
-    testing.assert(bytes.equal("abc", "abc"))
+    @assert(bytes.compare("abc", "abd") < 0)
+    @assert(bytes.less("abc", "abd"))
+    @assert(bytes.equal("abc", "abc"))
     copy :: bytes.clone(@createAlloc(.c_alloc), "copied")
-    testing.assert(bytes.equal(copy, "copied"))
+    @assert(bytes.equal(copy, "copied"))
     @createAlloc(.c_alloc).free(copy)
 }
 
@@ -26,30 +24,30 @@ test "std.binary round trips little endian u32 values" {
     alloc :: @createAlloc(.c_alloc)
     storage :: alloc.alloc(u8, 4)
     binary.write_u32_le(storage, 305419896) catch |_| {
-    testing.assert(false)
-    return
-}
-    testing.assert(storage[0] == 120)
+        @assert(false)
+        return
+    }
+    @assert(storage[0] == 120)
     value :: binary.read_u32_le(storage) catch |_| {
-    testing.assert(false)
-    return
-}
-    testing.assert(value == 305419896)
+        @assert(false)
+        return
+    }
+    @assert(value == 305419896)
     alloc.free(storage)
 }
 
 test "std.parse accepts bounds and rejects invalid decimals" {
     zero :: parse.u64_decimal("0") catch |_| {
-    testing.assert(false)
-    return
-}
+        @assert(false)
+        return
+    }
     maximum :: parse.u64_decimal("18446744073709551615") catch |_| {
-    testing.assert(false)
-    return
-}
-    testing.assert(zero == 0)
-    testing.assert(maximum > 9223372036854775807)
-    testing.assert(parse_fails(""))
-    testing.assert(parse_fails("12x"))
-    testing.assert(parse_fails("18446744073709551616"))
+        @assert(false)
+        return
+    }
+    @assert(zero == 0)
+    @assert(maximum > 9223372036854775807)
+    @assert(parse_fails(""))
+    @assert(parse_fails("12x"))
+    @assert(parse_fails("18446744073709551616"))
 }

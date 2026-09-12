@@ -478,7 +478,7 @@ fn lower_type_expr_argument_with_module(
                 module_registry,
             )
         }),
-        syntax::ExprSyntax::Call(callee, args) => match callee.as_ref() {
+        syntax::ExprSyntax::Call(callee, args, _) => match callee.as_ref() {
             syntax::ExprSyntax::Builtin(builtin)
                 if builtin.kind == syntax::BuiltinKind::This && args.is_empty() =>
             {
@@ -2196,7 +2196,7 @@ impl Analyzer {
     fn finish_expr(&mut self, expr: Expr) -> Expr {
         self.expr_facts.push(ExprFact {
             expr_id: expr.expr_id,
-            span: expr.span,
+            span: expression_reference_span(&expr),
             ty: expr.ty.clone(),
             const_value: expr.const_value.clone(),
             resolved_to: expr.resolved_to.clone(),
@@ -2333,5 +2333,16 @@ fn contextualized_compatible_type(expected: &Type, actual: &Type) -> Type {
             payload: Arc::new(contextualized_compatible_type(payload, actual_payload)),
         },
         _ => expected.clone(),
+    }
+}
+
+// IDE facts identify the referenced token; MIR retains the full expression span.
+fn expression_reference_span(expr: &Expr) -> Span {
+    match &expr.kind {
+        ExprKind::Call(callee, _) => expression_reference_span(callee),
+        ExprKind::Field(_, field) => {
+            Span::new(expr.span.end.saturating_sub(field.len()), expr.span.end)
+        }
+        _ => expr.span,
     }
 }

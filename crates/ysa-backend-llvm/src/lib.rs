@@ -39,6 +39,8 @@ pub use ysa_target::{Target, TargetArch, TargetKind, TargetOs};
 mod tests;
 
 mod asm_lowering;
+mod assertion;
+mod assertion_values;
 mod debug_info;
 mod entry_wrapper;
 mod function_lowerer;
@@ -51,6 +53,7 @@ mod function_lowerer_ops;
 mod function_lowerer_rvalue;
 mod function_lowerer_values;
 mod gc;
+mod gc_call;
 mod gc_declarations;
 mod gc_trace;
 mod kernel_alloc;
@@ -207,6 +210,22 @@ pub fn emit_object(
     Ok(buffer.as_slice().to_vec())
 }
 
+fn validate_target_features(
+    mir: &MirModule,
+    target: Target,
+    options: &CodegenOptions,
+) -> Result<(), BackendFailure> {
+    if target.os() != ysa_target::TargetOs::Linux
+        && (options.entry.kernel_start || options.entry.kernel_runtime.uses_kernel_allocators())
+    {
+        return Err(BackendFailure::from(BackendError::Unsupported(
+            "kernel startup requires a Linux target".to_string(),
+        ))
+        .with_source_path(mir.source_path.as_deref()));
+    }
+    Ok(())
+}
+
 fn lower_module<'ctx>(
     context: &'ctx Context,
     mir: &MirModule,
@@ -214,6 +233,7 @@ fn lower_module<'ctx>(
     target: Target,
     options: &CodegenOptions,
 ) -> Result<Module<'ctx>, BackendFailure> {
+    validate_target_features(mir, target, options)?;
     let optimize = options.optimize;
     let module_name = mir.source_path.as_deref().unwrap_or("ysa");
     let llvm_module = context.create_module(module_name);
@@ -251,6 +271,9 @@ fn lower_module<'ctx>(
         lowerer
             .define_native_export_wrappers()
             .map_err(|error| capture_failure(error, &llvm_module))?;
+        lowerer
+            .define_kernel_allocators(options.entry.kernel_runtime.defines_runtime())
+            .map_err(|error| capture_failure(error, &llvm_module))?;
         if options.entry.wrapper {
             lowerer
                 .define_entry_wrapper()
@@ -261,9 +284,6 @@ fn lower_module<'ctx>(
                     .map_err(|error| capture_failure(error, &llvm_module))?;
             }
         }
-        lowerer
-            .define_kernel_allocators(options.entry.kernel_runtime.defines_runtime())
-            .map_err(|error| capture_failure(error, &llvm_module))?;
         lowerer
             .define_environment_accessor(options.entry.kernel_runtime.uses_kernel_allocators())
             .map_err(|error| capture_failure(error, &llvm_module))?;
@@ -353,6 +373,8 @@ struct ModuleLowerer<'ctx, 'mir, 'm> {
     debug: Option<ModuleDebugInfo<'ctx>>,
     debug_aggregate_types: RefCell<HashMap<AggregateKey, DIDerivedType<'ctx>>>,
     gc_trace_functions: RefCell<HashMap<String, FunctionValue<'ctx>>>,
+    assertion_writer: std::cell::Cell<Option<FunctionValue<'ctx>>>,
+    assertion_integer_writer: std::cell::Cell<Option<FunctionValue<'ctx>>>,
     struct_types: HashMap<AggregateKey, StructType<'ctx>>,
     mir_function_values: Vec<FunctionValue<'ctx>>,
     symbol_function_values: HashMap<String, FunctionValue<'ctx>>,
@@ -480,6 +502,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             abi,
             safepoint,
             args,
+            params,
             ..
         } = value
         else {
@@ -488,14 +511,22 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         match callee {
             CallTarget::Function(id) => {
                 let function = self.mir_function_value(*id)?;
-                self.set_gc_leaf_attribute(function, !*safepoint);
+                // A YSA callee can enter native code and let another thread collect,
+                // even when it does not explicitly enable GC itself.
+                // Aggregate calls record their roots through a non-leaf result adapter.
+                self.set_gc_leaf_attribute(function, self.gc_call_needs_result_storage(function));
                 return Ok(());
             }
             CallTarget::Extern(symbol)
                 if self.symbol_function_values.get(symbol).copied().is_some() =>
             {
                 let function = self.symbol_function_values[symbol];
-                self.set_gc_leaf_attribute(function, !*safepoint);
+                let leaf = if matches!(abi, CallAbi::Ysa) {
+                    self.gc_call_needs_result_storage(function)
+                } else {
+                    !*safepoint
+                };
+                self.set_gc_leaf_attribute(function, leaf);
                 return Ok(());
             }
             CallTarget::Extern(_) => {}
@@ -525,27 +556,26 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             let llvm_function = self
                 .module
                 .add_function(callee_symbol.as_str(), fn_type, None);
-            self.set_gc_leaf_attribute(llvm_function, !*safepoint);
+            self.set_gc_leaf_attribute(
+                llvm_function,
+                self.gc_call_needs_result_storage(llvm_function),
+            );
             self.symbol_function_values
                 .insert(callee_symbol, llvm_function);
             return Ok(());
         }
 
-        self.declare_missing_native_c_call_target(function, ty, args, *safepoint, callee_symbol)
+        self.declare_missing_native_c_call_target(ty, params, *safepoint, callee_symbol)
     }
 
     fn declare_missing_native_c_call_target(
         &mut self,
-        function: &MirFunction,
         return_type: &Type,
-        args: &[Operand],
+        params: &[Type],
         safepoint: bool,
         callee_symbol: String,
     ) -> Result<(), BackendError> {
-        let param_abi = args
-            .iter()
-            .map(|operand| operand_type(function, operand, self.mir))
-            .collect::<Result<Vec<_>, _>>()?
+        let param_abi = params
             .iter()
             .map(|ty| self.lower_extern_param_abi(ExternAbiKind::NativeC, ty))
             .collect::<Result<Vec<_>, _>>()?;

@@ -1,47 +1,53 @@
 pub current :: @import("./current.ysa")
+
 pub builtin :: @import("builtin")
+
 pub backend :: current.file
 
-x86_64_flags :: @import("./linux/file_flags_x86_64.ysa")
-aarch64_flags :: @import("./linux/file_flags_aarch64.ysa")
-
-file_flags_for_target :: comptime proc() type {
-    match builtin.target.arch {
-        .x86_64 => { return x86_64_flags }
-        .aarch64 => { return aarch64_flags }
-        _ => { @compileError("file flags are unsupported on this architecture") }
-    }
-}
-
-file_flags :: file_flags_for_target()
-
 pub AT_FDCWD :: -100
+
 pub AT_REMOVEDIR :: 512
+
 pub STDIN_FILENO :: 0
+
 pub STDOUT_FILENO :: 1
+
 pub STDERR_FILENO :: 2
 
 pub O_RDONLY :: 0
+
 pub O_WRONLY :: 1
+
 pub O_RDWR :: 2
+
 pub O_CREAT :: 64
+
 pub O_EXCL :: 128
+
 pub O_TRUNC :: 512
+
 pub O_APPEND :: 1024
-pub O_DIRECTORY :: file_flags.O_DIRECTORY
+
+pub O_DIRECTORY :: backend.O_DIRECTORY
 
 pub SEEK_SET :: 0
+
 pub SEEK_CUR :: 1
 
 pub DEFAULT_FILE_MODE :: 420
+
 pub DEFAULT_DIR_MODE :: 493
 
 pub S_IFMT :: 61440
+
 pub S_IFREG :: 32768
+
 pub S_IFDIR :: 16384
+
 pub S_IFLNK :: 40960
 
 pub StatBuffer :: backend.StatBuffer
+
 pub Timespec :: backend.Timespec
 
 pub Error :: backend.Error
@@ -50,15 +56,26 @@ pub zero_stat :: proc() StatBuffer {
     return backend.zero_stat()
 }
 
-pub openat :: proc(dirfd: i32, path: [*]u8, flags: i32, mode: i32) i32 {
+pub openat :: proc(
+    dirfd: i32,
+    path: string,
+    flags: i32,
+    mode: i32,
+) i32 {
     return backend.openat(dirfd, path, flags, mode)
 }
 
-pub read :: proc(fd: i32, out: []mut u8) Error!u64 {
+pub read :: proc(
+    fd: i32,
+    out: []mut u8,
+) Error!u64 {
     return backend.read(fd, out)
 }
 
-pub write :: proc(fd: i32, bytes: []u8) Error!u64 {
+pub write :: proc(
+    fd: i32,
+    bytes: []u8,
+) Error!u64 {
     return backend.write(fd, bytes)
 }
 
@@ -70,31 +87,60 @@ pub fsync :: proc(fd: i32) i32 {
     return backend.fsync(fd)
 }
 
-pub lseek :: proc(fd: i32, offset: i64, whence: i32) i64 {
+pub lseek :: proc(
+    fd: i32,
+    offset: i64,
+    whence: i32,
+) i64 {
     return backend.lseek(fd, offset, whence)
 }
 
-pub fstat :: proc(fd: i32, buf: ^mut StatBuffer) i32 {
+pub fstat :: proc(
+    fd: i32,
+    buf: ^mut StatBuffer,
+) i32 {
     return backend.fstat(fd, buf)
 }
 
-pub fstatat :: proc(dirfd: i32, path: [*]u8, buf: ^mut StatBuffer, flags: i32) i32 {
+pub fstatat :: proc(
+    dirfd: i32,
+    path: string,
+    buf: ^mut StatBuffer,
+    flags: i32,
+) i32 {
     return backend.fstatat(dirfd, path, buf, flags)
 }
 
-pub mkdirat :: proc(dirfd: i32, path: [*]u8, mode: i32) i32 {
+pub mkdirat :: proc(
+    dirfd: i32,
+    path: string,
+    mode: i32,
+) i32 {
     return backend.mkdirat(dirfd, path, mode)
 }
 
-pub unlinkat :: proc(dirfd: i32, path: [*]u8, flags: i32) i32 {
+pub unlinkat :: proc(
+    dirfd: i32,
+    path: string,
+    flags: i32,
+) i32 {
     return backend.unlinkat(dirfd, path, flags)
 }
 
-pub renameat :: proc(old_dirfd: i32, old_path: [*]u8, new_dirfd: i32, new_path: [*]u8) i32 {
+pub renameat :: proc(
+    old_dirfd: i32,
+    old_path: string,
+    new_dirfd: i32,
+    new_path: string,
+) i32 {
     return backend.renameat(old_dirfd, old_path, new_dirfd, new_path)
 }
 
-pub getdents64 :: proc(fd: i32, buf: [*]mut u8, count: u64) i64 {
+pub getdents64 :: proc(
+    fd: i32,
+    buf: [*]mut u8,
+    count: u64,
+) i64 {
     return backend.getdents64(fd, buf, count)
 }
 
@@ -109,3 +155,19 @@ pub stat_mode :: proc(raw: StatBuffer) u32 {
 pub stat_size :: proc(raw: StatBuffer) i64 {
     return backend.stat_size(raw)
 }
+
+pub Pipe :: backend.Pipe
+
+pub pipe :: proc() Error!Pipe {
+    return backend.pipe()
+}
+
+
+pub SEEK_END :: 2
+
+pub resize :: proc(fd: i32, length: u64) Error!void { return backend.resize(fd, length) }
+pub read_at :: proc(fd: i32, out: []mut u8, offset: u64) Error!u64 { return backend.read_at(fd, out, offset) }
+pub write_at :: proc(fd: i32, bytes: []u8, offset: u64) Error!u64 { return backend.write_at(fd, bytes, offset) }
+
+
+pub duplicate :: proc(fd: i32) Error!i32 { return backend.duplicate(fd) }

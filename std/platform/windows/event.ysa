@@ -1,0 +1,32 @@
+result :: @import("../result.ysa")
+
+pub Error :: result.Error
+
+pub POLLIN :: 1
+
+pub POLLPRI :: 2
+
+pub POLLOUT :: 4
+
+pub POLLERR :: 8
+
+pub POLLHUP :: 16
+
+pub POLLNVAL :: 32
+
+pub PollFd :: struct {
+    fd : i32,
+    events : i16,
+    returned_events : i16,
+}
+
+pub Event :: PollFd
+
+native_poll :: @extern(.c, "ysa_windows_poll", proc(events: [*]mut PollFd, count: u64, timeout: i32) i64)
+
+pub poll :: proc(
+    events: []mut Event,
+    timeout_ms: i32,
+) Error!u64 {
+    return result.count(native_poll(events.ptr, events.len, timeout_ms), events.len)
+}

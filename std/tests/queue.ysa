@@ -1,17 +1,15 @@
 queues :: @import("../queue.ysa")
 
-testing :: @import("../test.ysa")
-
 assert_value :: proc(
     value: ?i32,
     expected: i32,
 ) void {
     match value {
         Some(actual) => {
-            testing.assert(actual == expected)
+            @assert(actual == expected)
         }
         None => {
-            testing.assert(false)
+            @assert(false)
         }
     }
 }
@@ -32,7 +30,7 @@ test "std.queue preserves FIFO order through wrap and growth" {
     assert_value(values.pop(), 60)
     match values.pop() {
         Some(_) => {
-            testing.assert(false)
+            @assert(false)
         }
         None => {
         }

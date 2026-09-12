@@ -25,6 +25,7 @@ pub(crate) struct ReachableTypedModule {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct ProgramGraph {
+    pub(crate) procedure_sources: HashMap<CanonicalPath, SourceProgram>,
     pub(crate) modules: Vec<ReachableTypedModule>,
     pub(crate) reified_specializations: Vec<ReifiedSpecialization>,
     pub(crate) reified_generated_decls: Vec<ReifiedGeneratedDecl>,
@@ -210,11 +211,9 @@ pub(crate) fn program_graph_query(db: &dyn Db, root: SourceProgram) -> Arc<Progr
 fn build_program_graph(db: &dyn Db, root: SourceProgram) -> ProgramGraph {
     let (headers, elaborated_modules) = collect_program_modules(db, root);
     let mut source_by_module_id = SourceProgramsByModuleId::default();
+    let mut program_registry = ysa_sema::ModuleRegistry::new();
     for (source, typed) in &headers {
         source_by_module_id.insert(typed.module.module_id, *source);
-    }
-    let mut program_registry = ysa_sema::ModuleRegistry::new();
-    for (source, _) in &headers {
         program_registry.insert_shared(super::module_registry::source_module_info_query(
             db, *source,
         ));
@@ -306,6 +305,7 @@ fn build_program_graph(db: &dyn Db, root: SourceProgram) -> ProgramGraph {
 
     finish_program_graph(
         headers,
+        &proc_locations,
         bodies,
         body_diagnostics,
         reified_specializations,
@@ -349,11 +349,22 @@ fn next_specialization_decl_ids(headers: &ProgramHeaders) -> HashMap<SourceProgr
 
 fn finish_program_graph(
     headers: Vec<(SourceProgram, Arc<TypedModule>)>,
+    proc_locations: &ProcLocations<'_>,
     mut bodies: HashMap<ProcKey, Arc<ysa_sema::ProcBodyResult>>,
     mut body_diagnostics: HashMap<SourceProgram, Vec<Diagnostic>>,
     reified_specializations: Vec<ReifiedSpecialization>,
     reified_generated_decls: Vec<ReifiedGeneratedDecl>,
 ) -> ProgramGraph {
+    let procedure_sources = bodies
+        .iter()
+        .filter_map(|(key, body)| {
+            let location = proc_locations.get(key)?;
+            Some((
+                body.proc.canonical_path.clone(),
+                location.origin_source.unwrap_or(location.source),
+            ))
+        })
+        .collect();
     let modules = headers
         .into_iter()
         .map(|(source, typed)| {
@@ -377,6 +388,7 @@ fn finish_program_graph(
         })
         .collect();
     ProgramGraph {
+        procedure_sources,
         modules,
         reified_specializations,
         reified_generated_decls,

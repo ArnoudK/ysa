@@ -25,6 +25,9 @@ impl<'a> FunctionLowerer<'a, '_> {
         current: &mut BasicBlockId,
         local_ids: &LocalIds,
     ) -> Result<Operand, MirLowerError> {
+        if self.assertion_captures.is_some() {
+            return self.lower_expr_operand_as(expr, expected_ty, current, local_ids);
+        }
         if let Some(constant) = constant_from_expr_with_hint(expr, expected_ty) {
             return Ok(Operand::Const(constant));
         }
@@ -46,6 +49,17 @@ impl<'a> FunctionLowerer<'a, '_> {
     }
 
     pub(super) fn lower_expr_operand_as(
+        &mut self,
+        expr: &'a Expr,
+        expected_ty: Option<&Type>,
+        current: &mut BasicBlockId,
+        local_ids: &LocalIds,
+    ) -> Result<Operand, MirLowerError> {
+        let operand = self.lower_uncaptured_operand(expr, expected_ty, current, local_ids)?;
+        self.capture_assertion_operand(expr, expected_ty, operand, current)
+    }
+
+    fn lower_uncaptured_operand(
         &mut self,
         expr: &'a Expr,
         expected_ty: Option<&Type>,

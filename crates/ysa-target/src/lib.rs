@@ -1,5 +1,8 @@
 //! Target descriptions shared by the compiler, backend, and build driver.
 
+mod build;
+pub use build::{BackendKind, BuildProfile, LlvmCodeModel, LlvmRelocationModel};
+
 /// Selects the execution environment produced by the compiler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TargetKind {
@@ -27,6 +30,8 @@ pub enum TargetOs {
     None,
     /// Linux.
     Linux,
+    /// Windows.
+    Windows,
 }
 
 /// A complete, validated compilation target description.
@@ -36,6 +41,8 @@ pub enum Target {
     LinuxX86_64,
     /// Native Linux on 64-bit Arm.
     LinuxAarch64,
+    /// Native Windows on 64-bit x86 using the GNU toolchain.
+    WindowsX86_64,
     /// JavaScript output without a native architecture or operating system.
     JavaScript,
 }
@@ -46,6 +53,9 @@ impl Target {
 
     /// Native Linux on 64-bit Arm.
     pub const LINUX_AARCH64: Self = Self::LinuxAarch64;
+
+    /// Native Windows on 64-bit x86 using the GNU toolchain.
+    pub const WINDOWS_X86_64: Self = Self::WindowsX86_64;
 
     /// JavaScript without a native platform.
     pub const JAVASCRIPT: Self = Self::JavaScript;
@@ -60,12 +70,35 @@ impl Target {
         }
     }
 
+    /// Returns the stable name used by CLI flags and project configuration.
+    #[must_use]
+    pub fn config_name(self) -> &'static str {
+        match self {
+            Self::LINUX_X86_64 => "x86_64-linux",
+            Self::LINUX_AARCH64 => "aarch64-linux",
+            Self::WINDOWS_X86_64 => "x86_64-windows",
+            Self::JAVASCRIPT => "javascript",
+        }
+    }
+
+    /// Parses a native target name used by CLI flags and project configuration.
+    #[must_use]
+    pub fn parse_native(value: &str) -> Option<Self> {
+        [
+            Self::LINUX_X86_64,
+            Self::LINUX_AARCH64,
+            Self::WINDOWS_X86_64,
+        ]
+        .into_iter()
+        .find(|target| target.config_name() == value)
+    }
+
     /// Returns the execution environment represented by this target.
     ///
     #[must_use]
     pub fn kind(self) -> TargetKind {
         match self {
-            Self::LINUX_X86_64 | Self::LINUX_AARCH64 => TargetKind::Native,
+            Self::LINUX_X86_64 | Self::LINUX_AARCH64 | Self::WINDOWS_X86_64 => TargetKind::Native,
             Self::JAVASCRIPT => TargetKind::JavaScript,
         }
     }
@@ -95,6 +128,7 @@ impl Target {
         match self.os() {
             TargetOs::None => "none",
             TargetOs::Linux => "linux",
+            TargetOs::Windows => "windows",
         }
     }
 
@@ -104,6 +138,7 @@ impl Target {
         match self {
             Self::LINUX_X86_64 => "x86_64-unknown-linux-gnu",
             Self::LINUX_AARCH64 => "aarch64-unknown-linux-gnu",
+            Self::WINDOWS_X86_64 => "x86_64-pc-windows-gnu",
             Self::JAVASCRIPT => "javascript",
         }
     }
@@ -112,7 +147,7 @@ impl Target {
     #[must_use]
     pub fn arch(self) -> TargetArch {
         match self {
-            Self::LINUX_X86_64 => TargetArch::X86_64,
+            Self::LINUX_X86_64 | Self::WINDOWS_X86_64 => TargetArch::X86_64,
             Self::LINUX_AARCH64 => TargetArch::Aarch64,
             Self::JAVASCRIPT => TargetArch::None,
         }
@@ -123,6 +158,7 @@ impl Target {
     pub fn os(self) -> TargetOs {
         match self {
             Self::LINUX_X86_64 | Self::LINUX_AARCH64 => TargetOs::Linux,
+            Self::WINDOWS_X86_64 => TargetOs::Windows,
             Self::JAVASCRIPT => TargetOs::None,
         }
     }
@@ -134,6 +170,7 @@ impl Target {
         match self {
             Self::LINUX_X86_64 => Some("x86_64-unknown-linux-gnu"),
             Self::LINUX_AARCH64 => Some("aarch64-unknown-linux-gnu"),
+            Self::WINDOWS_X86_64 => Some("x86_64-pc-windows-gnu"),
             Self::JAVASCRIPT => None,
         }
     }
@@ -143,7 +180,7 @@ impl Target {
     #[must_use]
     pub fn object_extension(self) -> Option<&'static str> {
         match self {
-            Self::LINUX_X86_64 | Self::LINUX_AARCH64 => Some("o"),
+            Self::LINUX_X86_64 | Self::LINUX_AARCH64 | Self::WINDOWS_X86_64 => Some("o"),
             Self::JAVASCRIPT => None,
         }
     }
@@ -154,6 +191,7 @@ impl Target {
     pub fn executable_extension(self) -> Option<&'static str> {
         match self {
             Self::LINUX_X86_64 | Self::LINUX_AARCH64 => Some(""),
+            Self::WINDOWS_X86_64 => Some("exe"),
             Self::JAVASCRIPT => None,
         }
     }
@@ -163,7 +201,7 @@ impl Target {
     #[must_use]
     pub fn pointer_size(self) -> Option<u64> {
         match self {
-            Self::LINUX_X86_64 | Self::LINUX_AARCH64 => Some(8),
+            Self::LINUX_X86_64 | Self::LINUX_AARCH64 | Self::WINDOWS_X86_64 => Some(8),
             Self::JAVASCRIPT => None,
         }
     }
@@ -171,9 +209,10 @@ impl Target {
     /// Returns the emulator executable used to run this target on the development host.
     ///
     #[must_use]
-    pub fn qemu_binary(self) -> Option<&'static str> {
+    pub fn runner_program(self) -> Option<&'static str> {
         match self {
             Self::LINUX_AARCH64 => Some("qemu-aarch64"),
+            Self::WINDOWS_X86_64 => Some("wine"),
             Self::LINUX_X86_64 | Self::JAVASCRIPT => None,
         }
     }

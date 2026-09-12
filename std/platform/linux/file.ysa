@@ -1,45 +1,135 @@
+builtin :: @import("builtin")
+
+x86_64_flags :: @import("./file_flags_x86_64.ysa")
+
+aarch64_flags :: @import("./file_flags_aarch64.ysa")
+
+file_flags_for_target :: comptime proc() type {
+    match builtin.target.arch {
+        .x86_64 => {
+            return x86_64_flags
+        }
+        .aarch64 => {
+            return aarch64_flags
+        }
+        _ => {
+            @compileError("file flags are unsupported on this architecture")
+        }
+    }
+}
+
+file_flags :: file_flags_for_target()
+
 pub sys :: @import("./arch.ysa").sys
 
-linux_result :: @import("./result.ysa")
+pathname :: @import("./pathname.ysa")
+
+linux_result :: @import("../result.ysa")
 
 pub Timespec :: @import("./types.ysa").Timespec
+
 pub StatBuffer :: sys.StatBuffer
 
 pub Error :: linux_result.Error
 
 pub AT_FDCWD :: -100
+
 pub AT_REMOVEDIR :: 512
 
 pub O_RDONLY :: 0
+
 pub O_WRONLY :: 1
+
 pub O_RDWR :: 2
+
 pub O_CREAT :: 64
+
 pub O_EXCL :: 128
+
 pub O_TRUNC :: 512
+
 pub O_APPEND :: 1024
-pub O_DIRECTORY :: 65536
+
+pub O_DIRECTORY :: file_flags.O_DIRECTORY
 
 pub SEEK_SET :: 0
+
 pub SEEK_CUR :: 1
 
 pub DEFAULT_FILE_MODE :: 420
+
 pub DEFAULT_DIR_MODE :: 493
 
 pub S_IFMT :: 61440
+
 pub S_IFREG :: 32768
+
 pub S_IFDIR :: 16384
+
 pub S_IFLNK :: 40960
 
-pub openat :: proc(dirfd: i32, path: [*]u8, flags: i32, mode: i32) i32 {
-    return sys.openat(dirfd, @ptrCast(^u8, path), flags, mode)
+pub openat :: proc(
+    dirfd: i32,
+    path: string,
+    flags: i32,
+    mode: i32,
+) i32 {
+    storage :: @createAlloc(.stack).alloc(u8, 4096)
+    status :: pathname.encode(path, storage)
+    match status < 0 { true => { return status } false => {} }
+    return sys.openat(dirfd, storage.ptr, flags, mode)
 }
 
-pub read :: proc(fd: i32, out: []mut u8) Error!u64 {
-    return linux_result.count(sys.read(fd, @ptrCast(^mut u8, out.ptr), out.len), out.len)
+pub read :: proc(
+    fd: i32,
+    out: []mut u8,
+) Error!u64 {
+    return linux_result.count(sys.read(fd, out.ptr, out.len), out.len)
 }
 
-pub write :: proc(fd: i32, bytes: []u8) Error!u64 {
-    return linux_result.count(sys.write(fd, @ptrCast(^u8, bytes.ptr), bytes.len), bytes.len)
+pub write :: proc(
+    fd: i32,
+    bytes: []u8,
+) Error!u64 {
+    ; A closed pipe returns broken_pipe without terminating the process.
+    ; Preserve the caller's signal mask and any previously pending SIGPIPE.
+    pipe_signal : u64 = 4096
+    old_mask : mut u64 = 0
+    try linux_result.status(@intCast(i64, sys.rt_sigprocmask(0, ^pipe_signal, ^old_mask, 8)))
+    pending : mut u64 = 0
+    pending_status :: sys.rt_sigpending(^pending, 8)
+    match pending_status < 0 {
+        true => {
+            try linux_result.status(@intCast(i64, sys.rt_sigprocmask(2, ^old_mask, @null(^mut u64), 8)))
+            return linux_result.from_result(@intCast(i64, pending_status))
+        }
+        false => {
+        }
+    }
+    raw :: sys.write(fd, bytes.ptr, bytes.len)
+    match raw == -32 {
+        true => {
+            retained :: pending bOr old_mask
+            match retained bAnd pipe_signal == 0 {
+                true => {
+                    zero :: Timespec.{
+    seconds: 0,
+    nanoseconds: 0,
+}
+                    waiting : bool = true
+                    while waiting {
+                        waiting = sys.rt_sigtimedwait(^pipe_signal, @null(^mut u8), ^zero, 8) == -4
+                    }
+                }
+                false => {
+                }
+            }
+        }
+        false => {
+        }
+    }
+    try linux_result.status(@intCast(i64, sys.rt_sigprocmask(2, ^old_mask, @null(^mut u64), 8)))
+    return linux_result.count(raw, bytes.len)
 }
 
 pub error_from_result :: proc(result: i32) Error {
@@ -54,32 +144,76 @@ pub fsync :: proc(fd: i32) i32 {
     return sys.fsync(fd)
 }
 
-pub lseek :: proc(fd: i32, offset: i64, whence: i32) i64 {
+pub lseek :: proc(
+    fd: i32,
+    offset: i64,
+    whence: i32,
+) i64 {
     return sys.lseek(fd, offset, whence)
 }
 
-pub fstat :: proc(fd: i32, buf: ^mut StatBuffer) i32 {
+pub fstat :: proc(
+    fd: i32,
+    buf: ^mut StatBuffer,
+) i32 {
     return sys.fstat(fd, buf)
 }
 
-pub fstatat :: proc(dirfd: i32, path: [*]u8, buf: ^mut StatBuffer, flags: i32) i32 {
-    return sys.fstatat(dirfd, @ptrCast(^u8, path), buf, flags)
+pub fstatat :: proc(
+    dirfd: i32,
+    path: string,
+    buf: ^mut StatBuffer,
+    flags: i32,
+) i32 {
+    storage :: @createAlloc(.stack).alloc(u8, 4096)
+    status :: pathname.encode(path, storage)
+    match status < 0 { true => { return status } false => {} }
+    return sys.fstatat(dirfd, storage.ptr, buf, flags)
 }
 
-pub mkdirat :: proc(dirfd: i32, path: [*]u8, mode: i32) i32 {
-    return sys.mkdirat(dirfd, @ptrCast(^u8, path), mode)
+pub mkdirat :: proc(
+    dirfd: i32,
+    path: string,
+    mode: i32,
+) i32 {
+    storage :: @createAlloc(.stack).alloc(u8, 4096)
+    status :: pathname.encode(path, storage)
+    match status < 0 { true => { return status } false => {} }
+    return sys.mkdirat(dirfd, storage.ptr, mode)
 }
 
-pub unlinkat :: proc(dirfd: i32, path: [*]u8, flags: i32) i32 {
-    return sys.unlinkat(dirfd, @ptrCast(^u8, path), flags)
+pub unlinkat :: proc(
+    dirfd: i32,
+    path: string,
+    flags: i32,
+) i32 {
+    storage :: @createAlloc(.stack).alloc(u8, 4096)
+    status :: pathname.encode(path, storage)
+    match status < 0 { true => { return status } false => {} }
+    return sys.unlinkat(dirfd, storage.ptr, flags)
 }
 
-pub renameat :: proc(old_dirfd: i32, old_path: [*]u8, new_dirfd: i32, new_path: [*]u8) i32 {
-    return sys.renameat(old_dirfd, @ptrCast(^u8, old_path), new_dirfd, @ptrCast(^u8, new_path))
+pub renameat :: proc(
+    old_dirfd: i32,
+    old_path: string,
+    new_dirfd: i32,
+    new_path: string,
+) i32 {
+    old_storage :: @createAlloc(.stack).alloc(u8, 4096)
+    new_storage :: @createAlloc(.stack).alloc(u8, 4096)
+    old_status :: pathname.encode(old_path, old_storage)
+    match old_status < 0 { true => { return old_status } false => {} }
+    new_status :: pathname.encode(new_path, new_storage)
+    match new_status < 0 { true => { return new_status } false => {} }
+    return sys.renameat(old_dirfd, old_storage.ptr, new_dirfd, new_storage.ptr)
 }
 
-pub getdents64 :: proc(fd: i32, buf: [*]mut u8, count: u64) i64 {
-    return sys.getdents64(fd, @ptrCast(^mut u8, buf), count)
+pub getdents64 :: proc(
+    fd: i32,
+    buf: [*]mut u8,
+    count: u64,
+) i64 {
+    return sys.getdents64(fd, buf, count)
 }
 
 pub stat_mode :: proc(raw: StatBuffer) u32 {
@@ -92,4 +226,45 @@ pub stat_size :: proc(raw: StatBuffer) i64 {
 
 pub zero_stat :: proc() StatBuffer {
     return sys.zero_stat()
+}
+
+pub Pipe :: struct {
+    read_fd : i32,
+    write_fd : i32,
+}
+
+pub pipe :: proc() Error!Pipe {
+    pair : mut Pipe = Pipe.{
+    read_fd: -1,
+    write_fd: -1,
+}
+    try linux_result.status(@intCast(i64, sys.pipe2(^pair.read_fd, 524288)))
+    return pair
+}
+
+
+pub SEEK_END :: 2
+
+pub resize :: proc(fd: i32, length: u64) Error!void {
+    match length > 9223372036854775807 { true => { return Error.invalid_argument } false => {} }
+    return linux_result.status(@intCast(i64, sys.ftruncate(fd, @intCast(i64, length))))
+}
+
+pub read_at :: proc(fd: i32, out: []mut u8, offset: u64) Error!u64 {
+    match offset > 9223372036854775807 { true => { return Error.invalid_argument } false => {} }
+    return linux_result.count(sys.pread64(fd, out.ptr, out.len, @intCast(i64, offset)), out.len)
+}
+
+pub write_at :: proc(fd: i32, bytes: []u8, offset: u64) Error!u64 {
+    match offset > 9223372036854775807 { true => { return Error.invalid_argument } false => {} }
+    flags :: sys.fcntl_getfl(fd)
+    match flags < 0 { true => { return linux_result.from_result(@intCast(i64, flags)) } false => {} }
+    match flags bAnd O_APPEND > 0 { true => { return Error.invalid_argument } false => {} }
+    return linux_result.count(sys.pwrite64(fd, bytes.ptr, bytes.len, @intCast(i64, offset)), bytes.len)
+}
+
+
+pub duplicate :: proc(fd: i32) Error!i32 {
+    raw :: sys.duplicate_cloexec(fd, 3)
+    match raw < 0 { true => { return linux_result.from_result(@intCast(i64, raw)) } false => { return raw } }
 }

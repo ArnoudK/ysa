@@ -1,0 +1,186 @@
+result :: @import("../result.ysa")
+
+pub Error :: result.Error
+
+pub Datagram :: struct {
+    count : u64,
+    address : u32,
+    port : u16,
+}
+
+pub SocketKind :: tag {
+    stream : void,
+    datagram : void,
+}
+
+pub Endpoint :: struct {
+    address : u32,
+    port : u16,
+}
+
+native_socket :: @extern(.c, "ysa_windows_socket", proc(kind: i32) i32)
+
+native_address :: @extern(.c, "ysa_windows_socket_address", proc(fd: i32, address: u32, port: u16, connect: i32) i32)
+
+native_listen :: @extern(.c, "ysa_windows_listen", proc(fd: i32, backlog: u32) i32)
+
+native_accept :: @extern(.c, "ysa_windows_accept", proc(fd: i32) i32)
+
+native_local :: @extern(.c, "ysa_windows_socket_local", proc(fd: i32, address: ^mut u32, port: ^mut u16) i32)
+
+native_nonblocking :: @extern(.c, "ysa_windows_socket_nonblocking", proc(fd: i32, enabled: u32) i32)
+
+native_close :: @extern(.c, "ysa_windows_socket_close", proc(fd: i32) i32)
+
+native_send :: @extern(.c, "ysa_windows_socket_send", proc(fd: i32, bytes: [*]u8, count: u64, address: u32, port: u16, datagram: i32) i64)
+
+native_recv :: @extern(.c, "ysa_windows_socket_recv", proc(fd: i32, bytes: [*]mut u8, count: u64, address: ^mut u32, port: ^mut u16) i64)
+
+descriptor :: proc(value: i32) Error!i32 {
+    match value < 0 {
+        true => {
+            return result.from_result(@intCast(i64, value))
+        }
+        false => {
+            return value
+        }
+    }
+}
+
+pub socket :: proc(kind: SocketKind) Error!i32 {
+    match kind {
+        .stream => {
+            return descriptor(native_socket(1))
+        }
+        .datagram => {
+            return descriptor(native_socket(2))
+        }
+    }
+}
+
+pub bind :: proc(
+    fd: i32,
+    endpoint: Endpoint,
+) Error!void {
+    return result.status(@intCast(i64, native_address(fd, endpoint.address, endpoint.port, 0)))
+}
+
+pub connect :: proc(
+    fd: i32,
+    endpoint: Endpoint,
+) Error!void {
+    return result.status(@intCast(i64, native_address(fd, endpoint.address, endpoint.port, 1)))
+}
+
+pub listen :: proc(
+    fd: i32,
+    backlog: u32,
+) Error!void {
+    return result.status(@intCast(i64, native_listen(fd, backlog)))
+}
+
+pub accept :: proc(fd: i32) Error!i32 {
+    return descriptor(native_accept(fd))
+}
+
+pub local_address :: proc(fd: i32) Error!Endpoint {
+    endpoint : mut Endpoint = Endpoint.{
+    address: 0,
+    port: 0,
+}
+    try result.status(@intCast(i64, native_local(fd, ^endpoint.address, ^endpoint.port)))
+    return endpoint
+}
+
+pub set_nonblocking :: proc(
+    fd: i32,
+    enabled: bool,
+) Error!void {
+    value : u32 = 0
+    match enabled {
+        true => {
+            value = 1
+        }
+        false => {
+        }
+    }
+    return result.status(@intCast(i64, native_nonblocking(fd, value)))
+}
+
+pub close :: proc(fd: i32) Error!void {
+    return result.status(@intCast(i64, native_close(fd)))
+}
+
+pub recv :: proc(
+    fd: i32,
+    out: []mut u8,
+) Error!u64 {
+    return result.count(native_recv(fd, out.ptr, out.len, @null(^mut u32), @null(^mut u16)), out.len)
+}
+
+pub send :: proc(
+    fd: i32,
+    bytes: []u8,
+) Error!u64 {
+    return result.count(native_send(fd, bytes.ptr, bytes.len, 0, 0, 0), bytes.len)
+}
+
+pub receive_from :: proc(
+    fd: i32,
+    out: []mut u8,
+) Error!Datagram {
+    datagram : mut Datagram = Datagram.{
+    count: 0,
+    address: 0,
+    port: 0,
+}
+    datagram.count = try result.count(native_recv(fd, out.ptr, out.len, ^datagram.address, ^datagram.port), out.len)
+    return datagram
+}
+
+pub send_to :: proc(
+    fd: i32,
+    address: u32,
+    port: u16,
+    bytes: []u8,
+) Error!u64 {
+    return result.count(native_send(fd, bytes.ptr, bytes.len, address, port, 1), bytes.len)
+}
+
+
+pub Shutdown :: @import("../socket_options.ysa").Shutdown
+pub BooleanOption :: @import("../socket_options.ysa").BooleanOption
+
+pub shutdown :: proc(fd: i32, direction: Shutdown) Error!void {
+    how : i32 = 0
+    match direction {
+        .read => { how = 0 }
+        .write => { how = 1 }
+        .both => { how = 2 }
+    }
+    return result.status(@intCast(i64, native_shutdown(fd, how)))
+}
+
+option_id :: proc(option: BooleanOption) i32 {
+    match option {
+        .no_delay => { return 0 }
+        .keep_alive => { return 1 }
+        .broadcast => { return 2 }
+    }
+}
+
+pub set_boolean_option :: proc(fd: i32, option: BooleanOption, enabled: bool) Error!void {
+    value : i32 = 0
+    match enabled { true => { value = 1 } false => {} }
+    return result.status(@intCast(i64, native_set_option(fd, option_id(option), value)))
+}
+
+pub boolean_option :: proc(fd: i32, option: BooleanOption) Error!bool {
+    value : mut i32 = 0
+    try result.status(@intCast(i64, native_get_option(fd, option_id(option), ^value)))
+    return value > 0
+}
+
+native_shutdown :: @extern(.c, "ysa_windows_socket_shutdown", proc(fd: i32, how: i32) i32)
+native_set_option :: @extern(.c, "ysa_windows_socket_set_option", proc(fd: i32, option: i32, value: i32) i32)
+native_get_option :: @extern(.c, "ysa_windows_socket_get_option", proc(fd: i32, option: i32, value: ^mut i32) i32)

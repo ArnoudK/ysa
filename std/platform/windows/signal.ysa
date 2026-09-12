@@ -1,0 +1,111 @@
+pub Error :: @import("../../io/model.ysa").Error
+
+pub Mask :: struct {
+    bits : u64,
+}
+
+pub Change :: tag {
+    block : void,
+    unblock : void,
+    replace : void,
+}
+
+pub empty_mask :: proc() Mask {
+    return Mask.{
+    bits: 0,
+}
+}
+
+signal_bit :: proc(signal_number: i32) Error!u64 {
+    match signal_number > 0 {
+        false => {
+            return Error.invalid_argument
+        }
+        true => {
+        }
+    }
+    match signal_number <= 64 {
+        false => {
+            return Error.invalid_argument
+        }
+        true => {
+        }
+    }
+    one : u64 = 1
+    return one bShl @intCast(u64, signal_number - 1)
+}
+
+pub mask_with :: proc(
+    mask: Mask,
+    signal_number: i32,
+) Error!Mask {
+    bit := try signal_bit(signal_number)
+    return Mask.{
+    bits: mask.bits bOr bit,
+}
+}
+
+pub mask_without :: proc(
+    mask: Mask,
+    signal_number: i32,
+) Error!Mask {
+    bit := try signal_bit(signal_number)
+    present : u64 = mask.bits bAnd bit
+    match present == bit {
+        true => {
+            return Mask.{
+    bits: mask.bits bXor bit,
+}
+        }
+        false => {
+            return mask
+        }
+    }
+}
+
+pub mask_contains :: proc(
+    mask: Mask,
+    signal_number: i32,
+) Error!bool {
+    bit := try signal_bit(signal_number)
+    present : u64 = mask.bits bAnd bit
+    return present == bit
+}
+
+; Windows has no POSIX thread signal mask.
+pub current_mask :: proc() Error!Mask {
+    return Error.unsupported
+}
+
+pub update_mask :: proc(
+    change: Change,
+    mask: Mask,
+) Error!Mask {
+    _ = change
+    _ = mask
+    return Error.unsupported
+}
+
+native_raise :: @extern(.c, "raise", proc(signal: i32) i32)
+
+pub raise :: proc(signal: i32) Error!void {
+    match signal {
+        2 => {
+        }
+        6 => {
+        }
+        15 => {
+        }
+        _ => {
+            return Error.unsupported
+        }
+    }
+    match native_raise(signal) {
+        0 => {
+            return
+        }
+        _ => {
+            return Error.unexpected
+        }
+    }
+}

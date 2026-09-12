@@ -39,17 +39,15 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         }
         let wrapped =
             self.mir_function_value(FunctionId(llvm_index(main_id, "main function index")?))?;
-        let wrapper_params = main
-            .locals
-            .iter()
-            .take(main.param_count)
-            .map(|local| self.lower_basic_type(&local.ty))
-            .collect::<Result<Vec<_>, _>>()?;
-        let wrapper_param_types = wrapper_params
-            .iter()
-            .copied()
-            .map(BasicMetadataTypeEnum::from)
-            .collect::<Vec<_>>();
+        // The C boundary uses scalars so host aggregate ABI rules cannot change it.
+        let wrapper_param_types: Vec<BasicMetadataTypeEnum<'ctx>> = if main.param_count == 1 {
+            vec![
+                self.context.i64_type().into(),
+                self.context.ptr_type(AddressSpace::default()).into(),
+            ]
+        } else {
+            Vec::new()
+        };
         let fn_type = match self.lower_return_type(&main.return_type)? {
             Some(return_ty) => return_ty.fn_type(&wrapper_param_types, false),
             None => self
@@ -66,10 +64,23 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         builder.position_at_end(entry);
         let gc_runtime = self.create_entry_gc_runtime(&builder)?;
         self.register_entry_gc_thread(&builder, gc_runtime)?;
-        let mut args = wrapper_function
-            .get_param_iter()
-            .map(Into::into)
-            .collect::<Vec<BasicMetadataValueEnum<'ctx>>>();
+        let mut args: Vec<BasicMetadataValueEnum<'ctx>> = if main.param_count == 1 {
+            let count = wrapper_function
+                .get_nth_param(0)
+                .ok_or_else(|| {
+                    BackendError::InvalidMir("entry wrapper is missing argument count".to_string())
+                })?
+                .into_int_value();
+            let data = wrapper_function
+                .get_nth_param(1)
+                .ok_or_else(|| {
+                    BackendError::InvalidMir("entry wrapper is missing argument data".to_string())
+                })?
+                .into_pointer_value();
+            vec![self.slice_aggregate(&builder, count, data)?.into()]
+        } else {
+            Vec::new()
+        };
         if self.function_uses_gc_hidden_param(main) {
             let gc_runtime = gc_runtime.ok_or_else(|| {
                 BackendError::InvalidMir(format!(
@@ -424,11 +435,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         let Some(wrapper) = self.module.get_function(ENTRY_WRAPPER_NAME) else {
             return Ok(());
         };
-        let wrapper_takes_arguments = wrapper
-            .get_type()
-            .get_param_types()
-            .first()
-            .is_some_and(|ty| ty.is_struct_type());
+        let wrapper_takes_arguments = wrapper.count_params() != 0;
         self.define_kernel_strlen()?;
 
         let i64_ty = self.context.i64_type();
@@ -602,9 +609,8 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
 
             builder.position_at_end(fill_done);
-            let slice = self.slice_aggregate(&builder, count, strings_buffer)?;
             let call = builder
-                .build_call(wrapper, &[slice.into()], "main_call")
+                .build_call(wrapper, &[count.into(), strings_buffer.into()], "main_call")
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
             let value = call
                 .try_as_basic_value()

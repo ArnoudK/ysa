@@ -20,7 +20,6 @@ const DEADLOCK: c_int = 35;
 static NEXT_PUBLIC_HANDLE: AtomicU64 = AtomicU64::new(1);
 
 type ManagedThreadStart = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
-type NativeThreadStart = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 
 struct RegistrationSignal {
     registered: Mutex<bool>,
@@ -32,18 +31,6 @@ struct ThreadStartContext {
     start: ManagedThreadStart,
     arg_address: usize,
     registration: Arc<RegistrationSignal>,
-}
-
-unsafe extern "C" {
-    fn pthread_create(
-        thread: *mut u64,
-        attr: *const c_void,
-        start: Option<NativeThreadStart>,
-        arg: *mut c_void,
-    ) -> c_int;
-    fn pthread_join(thread: u64, result: *mut *mut c_void) -> c_int;
-    fn pthread_self() -> u64;
-    fn pthread_equal(left: u64, right: u64) -> c_int;
 }
 
 /// Starts a native thread and waits until it is registered with `runtime`.
@@ -72,36 +59,22 @@ pub extern "C" fn ysa_gc_spawn_thread(
         registered: Mutex::new(false),
         changed: Condvar::new(),
     });
-    let context = Box::new(ThreadStartContext {
+    let context = ThreadStartContext {
         runtime_address: runtime.addr(),
         start,
         arg_address: arg.addr(),
         registration: Arc::clone(&registration),
-    });
-    let context = Box::into_raw(context).cast::<c_void>();
-    let mut handle = 0;
-    // SAFETY: `out` is non-null, `context` owns a valid boxed start context, and the trampoline
-    // consumes that box exactly once. A failed create does not transfer ownership.
-    let status = unsafe {
-        pthread_create(
-            &raw mut handle,
-            std::ptr::null(),
-            Some(thread_trampoline),
-            context,
-        )
     };
-    if status != 0 {
-        // SAFETY: pthread_create failed, so no native thread can consume the context pointer.
-        drop(unsafe { Box::from_raw(context.cast::<ThreadStartContext>()) });
-        return status;
-    }
+    let Ok(handle) = std::thread::Builder::new().spawn(move || thread_trampoline(&context)) else {
+        return 11;
+    };
     let mut spawned = match runtime_ref.spawned_threads.lock() {
         Ok(spawned) => spawned,
         Err(poisoned) => poisoned.into_inner(),
     };
     spawned.insert(public_handle, handle);
     drop(spawned);
-    // SAFETY: out was validated above and pthread_create initialized handle.
+    // SAFETY: the caller supplies writable output storage, validated as non-null above.
     unsafe { out.write(public_handle) };
 
     let registered = match registration.registered.lock() {
@@ -130,11 +103,10 @@ pub extern "C" fn ysa_gc_join_thread(runtime: *mut c_void, handle: u64) -> c_int
             Ok(spawned) => spawned,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let Some(native_handle) = spawned.get(&handle).copied() else {
+        let Some(native_handle) = spawned.get(&handle) else {
             return INVALID_ARGUMENT;
         };
-        // SAFETY: pthread_self returns the caller identity and native_handle came from pthread_create.
-        if unsafe { pthread_equal(pthread_self(), native_handle) } != 0 {
+        if native_handle.thread().id() == std::thread::current().id() {
             return DEADLOCK;
         }
         spawned.remove(&handle)
@@ -142,22 +114,13 @@ pub extern "C" fn ysa_gc_join_thread(runtime: *mut c_void, handle: u64) -> c_int
     let Some(native_handle) = native_handle else {
         return INVALID_ARGUMENT;
     };
-    // SAFETY: the runtime registry proves this handle came from a successful pthread_create and
-    // remove above grants this call exclusive join ownership.
-    let status = unsafe { pthread_join(native_handle, std::ptr::null_mut()) };
-    if status != 0 {
-        let mut spawned = match runtime.spawned_threads.lock() {
-            Ok(spawned) => spawned,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        spawned.insert(handle, native_handle);
+    match native_handle.join() {
+        Ok(()) => 0,
+        Err(error) => std::panic::resume_unwind(error),
     }
-    status
 }
 
-unsafe extern "C" fn thread_trampoline(context: *mut c_void) -> *mut c_void {
-    // SAFETY: ysa_gc_spawn_thread supplies a uniquely owned Box and pthread calls this entry once.
-    let context = unsafe { Box::from_raw(context.cast::<ThreadStartContext>()) };
+fn thread_trampoline(context: &ThreadStartContext) {
     let runtime = std::ptr::with_exposed_provenance_mut(context.runtime_address);
     register_spawned_thread(runtime);
     {
@@ -170,11 +133,10 @@ unsafe extern "C" fn thread_trampoline(context: *mut c_void) -> *mut c_void {
     }
     crate::ffi::ysa_gc_enter_managed();
     let arg = std::ptr::with_exposed_provenance_mut(context.arg_address);
-    // SAFETY: MIR validation proves this is the code pointer of a GC-enabled procedure with the
-    // exact `(userdata, hidden runtime)` native signature and the runtime remains alive until join.
-    let result = unsafe { (context.start)(arg, runtime) };
+    // SAFETY: MIR validation proves the exact managed entry signature. The caller keeps the
+    // runtime and userdata alive until join completes.
+    unsafe { (context.start)(arg, runtime) };
     unregister_completed_thread(runtime);
-    result
 }
 
 fn register_spawned_thread(runtime_handle: *mut c_void) {

@@ -311,7 +311,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
             return Ok(flag.into());
         }
-        if let Type::Pointer { gc_managed, .. } = ty {
+        if let Type::Pointer { gc_managed, .. } | Type::UnknownArray { gc_managed, .. } = ty {
             let pointer = self
                 .builder
                 .build_int_to_ptr(

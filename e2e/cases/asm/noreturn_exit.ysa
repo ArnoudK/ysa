@@ -5,8 +5,9 @@ pub main :: proc() i64 {
             "movq $$9, %rdi",
             "syscall",
         ],
-        clobber ("rcx"),
-        clobber ("r11"),
-        noreturn,
+        [
+        ],
+        ["rcx", "r11"],
+        [.noreturn],
     )
 }

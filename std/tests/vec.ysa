@@ -1,17 +1,15 @@
 vectors :: @import("../vec.ysa")
 
-testing :: @import("../test.ysa")
-
 assert_value :: proc(
     value: ?i32,
     expected: i32,
 ) void {
     match value {
         Some(actual) => {
-            testing.assert(actual == expected)
+            @assert(actual == expected)
         }
         None => {
-            testing.assert(false)
+            @assert(false)
         }
     }
 }
@@ -23,18 +21,18 @@ test "std.vec grows, mutates, pops, and clears" {
     values.append(30)
     values.append(40)
     values.append(50)
-    testing.assert(values.len == 5)
-    testing.assert(values.at(4) == 50)
+    @assert(values.len == 5)
+    @assert(values.at(4) == 50)
     assert_value(values.get(2), 30)
     items :: values.items_mut()
     items[1] = 22
-    testing.assert(values.items()[1] == 22)
+    @assert(values.items()[1] == 22)
     assert_value(values.pop(), 50)
     values.clear()
-    testing.assert(values.len == 0)
+    @assert(values.len == 0)
     match values.pop() {
         Some(_) => {
-            testing.assert(false)
+            @assert(false)
         }
         None => {
         }

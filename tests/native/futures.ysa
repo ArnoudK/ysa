@@ -1,0 +1,17 @@
+std :: @import("std")
+
+produce :: proc(io: std.io.Io) std.io.Error!u8 {
+    return 7
+}
+
+main :: proc() u8 {
+    alloc :: @createAlloc(.c_alloc)
+    io_value :: std.io.threaded(alloc)
+    future : mut std.io.Future(u8) = std.io.concurrent_value(io_value, u8, produce) catch |err| {
+    return 1
+}
+    result :: std.io.await_value(io_value, u8, ^future) catch |err| {
+    return 2
+}
+    return result - 7
+}

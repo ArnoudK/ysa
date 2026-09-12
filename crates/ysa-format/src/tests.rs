@@ -250,8 +250,8 @@ fn formats_asm_operands_with_quoted_registers_and_is_stable() {
         "    a : mut i64 = 6\n",
         "    b : mut i64 = 7\n",
         "    sum : mut i64 = 0\n",
-        "    @asm([\"movq $1, $0; addq $2, $0\"], out (\"rax\") sum,\n",
-        "        in (\"rdi\") a, in (\"rsi\") b, clobber (\"memory\"))\n",
+        "    @asm([\"movq $1, $0; addq $2, $0\"], [out (\"rax\") sum,\n",
+        "        in (\"rdi\") a, in (\"rsi\") b], [\"memory\"])\n",
         "    return sum - a - b\n",
         "}\n",
     );
@@ -264,7 +264,7 @@ fn formats_asm_operands_with_quoted_registers_and_is_stable() {
         "out (\"rax\") sum,",
         "in (\"rdi\") a,",
         "in (\"rsi\") b,",
-        "clobber (\"memory\"),",
+        "\"memory\",",
     ] {
         assert!(
             formatted.contains(clause),
@@ -276,4 +276,29 @@ fn formats_asm_operands_with_quoted_registers_and_is_stable() {
         formatted, reformatted,
         "formatting asm must be stable across runs"
     );
+}
+
+#[test]
+fn formats_asm_noreturn_option_array() {
+    let source = r#"main :: proc() void { @asm(["ud2"], [], [], [.noreturn]) }"#;
+    let formatted = format_source(source).required();
+    assert!(formatted.contains("[.noreturn],"));
+    assert_eq!(format_source(&formatted).required(), formatted);
+}
+
+#[test]
+fn nested_expression_blocks_keep_their_enclosing_indentation() {
+    let source = "main::proc(){while true {value::read() catch |_| {give Item.{field:3}}}}";
+    let formatted = format_source(source).required();
+    assert_eq!(
+        formatted,
+        "main :: proc() {\n    while true {\n        value :: read() catch |_| {\n            give Item.{\n                field: 3,\n            }\n        }\n    }\n}\n"
+    );
+    assert_eq!(format_source(&formatted).required(), formatted);
+
+    let source =
+        "Box::comptime proc() type {return struct {value:i32,read::proc() i32 {return 0}}}";
+    let formatted = format_source(source).required();
+    assert!(formatted.contains("    return struct {\n        value : i32,\n        read :: proc() i32 {\n            return 0\n        }\n    }"), "{formatted}");
+    assert_eq!(format_source(&formatted).required(), formatted);
 }

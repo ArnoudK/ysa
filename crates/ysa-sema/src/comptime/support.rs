@@ -60,7 +60,7 @@ pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
         syntax::ExprSyntax::Field(base, field) => {
             format!("{}.{}", format_comptime_arg_syntax(base), field.name)
         }
-        syntax::ExprSyntax::Call(callee, args) => {
+        syntax::ExprSyntax::Call(callee, args, _) => {
             format!(
                 "{}({})",
                 format_comptime_arg_syntax(callee),
@@ -292,6 +292,7 @@ pub(super) fn builtin_named_comptime_value(name: &str) -> Option<ComptimeValue> 
         ".javascript" => return Some(ComptimeValue::Enum("javascript".to_string())),
         ".none" => return Some(ComptimeValue::Enum("none".to_string())),
         ".linux" => return Some(ComptimeValue::Enum("linux".to_string())),
+        ".windows" => return Some(ComptimeValue::Enum("windows".to_string())),
         ".x86_64" => return Some(ComptimeValue::Enum("x86_64".to_string())),
         ".aarch64" => return Some(ComptimeValue::Enum("aarch64".to_string())),
         _ => {}

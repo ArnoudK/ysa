@@ -1,0 +1,6 @@
+targets = ["x86_64-linux", "aarch64-linux"]
+status = 0
+stdout = ""
+stderr = ""
+interpreter = false
+interpreter_reason = "Linux pipe and signal syscalls require native execution"

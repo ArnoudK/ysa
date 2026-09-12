@@ -12,3 +12,6 @@ workspace = true
 path = "src/lib.rs"
 crate-type = ["rlib", "staticlib"]
 doctest = false
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_IO", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_WindowsProgramming", "Win32_System_Threading"] }

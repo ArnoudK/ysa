@@ -201,6 +201,14 @@ future_error_code :: proc(err: Error) u8 {
         .connection_refused => { return 13 }
         .connection_reset => { return 14 }
         .in_progress => { return 15 }
+        .not_found => { return 16 }
+        .already_exists => { return 17 }
+        .permission_denied => { return 18 }
+        .not_directory => { return 19 }
+        .is_directory => { return 20 }
+        .directory_not_empty => { return 21 }
+        .no_space => { return 22 }
+        .read_only_filesystem => { return 23 }
     }
 }
 
@@ -222,6 +230,14 @@ future_error_from_code :: proc(code: u8) Error {
         13 => { return Error.connection_refused }
         14 => { return Error.connection_reset }
         15 => { return Error.in_progress }
+        16 => { return Error.not_found }
+        17 => { return Error.already_exists }
+        18 => { return Error.permission_denied }
+        19 => { return Error.not_directory }
+        20 => { return Error.is_directory }
+        21 => { return Error.directory_not_empty }
+        22 => { return Error.no_space }
+        23 => { return Error.read_only_filesystem }
         _ => { return Error.unexpected }
     }
 }

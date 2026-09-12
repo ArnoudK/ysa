@@ -7,7 +7,9 @@ start :: proc() void {
             "mov x0, #0",
             "svc #0",
         ],
-        clobber ("memory"),
-        noreturn,
+        [
+        ],
+        ["memory"],
+        [.noreturn],
     )
 }

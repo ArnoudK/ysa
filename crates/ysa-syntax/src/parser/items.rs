@@ -33,6 +33,12 @@ impl Parser<'_> {
             let expr = self.parse_expr()?;
             return Some(ItemSyntax::Directive(DirectiveSyntax { expr }));
         }
+        if self.at(&TokenKind::Comptime) {
+            self.error_here(
+                "`comptime` is not allowed before the item name; declare a comptime-only procedure as `name :: comptime proc(...)`",
+            );
+            return None;
+        }
         let (name, name_span) = self.expect_ident_with_span("expected item name")?;
         self.expect(TokenKind::DoubleColon, "expected `::` after item name");
         let comptime = if self.at(&TokenKind::Comptime) {
@@ -148,6 +154,13 @@ impl Parser<'_> {
             } else {
                 None
             };
+            if self.at(&TokenKind::Comptime) {
+                self.error_here(
+                    "`comptime` is not allowed before the member name; declare a comptime-only procedure as `name :: comptime proc(...)`",
+                );
+                self.synchronize_brace();
+                break;
+            }
             let Some((member_name, member_name_span)) =
                 self.expect_ident_with_span("expected member name")
             else {
@@ -490,7 +503,9 @@ impl Parser<'_> {
         comptime: bool,
     ) -> ProcSyntax {
         let mut proc = self.parse_proc_signature(name, name_span, comptime);
+        let body_start = self.current_span().start;
         proc.body = self.parse_block();
+        proc.body_span = Some(Span::new(body_start, self.previous_span_end()));
         proc
     }
 
@@ -551,6 +566,7 @@ impl Parser<'_> {
             params,
             params_trailing_comma,
             return_type,
+            body_span: None,
             body: BlockSyntax {
                 statements: Vec::new(),
             },

@@ -1,0 +1,46 @@
+std :: @import("std")
+sys :: std.platform.linux.file.sys
+
+pub run :: proc() i32 {
+    io :: std.io.sync()
+    alloc :: @createAlloc(.c_alloc)
+    bytes :: alloc.alloc(u8, 1)
+    bytes[0] = 42
+    pipe : mut std.file.Pipe = std.file.pipe(io) catch |_| { return 1 }
+    pipe.reader.close(io) catch |_| { return 2 }
+    signal_mask : u64 = 4096
+    old_mask : mut u64 = 0
+    match sys.rt_sigprocmask(0, ^signal_mask, ^old_mask, 8) == 0 { true => {} false => { return 3 } }
+    match sys.kill(sys.getpid(), 13) == 0 { true => {} false => { return 4 } }
+    written : std.file.Error!u64 = pipe.writer.write(io, bytes)
+    match written {
+        .err |err| => { match err { .broken_pipe => {} _ => { return 5 } } }
+        .ok |_| => { return 6 }
+    }
+    pending : mut u64 = 0
+    match sys.rt_sigpending(^pending, 8) == 0 { true => {} false => { return 7 } }
+    match pending bAnd signal_mask == signal_mask { true => {} false => { return 8 } }
+    current : mut u64 = 0
+    match sys.rt_sigprocmask(0, @null(^u64), ^current, 8) == 0 { true => {} false => { return 9 } }
+    match current bAnd signal_mask == signal_mask { true => {} false => { return 10 } }
+    zero :: std.platform.linux.file.Timespec.{ seconds: 0, nanoseconds: 0 }
+    match sys.rt_sigtimedwait(^signal_mask, @null(^mut u8), ^zero, 8) == 13 { true => {} false => { return 11 } }
+    ; Process-directed and thread-directed SIGPIPE can both be pending.
+    draining : bool = true
+    while draining {
+        consumed :: sys.rt_sigtimedwait(^signal_mask, @null(^mut u8), ^zero, 8)
+        match consumed == -11 {
+            true => { draining = false }
+            false => {
+                match consumed == 13 {
+                    true => {}
+                    false => { match consumed == -4 { true => {} false => { return 14 } } }
+                }
+            }
+        }
+    }
+    match sys.rt_sigprocmask(2, ^old_mask, @null(^mut u64), 8) == 0 { true => {} false => { return 12 } }
+    pipe.writer.close(io) catch |_| { return 13 }
+    alloc.free(bytes)
+    return 0
+}

@@ -1,3 +1,6 @@
+pub Stdio :: @import("./process_io.ysa").Stdio
+
+
 pub current :: @import("./current.ysa")
 
 pub backend :: current.process
@@ -22,10 +25,31 @@ pub spawn :: proc(
     executable: string,
     arguments: []string,
     alloc: Allocator,
+    stdio: Stdio,
 ) Error!ProcessId {
-    return backend.spawn(executable, arguments, alloc)
+    return backend.spawn(executable, arguments, alloc, stdio)
 }
 
 pub wait :: proc(process: ProcessId) Error!WaitResult {
-    return backend.waitpid(process)
+    state :: try backend.waitpid(process, true)
+    match state {
+        .pending => { return Error.unexpected }
+        .ready |result| => { return result }
+    }
+}
+
+
+pub inherit_stdio :: proc() Stdio {
+    return Stdio.{ stdin: -2, stdout: -2, stderr: -2 }
+}
+
+
+pub WaitState :: backend.WaitState
+
+pub try_wait :: proc(process: ProcessId) Error!WaitState {
+    return backend.waitpid(process, false)
+}
+
+pub terminate :: proc(process: ProcessId) Error!void {
+    return backend.terminate(process)
 }

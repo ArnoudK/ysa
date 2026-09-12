@@ -17,5 +17,5 @@ pub main :: proc() i32 {
     }
 
     _ = gc.collect()
-    return @intCast(i32, roots[777])
+    return @intCast(i32, roots[777]) - 768
 }

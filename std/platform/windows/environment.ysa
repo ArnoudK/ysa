@@ -1,0 +1,61 @@
+result :: @import("../result.ysa")
+
+pub Error :: result.Error
+
+pub Value :: tag {
+    missing : void,
+    found : []mut u8,
+}
+
+native_get :: @extern(.c, "ysa_windows_env_get", proc(name: [*]u8, length: u64, out: ^mut [*]mut u8, size: ^mut u64) i32)
+
+native_free :: @extern(.c, "ysa_windows_bytes_free", proc(bytes: [*]mut u8, size: u64) void)
+
+native_set :: @extern(.c, "ysa_windows_env_set", proc(name: [*]u8, length: u64, value: [*]u8, size: u64, overwrite: i32) i32)
+
+native_unset :: @extern(.c, "ysa_windows_env_unset", proc(name: [*]u8, length: u64) i32)
+
+pub get :: proc(
+    alloc: Allocator,
+    name: string,
+) Error!Value {
+    bytes : mut [*]mut u8 = @null([*]mut u8)
+    size : mut u64 = 0
+    code :: native_get(name.ptr, name.len, ^bytes, ^size)
+    match code == 1 {
+        true => {
+            return Value.missing{}
+        }
+        false => {
+        }
+    }
+    try result.status(@intCast(i64, code))
+    storage :: alloc.alloc(u8, size)
+    index : u64 = 0
+    while index < size {
+        storage[index] = bytes[index]
+        index = index + 1
+    }
+    native_free(bytes, size)
+    return Value.found{storage}
+}
+
+pub set :: proc(
+    name: string,
+    value: string,
+    overwrite: bool,
+) Error!void {
+    replace : i32 = 0
+    match overwrite {
+        true => {
+            replace = 1
+        }
+        false => {
+        }
+    }
+    return result.status(@intCast(i64, native_set(name.ptr, name.len, value.ptr, value.len, replace)))
+}
+
+pub unset :: proc(name: string) Error!void {
+    return result.status(@intCast(i64, native_unset(name.ptr, name.len)))
+}

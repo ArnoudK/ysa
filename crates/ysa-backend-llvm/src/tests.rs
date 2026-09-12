@@ -447,8 +447,11 @@ fn gc_modules_exit_managed_execution_around_inline_assembly() {
                 result : mut i64 = 0
                 @asm(
                     ["movq %rdi, %rax"],
-                    in ("rdi") value,
-                    out ("rax") result,
+                    [
+                        in ("rdi") value,
+                        out ("rax") result,
+                    ],
+                    [],
                 )
                 return result
             }
@@ -1020,6 +1023,7 @@ fn demo_module() -> MirModule {
                             projections: PlaceProjections::new(),
                         },
                         value: Rvalue::Call {
+                            params: std::sync::Arc::from([Type::I32]),
                             source: SourceInfo {
                                 span: ysa_diagnostics::Span::new(0, 0),
                             },
@@ -1531,11 +1535,33 @@ fn emits_llvm_ir_with_slice_debug_field_metadata() {
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"ptr\""));
 }
 #[test]
+fn unknown_array_pointers_support_inout_assembly() {
+    let source = r#"
+        main :: proc() u8 {
+            byte : mut u8 = 42
+            pointer : mut [*]mut u8 = @ptrCast([*]mut u8, ^byte)
+            @asm(["movq $0, $0"], [inout ("rax") pointer], [])
+            return pointer[0]
+        }
+    "#;
+    let analysis = analyze(&parse(source).module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    assert!(ir.contains("call i64 asm"), "{ir}");
+    assert!(ir.contains("={rax},0"), "{ir}");
+}
+
+#[test]
 fn inout_asm_lowering_uses_output_and_tied_input_constraints() {
     let source = concat!(
         "main :: proc() i64 {\n",
         "    v : mut i64 = 10\n",
-        "    @asm([\"addq $$32, $0\"], inout (\"rax\") v)\n",
+        "    @asm([\"addq $$32, $0\"], [inout (\"rax\") v], [])\n",
         "    return v - 42\n",
         "}\n",
     );
@@ -1571,7 +1597,7 @@ fn asm_template_references_renumber_from_declaration_to_llvm_order() {
         "main :: proc() i64 {\n",
         "    a : mut i64 = 6\n",
         "    sum : mut i64 = 0\n",
-        "    @asm([\"movq $1, $0\"], in (\"rdi\") a, out (\"rax\") sum)\n",
+        "    @asm([\"movq $1, $0\"], [in (\"rdi\") a, out (\"rax\") sum], [])\n",
         "    return sum - 6\n",
         "}\n",
     );
@@ -1599,7 +1625,7 @@ fn asm_operand_registers_must_exist_on_the_target_architecture() {
             _ => "mov $0, #42",
         };
         format!(
-            "main :: proc() i64 {{\n    v : mut i64 = 0\n    @asm([\"{template}\"], out (\"{register}\") v)\n    return v\n}}\n"
+            "main :: proc() i64 {{\n    v : mut i64 = 0\n    @asm([\"{template}\"], [out (\"{register}\") v], [])\n    return v\n}}\n"
         )
     };
     for (target, register, valid) in [
@@ -1731,6 +1757,113 @@ impl<T, E: std::fmt::Debug> RequiredBackendResult<T> for Result<T, E> {
         match self {
             Ok(value) => value,
             Err(error) => panic!("expected successful backend result: {error:?}"),
+        }
+    }
+}
+
+#[test]
+fn kernel_argument_startup_defines_its_allocator_before_use() {
+    let analysis = analyze(
+        &parse("main :: proc(args: []string) i32 { return @intCast(i32, args.len) }").module,
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    for target in [Target::LINUX_X86_64, Target::LINUX_AARCH64] {
+        let ir = emit_llvm_ir(
+            &mir,
+            &CodegenOptions {
+                target,
+                entry: EntryOptions {
+                    wrapper: true,
+                    kernel_start: true,
+                    kernel_runtime: KernelRuntime::Defined,
+                },
+                ..CodegenOptions::default()
+            },
+        )
+        .required();
+        assert!(ir.contains("@ysa_kernel_calloc_raw"));
+        assert!(ir.contains("@ysa_main_entry(i64"));
+    }
+}
+
+#[test]
+fn native_calls_preserve_declared_integer_widths_across_call_sites() {
+    let analysis = analyze(
+        &parse(
+            r#"
+        native :: @extern(.c, "native_widths", proc(value: i32, flag: u16) i32)
+        constant :: proc() i32 { return native(0, 1) }
+        variable :: proc(value: i32, flag: u16) i32 { return native(value, flag) }
+    "#,
+        )
+        .module,
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    for target in [
+        Target::LINUX_X86_64,
+        Target::LINUX_AARCH64,
+        Target::WINDOWS_X86_64,
+    ] {
+        let ir = emit_llvm_ir(
+            &mir,
+            &CodegenOptions {
+                target,
+                ..CodegenOptions::default()
+            },
+        )
+        .required();
+        assert!(ir.contains("declare i32 @native_widths(i32, i16)"), "{ir}");
+        assert!(ir.contains("call i32 @native_widths(i32 0, i16 1)"), "{ir}");
+    }
+}
+
+#[test]
+fn gc_calls_through_native_helpers_support_aggregate_results() {
+    let source = r#"
+        abs :: @extern(.c, "abs", proc(value: i32) i32)
+        Result :: struct { first: i32, second: i64, third: i64 }
+        helper :: proc(value: i32) Result {
+            return Result.{first: abs(value), second: 2, third: 3}
+        }
+        main :: proc() i32 {
+            @withGC()
+            live :: @createGC().allocator().create(i32)
+            live^ = 42
+            result := helper(-1)
+            return live^ + result.first
+        }
+    "#;
+    let analyzed = analyze(&parse(source).module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let mir = lower_to_mir(&analyzed.module).required();
+    for target in [
+        Target::LINUX_X86_64,
+        Target::LINUX_AARCH64,
+        Target::WINDOWS_X86_64,
+    ] {
+        for optimize in [false, true] {
+            let options = CodegenOptions {
+                target,
+                optimize,
+                ..CodegenOptions::default()
+            };
+            let ir = emit_llvm_ir(&mir, &options).required();
+            assert!(ir.contains("__ysa_gc_result"), "{ir}");
+            assert!(!emit_object(&mir, &options).required().is_empty());
         }
     }
 }

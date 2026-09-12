@@ -1,0 +1,129 @@
+std :: @import("std")
+
+missing :: proc(io: std.io.Io) std.io.Error!u8 {
+    dir : mut std.file.Dir = std.file.cwd()
+    file : mut std.file.File = dir.open(io, "ysa-file-errors/missing", std.file.open_read_only()) catch |err| {
+    return err
+}
+    file.close(io) catch |err| {
+    return err
+}
+    return 0
+}
+
+main :: proc() i32 {
+    alloc :: @createAlloc(.c_alloc)
+    io :: std.io.sync()
+    cwd : mut std.file.Dir = std.file.cwd()
+    cwd.make_dir(io, "ysa-file-errors") catch |_| {
+    return 1
+}
+    match missing(io) {
+        .err |err| => {
+            match err {
+                .not_found => {
+                }
+                _ => {
+                    return 2
+                }
+            }
+        }
+        .ok |_| => {
+            return 3
+        }
+    }
+    file : mut std.file.File = cwd.create(io, "ysa-file-errors/file", std.file.create_write_exclusive()) catch |_| {
+    return 4
+}
+    file.close(io) catch |_| {
+    return 5
+}
+    match cwd.create(io, "ysa-file-errors/file", std.file.create_write_exclusive()) {
+        .err |err| => {
+            match err {
+                .already_exists => {
+                }
+                _ => {
+                    return 6
+                }
+            }
+        }
+        .ok |_| => {
+            return 7
+        }
+    }
+    match cwd.open_dir(io, "ysa-file-errors/file") {
+        .err |err| => {
+            match err {
+                .not_directory => {
+                }
+                _ => {
+                    return 8
+                }
+            }
+        }
+        .ok |_| => {
+            return 9
+        }
+    }
+    match cwd.remove_dir(io, "ysa-file-errors") {
+        .err |err| => {
+            match err {
+                .directory_not_empty => {
+                }
+                _ => {
+                    return 10
+                }
+            }
+        }
+        .ok => {
+            return 11
+        }
+    }
+    directory_file : mut std.file.File = cwd.open(io, "ysa-file-errors", std.file.open_directory()) catch |_| {
+    return 12
+}
+    buffer :: alloc.alloc(u8, 1)
+    match directory_file.read(io, buffer) {
+        .err |err| => {
+            match err {
+                .is_directory => {
+                }
+                _ => {
+                    return 13
+                }
+            }
+        }
+        .ok |_| => {
+            return 14
+        }
+    }
+    directory_file.close(io) catch |_| {
+    return 15
+}
+    threaded :: std.io.threaded(alloc)
+    future : mut std.io.Future(u8) = std.io.concurrent_value(threaded, u8, missing) catch |_| {
+    return 16
+}
+    match std.io.await_value(threaded, u8, ^future) {
+        .err |err| => {
+            match err {
+                .not_found => {
+                }
+                _ => {
+                    return 17
+                }
+            }
+        }
+        .ok |_| => {
+            return 18
+        }
+    }
+    cwd.remove_file(io, "ysa-file-errors/file") catch |_| {
+    return 19
+}
+    cwd.remove_dir(io, "ysa-file-errors") catch |_| {
+    return 20
+}
+    return 0
+}

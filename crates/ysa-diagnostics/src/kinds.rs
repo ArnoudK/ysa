@@ -103,7 +103,10 @@ impl DiagnosticKind {
     )]
     pub fn render(&self) -> String {
         match self {
-            Self::InvalidMir { message }
+            Self::UnsupportedTargetFeature { message }
+            | Self::InvalidBuildScript { message }
+            | Self::BuildCheckViolation { message }
+            | Self::InvalidMir { message }
             | Self::InvalidExport { message }
             | Self::InvalidFlags { message }
             | Self::ParseError { message } => message.clone(),

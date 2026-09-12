@@ -269,8 +269,20 @@ fn collect_volatile_store_uses(value: &Rvalue, locals: &mut [bool]) {
     collect_operand_uses(value, locals);
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "rvalue use collection remains exhaustive"
+)]
 fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
     match value {
+        Rvalue::Assert {
+            condition, info, ..
+        } => {
+            collect_operand_uses(condition, locals);
+            for capture in &info.captures {
+                collect_operand_uses(&capture.snapshot, locals);
+            }
+        }
         Rvalue::Use { operand, .. }
         | Rvalue::AtomicInit { value: operand, .. }
         | Rvalue::AtomicLoad {
@@ -428,7 +440,8 @@ fn local_set_contains(locals: &[bool], local: LocalId) -> bool {
 fn rvalue_is_pure(value: &Rvalue) -> bool {
     !matches!(
         value,
-        Rvalue::Call { .. }
+        Rvalue::Assert { .. }
+            | Rvalue::Call { .. }
             | Rvalue::CallPtr { .. }
             | Rvalue::AtomicLoad { .. }
             | Rvalue::AtomicStore { .. }
@@ -445,7 +458,8 @@ fn rvalue_is_pure(value: &Rvalue) -> bool {
 
 fn rvalue_span(value: &Rvalue) -> Span {
     match value {
-        Rvalue::Use { source, .. }
+        Rvalue::Assert { source, .. }
+        | Rvalue::Use { source, .. }
         | Rvalue::AtomicInit { source, .. }
         | Rvalue::AtomicLoad { source, .. }
         | Rvalue::VolatileLoad { source, .. }
@@ -609,6 +623,25 @@ fn remap_rvalue(
     function_name: &str,
 ) -> Result<Rvalue, MirOptimizationError> {
     match value {
+        Rvalue::Assert {
+            source,
+            condition,
+            mut info,
+        } => {
+            for capture in &mut info.captures {
+                capture.snapshot = remap_operand(
+                    capture.snapshot.clone(),
+                    remap,
+                    function_name,
+                    Some(capture.span),
+                )?;
+            }
+            Ok(Rvalue::Assert {
+                source,
+                condition: remap_operand(condition, remap, function_name, Some(source.span))?,
+                info,
+            })
+        }
         value @ (Rvalue::Use { .. }
         | Rvalue::Binary { .. }
         | Rvalue::Compare { .. }
@@ -1035,12 +1068,14 @@ fn remap_call_rvalue(
             abi,
             safepoint,
             args,
+            params,
         } => Rvalue::Call {
             source,
             ty,
             callee,
             abi,
             safepoint,
+            params,
             args: Box::new(
                 args.into_iter()
                     .map(|arg| remap_operand(arg, remap, function_name, span))

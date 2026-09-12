@@ -2,6 +2,7 @@ use crate::{LinkDirectiveKind, Value, comptime::model::ComptimeValue};
 
 pub(super) fn display_comptime_value(value: &ComptimeValue) -> String {
     match value {
+        ComptimeValue::Unit => "void".to_string(),
         ComptimeValue::Type(ty) => ty.display(),
         ComptimeValue::Allocator(allocator) => allocator.display().to_string(),
         ComptimeValue::Enum(value) => format!(".{value}"),

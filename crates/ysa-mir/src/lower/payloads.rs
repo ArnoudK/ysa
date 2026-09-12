@@ -224,7 +224,7 @@ impl<'a> FunctionLowerer<'a, '_> {
 
         let mut none_current = none_block;
         let fallback_value =
-            self.lower_rvalue_as(fallback, Some(payload_ty), &mut none_current, local_ids)?;
+            self.lower_expr_operand_as(fallback, Some(payload_ty), &mut none_current, local_ids)?;
         self.push_statement(
             none_current,
             Statement::Assign {
@@ -233,7 +233,11 @@ impl<'a> FunctionLowerer<'a, '_> {
                     local: result_local,
                     projections: PlaceProjections::new(),
                 },
-                value: fallback_value,
+                value: Rvalue::Use {
+                    source: SourceInfo { span },
+                    ty: payload_ty.clone(),
+                    operand: fallback_value,
+                },
             },
         );
         if !self.is_terminated(none_current) {

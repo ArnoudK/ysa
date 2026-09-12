@@ -1,11 +1,11 @@
 # Test Commands
 
-The platform test runner lives in `xtask` so the logic stays in Rust.
+The `xtask` platform runner coordinates workspace tests and the shared runtime matrix.
 
 ## All Supported Platforms
 
-Run the full host workspace suite and the native driver e2e suite for
-`aarch64-linux` through QEMU:
+Run the host workspace suite, AArch64 driver tests through QEMU, and the
+shared Linux/Windows runtime matrix in debug and release:
 
 ```sh
 cargo run -p xtask -- test-all-platforms
@@ -17,6 +17,14 @@ The command requires:
 - `clang`
 - `aarch64-linux-gnu-gcc`
 - `qemu-aarch64`
+- `x86_64-w64-mingw32-gcc`
+- `wine`
+- `python3`
+
+Install the Rust target `x86_64-pc-windows-gnu` before running the command.
+Builds and test suites use at most 10 threads each.
+See [Native runtime tests](../docs/native-testing.md) for the Docker setup
+and exported tests for native Windows.
 
 The compiler discovers the target runtime from the installed cross toolchain;
 the test task has no sysroot flag or environment-variable override.
@@ -50,7 +58,7 @@ Run all file-based e2e cases on the host target:
 cargo run -p xtask -- e2e
 ```
 
-Run the curated cross-target matrix:
+Run the discovered e2e corpus for both Linux targets:
 
 ```sh
 cargo run -p xtask -- e2e-matrix --target x86_64-linux --target aarch64-linux
@@ -65,7 +73,7 @@ run it repeatedly, requiring the same status and empty output on every run:
 cargo run -p xtask -- gc-stress --iterations 1000
 ```
 
-Native CI runs this gate independently on x86_64 and AArch64 runners.
+The native runtime CI matrix separately checks roots across threads, blocking I/O, and C calls.
 
 ## AArch64 Kernel-Direct Smoke Test
 

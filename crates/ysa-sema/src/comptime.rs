@@ -11,7 +11,7 @@ use crate::builtins::resolve_import_target;
 use crate::comptime::comptime_vm::GeneratedStructLiteral;
 use crate::elaboration::{next_generated_container_id, next_generated_decl_id};
 use crate::syntax_visit::SyntaxVisitor;
-use crate::typecheck::{lower_type, syntax_expr_span};
+use crate::typecheck::syntax_expr_span;
 use crate::{
     AggregateKind, AggregateType, AllocatorKind, Binding, CanonicalPath, ConstHead, Container,
     ContainerId, ContainerKind, DeclHead, DeclId, DeclInfo, DeclTable, DeclaredModule, FieldDecl,
@@ -21,6 +21,7 @@ use crate::{
     Visibility, collect_decl_table,
 };
 
+mod assertion;
 mod comptime_collector;
 #[path = "comptime_vm.rs"]
 mod comptime_vm;
@@ -29,27 +30,31 @@ mod instantiate;
 mod lowering;
 mod model;
 mod support;
+mod type_syntax;
 
 use conversion::{comptime_tag_name, comptime_value_from_semantic_value, display_comptime_value};
 pub use instantiate::instantiate_proc_syntax_with_type_args;
 use instantiate::{
     comptime_arg_display_in_frame, instantiate_const_syntax, instantiate_proc_syntax,
     type_syntax_from_comptime_expr_in_frame, type_syntax_from_comptime_value,
-    type_syntax_to_expr_syntax,
 };
 use lowering::{lower_comptime_body, lower_comptime_expr, lower_comptime_type};
 pub use model::ComptimeModuleInput;
+pub use model::ComptimeValue;
 use model::{
     ComptimeCall, ComptimeCollectionCtx, ComptimeExprIr, ComptimeFieldIr, ComptimeFrame,
     ComptimeInstantiation, ComptimeInstantiations, ComptimeMatchArmIr, ComptimeModuleEnv,
     ComptimeModuleEnvs, ComptimeProcDef, ComptimeStmtIr, ComptimeStructMemberIr, ComptimeTypeIr,
-    ComptimeValue, ComptimeVm, ComptimeVmResult, RegistrationRequestCollector, VmEffect,
+    ComptimeVm, ComptimeVmResult, RegistrationRequestCollector, VmEffect,
 };
 pub(crate) use support::format_comptime_arg_syntax;
 use support::{
     builtin_named_comptime_value, call_provenance, comptime_instantiation_display,
     comptime_proc_param_mode, resolve_named_comptime_value, substitute_this_type,
     vm_effects_to_requests,
+};
+use type_syntax::{
+    display_syntax_path_segments, proc_syntax_from_head, type_syntax_from_semantic_type,
 };
 
 fn lower_comptime_callee(expr: &syntax::ExprSyntax) -> Option<Vec<String>> {
@@ -296,7 +301,7 @@ fn public_comptime_type_path(call: &ComptimeCall<'_>) -> CanonicalPath {
 fn comptime_result_frame(call: &ComptimeCall<'_>) -> ComptimeFrame {
     ComptimeFrame {
         proc_head: call.proc_head.clone(),
-        scope_module: call.caller_module_key.clone(),
+        scope_module: call.proc_head.canonical_path.module.clone(),
         scope_container_id: call.proc_head.container_id,
         locals: call
             .proc_head
@@ -335,6 +340,7 @@ fn module_alias_const_syntax(
                 span: call.call_span,
             })),
             vec![syntax::ExprSyntax::String(import_target, call.call_span)],
+            call.call_span,
         ),
     })
 }
@@ -678,6 +684,78 @@ pub fn collect_link_directives_with_modules(
     }
 }
 
+/// A directly evaluated comptime entry procedure.
+pub struct DirectComptimeEvaluation {
+    /// The procedure result, absent when evaluation failed.
+    pub value: Option<ComptimeValue>,
+    /// Diagnostics produced while evaluating.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Evaluates one comptime procedure with direct `ComptimeValue` arguments.
+///
+/// The procedure must be a `comptime proc`; its parameters receive the supplied
+/// values by position. Module environments cover the declaring module and every
+/// imported module whose members the procedure may reference.
+pub fn evaluate_comptime_proc_with_modules(
+    current: ComptimeModuleInput<'_>,
+    imported: &[ComptimeModuleInput<'_>],
+    proc_syntax: &syntax::ProcSyntax,
+    proc_head: &ProcHead,
+    args: Vec<ComptimeValue>,
+) -> DirectComptimeEvaluation {
+    let mut diagnostics = Vec::new();
+    if !proc_head.comptime || proc_head.params.len() != args.len() {
+        return DirectComptimeEvaluation {
+            value: None,
+            diagnostics: vec![Diagnostic::comptime_proc_could_not_evaluate(
+                proc_head.name.as_ref(),
+                Some(proc_head.source_name.span),
+            )],
+        };
+    }
+    let mut next_decl_id = next_generated_decl_id(current.declared);
+    let mut next_container_id = next_generated_container_id(current.declared);
+    let mut seen_instantiations = ComptimeInstantiations::default();
+    let mut module_envs = ComptimeModuleEnvs::default();
+
+    for input in std::iter::once(current).chain(imported.iter().copied()) {
+        module_envs.insert(
+            input.declared.module_key.clone(),
+            build_comptime_module_env(input, &mut diagnostics),
+        );
+    }
+
+    let mut vm = ComptimeVm::new(
+        &module_envs,
+        &mut seen_instantiations,
+        &mut next_decl_id,
+        &mut next_container_id,
+        &mut diagnostics,
+    );
+
+    let call = ComptimeCall {
+        declared: current.declared,
+        proc_syntax,
+        proc_head,
+        caller_module_key: current.declared.module_key.clone(),
+        arg_type_syntaxes: vec![None; args.len()],
+        arg_displays: args.iter().map(display_comptime_value).collect(),
+        args,
+        call_span: proc_head.source_name.span,
+    };
+    let value = vm
+        .execute_call(&call)
+        .map(|result: ComptimeVmResult| result.value);
+    if value.is_none() && diagnostics.is_empty() {
+        diagnostics.push(Diagnostic::comptime_proc_could_not_evaluate(
+            proc_head.name.as_ref(),
+            Some(proc_head.source_name.span),
+        ));
+    }
+    DirectComptimeEvaluation { value, diagnostics }
+}
+
 fn build_comptime_module_env<'a>(
     input: ComptimeModuleInput<'a>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -866,7 +944,7 @@ fn comptime_decl_const_value(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Value> {
     match expr {
-        syntax::ExprSyntax::Call(callee, args) => match callee.as_ref() {
+        syntax::ExprSyntax::Call(callee, args, _) => match callee.as_ref() {
             syntax::ExprSyntax::Builtin(builtin) if builtin.name == "import" => {
                 let [syntax::ExprSyntax::String(target, span)] = args.as_slice() else {
                     diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
@@ -1021,255 +1099,3 @@ fn resolve_comptime_proc_decl<'a>(
         _ => owner.proc_defs.get(decl.decl_id),
     }
 }
-
-fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
-    let span = Span::new(0, 0);
-    if let Some(kind) = builtin_type_kind(ty) {
-        return Some(syntax::TypeSyntax::Builtin { kind, span });
-    }
-
-    match ty {
-        Type::Slice {
-            element,
-            allocator,
-            zero_terminated,
-            mutable,
-            ..
-        } => Some(syntax::TypeSyntax::Slice {
-            span,
-            allocator: allocator_type_syntax(*allocator, span),
-            zero_terminated: *zero_terminated,
-            mutable: *mutable,
-            element: Box::new(type_syntax_from_semantic_type(element)?),
-        }),
-        Type::UnknownArray {
-            element,
-            allocator,
-            zero_terminated,
-            mutable,
-            ..
-        } => Some(syntax::TypeSyntax::UnknownArray {
-            span,
-            allocator: allocator_type_syntax(*allocator, span),
-            zero_terminated: *zero_terminated,
-            mutable: *mutable,
-            element: Box::new(type_syntax_from_semantic_type(element)?),
-        }),
-        Type::FixedArray { element, len } => Some(syntax::TypeSyntax::FixedArray {
-            span,
-            len: *len,
-            element: Box::new(type_syntax_from_semantic_type(element)?),
-        }),
-        Type::Option(inner) => Some(syntax::TypeSyntax::Option {
-            span,
-            inner: Box::new(type_syntax_from_semantic_type(inner)?),
-        }),
-        Type::ErrorUnion { error, payload } => Some(syntax::TypeSyntax::ErrorUnion {
-            span,
-            error: Box::new(type_syntax_from_semantic_type(error)?),
-            payload: Box::new(type_syntax_from_semantic_type(payload)?),
-        }),
-        Type::Pointer {
-            pointee,
-            allocator,
-            mutable,
-            ..
-        } => Some(syntax::TypeSyntax::Pointer {
-            span,
-            allocator: allocator_type_syntax(*allocator, span),
-            mutable: allocator.is_some() || *mutable,
-            pointee: Box::new(type_syntax_from_semantic_type(pointee)?),
-        }),
-        Type::Proc {
-            params,
-            return_type,
-        } => Some(syntax::TypeSyntax::Proc {
-            span,
-            params: params
-                .iter()
-                .map(|param| syntax::ParamSyntax {
-                    mutable: false,
-                    name: param.name.clone(),
-                    name_span: span,
-                    ty: type_syntax_from_semantic_type(&param.ty).unwrap_or(
-                        syntax::TypeSyntax::Named {
-                            name: "_".to_string(),
-                            span,
-                        },
-                    ),
-                })
-                .collect(),
-            params_trailing_comma: false,
-            return_type: Some(Box::new(type_syntax_from_semantic_type(return_type)?)),
-        }),
-        Type::Aggregate(aggregate) => Some(type_syntax_from_aggregate_name(&aggregate.name, span)),
-        _ => None,
-    }
-}
-
-fn allocator_type_syntax(
-    allocator: Option<AllocatorKind>,
-    span: Span,
-) -> Option<Box<syntax::ExprSyntax>> {
-    allocator.map(|allocator| {
-        Box::new(syntax::ExprSyntax::InferredMember(syntax::NameExprSyntax {
-            name: allocator.display().trim_start_matches('.').to_string(),
-            span,
-        }))
-    })
-}
-
-fn builtin_type_kind(ty: &Type) -> Option<syntax::BuiltinTypeSyntax> {
-    match ty {
-        Type::Type => Some(syntax::BuiltinTypeSyntax::Type),
-        Type::Allocator => Some(syntax::BuiltinTypeSyntax::Allocator),
-        Type::Gc => Some(syntax::BuiltinTypeSyntax::Gc),
-        Type::Abi => Some(syntax::BuiltinTypeSyntax::Abi),
-        Type::Link => Some(syntax::BuiltinTypeSyntax::Link),
-        Type::LinkSet => Some(syntax::BuiltinTypeSyntax::LinkSet),
-        Type::Bool => Some(syntax::BuiltinTypeSyntax::Bool),
-        Type::I8 => Some(syntax::BuiltinTypeSyntax::I8),
-        Type::I16 => Some(syntax::BuiltinTypeSyntax::I16),
-        Type::I32 => Some(syntax::BuiltinTypeSyntax::I32),
-        Type::I64 => Some(syntax::BuiltinTypeSyntax::I64),
-        Type::U8 => Some(syntax::BuiltinTypeSyntax::U8),
-        Type::U16 => Some(syntax::BuiltinTypeSyntax::U16),
-        Type::U32 => Some(syntax::BuiltinTypeSyntax::U32),
-        Type::U64 => Some(syntax::BuiltinTypeSyntax::U64),
-        Type::USize => Some(syntax::BuiltinTypeSyntax::USize),
-        Type::ISize => Some(syntax::BuiltinTypeSyntax::ISize),
-        Type::F32 => Some(syntax::BuiltinTypeSyntax::F32),
-        Type::F64 => Some(syntax::BuiltinTypeSyntax::F64),
-        Type::String => Some(syntax::BuiltinTypeSyntax::String),
-        Type::Unit => Some(syntax::BuiltinTypeSyntax::Unit),
-        Type::Slice { .. }
-        | Type::MemoryOrder
-        | Type::Atomic(_)
-        | Type::UnknownArray { .. }
-        | Type::FixedArray { .. }
-        | Type::Option(_)
-        | Type::ErrorUnion { .. }
-        | Type::Pointer { .. }
-        | Type::Proc { .. }
-        | Type::DynamicProtocol(_)
-        | Type::Aggregate(_)
-        | Type::Flags { .. }
-        | Type::Module(_)
-        | Type::ConstInt
-        | Type::ConstFloat
-        | Type::Unknown => None,
-    }
-}
-
-fn display_syntax_path_segments(segments: &[syntax::NameExprSyntax]) -> String {
-    let mut display = String::new();
-    for (index, segment) in segments.iter().enumerate() {
-        if index > 0 {
-            display.push('.');
-        }
-        display.push_str(&segment.name);
-    }
-    display
-}
-
-fn type_syntax_from_aggregate_name(name: &str, span: Span) -> syntax::TypeSyntax {
-    if let Some((callee, args)) = parse_aggregate_call_syntax(name) {
-        let callee_segments = callee
-            .split('.')
-            .map(|segment| syntax::NameExprSyntax {
-                name: segment.to_string(),
-                span,
-            })
-            .collect::<Vec<_>>();
-        let args = args
-            .into_iter()
-            .filter_map(|arg| {
-                let ty = type_syntax_from_aggregate_name(&arg, span);
-                type_syntax_to_expr_syntax(ty)
-            })
-            .collect::<Vec<_>>();
-        return syntax::TypeSyntax::Call {
-            callee: callee_segments,
-            callee_span: span,
-            args,
-            span,
-        };
-    }
-
-    let segments = name
-        .split('.')
-        .map(|name| syntax::NameExprSyntax {
-            name: name.to_string(),
-            span,
-        })
-        .collect::<Vec<_>>();
-    if segments.len() == 1 {
-        syntax::TypeSyntax::Named {
-            name: name.to_string(),
-            span,
-        }
-    } else {
-        syntax::TypeSyntax::Path { segments, span }
-    }
-}
-
-fn parse_aggregate_call_syntax(name: &str) -> Option<(String, Vec<String>)> {
-    let trimmed = name.trim();
-    if !trimmed.ends_with(')') {
-        return None;
-    }
-    let open_index = trimmed.find('(')?;
-    let callee = trimmed[..open_index].trim();
-    if callee.is_empty() {
-        return None;
-    }
-    let args_text = &trimmed[open_index + 1..trimmed.len() - 1];
-    let args = split_top_level_args(args_text)
-        .into_iter()
-        .map(|arg| arg.trim().to_string())
-        .filter(|arg| !arg.is_empty())
-        .collect::<Vec<_>>();
-    Some((callee.to_string(), args))
-}
-
-fn split_top_level_args(text: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0usize;
-    for (index, ch) in text.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                args.push(text[start..index].to_string());
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-    if start <= text.len() {
-        args.push(text[start..].to_string());
-    }
-    args
-}
-
-fn proc_syntax_from_head(proc: &syntax::ProcSyntax, head: &ProcHead) -> syntax::ProcSyntax {
-    let span = Span::new(0, 0);
-    let mut proc = proc.clone();
-    for (param, head_param) in proc.params.iter_mut().zip(&head.params) {
-        if let Some(ty) = type_syntax_from_semantic_type(&head_param.binding.ty) {
-            param.ty = ty;
-        }
-    }
-    proc.return_type = match type_syntax_from_semantic_type(&head.return_type) {
-        Some(ty) => Some(ty),
-        None if head.return_type == Type::Unit => Some(syntax::TypeSyntax::Named {
-            name: "void".to_string(),
-            span,
-        }),
-        None => proc.return_type,
-    };
-    proc
-}
-
-// `ComptimeVm` methods moved to `comptime_vm.rs`.

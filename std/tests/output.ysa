@@ -8,8 +8,6 @@ json :: @import("../json.ysa")
 
 log :: @import("../log.ysa")
 
-testing :: @import("../test.ysa")
-
 test "std buffer grows, mutates, clears, and formats integers" {
     out : mut buffer.Buffer = buffer.init(@createAlloc(.c_alloc))
     out.append_byte(97)
@@ -19,12 +17,12 @@ test "std buffer grows, mutates, clears, and formats integers" {
     out.reserve(32)
     mutable_bytes :: out.bytes_mut()
     mutable_bytes[0] = 65
-    testing.assert(bytes.equal(out.bytes(), "Abcd"))
+    @assert(bytes.equal(out.bytes(), "Abcd"))
     out.clear()
     format.append_u64(^out, 0)
     out.append_byte(32)
     format.append_u64(^out, 9223372036854775807)
-    testing.assert(bytes.equal(out.bytes(), "0 9223372036854775807"))
+    @assert(bytes.equal(out.bytes(), "0 9223372036854775807"))
     out.deinit()
 }
 
@@ -35,7 +33,7 @@ test "std json escapes strings and writes primitives" {
     json.append_bool(^out, true)
     out.append_byte(32)
     json.append_string(^out, "a\n\"\\")
-    testing.assert(bytes.equal(out.bytes(), "null true \"a\\u000a\\\"\\\\\""))
+    @assert(bytes.equal(out.bytes(), "null true \"a\\u000a\\\"\\\\\""))
     out.deinit()
 }
 
@@ -43,6 +41,6 @@ test "std log prefixes each level" {
     out : mut buffer.Buffer = buffer.init(@createAlloc(.c_alloc))
     log.append(^out, log.Level.debug{}, "debug")
     log.append(^out, log.Level.failure{}, "failed")
-    testing.assert(bytes.equal(out.bytes(), "[D] debug\n[E] failed\n"))
+    @assert(bytes.equal(out.bytes(), "[D] debug\n[E] failed\n"))
     out.deinit()
 }

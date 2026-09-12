@@ -1,7 +1,5 @@
 io :: @import("../io.ysa")
 
-testing :: @import("../test.ysa")
-
 test "std.io buffer reader and writer transfer bytes" {
     alloc :: @createAlloc(.c_alloc)
     source :: alloc.alloc(u8, 3)
@@ -13,28 +11,28 @@ test "std.io buffer reader and writer transfer bytes" {
     reader : mut io.buffers.BufferReader = io.buffer_reader(source)
     writer : mut io.buffers.BufferWriter = io.buffer_writer(destination)
     read :: reader.read(io_value, destination) catch |_| {
-    testing.assert(false)
-    return
-}
-    testing.assert(read == 3)
-    testing.assert(destination[0] == 4)
+        @assert(false)
+        return
+    }
+    @assert(read == 3)
+    @assert(destination[0] == 4)
     written :: writer.write(io_value, source) catch |_| {
-    testing.assert(false)
-    return
-}
-    testing.assert(written == 3)
-    testing.assert(destination[2] == 6)
+        @assert(false)
+        return
+    }
+    @assert(written == 3)
+    @assert(destination[2] == 6)
     alloc.free(destination)
     alloc.free(source)
 }
 
 test "std.io groups start empty and synchronous IO is active" {
     group :: io.group()
-    testing.assert(group.completed == 0)
-    testing.assert(not group.canceled)
+    @assert(group.completed == 0)
+    @assert(not group.canceled)
     io_value :: io.sync()
     io.check_canceled(io_value) catch |_| {
-    testing.assert(false)
-    return
-}
+        @assert(false)
+        return
+    }
 }

@@ -1018,5 +1018,6 @@ fn asm_operand_type_supported(ty: &Type) -> bool {
             | Type::ISize
             | Type::ConstInt
             | Type::Pointer { .. }
+            | Type::UnknownArray { .. }
     )
 }

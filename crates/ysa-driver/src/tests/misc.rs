@@ -23,7 +23,7 @@ fn project_target_key_rejects_non_native_targets_without_panicking() {
 fn default_native_output_path_uses_workspace_out_dir() {
     assert_eq!(
         default_output_path("examples/demo.ysa", Target::LINUX_X86_64).required(),
-        PathBuf::from("out").join("demo")
+        PathBuf::from("out").join("x86_64-linux").join("demo")
     );
 }
 
@@ -31,7 +31,12 @@ fn default_native_output_path_uses_workspace_out_dir() {
 fn default_native_output_paths_reject_inputs_without_file_stems() {
     assert!(default_output_path("/", Target::LINUX_X86_64).is_err());
     assert!(
-        crate::native_link::default_library_output_path("/", NativeLibraryKind::Static).is_err()
+        crate::native_link::default_library_output_path(
+            "/",
+            NativeLibraryKind::Static,
+            Target::LINUX_X86_64
+        )
+        .is_err()
     );
 }
 #[test]
@@ -174,26 +179,30 @@ fn links_alloc_runtime_for_runtime_allocator_values() {
 fn loads_nearest_project_runtime_config() {
     let temp_dir = unique_temp_dir("ysa-driver-config-test").required();
     let project_dir = temp_dir.join("project");
-    let src_dir = project_dir.join("src");
-    fs::create_dir_all(&src_dir).required();
-    let source_path = src_dir.join("main.ysa");
-    fs::write(&source_path, "main :: proc() i32 { return 1 }").required();
+    fs::create_dir_all(&project_dir).required();
     fs::write(
-        project_dir.join("ysa.toml"),
+        project_dir.join("build.ysa"),
         r#"
-            [targets."aarch64-linux".runtime]
-            runner = ["qemu-aarch64"]
+            std :: @import("std")
 
-            [targets."aarch64-linux".link]
-            dynamic_linker = "/lib/ld-linux-aarch64.so.1"
-            "#,
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                return std.build.Graph.{
+                    name: "config_test",
+                    source: "",
+                    tests: "",
+                    executables: [],
+                    library: None,
+                    dependencies: [],
+                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    targets: [std.build.TargetOptions.{target: std.build.Target.aarch64_linux, dynamic_linker: "/lib/ld-linux-aarch64.so.1", runner: ["qemu-aarch64"]}],
+                }
+            }
+        "#,
     )
     .required();
 
-    let config = load_project_config_for_input(source_path.to_str().required())
-        .required()
-        .required();
-    let target = config.targets.get("aarch64-linux").required();
+    let project = resolve_project(&project_dir).required();
+    let target = project.build.targets.get("aarch64-linux").required();
 
     assert_eq!(
         target.runtime.runner.as_ref().required(),
@@ -223,33 +232,6 @@ fn runtime_options_override_project_runtime_config() {
         merged.runner,
         Some(vec!["cli-runner".to_string(), "--flag".to_string()])
     );
-}
-#[test]
-fn rejects_flat_target_toolchain_keys() {
-    let temp_dir = unique_temp_dir("ysa-driver-config-flat-target-test").required();
-    let project_dir = temp_dir.join("project");
-    let src_dir = project_dir.join("src");
-    fs::create_dir_all(&src_dir).required();
-    let source_path = src_dir.join("main.ysa");
-    fs::write(&source_path, "main :: proc() i32 { return 1 }").required();
-    fs::write(
-        project_dir.join("ysa.toml"),
-        r#"
-                [targets."aarch64-linux"]
-                linker = "./toolchains/linker"
-                sysroot = "./toolchains/sysroot"
-                runner = ["qemu-aarch64", "-L", "./toolchains/sysroot"]
-            "#,
-    )
-    .required();
-
-    match load_project_config_for_input(source_path.to_str().required()) {
-        Err(NativeBuildError::Config(message)) => {
-            assert!(message.contains("unknown field"));
-            assert!(message.contains("linker"));
-        }
-        other => panic!("expected config error for flat target keys, got {other:?}"),
-    }
 }
 #[test]
 fn namespaced_target_runtime_config_merges_with_runtime_override() {
@@ -381,12 +363,22 @@ fn loads_build_defaults_from_project_config() {
     let source_path = src_dir.join("main.ysa");
     fs::write(&source_path, "main :: proc() i32 { return 1 }").required();
     fs::write(
-        project_dir.join("ysa.toml"),
+        project_dir.join("build.ysa"),
         r#"
-                [build]
-                default_target = "aarch64-linux"
-                backend = "llvm"
-                profile = "release"
+                std :: @import("std")
+
+                build :: comptime proc(config: std.build.Config) std.build.Graph {
+                    return std.build.Graph.{
+                        name: "build_defaults_test",
+                        source: "",
+                        tests: "",
+                        executables: [],
+                        library: None,
+                        dependencies: [],
+                        defaults: std.build.Defaults.{default_target: std.build.Target.aarch64_linux, backend: "llvm", profile: "release"},
+                        targets: [],
+                    }
+                }
             "#,
     )
     .required();
@@ -404,42 +396,50 @@ fn resolves_project_targets_and_path_dependencies() {
     fs::create_dir_all(project_dir.join("sources/tools")).required();
     fs::create_dir_all(dependency_dir.join("src")).required();
     fs::write(
-        project_dir.join("ysa.toml"),
+        project_dir.join("build.ysa"),
         r#"
-            [package]
-            name = "app"
-            source = "sources"
+            std :: @import("std")
 
-            [[executable]]
-            name = "app"
-            path = "main.ysa"
-
-            [[executable]]
-            name = "inspect"
-            path = "tools/inspect.ysa"
-
-            [library]
-            path = "lib.ysa"
-            soname = "libysa_answer.so.1"
-
-            [dependencies.math]
-            path = "../math"
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                return std.build.Graph.{
+                    name: "app",
+                    source: "sources",
+                    tests: "",
+                    executables: [
+                        std.build.executable("app", "main.ysa"),
+                        std.build.executable("inspect", "tools/inspect.ysa"),
+                    ],
+                    library: Some(std.build.library("lib.ysa", "libysa_answer.so.1")),
+                    dependencies: [std.build.pathDependency("math", "../math")],
+                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    targets: [],
+                }
+            }
         "#,
     )
     .required();
     fs::write(
-        dependency_dir.join("ysa.toml"),
+        dependency_dir.join("build.ysa"),
         r#"
-            [package]
-            name = "math"
+            std :: @import("std")
 
-            [library]
-            path = "lib.ysa"
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                return std.build.Graph.{
+                    name: "math",
+                    source: "",
+                    tests: "",
+                    executables: [],
+                    library: Some(std.build.library("lib.ysa", "")),
+                    dependencies: [],
+                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    targets: [],
+                }
+            }
         "#,
     )
     .required();
 
-    let project = resolve_project_manifest(&project_dir).required();
+    let project = resolve_project(&project_dir).required();
     assert_eq!(project.package_name, "app");
     assert_eq!(project.source_root, project_dir.join("sources"));
     assert_eq!(
@@ -460,7 +460,7 @@ fn resolves_project_targets_and_path_dependencies() {
     );
     let dependency = project.dependencies.get("math").required();
     assert_eq!(dependency.package_name, "math");
-    assert_eq!(dependency.manifest_path, dependency_dir.join("ysa.toml"));
+    assert_eq!(dependency.script_path, dependency_dir.join("build.ysa"));
     assert_eq!(dependency.library_path, dependency_dir.join("src/lib.ysa"));
 
     let lock_path = write_project_lockfile(&project).required();
@@ -488,13 +488,22 @@ fn compiles_explicit_named_package_imports() {
     fs::create_dir_all(math_dir.join("src")).required();
     fs::create_dir_all(util_dir.join("src")).required();
     fs::write(
-        app_dir.join("ysa.toml"),
+        app_dir.join("build.ysa"),
         r#"
-            [package]
-            name = "app"
+            std :: @import("std")
 
-            [dependencies.math]
-            path = "../math"
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                return std.build.Graph.{
+                    name: "app",
+                    source: "",
+                    tests: "",
+                    executables: [],
+                    library: None,
+                    dependencies: [std.build.pathDependency("math", "../math")],
+                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    targets: [],
+                }
+            }
         "#,
     )
     .required();
@@ -510,16 +519,22 @@ fn compiles_explicit_named_package_imports() {
     )
     .required();
     fs::write(
-        math_dir.join("ysa.toml"),
+        math_dir.join("build.ysa"),
         r#"
-            [package]
-            name = "math"
+            std :: @import("std")
 
-            [library]
-            path = "lib.ysa"
-
-            [dependencies.util]
-            path = "../util"
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                return std.build.Graph.{
+                    name: "math",
+                    source: "",
+                    tests: "",
+                    executables: [],
+                    library: Some(std.build.library("lib.ysa", "")),
+                    dependencies: [std.build.pathDependency("util", "../util")],
+                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    targets: [],
+                }
+            }
         "#,
     )
     .required();
@@ -529,13 +544,22 @@ fn compiles_explicit_named_package_imports() {
     )
     .required();
     fs::write(
-        util_dir.join("ysa.toml"),
+        util_dir.join("build.ysa"),
         r#"
-            [package]
-            name = "util"
+            std :: @import("std")
 
-            [library]
-            path = "lib.ysa"
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                return std.build.Graph.{
+                    name: "util",
+                    source: "",
+                    tests: "",
+                    executables: [],
+                    library: Some(std.build.library("lib.ysa", "")),
+                    dependencies: [],
+                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    targets: [],
+                }
+            }
         "#,
     )
     .required();
@@ -564,15 +588,26 @@ fn project_defaults_to_package_named_main_target() {
     let temp_dir = unique_temp_dir("ysa-driver-project-default-target-test").required();
     fs::create_dir_all(temp_dir.join("src")).required();
     fs::write(
-        temp_dir.join("ysa.toml"),
+        temp_dir.join("build.ysa"),
         r#"
-            [package]
-            name = "demo"
+            std :: @import("std")
+
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                return std.build.Graph.{
+                    name: "demo",
+                    source: "",
+                    tests: "",
+                    library: None,
+                    dependencies: [],
+                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    targets: [],
+                }
+            }
         "#,
     )
     .required();
 
-    let project = resolve_project_manifest(&temp_dir).required();
+    let project = resolve_project(&temp_dir).required();
     assert_eq!(project.source_root, temp_dir.join("src"));
     assert_eq!(
         project.executables,
@@ -587,25 +622,38 @@ fn project_rejects_duplicate_executable_names() {
     let temp_dir = unique_temp_dir("ysa-driver-project-duplicate-target-test").required();
     fs::create_dir_all(&temp_dir).required();
     fs::write(
-        temp_dir.join("ysa.toml"),
+        temp_dir.join("build.ysa"),
         r#"
-            [package]
-            name = "demo"
+            std :: @import("std")
 
-            [[executable]]
-            name = "demo"
-            path = "main.ysa"
-
-            [[executable]]
-            name = "demo"
-            path = "other.ysa"
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                return std.build.Graph.{
+                    name: "demo",
+                    source: "",
+                    tests: "",
+                    executables: [
+                        std.build.executable("demo", "main.ysa"),
+                        std.build.executable("demo", "other.ysa"),
+                    ],
+                    library: None,
+                    dependencies: [],
+                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    targets: [],
+                }
+            }
         "#,
     )
     .required();
 
-    match resolve_project_manifest(&temp_dir) {
-        Err(NativeBuildError::Config(message)) => {
-            assert!(message.contains("duplicate executable target `demo`"));
+    match resolve_project(&temp_dir) {
+        Err(NativeBuildError::Diagnostics(diagnostics)) => {
+            assert!(diagnostics.iter().any(|diagnostic| {
+                diagnostic
+                    .message
+                    .contains("duplicate executable target `demo`")
+                    && diagnostic.span.is_some()
+                    && diagnostic.source_path.as_deref() == temp_dir.join("build.ysa").to_str()
+            }));
         }
         other => panic!("expected duplicate executable error, got {other:?}"),
     }
@@ -615,19 +663,31 @@ fn project_rejects_unpinned_git_dependencies() {
     let temp_dir = unique_temp_dir("ysa-driver-project-unpinned-git-test").required();
     fs::create_dir_all(&temp_dir).required();
     fs::write(
-        temp_dir.join("ysa.toml"),
+        temp_dir.join("build.ysa"),
         r#"
-            [package]
-            name = "demo"
+            std :: @import("std")
 
-            [dependencies.math]
-            git = "https://example.invalid/math.git"
-            rev = "main"
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                return std.build.Graph.{
+                    name: "demo",
+                    source: "",
+                    tests: "",
+                    executables: [],
+                    library: None,
+                    dependencies: [std.build.gitDependency(
+                        "math",
+                        "https://example.invalid/math.git",
+                        "main",
+                    )],
+                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    targets: [],
+                }
+            }
         "#,
     )
     .required();
 
-    match resolve_project_manifest(&temp_dir) {
+    match resolve_project(&temp_dir) {
         Err(NativeBuildError::Config(message)) => {
             assert!(message.contains("rev must be a full 40- or 64-digit commit id"));
         }
@@ -640,10 +700,22 @@ fn project_native_build_reuses_content_addressed_objects() {
     let source_dir = temp_dir.join("src");
     fs::create_dir_all(&source_dir).required();
     fs::write(
-        temp_dir.join("ysa.toml"),
+        temp_dir.join("build.ysa"),
         r#"
-            [package]
-            name = "cache_test"
+            std :: @import("std")
+
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                return std.build.Graph.{
+                    name: "cache_test",
+                    source: "",
+                    tests: "",
+                    executables: [],
+                    library: None,
+                    dependencies: [],
+                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    targets: [],
+                }
+            }
         "#,
     )
     .required();
@@ -680,10 +752,22 @@ fn parallel_project_builds_publish_the_same_cache_entries_safely() {
     let source_dir = temp_dir.join("src");
     fs::create_dir_all(&source_dir).required();
     fs::write(
-        temp_dir.join("ysa.toml"),
+        temp_dir.join("build.ysa"),
         r#"
-            [package]
-            name = "parallel_cache_test"
+            std :: @import("std")
+
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                return std.build.Graph.{
+                    name: "parallel_cache_test",
+                    source: "",
+                    tests: "",
+                    executables: [],
+                    library: None,
+                    dependencies: [],
+                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    targets: [],
+                }
+            }
         "#,
     )
     .required();
@@ -788,14 +872,22 @@ fn builds_object_static_and_shared_library_outputs_without_main() {
     let temp_dir = unique_temp_dir("ysa-driver-library-output-test").required();
     fs::create_dir_all(temp_dir.join("src")).required();
     fs::write(
-        temp_dir.join("ysa.toml"),
+        temp_dir.join("build.ysa"),
         r#"
-            [package]
-            name = "library_output"
+            std :: @import("std")
 
-            [library]
-            path = "lib.ysa"
-            soname = "libysa_answer.so.1"
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                return std.build.Graph.{
+                    name: "library_output",
+                    source: "",
+                    tests: "",
+                    executables: [],
+                    library: Some(std.build.library("lib.ysa", "libysa_answer.so.1")),
+                    dependencies: [],
+                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    targets: [],
+                }
+            }
         "#,
     )
     .required();
@@ -1163,10 +1255,22 @@ fn rejects_unknown_llvm_target_config_values() {
     let source_path = src_dir.join("main.ysa");
     fs::write(&source_path, "main :: proc() i32 { return 1 }").required();
     fs::write(
-        project_dir.join("ysa.toml"),
+        project_dir.join("build.ysa"),
         r#"
-                [targets."aarch64-linux".llvm]
-                relocation_model = "weird"
+                std :: @import("std")
+
+                build :: comptime proc(config: std.build.Config) std.build.Graph {
+                    return std.build.Graph.{
+                        name: "llvm_config_test",
+                        source: "",
+                        tests: "",
+                        executables: [],
+                        library: None,
+                        dependencies: [],
+                        defaults: std.build.Defaults.{backend: "", profile: ""},
+                        targets: [std.build.TargetOptions.{target: std.build.Target.aarch64_linux, llvm: std.build.LlvmOptions.{relocation_model: "weird"}}],
+                    }
+                }
             "#,
     )
     .required();
@@ -1178,8 +1282,14 @@ fn rejects_unknown_llvm_target_config_values() {
             ..NativeBuildOptions::default()
         },
     ) {
-        Err(NativeBuildError::Config(message)) => {
-            assert!(message.contains("unknown llvm.relocation_model `weird`"));
+        Err(NativeBuildError::Diagnostics(diagnostics)) => {
+            assert!(diagnostics.iter().any(|diagnostic| {
+                diagnostic
+                    .message
+                    .contains("unknown llvm.relocation_model `weird`")
+                    && diagnostic.span.is_some()
+                    && diagnostic.source_path.as_deref() == project_dir.join("build.ysa").to_str()
+            }));
         }
         other => panic!("expected config error for invalid llvm target config, got {other:?}"),
     }
@@ -2292,12 +2402,12 @@ fn builds_and_runs_kernel_direct_process_spawn() {
                     exited : std.process.Exit = std.process.run_shell(io_value, alloc, "exit 42") catch {
                         return 1
                     }
-                    code : ?u8 = exited.code()
+                    code : ?u32 = exited.code()
                     match code {
                         Some(value) => {
                             match value == 42 {
                                 true => { return 7 }
-                                false => { return value }
+                                false => { return @intCast(u8, value) }
                             }
                         }
                         None => { return 3 }
@@ -2547,4 +2657,151 @@ fn builds_and_runs_kernel_direct_main_with_arguments() {
         .required();
     assert_eq!(output.status.code(), Some(7));
     assert_eq!(output.stdout, b"3:5 4 5 \n");
+}
+
+#[test]
+fn build_graph_rejects_malformed_values_with_source_locations() {
+    let directory = unique_temp_dir("ysa-build-graph-validation").required();
+    fs::create_dir_all(&directory).required();
+    let script_path = directory.join("build.ysa");
+    for (fields, expected) in [
+        (
+            "executables: std.build.executable(\"app\", \"main.ysa\")",
+            "must be an array",
+        ),
+        ("name: 1", "must be a string"),
+        ("defaults: None", "expected a `Defaults` struct"),
+        (
+            "library: std.build.library(\"lib.ysa\", \"\")",
+            "must be an option",
+        ),
+        ("name: \"one\", name: \"two\"", "duplicate"),
+        (
+            "targets: [std.build.TargetOptions.{target: std.build.Target.x86_64_linux}, std.build.TargetOptions.{target: std.build.Target.x86_64_linux}]",
+            "duplicate target",
+        ),
+        (
+            "targets: [std.build.TargetOptions.{target: std.build.Target.typo}]",
+            "unknown `Target` enum member",
+        ),
+    ] {
+        fs::write(&script_path, format!(
+            "std :: @import(\"std\")\n build :: comptime proc(config: std.build.Config) std.build.Graph {{ return std.build.Graph.{{{fields}}} }}"
+        )).required();
+        match resolve_project(&directory) {
+            Err(NativeBuildError::Diagnostics(diagnostics)) => assert!(
+                diagnostics.iter().any(|diagnostic| {
+                    diagnostic.message.contains(expected)
+                        && diagnostic.span.is_some()
+                        && diagnostic.source_path.as_deref() == script_path.to_str()
+                }),
+                "expected {expected}: {diagnostics:?}"
+            ),
+            other => panic!("expected a located diagnostic for {fields}, got {other:?}"),
+        }
+    }
+    fs::remove_dir_all(directory).required();
+}
+
+#[test]
+fn build_graph_empty_target_options_use_documented_defaults() {
+    let directory = unique_temp_dir("ysa-build-empty-options").required();
+    fs::create_dir_all(&directory).required();
+    fs::write(
+        directory.join("build.ysa"),
+        r#"
+        std :: @import("std")
+        build :: comptime proc(config: std.build.Config) std.build.Graph {
+            return std.build.Graph.{
+                name: "app",
+                targets: [std.build.TargetOptions.{target: std.build.Target.x86_64_linux}],
+            }
+        }
+    "#,
+    )
+    .required();
+    let project = resolve_project(&directory).required();
+    let target = project.build.targets.get("x86_64-linux").required();
+    assert_eq!(target.link.dynamic_linker, None);
+    let options = merge_llvm_options(Some(target), &NativeLlvmOptions::default()).required();
+    assert_eq!(options, NativeLlvmOptions::default());
+    fs::remove_dir_all(directory).required();
+}
+
+#[test]
+fn default_project_lockfile_stays_in_project_directory() {
+    let directory = unique_temp_dir("ysa_default_project")
+        .required()
+        .join("app");
+    fs::create_dir_all(&directory).required();
+    let project = resolve_project(&directory).required();
+    assert_eq!(project.script_path, directory.join("build.ysa"));
+    assert_eq!(project.source_root, directory.join("src"));
+    assert_eq!(
+        write_project_lockfile(&project).required(),
+        directory.join("ysa.lock")
+    );
+    fs::remove_dir_all(directory).required();
+}
+
+#[test]
+fn build_script_parse_errors_are_not_ignored() {
+    let directory = unique_temp_dir("ysa-build-parse-error").required();
+    fs::create_dir_all(&directory).required();
+    let script_path = directory.join("build.ysa");
+    fs::write(&script_path, "std :: @import(\"std\")\n build :: comptime proc(config: std.build.Config) std.build.Graph { return std.build.Graph.{} }\ninvalid ::").required();
+    match resolve_project(&directory) {
+        Err(NativeBuildError::Diagnostics(diagnostics)) => {
+            assert!(diagnostics.iter().any(|diagnostic| {
+                diagnostic.span.is_some()
+                    && diagnostic.source_path.as_deref() == script_path.to_str()
+            }));
+        }
+        other => panic!("expected a located parse diagnostic, got {other:?}"),
+    }
+    fs::remove_dir_all(directory).required();
+}
+
+#[test]
+fn concurrent_object_cache_publication_keeps_complete_objects() {
+    let directory = unique_temp_dir("ysa-cache-publication").required();
+    fs::create_dir_all(&directory).required();
+    let cache_path = directory.join("module.o");
+    std::thread::scope(|scope| {
+        for byte in 0..10u8 {
+            let cache_path = &cache_path;
+            scope.spawn(move || {
+                crate::object_cache::publish_cached_object(cache_path, &vec![byte; 4096])
+                    .required();
+            });
+        }
+    });
+    let object = fs::read(&cache_path).required();
+    assert_eq!(object.len(), 4096);
+    assert!(object.iter().all(|byte| *byte == object[0]));
+    assert_eq!(fs::read_dir(&directory).required().count(), 1);
+    fs::remove_dir_all(directory).required();
+}
+
+#[test]
+fn build_script_config_describes_graph_evaluation() {
+    let directory = unique_temp_dir("ysa-build-context").required();
+    fs::create_dir_all(&directory).required();
+    fs::write(
+        directory.join("build.ysa"),
+        r#"
+        std :: @import("std")
+        build :: comptime proc(config: std.build.Config) std.build.Graph {
+            return std.build.Graph.{
+                name: "app",
+                defaults: std.build.Defaults.{default_target: config.target, backend: "llvm", profile: config.profile},
+            }
+        }
+    "#,
+    )
+    .required();
+    let defaults = build_defaults_for_input(directory.to_str().required()).required();
+    assert_eq!(defaults.target, host_target().required());
+    assert_eq!(defaults.profile, BuildProfile::Dev);
+    fs::remove_dir_all(directory).required();
 }

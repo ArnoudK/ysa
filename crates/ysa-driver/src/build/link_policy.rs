@@ -1,9 +1,10 @@
 //! Typed executable startup and shared-library metadata policy.
 
 use std::path::Path;
+use ysa_target::{Target, TargetOs};
 
 use crate::{
-    config::resolve_project_manifest_if_present,
+    config::resolve_project_if_present,
     entry::{freestanding_start, validate_freestanding_entry, validate_native_entry},
     native_link::{shared_library_soname, validate_dynamic_linker},
     source::normalize_path,
@@ -33,7 +34,17 @@ pub(super) fn resolve_executable_startup<'a>(
             "a custom dynamic linker requires kernel-direct linkage (`--nolibc`)".to_string(),
         ));
     }
+    if options.target.os() != TargetOs::Linux && options.link_mode == LinkMode::Kernel {
+        return Err(NativeBuildError::Unsupported(
+            "kernel-direct startup is supported only on Linux".to_string(),
+        ));
+    }
     let mode = if let Some(start) = freestanding_start(main_mir) {
+        if options.target.os() != TargetOs::Linux {
+            return Err(NativeBuildError::Unsupported(
+                "freestanding `_start` is supported only on Linux".to_string(),
+            ));
+        }
         validate_freestanding_entry(start)?;
         StartupMode::Freestanding
     } else {
@@ -92,11 +103,20 @@ pub(super) fn resolve_library_soname(
     kind: NativeLibraryKind,
     link: &NativeLinkOptions,
     output_path: &Path,
+    target: Target,
 ) -> Result<Option<String>, NativeBuildError> {
     if !matches!(kind, NativeLibraryKind::Shared) {
         return Ok(None);
     }
     let project_soname = configured_project_library_soname(input_path)?;
+    if target.os() != TargetOs::Linux {
+        if link.soname.is_some() || project_soname.is_some() {
+            return Err(NativeBuildError::Config(
+                "soname is supported only for ELF shared libraries".to_string(),
+            ));
+        }
+        return Ok(None);
+    }
     shared_library_soname(
         output_path,
         link.soname.as_deref().or(project_soname.as_deref()),
@@ -105,7 +125,7 @@ pub(super) fn resolve_library_soname(
 }
 
 fn configured_project_library_soname(input_path: &str) -> Result<Option<String>, NativeBuildError> {
-    let Some(project) = resolve_project_manifest_if_present(Path::new(input_path))? else {
+    let Some(project) = resolve_project_if_present(Path::new(input_path))? else {
         return Ok(None);
     };
     let Some(library) = project.library else {

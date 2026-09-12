@@ -1,8 +1,9 @@
-model :: @import("../../io/model.ysa")
+model :: @import("../io/model.ysa")
 
 pub Error :: model.Error
 
-; Converts a Linux kernel -errno result into the standard IO error model.
+; Decodes the platform status contract. Linux returns these errno codes directly;
+; Windows runtime shims translate native failures into the same codes.
 pub from_result :: proc(result: i64) Error {
     match result >= 0 {
         true => {
@@ -23,6 +24,33 @@ pub from_result :: proc(result: i64) Error {
 
 pub from_code :: proc(code: i32) Error {
     match code {
+        1 => {
+            return Error.permission_denied
+        }
+        2 => {
+            return Error.not_found
+        }
+        13 => {
+            return Error.permission_denied
+        }
+        17 => {
+            return Error.already_exists
+        }
+        20 => {
+            return Error.not_directory
+        }
+        21 => {
+            return Error.is_directory
+        }
+        28 => {
+            return Error.no_space
+        }
+        30 => {
+            return Error.read_only_filesystem
+        }
+        39 => {
+            return Error.directory_not_empty
+        }
         4 => {
             return Error.interrupted
         }
@@ -47,13 +75,21 @@ pub from_code :: proc(code: i32) Error {
         95 => {
             return Error.unsupported
         }
-        98 => { return Error.address_in_use }
-        104 => { return Error.connection_reset }
+        98 => {
+            return Error.address_in_use
+        }
+        104 => {
+            return Error.connection_reset
+        }
         110 => {
             return Error.timeout
         }
-        111 => { return Error.connection_refused }
-        115 => { return Error.in_progress }
+        111 => {
+            return Error.connection_refused
+        }
+        115 => {
+            return Error.in_progress
+        }
         125 => {
             return Error.canceled
         }

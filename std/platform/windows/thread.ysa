@@ -1,0 +1,25 @@
+pub ThreadAttributes :: opaque
+
+pub create :: @extern(.c, "ysa_windows_thread_create", proc(thread: ^mut u64, attr: ^ThreadAttributes, start: proc(arg: [*]mut u8) [*]mut u8, arg: [*]mut u8) i32, @callbackRetained("start", "arg"))
+
+pub join :: @extern(.c, "ysa_windows_thread_join", proc(thread: u64, result: ^mut [*]mut u8) i32)
+
+current_id :: @extern(.c, "GetCurrentThreadId", proc() u32)
+
+pub self :: proc() u64 {
+    return @intCast(u64, current_id())
+}
+
+pub equal :: proc(
+    left: u64,
+    right: u64,
+) i32 {
+    match left == right {
+        true => {
+            return 1
+        }
+        false => {
+            return 0
+        }
+    }
+}

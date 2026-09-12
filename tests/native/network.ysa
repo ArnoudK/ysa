@@ -1,0 +1,140 @@
+std :: @import("std")
+
+net :: std.platform.net
+
+main :: proc() i32 {
+    alloc :: @createAlloc(.c_alloc)
+    receiver := net.socket(net.SocketKind.datagram{}) catch |_| {
+    return 1
+}
+    net.bind(receiver, net.Endpoint.{
+    address: 2130706433,
+    port: 0,
+}) catch |_| {
+    return 2
+}
+    endpoint := net.local_address(receiver) catch |_| {
+    return 3
+}
+    sender := net.socket(net.SocketKind.datagram{}) catch |_| {
+    return 4
+}
+    bytes :: alloc.alloc(u8, 1)
+    bytes[0] = 42
+    _ = net.send_to(sender, endpoint.address, endpoint.port, bytes) catch |_| {
+    return 5
+}
+    events :: alloc.alloc(std.platform.event.Event, 1)
+    events[0] = std.platform.event.Event.{
+    fd: receiver,
+    events: 1,
+    returned_events: 0,
+}
+    ready := std.platform.event.poll(events, 1000) catch |_| {
+    return 6
+}
+    match ready == 1 {
+        false => {
+            return 7
+        }
+        true => {
+        }
+    }
+    received := net.receive_from(receiver, bytes) catch |_| {
+    return 8
+}
+    match received.count == 1 {
+        false => {
+            return 9
+        }
+        true => {
+        }
+    }
+    match bytes[0] == 42 {
+        false => {
+            return 10
+        }
+        true => {
+        }
+    }
+    net.close(receiver) catch |_| {
+    return 11
+}
+    net.close(sender) catch |_| {
+    return 12
+}
+    resolved := std.platform.dns.resolve_ipv4("localhost") catch |_| {
+    return 13
+}
+    match resolved == 2130706433 {
+        false => {
+            return 14
+        }
+        true => {
+        }
+    }
+    listener := net.socket(net.SocketKind.stream{}) catch |_| {
+    return 15
+}
+    net.bind(listener, net.Endpoint.{
+    address: 2130706433,
+    port: 0,
+}) catch |_| {
+    return 16
+}
+    address := net.local_address(listener) catch |_| {
+    return 17
+}
+    net.listen(listener, 1) catch |_| {
+    return 18
+}
+    client := net.socket(net.SocketKind.stream{}) catch |_| {
+    return 19
+}
+    net.connect(client, address) catch |_| {
+    return 20
+}
+    server := net.accept(listener) catch |_| {
+    return 21
+}
+    _ = net.send(client, bytes) catch |_| {
+    return 22
+}
+    count := net.recv(server, bytes) catch |_| {
+    return 23
+}
+    match count == 1 {
+        false => {
+            return 24
+        }
+        true => {
+        }
+    }
+    net.set_nonblocking(server, true) catch |_| {
+    return 25
+}
+    match net.recv(server, bytes) {
+        .err |err| => {
+            match err {
+                .would_block => {
+                }
+                _ => {
+                    return 26
+                }
+            }
+        }
+        .ok |_| => {
+            return 27
+        }
+    }
+    net.close(client) catch |_| {
+    return 28
+}
+    net.close(server) catch |_| {
+    return 29
+}
+    net.close(listener) catch |_| {
+    return 30
+}
+    return 0
+}

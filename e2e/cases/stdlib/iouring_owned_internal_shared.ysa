@@ -100,7 +100,7 @@ pub run :: proc() i32 {
         }
     }
     null_path :: "/dev/null"
-    null_fd : i32 = file.openat(file.AT_FDCWD, @ptrCast([*]u8, null_path.ptr), file.O_WRONLY, 0)
+    null_fd : i32 = file.openat(file.AT_FDCWD, null_path, file.O_WRONLY, 0)
     match null_fd < 0 {
         true => {
             return fail(^queue, 13)
@@ -109,7 +109,7 @@ pub run :: proc() i32 {
         }
     }
     zero_path :: "/dev/zero"
-    zero_fd : i32 = file.openat(file.AT_FDCWD, @ptrCast([*]u8, zero_path.ptr), file.O_RDONLY, 0)
+    zero_fd : i32 = file.openat(file.AT_FDCWD, zero_path, file.O_RDONLY, 0)
     match zero_fd < 0 {
         true => {
             _ = file.close(null_fd)

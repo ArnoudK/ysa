@@ -7,7 +7,7 @@ use ysa_driver::{
     parse_target_name,
 };
 
-use crate::support::{format_target, repo_root, unique_temp_dir};
+use crate::support::{repo_root, unique_temp_dir};
 
 pub(super) fn run(args: Vec<String>) -> Result<(), String> {
     let mut iterations = 1_000_u64;
@@ -95,7 +95,7 @@ pub(super) fn run(args: Vec<String>) -> Result<(), String> {
     }
     println!(
         "threaded GC stress: {iterations} iteration(s) passed for {}",
-        format_target(target)
+        target.config_name()
     );
     Ok(())
 }

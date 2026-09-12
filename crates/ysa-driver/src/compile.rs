@@ -9,11 +9,11 @@ use ysa_target::Target;
 
 use crate::{
     alloc_metrics::allocation_metrics,
-    config::resolve_project_manifest_if_present,
+    config::resolve_project_if_present,
     source::{
-        load_package_source_graph, load_source_graph, load_source_graph_with_source, normalize_path,
+        load_package_source_graph, load_source_graph, load_test_source_graph, normalize_path,
     },
-    types::{CompileMetrics, CompileOutput, NativeBuildError},
+    types::{CompileMetrics, CompileOutput, NativeBuildError, ProjectManifest},
 };
 
 /// Performs the driver `compile_text` operation.
@@ -97,14 +97,23 @@ fn compile_path_with_target(
             std::env::consts::OS
         ))
     })?;
-    compile_path_source_with_target(&path, None, Some(target), BuiltinRuntime::Hosted)
+    let project = resolve_project_if_present(Path::new(&path))
+        .map_err(|error| native_build_error_as_io(&error))?;
+    compile_path_source_with_target(
+        &path,
+        None,
+        Some(target),
+        BuiltinRuntime::Hosted,
+        project.as_ref(),
+    )
 }
 
 pub(crate) fn compile_path_source_with_target(
     path: &str,
-    root_source: Option<&str>,
+    root_source: Option<(&str, &str)>,
     target: Option<Target>,
     runtime: BuiltinRuntime,
+    project: Option<&ProjectManifest>,
 ) -> Result<CompileOutput, std::io::Error> {
     let allocation_started = allocation_metrics();
     let root_path = normalize_path(Path::new(&path));
@@ -114,10 +123,8 @@ pub(crate) fn compile_path_source_with_target(
     }
     db.set_runtime(runtime);
     let mut visited = HashSet::new();
-    if let Some(project) = resolve_project_manifest_if_present(Path::new(&root_path))
-        .map_err(|error| native_build_error_as_io(&error))?
-    {
-        if let Some(library) = project.library
+    if let Some(project) = project {
+        if let Some(library) = &project.library
             && normalize_path(&library.path) != root_path
         {
             load_package_source_graph(
@@ -128,22 +135,25 @@ pub(crate) fn compile_path_source_with_target(
                 target,
             )?;
         }
-        for (alias, dependency) in project.dependencies {
+        for (alias, dependency) in &project.dependencies {
             load_package_source_graph(
                 &mut db,
                 &dependency.library_path,
-                &package_source_path(&alias),
+                &package_source_path(alias),
                 &mut visited,
                 target,
             )?;
         }
     }
     let source_id = match root_source {
-        Some(source) => {
-            load_source_graph_with_source(&mut db, &root_path, source, &mut visited, target)?
+        Some((source, name)) => {
+            load_test_source_graph(&mut db, &root_path, source, name, &mut visited, target)?
         }
         None => load_source_graph(&mut db, &root_path, &mut visited, target)?,
     };
+    if let Some(project) = project {
+        db.set_project_checks(source_id, project);
+    }
     let source_ids = db.all_source_ids();
     let source = db.source(source_id).clone();
     let syntax = db.parse(source_id).value;
@@ -152,6 +162,9 @@ pub(crate) fn compile_path_source_with_target(
         .iter()
         .flat_map(|source_id| db.diagnostics(*source_id))
         .collect::<Vec<_>>();
+    if !diagnostics.is_empty() {
+        diagnostics.extend(db.source_check_diagnostics(source_id));
+    }
     let mut metrics = CompileMetrics::default();
     let mir = if diagnostics.is_empty() {
         let mir_pipeline_started = Instant::now();

@@ -9,29 +9,54 @@ use crate::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ComptimeValue {
+/// A value that exists at compile time inside the comptime interpreter.
+pub enum ComptimeValue {
+    /// The result of a compile-time operation with no value.
+    Unit,
+    /// A semantic type value.
     Type(Type),
+    /// An allocator policy value.
     Allocator(AllocatorKind),
+    /// An enum member name.
     Enum(String),
+    /// A link directive value.
     Link(LinkDirective),
+    /// A set of link directives.
     LinkSet(Vec<LinkDirective>),
+    /// An integer literal value.
     Int(i64),
+    /// A boolean value.
     Bool(bool),
+    /// A string literal value.
     String(String),
+    /// An array of comptime values.
     Array(Vec<ComptimeValue>),
+    /// A struct value with named fields.
     StructValue(Vec<(String, ComptimeValue)>),
+    /// The `None` member of an option.
     OptionNone,
+    /// The `Some` member of an option with its payload.
     OptionSome(Box<ComptimeValue>),
+    /// The `ok` member of an error union with its payload.
     ErrorOk(Box<ComptimeValue>),
+    /// The `err` member of an error union with its payload.
     ErrorErr(Box<ComptimeValue>),
+    /// A tag variant with an optional payload.
     Variant {
+        /// The declaring aggregate name, when known.
         type_name: Option<String>,
+        /// The variant name.
         name: String,
+        /// The variant payload, when present.
         payload: Option<Box<ComptimeValue>>,
     },
+    /// A generated struct type produced by a comptime procedure.
     StructLiteral {
+        /// The generated field declarations.
         fields: Vec<FieldDecl>,
+        /// The generated member items.
         items: Vec<syntax::ItemSyntax>,
+        /// The source span of the literal.
         span: Span,
     },
 }
@@ -60,6 +85,12 @@ pub(super) struct ComptimeMatchArmIr {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ComptimeExprIr {
+    Assert {
+        condition: Box<ComptimeExprIr>,
+        text: String,
+        message: Option<Box<ComptimeExprIr>>,
+        span: Span,
+    },
     Int(i64),
     Bool(bool),
     String(String),
@@ -90,7 +121,12 @@ pub(super) enum ComptimeExprIr {
         members: Vec<ComptimeStructMemberIr>,
         span: Span,
     },
-    CompareEq(Box<ComptimeExprIr>, Box<ComptimeExprIr>),
+    Compare(
+        Box<ComptimeExprIr>,
+        syntax::BinaryOpSyntax,
+        Box<ComptimeExprIr>,
+        Span,
+    ),
     Neg(Box<ComptimeExprIr>),
     Not(Box<ComptimeExprIr>),
 }
@@ -185,6 +221,8 @@ pub(super) struct ComptimeCall<'a> {
 }
 
 pub(super) struct ComptimeVm<'a, 'b> {
+    pub(super) assertion_captures: Option<Vec<(String, ComptimeValue)>>,
+    pub(super) assertion_stack: Vec<(String, ModuleKey, Span)>,
     pub(super) module_envs: &'a ComptimeModuleEnvs<'a>,
     pub(super) seen_instantiations: &'b mut ComptimeInstantiations,
     pub(super) next_decl_id: &'b mut u32,

@@ -1,0 +1,7 @@
+sys :: @import("./arch.ysa").sys
+result :: @import("../result.ysa")
+pub Error :: result.Error
+
+pub read :: proc(out: []mut u8) Error!u64 {
+    return result.count(sys.getrandom(out.ptr, out.len, 0), out.len)
+}

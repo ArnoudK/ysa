@@ -2,7 +2,7 @@ use smallvec::SmallVec;
 use ysa_diagnostics::Span;
 use ysa_sema::{AllocatorKind, BinaryOp, Type};
 
-use crate::{BasicBlockId, FunctionId, LocalId};
+use crate::{AssertionInfo, BasicBlockId, FunctionId, LocalId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// MIR representation of `SourceInfo`.
@@ -167,6 +167,15 @@ pub enum AtomicRmwOp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// MIR alternatives for `Rvalue`.
 pub enum Rvalue {
+    /// Checks a condition using snapshots taken during its evaluation.
+    Assert {
+        /// Assertion call location.
+        source: SourceInfo,
+        /// Evaluated boolean condition.
+        condition: Operand,
+        /// Diagnostic metadata and optional captured values.
+        info: Box<AssertionInfo>,
+    },
     /// The `Use` alternative.
     Use {
         /// The `source` operand.
@@ -476,6 +485,8 @@ pub enum Rvalue {
         safepoint: bool,
         /// The `args` operand.
         args: Box<CallOperands>,
+        /// Declared runtime parameter types, retained when constants have no intrinsic width.
+        params: std::sync::Arc<[Type]>,
     },
     /// The `CallPtr` alternative.
     CallPtr {
@@ -536,7 +547,8 @@ impl Rvalue {
     #[must_use]
     pub fn source(&self) -> &SourceInfo {
         match self {
-            Self::Use { source, .. }
+            Self::Assert { source, .. }
+            | Self::Use { source, .. }
             | Self::AtomicInit { source, .. }
             | Self::AtomicLoad { source, .. }
             | Self::AtomicStore { source, .. }
@@ -597,7 +609,8 @@ impl Rvalue {
             | Self::ProtocolCall { ty, .. } => ty.clone(),
             Self::Compare { .. } | Self::Not { .. } => Type::Bool,
             Self::SliceIndex { element_ty, .. } => element_ty.clone(),
-            Self::MemCopy { .. }
+            Self::Assert { .. }
+            | Self::MemCopy { .. }
             | Self::MemSet { .. }
             | Self::VolatileStore { .. }
             | Self::AtomicStore { .. }

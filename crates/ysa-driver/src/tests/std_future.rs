@@ -801,9 +801,11 @@ fn builds_and_runs_imported_std_platform_event_poll() {
                     events[0] = std.platform.event.Event.{
                         fd: -1,
                         events: 0,
-                        revents: 3,
+                        returned_events: 3,
                     }
-                    count :: std.platform.event.poll(events, 0)
+                    count :: std.platform.event.poll(events, 0) catch |err| {
+                        return 1
+                    }
                     match count == 0 {
                         true => {
                             return 7

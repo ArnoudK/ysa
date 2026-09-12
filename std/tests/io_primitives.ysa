@@ -1,24 +1,22 @@
 limits :: @import("../io/limit.ysa")
 
-testing :: @import("../test.ysa")
-
 times :: @import("../io/time.ysa")
 
 test "std.io limits compose and slice safely" {
-    testing.assert(limits.min_int(limits.unlimited(), 8) == 8)
-    testing.assert(limits.min_int(limits.limited(3), 8) == 3)
-    testing.assert(limits.slice(limits.limited(2), "abcd").len == 2)
+    @assert(limits.min_int(limits.unlimited(), 8) == 8)
+    @assert(limits.min_int(limits.limited(3), 8) == 3)
+    @assert(limits.slice(limits.limited(2), "abcd").len == 2)
     match limits.to_int(limits.min(limits.limited(4), limits.limited(7))) {
         Some(value) => {
-            testing.assert(value == 4)
+            @assert(value == 4)
         }
         None => {
-            testing.assert(false)
+            @assert(false)
         }
     }
     match limits.subtract(limits.limited(4), 5) {
         Some(_) => {
-            testing.assert(false)
+            @assert(false)
         }
         None => {
         }
@@ -27,8 +25,8 @@ test "std.io limits compose and slice safely" {
 
 test "std.io time converts clocks and nanoseconds" {
     value :: times.timespec_from_nanoseconds(2500000001)
-    testing.assert(value.seconds == 2)
-    testing.assert(value.nanoseconds == 500000001)
-    testing.assert(times.clock_id(times.Clock.real{}) == 0)
-    testing.assert(times.empty_timespec().seconds == 0)
+    @assert(value.seconds == 2)
+    @assert(value.nanoseconds == 500000001)
+    @assert(times.clock_id(times.Clock.real{}) == 0)
+    @assert(times.empty_timespec().seconds == 0)
 }

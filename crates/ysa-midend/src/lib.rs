@@ -1,5 +1,6 @@
-//! MIR optimization passes.
+//! MIR optimization and shared runtime analysis.
 
+pub mod effects;
 mod optimize;
 
 #[cfg(test)]

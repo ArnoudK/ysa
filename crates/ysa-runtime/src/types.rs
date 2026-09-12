@@ -20,6 +20,8 @@ impl Default for RuntimeConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Runtime alternatives for `RuntimeErrorKind`.
 pub enum RuntimeErrorKind {
+    /// An assertion report already contains its source location and trace.
+    Assertion(String),
     /// The `Overflow` alternative.
     Overflow {
         /// Arithmetic operation that overflowed.
@@ -87,6 +89,7 @@ impl RuntimeError {
     #[must_use]
     pub fn render(&self, source: Option<&SourceFile>) -> String {
         let message = match &self.kind {
+            RuntimeErrorKind::Assertion(report) => return report.clone(),
             RuntimeErrorKind::Overflow { op } => {
                 format!("panic: checked arithmetic overflow in `{op}`")
             }

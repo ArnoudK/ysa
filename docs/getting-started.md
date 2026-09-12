@@ -11,7 +11,7 @@ ysa check
 ysa run
 ```
 
-`ysa init` creates `ysa.toml` and `src/main.ysa`. Development builds are the
+`ysa init` creates `build.ysa` and `src/main.ysa`. Development builds are the
 default and retain source locations and debug information. Format and test the
 whole package before publishing an artifact:
 
@@ -24,20 +24,26 @@ ysa build --profile dev -o build/hello-debug
 
 ## Add a dependency
 
-Dependencies are explicit manifest entries. Add a local package that exposes a
-`[library]` target:
+Dependencies are declared in `build.ysa`. Add a local package:
 
-```toml
-[dependencies.math]
-path = "../math"
+```ysa
+build :: comptime proc(config: std.build.Config) std.build.Graph {
+    return std.build.Graph.{
+        name: "hello",
+        source: "src",
+        dependencies: [
+            std.build.pathDependency("math", "../math"),
+        ],
+    }
+}
 ```
 
 Or pin a Git dependency to a full commit identifier:
 
-```toml
-[dependencies.codec]
-git = "https://example.com/codec.git"
-rev = "0123456789abcdef0123456789abcdef01234567"
+```ysa
+dependencies: [
+    std.build.gitDependency("codec", "https://example.com/codec.git", "0123456789abcdef0123456789abcdef01234567"),
+],
 ```
 
 Import the dependency explicitly in source:
@@ -52,19 +58,41 @@ downstream projects select dependency revisions.
 
 ## Cross-build
 
-Build both supported Linux targets with the LLVM backend. A cross linker and
-the target runtime must be installed for AArch64:
+Build Linux and Windows targets with the LLVM backend. Install the cross-toolchain for each target:
 
 ```text
 ysa build --target x86_64-linux --profile release -o build/hello-x86_64
 ysa build --target aarch64-linux --profile release -o build/hello-aarch64
+ysa build --target x86_64-windows --profile release -o build/hello.exe
+ysa run --target x86_64-windows
 ```
 
 Run target binaries on native machines. A project can configure an explicit
-runner for development and CI. QEMU is a supplemental AArch64 runner.
+runner for development and CI. The default cross-target runners are QEMU for AArch64 Linux and Wine for Windows.
+
+Windows builds require `x86_64-w64-mingw32-gcc` on `PATH`. Windows runs also require `wine`.
+Install the Windows Rust target for programs that use GC, arenas, or native standard-library services:
+
+```text
+rustup target add x86_64-pc-windows-gnu
+```
+
+The repository includes a runnable project with all three targets:
+
+```text
+ysa run examples/multi_target --target x86_64-linux
+ysa run examples/multi_target --target x86_64-windows
+```
+
+This example returns the number of program arguments as its exit code.
+
+The compiler currently runs on Linux hosts. Windows supports native executables, C calls, objects, static libraries, and DLLs.
+Windows also supports GC, arena allocation, files, networking, clocks, environment access, processes, and threads.
+Path helpers recognize Windows drive roots, UNC paths, and both directory separators.
+POSIX signal masks and Linux kernel-direct startup remain Linux-specific.
 
 Native libraries belong in source through `@link`, `@systemLibrary`,
-`@objectFile`, or `@libraryFile`. The manifest intentionally has no raw linker,
+`@objectFile`, or `@libraryFile`. The build script intentionally has no raw linker,
 sysroot, or search-path escape hatch. See
 [Projects and Packages](projects-and-packages.md) and
 [Native Linking](native-linking.md) for the complete reference.

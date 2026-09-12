@@ -4,36 +4,7 @@ use super::{
     Type, Value, syntax,
 };
 
-pub(crate) fn syntax_expr_span(expr: &syntax::ExprSyntax) -> Span {
-    match expr {
-        syntax::ExprSyntax::Int(_, span)
-        | syntax::ExprSyntax::Float(_, span)
-        | syntax::ExprSyntax::Bool(_, span)
-        | syntax::ExprSyntax::String(_, span)
-        | syntax::ExprSyntax::ArrayValue(_, span)
-        | syntax::ExprSyntax::StructType(_, span)
-        | syntax::ExprSyntax::StructValue(_, _, span)
-        | syntax::ExprSyntax::FlagsValue(_, _, span)
-        | syntax::ExprSyntax::AddressOf(_, span)
-        | syntax::ExprSyntax::Deref(_, span)
-        | syntax::ExprSyntax::TagValue(_, _, span)
-        | syntax::ExprSyntax::Index(_, _, span)
-        | syntax::ExprSyntax::SliceRange { span, .. }
-        | syntax::ExprSyntax::Not(_, span)
-        | syntax::ExprSyntax::Try(_, span)
-        | syntax::ExprSyntax::OrElse(_, _, span)
-        | syntax::ExprSyntax::Catch { span, .. }
-        | syntax::ExprSyntax::Neg(_, span)
-        | syntax::ExprSyntax::Binary(_, _, _, span) => *span,
-        syntax::ExprSyntax::Type(ty) => syntax_type_span(ty),
-        syntax::ExprSyntax::Name(name) | syntax::ExprSyntax::InferredMember(name) => name.span,
-        syntax::ExprSyntax::Builtin(name) => name.span,
-        syntax::ExprSyntax::Field(_, field) => field.span,
-        syntax::ExprSyntax::Call(callee, args) => args
-            .last()
-            .map_or_else(|| syntax_expr_span(callee), syntax_expr_span),
-    }
-}
+pub(crate) use syntax::syntax_expr_span;
 
 pub(crate) fn syntax_type_span(ty: &syntax::TypeSyntax) -> Span {
     match ty {

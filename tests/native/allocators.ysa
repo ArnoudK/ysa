@@ -1,0 +1,30 @@
+std :: @import("std")
+
+collector :: @import("./collector.ysa")
+
+managed :: proc() i32 {
+    @withGC()
+    gc :: @createGC()
+    alloc :: gc.allocator()
+    live :: alloc.create(i32)
+    live^ = 42
+    dead :: alloc.create(i32)
+    dead^ = 7
+    reclaimed :: collector.collect()
+    match reclaimed > 0 {
+        false => {
+            return 99
+        }
+        true => {
+        }
+    }
+    return live^
+}
+
+main :: proc() i32 {
+    arena :: @createAlloc(.arena_alloc)
+    values :: arena.alloc(i32, 2)
+    values[0] = managed()
+    values[1] = 2
+    return values[0] + values[1] - 44
+}

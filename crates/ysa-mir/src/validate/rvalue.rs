@@ -60,6 +60,10 @@ fn validate_indirect_call_rvalue(
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "rvalue dispatch is exhaustive in one place"
+)]
 pub(crate) fn validate_rvalue(
     module: &MirModule,
     function: &MirFunction,
@@ -68,6 +72,51 @@ pub(crate) fn validate_rvalue(
     span: Option<Span>,
 ) -> Result<(), MirValidationError> {
     match value {
+        Rvalue::Assert {
+            condition, info, ..
+        } => {
+            validate_operand(module, function, block, condition, span)?;
+            validate_operand_has_type(module, function, block, condition, &Type::Bool, span)?;
+            if info.captures.len() > ysa_diagnostics::assertion::ASSERT_CAPTURE_LIMIT {
+                return Err(block_error(
+                    module,
+                    function,
+                    block,
+                    span,
+                    "assertion capture limit exceeded",
+                ));
+            }
+            if info
+                .report
+                .as_ref()
+                .is_some_and(|report| report.capture_labels.len() != info.captures.len())
+            {
+                return Err(block_error(
+                    module,
+                    function,
+                    block,
+                    span,
+                    "assertion source labels do not match captures",
+                ));
+            }
+            for capture in &info.captures {
+                validate_operand(
+                    module,
+                    function,
+                    block,
+                    &capture.snapshot,
+                    Some(capture.span),
+                )?;
+                validate_operand_has_type(
+                    module,
+                    function,
+                    block,
+                    &capture.snapshot,
+                    &Type::Option(std::sync::Arc::new(capture.ty.clone())),
+                    Some(capture.span),
+                )?;
+            }
+        }
         Rvalue::Use { ty, operand, .. } => {
             validate_operand(module, function, block, operand, span)?;
             validate_operand_has_type(module, function, block, operand, ty, span)?;
@@ -116,8 +165,12 @@ pub(crate) fn validate_rvalue(
             validate_memory_rvalue(module, function, block, value, span)?;
         }
         Rvalue::Call {
-            ty, callee, args, ..
-        } => validate_direct_call(module, function, block, callee, args, ty, span)?,
+            ty,
+            callee,
+            args,
+            params,
+            ..
+        } => validate_direct_call(module, function, block, callee, (args, params), ty, span)?,
         Rvalue::CallPtr { .. } => {
             validate_indirect_call_rvalue(module, function, block, value, span)?;
         }

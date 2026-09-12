@@ -48,7 +48,7 @@ matching. The module is generated from the requested target and is never read
 from the host file system.
 
 Relative imports must begin with `.` and end in `.ysa`. A bare identifier names
-a dependency declared in `ysa.toml`. Declaring a dependency never imports it.
+a dependency declared in `build.ysa`. Declaring a dependency never imports it.
 The same canonical module has one identity even when referenced more than once.
 
 Declarations are private to their defining module by default. Prefix a
@@ -170,6 +170,61 @@ in last-in-first-out order whenever that block exits, including `return` and
 error propagation. A return value is evaluated and retained before cleanup
 runs. Control transfer out of a deferred block (`return`, `try`, `break`,
 `continue`, or `give`) is invalid.
+
+## Assertions
+
+Use `@assert(condition)` or `@assert(condition, "message")` to check an invariant.
+The condition must be `bool`. The optional message must be a compile-time string.
+The result type is `void`. Assertions remain active in release builds.
+
+```ysa
+check :: proc(index: u64, count: u64) void {
+    @assert(index < count, "index must fit")
+}
+```
+
+Native and interpreter reports include the condition, message, source path,
+line, column, procedure, and captured values with their types.
+Columns count Unicode characters from one. The compiler resolves report text
+from the original source, including imported and generated procedures.
+
+The compiler captures variables, projections, and call results during normal
+evaluation. Each occurrence runs once, in the normal evaluation order.
+Skipped expressions are marked `<not evaluated>`.
+Pointer snapshots retain the pointer value. They do not copy the referenced
+storage. Slices show their length without reading their elements.
+Strings show up to 128 bytes of their contents at report time.
+
+Each assertion captures at most 64 expressions. A larger condition produces
+a compiler error. Reports limit aggregate nesting to three levels and elements
+to eight. Truncation is marked. Strings escape non-printable bytes, quotes,
+and backslashes as `\xNN`. Floats use exact hexadecimal notation, such as
+`0x1.8000000000000p0` for 1.5. Pointers show addresses or interpreter identities.
+Formatting reads only active tagged payloads. It does not inspect untagged union storage.
+
+Native reports use operating-system output directly, without libc, application
+allocators, user formatters, or application locks. Failure requests process exit
+status 134 and skips YSA `defer` blocks. Output is best effort.
+An output error does not resume the program. Operating-system signals can
+interrupt reporting before the exit request.
+
+The interpreter stops with a runtime error. Compile-time evaluation produces
+a located compiler diagnostic with captured names and values.
+Compile-time call labels currently use `callee(...)` instead of the original
+argument text. They do not yet include value types or skipped-expression entries.
+
+Native traces contain the assertion frame and one caller return address.
+They explicitly report a partial trace. Full native unwinding and symbol lookup
+remain planned. Optimization can inline or remove caller frames, so the address
+does not always identify the immediate YSA caller.
+Interpreter and compile-time traces contain at most 32 frames.
+Imported interpreter frames and compile-time call sites use source byte offsets.
+
+Conditions permit ordinary procedure calls and their effects.
+Effect checks for predicates remain planned in the
+[TigerStyle roadmap](roadmap-tigerstyle.md). TigerStyle predicates must avoid
+observable effects. Applications must keep referenced string storage valid
+until the condition and any failure report finish.
 
 ## Options and errors
 
@@ -564,9 +619,10 @@ start :: proc() void {
             "xorl %edi, %edi",
             "syscall",
         ],
-        clobber ("rcx"),
-        clobber ("r11"),
-        noreturn,
+        [
+        ],
+        ["rcx", "r11"],
+        [.noreturn],
     )
 }
 ```
@@ -610,14 +666,21 @@ sum : mut i64 = 0
         "movq $1, $0",
         "addq $2, $0",
     ],
-    out ("rax") sum,
-    in ("rdi") a,
-    in ("rsi") b,
-    clobber ("memory"),
+    [
+        out ("rax") sum,
+        in ("rdi") a,
+        in ("rsi") b,
+    ],
+    ["memory"],
 )
 ```
 
-The template is an array of AT&T-syntax instruction strings for the target
+`@asm(instructions, operands, clobbers)` requires three compile-time arrays.
+An optional fourth array specifies options: `[.noreturn]`.
+Use `[]` when an operand or clobber array is empty.
+Separate array entries and arguments with commas. Trailing commas are allowed.
+
+The template is an array of instruction strings for the target
 assembler, joined with newlines into one template. `$0`, `$1`, ...
 refer to operands in declaration order; `$$` produces a literal `$`. Each
 operand declares a direction and one pointer-width general-purpose register:
@@ -627,9 +690,11 @@ operand declares a direction and one pointer-width general-purpose register:
 - `inout ("reg") place` reads the place before and writes it back after.
 
 Operands are normalized to pointer-width integers in registers. Booleans widen
-to zero and one; pointers pass as their raw address. `clobber` names additional
+to zero and one; pointers and unknown arrays pass as their raw address.
+Unknown arrays support `in`, `out`, and `inout` operands.
+The clobber array names additional
 destroyed registers or the `memory` pseudo-clobber so the optimizer knows what
-the assembly may change. `noreturn` states that control never returns; the
+the assembly may change. The `.noreturn` option states that control never returns; the
 assembly then ends its basic block and code after it is unreachable.
 
 Registers are validated against the selected architecture (for example,

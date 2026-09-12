@@ -1,6 +1,6 @@
 pub sys :: @import("./arch.ysa").sys
 
-linux_result :: @import("./result.ysa")
+linux_result :: @import("../result.ysa")
 
 pub Error :: linux_result.Error
 
@@ -553,29 +553,252 @@ pub get :: proc(
     return Value.missing{}
 }
 
+Stdio :: @import("../process_io.ysa").Stdio
+
+Pipe :: @import("./file.ysa").Pipe
+
+copy_stdio :: proc(fd: i32) Error!i32 {
+    match fd == -2 {
+        true => {
+            return -2
+        }
+        false => {
+        }
+    }
+    match fd < 0 {
+        true => {
+            return Error.invalid_argument
+        }
+        false => {
+        }
+    }
+    raw :: sys.duplicate_cloexec(fd, 3)
+    match raw < 0 {
+        true => {
+            return linux_result.from_result(@intCast(i64, raw))
+        }
+        false => {
+            return raw
+        }
+    }
+}
+
+close_stdio :: proc(stdio: Stdio) void {
+    match stdio.stdin >= 0 {
+        true => {
+            _ = sys.close(stdio.stdin)
+        }
+        false => {
+        }
+    }
+    match stdio.stdout >= 0 {
+        true => {
+            _ = sys.close(stdio.stdout)
+        }
+        false => {
+        }
+    }
+    match stdio.stderr >= 0 {
+        true => {
+            _ = sys.close(stdio.stderr)
+        }
+        false => {
+        }
+    }
+}
+
+redirect :: proc(
+    source: i32,
+    destination: i32,
+) i32 {
+    match source == -2 {
+        true => {
+            return 0
+        }
+        false => {
+        }
+    }
+    return sys.dup3(source, destination, 0)
+}
+
+; After fork, use only raw syscalls and stack storage. No allocator or runtime locks.
+child_failure :: proc(
+    fd: i32,
+    code: i32,
+) void {
+    bytes : [*]u8 = @ptrCast([*]u8, ^code)
+    sent : u64 = 0
+    while sent < 4 {
+        count :: sys.write(fd, @ptrCast([*]u8, ^bytes[sent]), 4 - sent)
+        match count > 0 {
+            true => {
+                sent = sent + @intCast(u64, count)
+            }
+            false => {
+                match count == -4 {
+                    true => {
+                    }
+                    false => {
+                        sys.exit_group(127)
+                        return
+                    }
+                }
+            }
+        }
+    }
+    sys.exit_group(127)
+}
+
 pub fork_execve :: proc(
     path: ^u8,
     arguments: ^mut u8,
+    stdio: Stdio,
 ) Error!u32 {
+    copies : mut Stdio = Stdio.{
+    stdin: -2,
+    stdout: -2,
+    stderr: -2,
+}
+    copies.stdin = try copy_stdio(stdio.stdin)
+    copies.stdout = copy_stdio(stdio.stdout) catch |err| {
+    close_stdio(copies)
+    return err
+}
+    copies.stderr = copy_stdio(stdio.stderr) catch |err| {
+    close_stdio(copies)
+    return err
+}
+    pair : mut Pipe = Pipe.{
+    read_fd: -1,
+    write_fd: -1,
+}
+    created :: sys.pipe2(^pair.read_fd, 524288)
+    match created < 0 {
+        true => {
+            close_stdio(copies)
+            return linux_result.from_result(@intCast(i64, created))
+        }
+        false => {
+        }
+    }
+    match pair.write_fd < 3 {
+        true => {
+            moved :: sys.duplicate_cloexec(pair.write_fd, 3)
+            match moved < 0 {
+                true => {
+                    _ = sys.close(pair.read_fd)
+                    _ = sys.close(pair.write_fd)
+                    close_stdio(copies)
+                    return linux_result.from_result(@intCast(i64, moved))
+                }
+                false => {
+                    _ = sys.close(pair.write_fd)
+                    pair.write_fd = moved
+                }
+            }
+        }
+        false => {
+        }
+    }
     environment_lock()
     base : ^mut u8 = environment_base()
     raw :: sys.fork()
     match raw == 0 {
         true => {
-            _ = sys.execve(path, arguments, base)
-            sys.exit_group(127)
+            _ = sys.close(pair.read_fd)
+            input :: redirect(copies.stdin, 0)
+            match input < 0 {
+                true => {
+                    child_failure(pair.write_fd, input)
+                    return Error.unexpected
+                }
+                false => {
+                }
+            }
+            output :: redirect(copies.stdout, 1)
+            match output < 0 {
+                true => {
+                    child_failure(pair.write_fd, output)
+                    return Error.unexpected
+                }
+                false => {
+                }
+            }
+            error_output :: redirect(copies.stderr, 2)
+            match error_output < 0 {
+                true => {
+                    child_failure(pair.write_fd, error_output)
+                    return Error.unexpected
+                }
+                false => {
+                }
+            }
+            failure :: sys.execve(path, arguments, base)
+            child_failure(pair.write_fd, failure)
             return Error.unexpected
         }
         false => {
         }
     }
     environment_unlock()
+    close_stdio(copies)
+    _ = sys.close(pair.write_fd)
     match raw < 0 {
         true => {
+            _ = sys.close(pair.read_fd)
             return linux_result.from_result(@intCast(i64, raw))
         }
         false => {
-            return @intCast(u32, raw)
         }
     }
+    failure : mut i32 = 0
+    bytes : [*]mut u8 = @ptrCast([*]mut u8, ^failure)
+    received : u64 = 0
+    reading : bool = true
+    while reading {
+        count :: sys.read(pair.read_fd, @ptrCast([*]mut u8, ^bytes[received]), 4 - received)
+        match count > 0 {
+            true => {
+                received = received + @intCast(u64, count)
+                reading = received < 4
+            }
+            false => {
+                match count == -4 {
+                    true => {
+                    }
+                    false => {
+                        reading = false
+                        match count < 0 {
+                            true => {
+                                failure = @intCast(i32, count)
+                            }
+                            false => {
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    _ = sys.close(pair.read_fd)
+    match failure == 0 {
+        true => {
+            match received == 0 {
+                true => {
+                    return @intCast(u32, raw)
+                }
+                false => {
+                    failure = -5
+                }
+            }
+        }
+        false => {
+        }
+    }
+    status : mut i32 = 0
+    waiting : bool = true
+    while waiting {
+        waiting = sys.wait4(raw, ^status, 0) == -4
+    }
+    return linux_result.from_result(@intCast(i64, failure))
 }

@@ -2,10 +2,9 @@
 
 use crate::Parser;
 use crate::ast::{
-    AsmOperandDirection, AsmOperandSyntax, AsmStatementSyntax, AssignSyntax, BindingSyntax,
-    BlockSyntax, ForBindingSyntax, ForSourceSyntax, ForSyntax, MatchArmSyntax, MatchPatternSyntax,
-    MatchSyntax, PlaceProjectionSyntax, PlaceSyntax, StmtSyntax, StructPatternFieldSyntax,
-    WhileSyntax,
+    AssignSyntax, BindingSyntax, BlockSyntax, ForBindingSyntax, ForSourceSyntax, ForSyntax,
+    MatchArmSyntax, MatchPatternSyntax, MatchSyntax, PlaceProjectionSyntax, PlaceSyntax,
+    StmtSyntax, StructPatternFieldSyntax, WhileSyntax,
 };
 use crate::lexer::TokenKind;
 use ysa_diagnostics::{Diagnostic, Span};
@@ -448,138 +447,6 @@ impl Parser<'_> {
             root,
             root_span,
             projections,
-        })
-    }
-
-    /// Parses the `[line, ...]` assembly template array.
-    fn parse_asm_template_lines(&mut self) -> Option<(Vec<String>, Span)> {
-        self.expect(
-            TokenKind::LBracket,
-            "expected `[` with template lines after `@asm`",
-        );
-        let mut template_lines = Vec::new();
-        loop {
-            self.skip_newlines();
-            if self.at(&TokenKind::RBracket) || self.at(&TokenKind::Eof) {
-                break;
-            }
-            if self.at(&TokenKind::Comma) {
-                self.bump();
-                continue;
-            }
-            let (line, _) =
-                self.expect_string_with_span("expected assembly template line string")?;
-            template_lines.push(line);
-            if !self.at(&TokenKind::Comma)
-                && !self.at(&TokenKind::Newline)
-                && !self.at(&TokenKind::RBracket)
-            {
-                self.error_here("expected `,` between template lines");
-                return None;
-            }
-        }
-        let close_span = self.current_span();
-        self.skip_newlines();
-        self.expect(TokenKind::RBracket, "expected `]` to end template lines");
-        Some((template_lines, close_span))
-    }
-
-    fn parse_asm_statement(&mut self) -> Option<AsmStatementSyntax> {
-        let builtin_span = self.current_span();
-        self.bump();
-        self.expect(TokenKind::LParen, "expected `(` after `@asm`");
-        self.skip_newlines();
-        let (template_lines, template_span) = self.parse_asm_template_lines()?;
-        let mut operands = Vec::new();
-        let mut clobbers: Vec<(String, Span)> = Vec::new();
-        let mut noreturn = false;
-        loop {
-            self.skip_newlines();
-            if self.at(&TokenKind::RParen) || self.at(&TokenKind::Eof) {
-                break;
-            }
-            if self.at(&TokenKind::Comma) {
-                self.bump();
-                continue;
-            }
-            let clause_span = self.current_span();
-            let clause = match self.current_kind() {
-                TokenKind::Ident => self.current_name(),
-                TokenKind::Builtin => self.current_builtin_name(),
-                _ => {
-                    self.error_here(
-                        "expected `in`, `out`, `inout`, `clobber`, or `noreturn` in `@asm`",
-                    );
-                    return None;
-                }
-            };
-            match clause.as_str() {
-                "noreturn" => {
-                    noreturn = true;
-                    self.bump();
-                }
-                "clobber" => {
-                    self.bump();
-                    self.expect(TokenKind::LParen, "expected `(` after `clobber`");
-                    loop {
-                        self.skip_newlines();
-                        if self.at(&TokenKind::RParen) {
-                            break;
-                        }
-                        let (register, register_span) =
-                            self.expect_string_with_span("expected register name string")?;
-                        clobbers.push((register, register_span));
-                        if self.at(&TokenKind::Comma) {
-                            self.bump();
-                            continue;
-                        }
-                        break;
-                    }
-                    self.expect(TokenKind::RParen, "expected `)` after clobber list");
-                }
-                direction @ ("in" | "out" | "inout") => {
-                    self.bump();
-                    self.expect(TokenKind::LParen, "expected `(` after operand direction");
-                    let (register, register_span) =
-                        self.expect_string_with_span("expected register name string")?;
-                    self.expect(TokenKind::RParen, "expected `)` after register name");
-                    let value = self.parse_expr()?;
-                    operands.push(AsmOperandSyntax {
-                        direction: match direction {
-                            "in" => AsmOperandDirection::In,
-                            "out" => AsmOperandDirection::Out,
-                            _ => AsmOperandDirection::InOut,
-                        },
-                        register,
-                        register_span,
-                        value,
-                    });
-                }
-                _ => {
-                    self.error_at(
-                        clause_span,
-                        "expected `in`, `out`, `inout`, `clobber`, or `noreturn` in `@asm`",
-                    );
-                    return None;
-                }
-            }
-            if !self.at(&TokenKind::Comma)
-                && !self.at(&TokenKind::Newline)
-                && !self.at(&TokenKind::RParen)
-            {
-                self.error_at(clause_span, "expected `,` between `@asm` clauses");
-                return None;
-            }
-        }
-        self.expect(TokenKind::RParen, "expected `)` after `@asm` clauses");
-        let span_end = self.previous_span_end();
-        Some(AsmStatementSyntax {
-            template_lines,
-            template_span,
-            operands,
-            clobbers,
-            noreturn,
-            span: Span::new(builtin_span.start, span_end),
         })
     }
 }

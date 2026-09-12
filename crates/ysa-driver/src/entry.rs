@@ -83,36 +83,17 @@ pub(crate) fn validate_native_entry(mir: &MirModule) -> Result<(), NativeBuildEr
 }
 
 pub(crate) fn build_entry_shim(main: &MirFunction) -> Result<String, NativeBuildError> {
-    let arg_prefix = if main.param_count == 1 {
-        "#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\ntypedef struct { uint64_t len; const void *ptr; } ysa_string;\ntypedef struct { uint64_t len; const ysa_string *ptr; } ysa_slice_string;\n"
-    } else {
-        ""
-    };
-    let source = match main.return_type {
-        Type::Unit => format!(
-            "{arg_prefix}{decl}\nint main(int argc, char **argv) {{\n{setup}    {ENTRY_WRAPPER_NAME}({call_args});\n    return 0;\n}}\n",
-            decl = entry_decl(main, "void"),
-            setup = entry_setup(main),
-            call_args = entry_call_args(main),
-        ),
-        Type::Bool => format!(
-            "{arg_prefix}#include <stdbool.h>\n{decl}\nint main(int argc, char **argv) {{\n{setup}    _Bool value = {ENTRY_WRAPPER_NAME}({call_args});\n    return value ? 0 : 1;\n}}\n",
-            decl = entry_decl(main, "_Bool"),
-            setup = entry_setup(main),
-            call_args = entry_call_args(main),
-        ),
-        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::ISize => format!(
-            "{arg_prefix}{decl}\nint main(int argc, char **argv) {{\n{setup}    long long value = {ENTRY_WRAPPER_NAME}({call_args});\n    return (int)value;\n}}\n",
-            decl = entry_decl(main, "long long"),
-            setup = entry_setup(main),
-            call_args = entry_call_args(main),
-        ),
-        Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::USize => format!(
-            "{arg_prefix}{decl}\nint main(int argc, char **argv) {{\n{setup}    unsigned long long value = {ENTRY_WRAPPER_NAME}({call_args});\n    return (int)value;\n}}\n",
-            decl = entry_decl(main, "unsigned long long"),
-            setup = entry_setup(main),
-            call_args = entry_call_args(main),
-        ),
+    let return_ty = match main.return_type {
+        Type::Unit => "void",
+        Type::Bool => "_Bool",
+        Type::I8 => "int8_t",
+        Type::I16 => "int16_t",
+        Type::I32 => "int32_t",
+        Type::I64 | Type::ISize => "int64_t",
+        Type::U8 => "uint8_t",
+        Type::U16 => "uint16_t",
+        Type::U32 => "uint32_t",
+        Type::U64 | Type::USize => "uint64_t",
         ref other => {
             return Err(NativeBuildError::Unsupported(format!(
                 "native entry shim for `main` returning `{}` is not implemented yet",
@@ -120,12 +101,32 @@ pub(crate) fn build_entry_shim(main: &MirFunction) -> Result<String, NativeBuild
             )));
         }
     };
-    Ok(source)
+    let call = format!("{ENTRY_WRAPPER_NAME}({})", entry_call_args(main));
+    let invoke = if main.return_type == Type::Unit {
+        format!("    {call};\n")
+    } else {
+        format!("    {return_ty} value = {call};\n")
+    };
+    let status = match main.return_type {
+        Type::Unit => "0",
+        Type::Bool => "value ? 0 : 1",
+        _ => "(int)value",
+    };
+    let cleanup = if main.param_count == 1 {
+        "    free(items);\n"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\ntypedef struct {{ uint64_t len; const void *ptr; }} ysa_string;\n{}\nint main(int argc, char **argv) {{\n{}{invoke}{cleanup}    return {status};\n}}\n",
+        entry_decl(main, return_ty),
+        entry_setup(main),
+    ))
 }
 
 fn entry_decl(main: &MirFunction, return_ty: &str) -> String {
     if main.param_count == 1 {
-        format!("extern {return_ty} {ENTRY_WRAPPER_NAME}(ysa_slice_string args);")
+        format!("extern {return_ty} {ENTRY_WRAPPER_NAME}(uint64_t count, const ysa_string *items);")
     } else {
         format!("extern {return_ty} {ENTRY_WRAPPER_NAME}(void);")
     }
@@ -133,12 +134,16 @@ fn entry_decl(main: &MirFunction, return_ty: &str) -> String {
 
 fn entry_setup(main: &MirFunction) -> &'static str {
     if main.param_count == 1 {
-        "    int count = argc > 0 ? argc - 1 : 0;\n    ysa_string *items = count > 0 ? (ysa_string *)malloc(sizeof(ysa_string) * (size_t)count) : NULL;\n    for (int i = 0; i < count; ++i) {\n        items[i].len = (uint64_t)strlen(argv[i + 1]);\n        items[i].ptr = argv[i + 1];\n    }\n    ysa_slice_string args = { (uint64_t)count, items };\n"
+        "    int count = argc > 0 ? argc - 1 : 0;\n    ysa_string *items = count > 0 ? (ysa_string *)malloc(sizeof(ysa_string) * (size_t)count) : NULL;\n    if (count > 0 && items == NULL) { fputs(\"YSA: cannot allocate argument storage\\n\", stderr); return 1; }\n    for (int i = 0; i < count; ++i) {\n        items[i].len = (uint64_t)strlen(argv[i + 1]);\n        items[i].ptr = argv[i + 1];\n    }\n"
     } else {
         ""
     }
 }
 
 fn entry_call_args(main: &MirFunction) -> &'static str {
-    if main.param_count == 1 { "args" } else { "" }
+    if main.param_count == 1 {
+        "(uint64_t)count, items"
+    } else {
+        ""
+    }
 }

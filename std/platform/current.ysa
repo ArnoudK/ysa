@@ -1,3 +1,25 @@
+windows_file :: @import("./windows/file.ysa")
+
+windows_time :: @import("./windows/time.ysa")
+
+windows_thread :: @import("./windows/thread.ysa")
+
+windows_sync :: @import("./windows/sync.ysa")
+
+windows_event :: @import("./windows/event.ysa")
+
+windows_process :: @import("./windows/process.ysa")
+
+windows_environment :: @import("./windows/environment.ysa")
+
+windows_net :: @import("./windows/net.ysa")
+
+windows_dns :: @import("./windows/dns.ysa")
+
+windows_signal :: @import("./windows/signal.ysa")
+
+windows_terminal :: @import("./windows/terminal.ysa")
+
 pub builtin :: @import("builtin")
 
 pub linux_file :: @import("./linux/file.ysa")
@@ -31,6 +53,9 @@ pub file_for_target :: comptime proc() type {
         .linux => {
             return linux_file
         }
+        .windows => {
+            return windows_file
+        }
         _ => {
             @compileError("std.platform.file is not implemented for this target")
         }
@@ -41,6 +66,9 @@ pub time_for_target :: comptime proc() type {
     match builtin.target.os {
         .linux => {
             return linux_time
+        }
+        .windows => {
+            return windows_time
         }
         _ => {
             @compileError("std.platform.time is not implemented for this target")
@@ -60,6 +88,9 @@ pub thread_for_target :: comptime proc() type {
                 }
             }
         }
+        .windows => {
+            return windows_thread
+        }
         _ => {
             @compileError("std.platform.thread is not implemented for this target")
         }
@@ -78,6 +109,9 @@ pub worker_thread_for_target :: comptime proc() type {
                 }
             }
         }
+        .windows => {
+            return windows_thread
+        }
         _ => {
             @compileError("std.platform.thread.worker is not implemented for this target")
         }
@@ -88,6 +122,9 @@ pub sync_for_target :: comptime proc() type {
     match builtin.target.os {
         .linux => {
             return linux_sync
+        }
+        .windows => {
+            return windows_sync
         }
         _ => {
             @compileError("std.platform.sync is not implemented for this target")
@@ -100,6 +137,9 @@ pub event_for_target :: comptime proc() type {
         .linux => {
             return linux_event
         }
+        .windows => {
+            return windows_event
+        }
         _ => {
             @compileError("std.platform.event is not implemented for this target")
         }
@@ -110,6 +150,9 @@ pub process_for_target :: comptime proc() type {
     match builtin.target.os {
         .linux => {
             return linux_process
+        }
+        .windows => {
+            return windows_process
         }
         _ => {
             @compileError("std.platform.process is not implemented for this target")
@@ -122,6 +165,9 @@ pub environment_for_target :: comptime proc() type {
         .linux => {
             return linux_environment
         }
+        .windows => {
+            return windows_environment
+        }
         _ => {
             @compileError("std.platform.environment is not implemented for this target")
         }
@@ -132,6 +178,9 @@ pub net_for_target :: comptime proc() type {
     match builtin.target.os {
         .linux => {
             return linux_net
+        }
+        .windows => {
+            return windows_net
         }
         _ => {
             @compileError("std.platform.net is not implemented for this target")
@@ -144,6 +193,9 @@ pub dns_for_target :: comptime proc() type {
         .linux => {
             return linux_dns
         }
+        .windows => {
+            return windows_dns
+        }
         _ => {
             @compileError("std.platform.dns is not implemented for this target")
         }
@@ -155,6 +207,9 @@ pub signal_for_target :: comptime proc() type {
         .linux => {
             return linux_signal
         }
+        .windows => {
+            return windows_signal
+        }
         _ => {
             @compileError("std.platform.signal is not implemented for this target")
         }
@@ -165,6 +220,9 @@ pub terminal_for_target :: comptime proc() type {
     match builtin.target.os {
         .linux => {
             return linux_terminal
+        }
+        .windows => {
+            return windows_terminal
         }
         _ => {
             @compileError("std.platform.terminal is not implemented for this target")
@@ -195,3 +253,17 @@ pub dns :: dns_for_target()
 pub signal :: signal_for_target()
 
 pub terminal :: terminal_for_target()
+
+
+linux_random :: @import("./linux/random.ysa")
+windows_random :: @import("./windows/random.ysa")
+
+pub random_for_target :: comptime proc() type {
+    match builtin.target.os {
+        .linux => { return linux_random }
+        .windows => { return windows_random }
+        _ => { @compileError("std.platform.random is not implemented for this target") }
+    }
+}
+
+pub random :: random_for_target()

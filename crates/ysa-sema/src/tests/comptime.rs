@@ -414,3 +414,27 @@ fn comptime_proc_type_calls_accept_allocator_arguments() {
         matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == "ArrayList(i32, .c_alloc)")
     );
 }
+
+#[test]
+fn comptime_assertion_reports_captured_condition_and_location() {
+    let source = r#"
+        Checked :: comptime proc(size: i32) type {
+            @assert(size > 0, "size must be positive")
+            return struct { value: i32 }
+        }
+        main :: proc(item: Checked(0)) i32 { return item.value }
+    "#;
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let module_key = ModuleKey::SourcePath("assert-comptime.ysa".into());
+    let declared = build_declared_module(&parsed.module, standalone_source_module_id(), module_key);
+    let result = collect_registration_requests(&parsed.module, &declared);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("size = 0")),
+        "{:?}",
+        result.diagnostics
+    );
+}

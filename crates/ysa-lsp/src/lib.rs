@@ -1,7 +1,7 @@
 //! JSON-RPC language server over standard input and output.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, BufRead, Write},
 };
 
@@ -25,6 +25,8 @@ struct LspServer<W> {
     workspace: LspWorkspace,
     writer: W,
     shutdown_requested: bool,
+    published_paths: BTreeSet<String>,
+    can_watch_sources: bool,
 }
 
 impl<W: Write> LspServer<W> {
@@ -33,51 +35,40 @@ impl<W: Write> LspServer<W> {
             workspace: LspWorkspace::new()?,
             writer,
             shutdown_requested: false,
+            published_paths: BTreeSet::new(),
+            can_watch_sources: false,
         })
     }
 
     fn run<R: BufRead>(&mut self, mut reader: R) -> io::Result<()> {
         while let Some(message) = read_message(&mut reader)? {
             let Some(method) = message.get("method").and_then(Value::as_str) else {
+                if message.get("id").and_then(Value::as_str) == Some("ysa-source-watch")
+                    && let Some(error) = message.get("error")
+                {
+                    self.send_notification("window/showMessage", &json!({"type": 2, "message": format!("Source-file watching failed: {error}")}))?;
+                }
                 continue;
             };
+            if self.handle_document_message(method, &message)? {
+                continue;
+            }
             let id = message.get("id").cloned();
             match method {
                 "initialize" => {
+                    self.can_watch_sources = message.pointer("/params/capabilities/workspace/didChangeWatchedFiles/dynamicRegistration").and_then(Value::as_bool) == Some(true);
                     self.respond(id, &initialize_result())?;
                 }
-                "initialized" => {}
+                "initialized" => {
+                    if self.can_watch_sources {
+                        self.register_source_watcher()?;
+                    }
+                }
                 "shutdown" => {
                     self.shutdown_requested = true;
                     self.respond(id, &Value::Null)?;
                 }
                 "exit" => break,
-                "textDocument/didOpen" => {
-                    if let Some((path, text)) = did_open_document(&message) {
-                        self.workspace.open_document(path.clone(), text);
-                        self.publish_import_error()?;
-                        self.publish_diagnostics(&path)?;
-                    }
-                }
-                "textDocument/didChange" => {
-                    if let Some((path, text)) = did_change_document(&message) {
-                        self.workspace.change_document(&path, text);
-                        self.publish_import_error()?;
-                        self.publish_diagnostics(&path)?;
-                    }
-                }
-                "textDocument/didClose" => {
-                    if let Some(path) = text_document_path(&message) {
-                        self.workspace.close_document(&path);
-                        self.send_notification(
-                            "textDocument/publishDiagnostics",
-                            &json!({
-                                "uri": path_to_uri(&path),
-                                "diagnostics": [],
-                            }),
-                        )?;
-                    }
-                }
                 "textDocument/hover" => {
                     let result = hover_result(&self.workspace, &message).unwrap_or(Value::Null);
                     self.respond(id, &result)?;
@@ -137,23 +128,86 @@ impl<W: Write> LspServer<W> {
         Ok(())
     }
 
+    fn register_source_watcher(&mut self) -> io::Result<()> {
+        self.write_json(&json!({
+            "jsonrpc": "2.0", "id": "ysa-source-watch", "method": "client/registerCapability",
+            "params": { "registrations": [{
+                "id": "ysa-source-watch", "method": "workspace/didChangeWatchedFiles",
+                "registerOptions": { "watchers": [{ "globPattern": "**/*.ysa", "kind": 7 }] }
+            }] }
+        }))
+    }
+
+    fn handle_document_message(&mut self, method: &str, message: &Value) -> io::Result<bool> {
+        match method {
+            "textDocument/didOpen" => {
+                if let Some((path, text)) = did_open_document(message) {
+                    self.workspace.open_document(path.clone(), text);
+                    self.publish_import_error()?;
+                    self.publish_diagnostics(&path)?;
+                }
+            }
+            "textDocument/didChange" => {
+                if let Some((path, text)) = did_change_document(message) {
+                    self.workspace.change_document(&path, text);
+                    self.publish_import_error()?;
+                    self.publish_diagnostics(&path)?;
+                }
+            }
+            "textDocument/didClose" => {
+                if let Some(path) = text_document_path(message) {
+                    self.workspace.close_document(&path);
+                    self.publish_diagnostics(&path)?;
+                    self.send_notification(
+                        "textDocument/publishDiagnostics",
+                        &json!({
+                            "uri": path_to_uri(&path),
+                            "diagnostics": [],
+                        }),
+                    )?;
+                }
+            }
+            "workspace/didChangeWatchedFiles" | "textDocument/didSave" => {
+                self.workspace.refresh_disk_sources();
+                if let Some(path) = self.workspace.open_document_paths().first() {
+                    self.publish_import_error()?;
+                    self.publish_diagnostics(path)?;
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     fn publish_diagnostics(&mut self, path: &str) -> io::Result<()> {
         let mut diagnostics_by_path = BTreeMap::<String, Vec<LocatedDiagnostic>>::new();
         diagnostics_by_path.entry(path.to_string()).or_default();
-        for diagnostic in self
-            .workspace
-            .located_full_diagnostics(path)
-            .unwrap_or_default()
-        {
-            let diagnostic_path = diagnostic
-                .source_path
-                .clone()
-                .unwrap_or_else(|| path.to_string());
-            diagnostics_by_path
-                .entry(diagnostic_path)
-                .or_default()
-                .push(diagnostic);
+        let mut paths = self.workspace.open_document_paths();
+        if !paths.iter().any(|open| open == path) {
+            paths.push(path.to_string());
         }
+        for root in paths {
+            diagnostics_by_path.entry(root.clone()).or_default();
+            for diagnostic in self
+                .workspace
+                .located_full_diagnostics(&root)
+                .unwrap_or_default()
+            {
+                let diagnostic_path = diagnostic
+                    .source_path
+                    .clone()
+                    .unwrap_or_else(|| root.clone());
+                let entries = diagnostics_by_path.entry(diagnostic_path).or_default();
+                if !entries.contains(&diagnostic) {
+                    entries.push(diagnostic);
+                }
+            }
+        }
+        let current_paths = diagnostics_by_path.keys().cloned().collect();
+        for previous in &self.published_paths {
+            diagnostics_by_path.entry(previous.clone()).or_default();
+        }
+        self.published_paths = current_paths;
 
         for (diagnostic_path, diagnostics) in diagnostics_by_path {
             let source = self
@@ -274,6 +328,7 @@ fn initialize_result() -> Value {
             "textDocumentSync": {
                 "openClose": true,
                 "change": 1,
+                "save": true,
             },
             "hoverProvider": true,
             "definitionProvider": true,
@@ -737,6 +792,7 @@ fn line_column_for_offset(text: &str, offset: usize) -> LineColumn {
 
 #[cfg(test)]
 mod tests {
+    mod policy;
     use std::fmt::Debug;
 
     use super::{LspServer, line_column_for_offset, offset_for_lsp_position, read_message};

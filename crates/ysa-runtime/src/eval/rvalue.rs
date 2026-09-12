@@ -27,6 +27,11 @@ pub(super) fn eval_rvalue(
     state: &mut RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
     match value {
+        Rvalue::Assert {
+            condition,
+            info,
+            source,
+        } => super::assertion::eval_assertion(module, condition, info, source.span, frame, state),
         Rvalue::Use { .. } | Rvalue::Binary { .. } | Rvalue::Compare { .. } => {
             eval_scalar_rvalue(module, value, frame, expected_ty, state)
         }

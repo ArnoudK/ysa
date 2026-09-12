@@ -1,0 +1,231 @@
+std :: @import("std")
+
+child :: proc(
+    io: std.io.Io,
+    alloc: Allocator,
+) u8 {
+    streams : mut std.file.Process = std.file.process()
+    buffer :: alloc.alloc(u8, 4096)
+    total : u64 = 0
+    reading : bool = true
+    while reading {
+        count :: streams.stdin.read(io, buffer) catch |_| {
+    return 31
+}
+        match count == 0 {
+            true => {
+                reading = false
+            }
+            false => {
+                total = total + count
+            }
+        }
+    }
+    match total == 131072 {
+        true => {
+        }
+        false => {
+            return 32
+        }
+    }
+    buffer[0] = 79
+    std.io.transfers.write_all(std.file.File, io, ^streams.stdout, buffer[0..1]) catch |_| {
+    return 33
+}
+    buffer[0] = 69
+    std.io.transfers.write_all(std.file.File, io, ^streams.stderr, buffer[0..1]) catch |_| {
+    return 34
+}
+    alloc.free(buffer)
+    return 23
+}
+
+main :: proc(args: []string) u8 {
+    io :: std.io.sync()
+    alloc :: @createAlloc(.c_alloc)
+    match args.len == 0 {
+        true => {
+            return child(io, alloc)
+        }
+        false => {
+        }
+    }
+    input : mut std.file.Pipe = std.file.pipe(io) catch |_| {
+    return 1
+}
+    output : mut std.file.Pipe = std.file.pipe(io) catch |_| {
+    return 2
+}
+    errors : mut std.file.Pipe = std.file.pipe(io) catch |_| {
+    return 3
+}
+    no_args :: alloc.alloc(string, 0)
+    command : mut std.process.Command = std.process.command(args[0], no_args)
+    command.stdin = Some(input.reader.handle)
+    command.stdout = Some(output.writer.handle)
+    command.stderr = Some(errors.writer.handle)
+    process : mut std.process.Child = command.spawn(io, alloc) catch |_| {
+    return 4
+}
+    pending :: process.try_wait(io) catch |_| { return 36 }
+    match pending { .running => {} .exited |_| => { return 37 } }
+    input.reader.close(io) catch |_| {
+    return 5
+}
+    output.writer.close(io) catch |_| {
+    return 6
+}
+    errors.writer.close(io) catch |_| {
+    return 7
+}
+    buffer :: alloc.alloc(u8, 131072)
+    @memSet(buffer, 42)
+    std.io.transfers.write_all(std.file.File, io, ^input.writer, buffer) catch |_| {
+    return 8
+}
+    input.writer.close(io) catch |_| {
+    return 9
+}
+    std.io.transfers.read_exact(std.file.File, io, ^output.reader, buffer[0..1]) catch |_| {
+    return 10
+}
+    match buffer[0] == 79 {
+        true => {
+        }
+        false => {
+            return 11
+        }
+    }
+    std.io.transfers.read_exact(std.file.File, io, ^errors.reader, buffer[0..1]) catch |_| {
+    return 12
+}
+    match buffer[0] == 69 {
+        true => {
+        }
+        false => {
+            return 13
+        }
+    }
+    eof :: output.reader.read(io, buffer[0..1]) catch |_| {
+    return 14
+}
+    match eof == 0 {
+        true => {
+        }
+        false => {
+            return 15
+        }
+    }
+    status :: process.wait(io) catch |_| {
+    return 16
+}
+    match status.code() {
+        Some(code) => {
+            match code == 23 {
+                true => {
+                }
+                false => {
+                    return 17
+                }
+            }
+        }
+        None => {
+            return 18
+        }
+    }
+    repeated : std.process.Error!std.process.Exit = process.wait(io)
+    match repeated {
+        .err |err| => {
+            match err {
+                .invalid_argument => {
+                }
+                _ => {
+                    return 19
+                }
+            }
+        }
+        .ok |_| => {
+            return 20
+        }
+    }
+    output.reader.close(io) catch |_| {
+    return 21
+}
+    errors.reader.close(io) catch |_| {
+    return 22
+}
+    missing :: std.process.command("ysa-missing-process-io-test", no_args)
+    missing_result : std.process.Error!std.process.Child = missing.spawn(io, alloc)
+    match missing_result {
+        .err |err| => {
+            match err {
+                .launch_failed => {
+                }
+                _ => {
+                    return 24
+                }
+            }
+        }
+        .ok |_| => {
+            return 25
+        }
+    }
+    command.stdin = Some(input.reader.handle)
+    bad_result : std.process.Error!std.process.Child = command.spawn(io, alloc)
+    match bad_result {
+        .err |_| => {
+        }
+        .ok |_| => {
+            return 26
+        }
+    }
+    broken : mut std.file.Pipe = std.file.pipe(io) catch |_| {
+    return 27
+}
+    broken.reader.close(io) catch |_| {
+    return 28
+}
+    broken_result : std.file.Error!u64 = broken.writer.write(io, buffer[0..1])
+    match broken_result {
+        .err |err| => {
+            match err {
+                .broken_pipe => {
+                }
+                _ => {
+                    return 29
+                }
+            }
+        }
+        .ok |_| => {
+            return 30
+        }
+    }
+    broken.writer.close(io) catch |_| {
+    return 35
+}
+    blocked : mut std.file.Pipe = std.file.pipe(io) catch |_| { return 38 }
+    kill_command : mut std.process.Command = std.process.command(args[0], no_args)
+    kill_command.stdin = Some(blocked.reader.handle)
+    killed : mut std.process.Child = kill_command.spawn(io, alloc) catch |_| { return 39 }
+    blocked.reader.close(io) catch |_| { return 40 }
+    killed.terminate(io) catch |_| { return 41 }
+    done : bool = false
+    attempts : u64 = 0
+    while done == false {
+        polled :: killed.try_wait(io) catch |_| { return 42 }
+        match polled {
+            .running => {
+                attempts = attempts + 1
+                match attempts > 1000 { true => { return 43 } false => {} }
+                io.sleep(std.io.Timeout.duration{std.io.Duration.{ nanoseconds: 1000000 }}) catch |_| { return 44 }
+            }
+            .exited |_| => { done = true }
+        }
+    }
+    blocked.writer.close(io) catch |_| { return 45 }
+    invalid_termination : std.process.Error!void = killed.terminate(io)
+    match invalid_termination { .err |err| => { match err { .invalid_argument => {} _ => { return 46 } } } .ok => { return 47 } }
+    alloc.free(buffer)
+    alloc.free(no_args)
+    return 0
+}

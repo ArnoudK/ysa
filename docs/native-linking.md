@@ -2,7 +2,7 @@
 
 Native dependencies are declared in YSA source. The compiler does not accept
 arbitrary linker arguments, linker search paths, or dependency paths from its
-CLI or `ysa.toml`. Typed output metadata such as a shared object's SONAME and a
+CLI or `build.ysa`. Typed output metadata such as a shared object's SONAME and a
 kernel-direct executable's ELF interpreter remain compiler configuration.
 
 Linking a native input does not make YSA source unsafe. Only an explicit FFI
@@ -73,7 +73,7 @@ the future. Unsupported ABIs produce a located compile error.
 
 ## Shared-object identity
 
-Every shared output contains an ELF SONAME. The default is the output filename.
+Every Linux shared output contains an ELF SONAME. The default is the output filename.
 Use `--soname` when the dependency identity differs from the complete output
 filename:
 
@@ -81,12 +81,11 @@ filename:
 ysa build --emit shared --soname libcodec.so.1 -o out/libcodec.so.1.4
 ```
 
-A library target can store the same metadata in `ysa.toml`:
+A library target can declare the same metadata in `build.ysa` with the second
+argument of `std.build.library`:
 
-```toml
-[library]
-path = "lib.ysa"
-soname = "libcodec.so.1"
+```ysa
+library: Some(std.build.library("lib.ysa", "libcodec.so.1")),
 ```
 
 The SONAME must be one filename, not a path. A consumer that links the shared
@@ -120,9 +119,13 @@ dependency. Source-declared shared libraries remain explicit `@link` inputs.
 
 Projects can configure the target path. The CLI value overrides this setting:
 
-```toml
-[targets."x86_64-linux".link]
-dynamic_linker = "/lib64/ld-linux-x86-64.so.2"
+```ysa
+targets: [
+    std.build.TargetOptions.{
+        target: std.build.Target.x86_64_linux,
+        dynamic_linker: "/lib64/ld-linux-x86-64.so.2",
+    },
+],
 ```
 
 The target setting takes effect only for `--nolibc` executables. A custom loader
@@ -169,3 +172,36 @@ so duplicate or premature advancement is rejected. Synchronous READ and WRITE
 operations use ring-owned transfer mappings, which keep kernel buffers live
 through completion without a caller lifetime contract. The backend is not
 exported until its resource representation can be hidden.
+
+## Windows outputs
+
+`--target x86_64-windows` emits COFF objects and uses MinGW to link PE executables and DLLs.
+`ysa run` runs the executable through Wine on Linux.
+Shared output exports symbols declared with `@export` and produces a `.dll.a` import library beside the DLL.
+Link the import library with `@libraryFile`. Keep the DLL beside the executable when it runs.
+
+Windows rejects ELF SONAMEs, ELF interpreters, kernel-direct startup, weak exports, and export aliases.
+GC and arena allocation use the native runtime built for `x86_64-pc-windows-gnu`.
+Install that Rust target with `rustup target add x86_64-pc-windows-gnu`.
+The driver links the runtime and its Windows system libraries when the program needs them.
+The GC reads LLVM stack maps from the PE image and walks frames with Windows unwind metadata.
+It supports both debug and release builds, including managed threads.
+
+Windows standard-library backends provide file and directory operations, IPv4 sockets, socket polling, DNS, clocks, environment access, processes, and threads.
+Synchronization uses Windows locks and condition variables. Terminal settings use Windows console modes.
+POSIX signal-mask operations return `unsupported` on Windows.
+Directory descriptors retain native handles for metadata queries.
+Wine can return an old directory path after a rename.
+If that path identifies a replacement directory, relative operations return `unsupported`.
+When using Wine, close and reopen a directory after renaming it.
+C calls support scalar arguments and structs of 1, 2, 4, or 8 bytes.
+Larger struct arguments require explicit pointers. Struct returns support caller-provided result storage.
+These rules follow the [Windows x64 calling convention](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention).
+
+Run the Windows integration checks with MinGW and Wine installed:
+
+```text
+cargo test -p ysa-driver -j 10 tests::windows -- --include-ignored --test-threads=1
+```
+
+See [Native runtime tests](native-testing.md) for the Docker matrix and native Windows CI checks.

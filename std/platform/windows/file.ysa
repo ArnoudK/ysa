@@ -1,0 +1,220 @@
+result :: @import("../result.ysa")
+
+pub Timespec :: @import("./time.ysa").Timespec
+
+pub StatBuffer :: struct {
+    size : i64,
+    mode : u32,
+}
+
+pub Error :: result.Error
+
+pub AT_FDCWD :: -100
+
+pub AT_REMOVEDIR :: 512
+
+pub O_RDONLY :: 0
+
+pub O_WRONLY :: 1
+
+pub O_RDWR :: 2
+
+pub O_CREAT :: 64
+
+pub O_EXCL :: 128
+
+pub O_TRUNC :: 512
+
+pub O_APPEND :: 1024
+
+pub O_DIRECTORY :: 65536
+
+pub SEEK_SET :: 0
+
+pub SEEK_CUR :: 1
+
+pub DEFAULT_FILE_MODE :: 420
+
+pub DEFAULT_DIR_MODE :: 493
+
+pub S_IFMT :: 61440
+
+pub S_IFREG :: 32768
+
+pub S_IFDIR :: 16384
+
+pub S_IFLNK :: 40960
+
+pub openat :: proc(
+    dirfd: i32,
+    path: string,
+    flags: i32,
+    mode: i32,
+) i32 {
+    return native_openat(dirfd, path.ptr, path.len, flags, mode)
+}
+
+pub read :: proc(
+    fd: i32,
+    out: []mut u8,
+) Error!u64 {
+    return result.count(native_read(fd, out.ptr, out.len), out.len)
+}
+
+pub write :: proc(
+    fd: i32,
+    bytes: []u8,
+) Error!u64 {
+    return result.count(native_write(fd, bytes.ptr, bytes.len), bytes.len)
+}
+
+pub error_from_result :: proc(result: i32) Error {
+    return result.from_result(@intCast(i64, result))
+}
+
+pub close :: proc(fd: i32) i32 {
+    return native_close(fd)
+}
+
+pub fsync :: proc(fd: i32) i32 {
+    return native_fsync(fd)
+}
+
+pub lseek :: proc(
+    fd: i32,
+    offset: i64,
+    whence: i32,
+) i64 {
+    return native_lseek(fd, offset, whence)
+}
+
+pub fstat :: proc(
+    fd: i32,
+    buf: ^mut StatBuffer,
+) i32 {
+    return native_fstat(fd, buf)
+}
+
+pub fstatat :: proc(
+    dirfd: i32,
+    path: string,
+    buf: ^mut StatBuffer,
+    flags: i32,
+) i32 {
+    return native_fstatat(dirfd, path.ptr, path.len, buf, flags)
+}
+
+pub mkdirat :: proc(
+    dirfd: i32,
+    path: string,
+    mode: i32,
+) i32 {
+    return native_mkdirat(dirfd, path.ptr, path.len, mode)
+}
+
+pub unlinkat :: proc(
+    dirfd: i32,
+    path: string,
+    flags: i32,
+) i32 {
+    return native_unlinkat(dirfd, path.ptr, path.len, flags)
+}
+
+pub renameat :: proc(
+    old_dirfd: i32,
+    old_path: string,
+    new_dirfd: i32,
+    new_path: string,
+) i32 {
+    return native_renameat(old_dirfd, old_path.ptr, old_path.len, new_dirfd, new_path.ptr, new_path.len)
+}
+
+pub getdents64 :: proc(
+    fd: i32,
+    buf: [*]mut u8,
+    count: u64,
+) i64 {
+    return native_getdents64(fd, buf, count)
+}
+
+pub stat_mode :: proc(raw: StatBuffer) u32 {
+    return raw.mode
+}
+
+pub stat_size :: proc(raw: StatBuffer) i64 {
+    return raw.size
+}
+
+pub zero_stat :: proc() StatBuffer {
+    return StatBuffer.{
+    size: 0,
+    mode: 0,
+}
+}
+
+native_openat :: @extern(.c, "ysa_windows_openat", proc(dirfd: i32, path: [*]u8, path_length: u64, flags: i32, mode: i32) i32)
+
+native_read :: @extern(.c, "ysa_windows_read", proc(fd: i32, out: [*]mut u8, count: u64) i64)
+
+native_write :: @extern(.c, "ysa_windows_write", proc(fd: i32, bytes: [*]u8, count: u64) i64)
+
+native_close :: @extern(.c, "ysa_windows_close", proc(fd: i32) i32)
+
+native_fsync :: @extern(.c, "ysa_windows_fsync", proc(fd: i32) i32)
+
+native_lseek :: @extern(.c, "ysa_windows_lseek", proc(fd: i32, offset: i64, whence: i32) i64)
+
+native_fstat :: @extern(.c, "ysa_windows_fstat", proc(fd: i32, out: ^mut StatBuffer) i32)
+
+native_fstatat :: @extern(.c, "ysa_windows_fstatat", proc(fd: i32, path: [*]u8, path_length: u64, out: ^mut StatBuffer, flags: i32) i32)
+
+native_mkdirat :: @extern(.c, "ysa_windows_mkdirat", proc(fd: i32, path: [*]u8, path_length: u64, mode: i32) i32)
+
+native_unlinkat :: @extern(.c, "ysa_windows_unlinkat", proc(fd: i32, path: [*]u8, path_length: u64, flags: i32) i32)
+
+native_renameat :: @extern(.c, "ysa_windows_renameat", proc(oldfd: i32, old: [*]u8, old_length: u64, newfd: i32, new: [*]u8, new_length: u64) i32)
+
+native_getdents64 :: @extern(.c, "ysa_windows_getdents64", proc(fd: i32, out: [*]mut u8, count: u64) i64)
+
+pub Pipe :: struct {
+    read_fd : i32,
+    write_fd : i32,
+}
+
+pub pipe :: proc() Error!Pipe {
+    pair : mut Pipe = Pipe.{
+    read_fd: -1,
+    write_fd: -1,
+}
+    try result.status(@intCast(i64, native_pipe(^pair.read_fd)))
+    return pair
+}
+
+native_pipe :: @extern(.c, "ysa_windows_pipe", proc(fds: ^mut i32) i32)
+
+
+pub SEEK_END :: 2
+
+native_resize :: @extern(.c, "ysa_windows_file_resize", proc(fd: i32, length: u64) i32)
+native_read_at :: @extern(.c, "ysa_windows_file_read_at", proc(fd: i32, out: [*]mut u8, length: u64, offset: u64) i64)
+native_write_at :: @extern(.c, "ysa_windows_file_write_at", proc(fd: i32, bytes: [*]u8, length: u64, offset: u64) i64)
+
+pub resize :: proc(fd: i32, length: u64) Error!void {
+    return result.status(@intCast(i64, native_resize(fd, length)))
+}
+
+pub read_at :: proc(fd: i32, out: []mut u8, offset: u64) Error!u64 {
+    return result.count(native_read_at(fd, out.ptr, out.len, offset), out.len)
+}
+
+pub write_at :: proc(fd: i32, bytes: []u8, offset: u64) Error!u64 {
+    return result.count(native_write_at(fd, bytes.ptr, bytes.len, offset), bytes.len)
+}
+
+
+native_duplicate :: @extern(.c, "ysa_windows_file_duplicate", proc(fd: i32) i32)
+
+pub duplicate :: proc(fd: i32) Error!i32 {
+    raw :: native_duplicate(fd)
+    match raw < 0 { true => { return result.from_result(@intCast(i64, raw)) } false => { return raw } }
+}

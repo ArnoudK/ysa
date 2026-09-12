@@ -48,6 +48,7 @@ pub(super) fn instantiate_proc_syntax(
             .return_type
             .as_ref()
             .map(|ty| instantiate_type_syntax(ty, frame)),
+        body_span: proc.body_span,
         body: instantiate_block_syntax(&proc.body, frame),
     }
 }
@@ -511,11 +512,12 @@ pub(super) fn instantiate_expr_syntax(
                 .map(|value| Box::new(instantiate_expr_syntax(value, frame))),
             *span,
         ),
-        syntax::ExprSyntax::Call(callee, args) => syntax::ExprSyntax::Call(
+        syntax::ExprSyntax::Call(callee, args, span) => syntax::ExprSyntax::Call(
             Box::new(instantiate_expr_syntax(callee, frame)),
             args.iter()
                 .map(|arg| instantiate_expr_syntax(arg, frame))
                 .collect(),
+            *span,
         ),
         syntax::ExprSyntax::Not(inner, span) => {
             syntax::ExprSyntax::Not(Box::new(instantiate_expr_syntax(inner, frame)), *span)
@@ -647,6 +649,7 @@ pub(super) fn comptime_value_to_expr_syntax(value: &ComptimeValue) -> Option<syn
                 span: Span::new(0, 0),
             })),
             vec![comptime_value_to_expr_syntax(value)?],
+            Span::new(0, 0),
         )),
         ComptimeValue::ErrorOk(value) | ComptimeValue::ErrorErr(value) => {
             comptime_value_to_expr_syntax(value)
@@ -662,7 +665,8 @@ pub(super) fn comptime_value_to_expr_syntax(value: &ComptimeValue) -> Option<syn
         ComptimeValue::Type(_) => {
             comptime_value_to_type_syntax(value).and_then(type_syntax_to_expr_syntax)
         }
-        ComptimeValue::Link(_)
+        ComptimeValue::Unit
+        | ComptimeValue::Link(_)
         | ComptimeValue::LinkSet(_)
         | ComptimeValue::StructValue(_)
         | ComptimeValue::Variant {
@@ -702,16 +706,23 @@ pub(super) fn type_syntax_to_expr_syntax(ty: syntax::TypeSyntax) -> Option<synta
             }
             Some(expr)
         }
-        syntax::TypeSyntax::Call { callee, args, .. } => {
+        syntax::TypeSyntax::Call {
+            callee, args, span, ..
+        } => {
             let callee = type_syntax_to_expr_syntax(syntax::TypeSyntax::Path {
                 segments: callee,
                 span: Span::new(0, 0),
             })?;
-            Some(syntax::ExprSyntax::Call(Box::new(callee), args))
+            Some(syntax::ExprSyntax::Call(Box::new(callee), args, span))
         }
-        syntax::TypeSyntax::BuiltinCall { builtin, args, .. } => Some(syntax::ExprSyntax::Call(
+        syntax::TypeSyntax::BuiltinCall {
+            builtin,
+            args,
+            span,
+        } => Some(syntax::ExprSyntax::Call(
             Box::new(syntax::ExprSyntax::Builtin(builtin)),
             args,
+            span,
         )),
         syntax::TypeSyntax::Invalid { .. }
         | syntax::TypeSyntax::Slice { .. }

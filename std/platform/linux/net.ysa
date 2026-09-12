@@ -1,6 +1,6 @@
 sys :: @import("./arch.ysa").sys
 
-linux_result :: @import("./result.ysa")
+linux_result :: @import("../result.ysa")
 
 pub Error :: linux_result.Error
 
@@ -111,8 +111,7 @@ pub recv :: proc(
     fd: i32,
     out: []mut u8,
 ) Error!u64 {
-    head : ^mut u8 = @ptrCast(^mut u8, out.ptr)
-    result :: sys.recvfrom(fd, head, out.len, 0, @null(^mut sys.SockAddrIn), @null(^mut u32))
+    result :: sys.recvfrom(fd, out.ptr, out.len, 0, @null(^mut sys.SockAddrIn), @null(^mut u32))
     return linux_result.count(result, out.len)
 }
 
@@ -120,8 +119,7 @@ pub send :: proc(
     fd: i32,
     bytes: []u8,
 ) Error!u64 {
-    head : ^u8 = @ptrCast(^u8, bytes.ptr)
-    result :: sys.sendto(fd, head, bytes.len, MSG_NOSIGNAL, @null(^sys.SockAddrIn), 0)
+    result :: sys.sendto(fd, bytes.ptr, bytes.len, MSG_NOSIGNAL, @null(^sys.SockAddrIn), 0)
     return linux_result.count(result, bytes.len)
 }
 
@@ -136,8 +134,7 @@ pub receive_from :: proc(
         zero: [0, 0, 0, 0, 0, 0, 0, 0],
     }
     address_length : mut u32 = 16
-    head : ^mut u8 = @ptrCast(^mut u8, out.ptr)
-    raw :: sys.recvfrom(fd, head, out.len, 0, kernel_mut_address(^address), ^address_length)
+    raw :: sys.recvfrom(fd, out.ptr, out.len, 0, kernel_mut_address(^address), ^address_length)
     decoded : Error!u64 = linux_result.count(raw, out.len)
     match decoded {
         .err |err| => {
@@ -179,8 +176,7 @@ pub send_to :: proc(
         address: htonl(address),
         zero: [0, 0, 0, 0, 0, 0, 0, 0],
     }
-    head : ^u8 = @ptrCast(^u8, bytes.ptr)
-    raw :: sys.sendto(fd, head, bytes.len, MSG_NOSIGNAL, kernel_address(^destination), 16)
+    raw :: sys.sendto(fd, bytes.ptr, bytes.len, MSG_NOSIGNAL, kernel_address(^destination), 16)
     return linux_result.count(raw, bytes.len)
 }
 
@@ -228,4 +224,42 @@ htonl :: proc(value: u32) u32 {
 
 ntohl :: proc(value: u32) u32 {
     return htonl(value)
+}
+
+
+pub Shutdown :: @import("../socket_options.ysa").Shutdown
+pub BooleanOption :: @import("../socket_options.ysa").BooleanOption
+
+pub shutdown :: proc(fd: i32, direction: Shutdown) Error!void {
+    how : i32 = 0
+    match direction {
+        .read => { how = 0 }
+        .write => { how = 1 }
+        .both => { how = 2 }
+    }
+    return linux_result.status(@intCast(i64, sys.shutdown(fd, how)))
+}
+
+option_level :: proc(option: BooleanOption) i32 {
+    match option { .no_delay => { return 6 } _ => { return 1 } }
+}
+option_name :: proc(option: BooleanOption) i32 {
+    match option {
+        .no_delay => { return 1 }
+        .keep_alive => { return 9 }
+        .broadcast => { return 6 }
+    }
+}
+
+pub set_boolean_option :: proc(fd: i32, option: BooleanOption, enabled: bool) Error!void {
+    value : mut i32 = 0
+    match enabled { true => { value = 1 } false => {} }
+    return linux_result.status(@intCast(i64, sys.setsockopt(fd, option_level(option), option_name(option), @ptrCast([*]u8, ^value), 4)))
+}
+
+pub boolean_option :: proc(fd: i32, option: BooleanOption) Error!bool {
+    value : mut i32 = 0
+    size : mut u32 = 4
+    try linux_result.status(@intCast(i64, sys.getsockopt(fd, option_level(option), option_name(option), @ptrCast([*]mut u8, ^value), ^size)))
+    match size == 4 { true => { return value > 0 } false => { return Error.unexpected } }
 }

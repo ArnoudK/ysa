@@ -107,13 +107,22 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
         syntax::ExprSyntax::TagValue(base, payload, span) => {
             lower_comptime_tag_value(base, payload.as_deref(), *span)
         }
-        syntax::ExprSyntax::Call(callee, args) => lower_comptime_call(expr, callee, args),
-        syntax::ExprSyntax::Binary(lhs, syntax::BinaryOpSyntax::Eq, rhs, _) => {
-            Some(ComptimeExprIr::CompareEq(
-                Box::new(lower_comptime_expr(lhs)?),
-                Box::new(lower_comptime_expr(rhs)?),
-            ))
-        }
+        syntax::ExprSyntax::Call(callee, args, _) => lower_comptime_call(expr, callee, args),
+        syntax::ExprSyntax::Binary(
+            lhs,
+            op @ (syntax::BinaryOpSyntax::Eq
+            | syntax::BinaryOpSyntax::Lt
+            | syntax::BinaryOpSyntax::Le
+            | syntax::BinaryOpSyntax::Gt
+            | syntax::BinaryOpSyntax::Ge),
+            rhs,
+            span,
+        ) => Some(ComptimeExprIr::Compare(
+            Box::new(lower_comptime_expr(lhs)?),
+            *op,
+            Box::new(lower_comptime_expr(rhs)?),
+            *span,
+        )),
         syntax::ExprSyntax::Neg(expr, _) => {
             Some(ComptimeExprIr::Neg(Box::new(lower_comptime_expr(expr)?)))
         }
@@ -181,6 +190,19 @@ fn lower_comptime_call(
     callee: &syntax::ExprSyntax,
     args: &[syntax::ExprSyntax],
 ) -> Option<ComptimeExprIr> {
+    if matches!(callee, syntax::ExprSyntax::Builtin(builtin) if builtin.kind == syntax::BuiltinKind::Assert)
+        && (1..=2).contains(&args.len())
+    {
+        return Some(ComptimeExprIr::Assert {
+            condition: Box::new(lower_comptime_expr(&args[0])?),
+            text: super::format_comptime_arg_syntax(&args[0]),
+            message: match args.get(1) {
+                Some(arg) => Some(Box::new(lower_comptime_expr(arg)?)),
+                None => None,
+            },
+            span: syntax_expr_span(expr),
+        });
+    }
     let args = args
         .iter()
         .map(lower_comptime_expr)

@@ -1,0 +1,99 @@
+std :: @import("std")
+
+net :: std.platform.net
+
+State :: struct {
+    address : u32,
+    port : u16,
+}
+
+worker :: proc(raw: ^mut u8) ^mut u8 {
+    gc :: @createGC()
+    state :: @ptrCast(^State, raw)
+    io :: std.io.sync()
+    io.sleep(std.io.Timeout.duration{std.io.Duration.{
+    nanoseconds: 20000000,
+}}) catch |_| {
+    @panic("worker sleep failed")
+    return raw
+}
+    iteration : mut i32 = 0
+    while iteration < 16 {
+        _ = gc.collect()
+        iteration = iteration + 1
+    }
+    alloc :: @createAlloc(.c_alloc)
+    bytes :: alloc.alloc(u8, 1)
+    bytes[0] = 7
+    socket := net.socket(net.SocketKind.datagram{}) catch |_| {
+    @panic("worker socket failed")
+    return raw
+}
+    _ = net.send_to(socket, state^.address, state^.port, bytes) catch |_| {
+    @panic("worker send failed")
+    return raw
+}
+    net.close(socket) catch |_| {
+    @panic("worker close failed")
+    return raw
+}
+    return raw
+}
+
+main :: proc() i32 {
+    gc :: @createGC()
+    live :: gc.allocator().alloc(i32, 128)
+    live[64] = 42
+    alloc :: @createAlloc(.c_alloc)
+    socket := net.socket(net.SocketKind.datagram{}) catch |_| {
+    return 1
+}
+    net.bind(socket, net.Endpoint.{
+    address: 2130706433,
+    port: 0,
+}) catch |_| {
+    return 2
+}
+    endpoint := net.local_address(socket) catch |_| {
+    return 3
+}
+    state : mut State = State.{
+    address: endpoint.address,
+    port: endpoint.port,
+}
+    handle : mut std.thread.Handle = std.thread.Handle.{
+    id: 0,
+}
+    match gc.spawn(worker, @ptrCast(^mut u8, ^state), ^handle.id) == 0 {
+        false => {
+            return 4
+        }
+        true => {
+        }
+    }
+    bytes :: alloc.alloc(u8, 1)
+    received := net.receive_from(socket, bytes) catch |_| {
+    return 5
+}
+    match received.count == 1 {
+        false => {
+            return 6
+        }
+        true => {
+        }
+    }
+    std.thread.join(std.io.sync(), handle) catch |_| {
+    return 7
+}
+    net.close(socket) catch |_| {
+    return 8
+}
+    match live[64] == 42 {
+        false => {
+            return 9
+        }
+        true => {
+        }
+    }
+    return 0
+}

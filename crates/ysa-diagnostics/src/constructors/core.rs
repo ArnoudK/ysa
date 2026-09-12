@@ -3,6 +3,18 @@
 use crate::{Diagnostic, DiagnosticKind, Severity, Span};
 
 impl Diagnostic {
+    /// Creates a source diagnostic for an unavailable target feature.
+    #[must_use]
+    pub fn unsupported_target_feature(message: impl Into<String>, span: Option<Span>) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::UnsupportedTargetFeature {
+                message: message.into(),
+            },
+            span,
+        )
+    }
+
     /// Creates a structured diagnostic for an invalid flags declaration or operation.
     #[must_use]
     pub fn invalid_flags(message: impl Into<String>, span: Option<Span>) -> Self {

@@ -10,31 +10,29 @@ signal :: @import("../signal.ysa")
 
 std :: @import("../std.ysa")
 
-testing :: @import("../test.ysa")
-
 thread :: @import("../thread.ysa")
 
 test "std root exports the runtime surface" {
     marker :: debug.Debug.{
-}
+    }
     _ = marker
-    testing.assert(net.any_ipv4 == 0)
-    testing.assert(net.loopback_ipv4 == 2130706433)
-    testing.assert(signal.interrupt == 2)
-    testing.assert(signal.terminate == 15)
-    testing.assert(thread.equal(thread.self(), thread.self()))
+    @assert(net.any_ipv4 == 0)
+    @assert(net.loopback_ipv4 == 2130706433)
+    @assert(signal.interrupt == 2)
+    @assert(signal.terminate == 15)
+    @assert(thread.equal(thread.self(), thread.self()))
     allocation :: mem.c_allocator.alloc(u8, 1)
     mem.c_allocator.free(allocation)
     status :: process.Exit.{
-    raw_status: 10752,
-}
-    testing.assert(status.exited())
+        raw_status: 10752,
+    }
+    @assert(status.exited())
     match status.code() {
         Some(code) => {
-            testing.assert(code == 42)
+            @assert(code == 42)
         }
         None => {
-            testing.assert(false)
+            @assert(false)
         }
     }
     _ = std.math.min_u64(1, 2)

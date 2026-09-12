@@ -1,4 +1,5 @@
 mod allocation;
+mod assertion;
 mod atomic;
 mod calls;
 mod casts;
@@ -108,6 +109,9 @@ fn execute_function(
         })?;
         for (statement_index, statement) in block.statements.iter().enumerate() {
             state.set_statement_liveness(frame, current.0 as usize, statement_index)?;
+            if let Some(frame) = state.frame_mut(frame) {
+                frame.current_span = Some(statement_span(statement));
+            }
             match statement {
                 Statement::Assign { target, value, .. } => {
                     let local = &function.locals[target.local.0 as usize];

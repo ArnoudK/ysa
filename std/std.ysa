@@ -1,5 +1,7 @@
 pub debug :: @import("./debug.ysa")
 
+pub build :: @import("./build.ysa")
+
 pub mem :: @import("./mem.ysa")
 
 pub vec :: @import("./vec.ysa")
@@ -60,7 +62,6 @@ pub file :: @import("./file.ysa")
 
 pub platform :: @import("./platform.ysa")
 
-pub testing :: @import("./test.ysa")
 
 pub thread :: @import("./thread.ysa")
 

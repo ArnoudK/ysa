@@ -15,9 +15,10 @@ use ysa_diagnostics::Diagnostic;
 use ysa_driver::{
     BuildProfile, LinkMode, NativeBuildError, NativeBuildOptions, NativeLibraryKind,
     NativeLinkOptions, NativeLlvmOptions, NativeToolchainOptions, alloc_metrics::CountingAllocator,
-    build_defaults_for_input, build_native_executable, build_native_executable_from_source,
-    build_native_library, compile_path_for_target, compile_text, host_target, parse_backend_name,
-    parse_profile_name, parse_target_name, resolve_project_manifest, write_project_lockfile,
+    build_defaults_for_input, build_native_executable, build_native_library,
+    build_native_test_executable, compile_path_for_target, compile_text, host_target,
+    parse_backend_name, parse_profile_name, parse_target_name, resolve_project,
+    write_project_lockfile,
 };
 use ysa_format::{FormatError, format_source};
 use ysa_syntax::{ItemSyntax, TestSyntax, parse};
@@ -414,14 +415,11 @@ fn command_test(args: Vec<String>) -> ExitCode {
         Ok(selection) => selection,
         Err(code) => return code,
     };
-    let project = match resolve_project_manifest(std::path::Path::new(
+    let project = match resolve_project(std::path::Path::new(
         selection.input.as_deref().unwrap_or("."),
     )) {
         Ok(project) => project,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::from(1);
-        }
+        Err(error) => return emit_project_error(error),
     };
     if let Err(error) = write_project_lockfile(&project) {
         eprintln!("{error}");
@@ -449,13 +447,16 @@ fn command_test(args: Vec<String>) -> ExitCode {
             .unwrap_or("test");
         options.output_path = Some(
             project
-                .manifest_path
+                .script_path
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("."))
-                .join("out/tests")
-                .join(format!("{index:04}-{output_name}")),
+                .join("out")
+                .join(options.target.config_name())
+                .join("tests")
+                .join(format!("{index:04}-{output_name}"))
+                .with_extension(options.target.executable_extension().unwrap_or_default()),
         );
-        let build = build_native_executable_from_source(&path, &test.source, &options);
+        let build = build_native_test_executable(&path, &test.source, &test.display_name, &options);
         match build {
             Ok(artifact) => match Command::new(&artifact.execution_plan.program)
                 .args(&artifact.execution_plan.args)
@@ -504,12 +505,6 @@ struct DiscoveredTest {
     failure_location: ysa_diagnostics::SourceLocation,
 }
 
-#[derive(Clone, Copy)]
-struct TestSourceSpan {
-    span: ysa_diagnostics::Span,
-    body_span: ysa_diagnostics::Span,
-}
-
 fn discover_project_tests(
     project: &ysa_driver::ProjectManifest,
     filter: Option<&str>,
@@ -527,7 +522,7 @@ fn discover_project_tests(
     paths.dedup();
 
     let package_root = project
-        .manifest_path
+        .script_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
     let mut names = BTreeMap::<String, (PathBuf, ysa_diagnostics::Span)>::new();
@@ -559,14 +554,7 @@ fn discover_project_tests(
             .strip_prefix(package_root)
             .unwrap_or(&path)
             .to_string_lossy();
-        let spans = declarations
-            .iter()
-            .map(|test| TestSourceSpan {
-                span: test.span,
-                body_span: test.body_span,
-            })
-            .collect::<Vec<_>>();
-        for (selected, test) in declarations.iter().enumerate() {
+        for test in &declarations {
             if let Some((first_path, first_span)) =
                 names.insert(test.display_name.clone(), (path.clone(), test.name_span))
             {
@@ -579,8 +567,12 @@ fn discover_project_tests(
                 tests.push(DiscoveredTest {
                     path: path.clone(),
                     display_name: test.display_name.clone(),
-                    source: test_source_overlay(&source, &spans, selected),
-                    failure_location: test_failure_location(&path, &source, test),
+                    source: source.clone(),
+                    failure_location: ysa_diagnostics::SourceFile::new(
+                        path.to_string_lossy(),
+                        source.as_str(),
+                    )
+                    .line_col(test.name_span.start),
                 });
             }
         }
@@ -621,40 +613,6 @@ fn report_duplicate_test(
             )],
         );
     }
-}
-
-fn test_failure_location(
-    path: &std::path::Path,
-    source: &str,
-    test: &TestSyntax,
-) -> ysa_diagnostics::SourceLocation {
-    let test_source = &source[test.span.start..test.span.end];
-    let mut assertions = test_source.match_indices(".assert(");
-    let first = assertions
-        .next()
-        .map(|(offset, _)| test.span.start + offset + 1);
-    let offset = if first.is_some() && assertions.next().is_none() {
-        first.unwrap_or(test.name_span.start)
-    } else {
-        test.name_span.start
-    };
-    ysa_diagnostics::SourceFile::new(path.to_string_lossy(), source).line_col(offset)
-}
-
-fn test_source_overlay(source: &str, tests: &[TestSourceSpan], selected: usize) -> String {
-    let mut output = source.to_string();
-    for (index, test) in tests.iter().enumerate().rev() {
-        if index == selected {
-            output.replace_range(test.span.start..test.body_span.start, "main :: proc() ");
-        } else {
-            let replacement = source[test.span.start..test.span.end]
-                .chars()
-                .map(|character| if character == '\n' { '\n' } else { ' ' })
-                .collect::<String>();
-            output.replace_range(test.span.start..test.span.end, &replacement);
-        }
-    }
-    output
 }
 
 struct TestSelection {
@@ -803,7 +761,7 @@ fn emit_compile_diagnostics(output: &ysa_driver::CompileOutput, diagnostics: &[D
         let source = diagnostic
             .source_path
             .as_deref()
-            .and_then(|path| output.db.source_id_for_path(path))
+            .and_then(|path| output.db.source_id_for_origin(path))
             .map_or_else(
                 || output.source.clone(),
                 |source_id| output.db.source(source_id),
@@ -847,11 +805,12 @@ fn print_usage() {
     eprintln!("  ysa test [project] [--filter <substring>]");
     eprintln!("  ysa doc [file.ysa|project] [--bin <name>] [-o <directory>]");
     eprintln!(
-        "    flags: [--target <triple>] [--backend <name>] [--profile <name>|--release] [--nolibc] [--dynamic-linker <target-path>] [--soname <name>] [--runner <cmd...>] [-o <path>]"
+        "    flags: [--target <target>] [--backend <name>] [--profile <name>|--release] [--nolibc] [--dynamic-linker <target-path>] [--soname <name>] [--runner <cmd...>] [-o <path>]"
     );
+    eprintln!("    targets: x86_64-linux, aarch64-linux, x86_64-windows");
     eprintln!("    build outputs: [--emit <executable|object|static|shared>]");
     eprintln!(
-        "    project config: nearest ysa.toml, with build defaults and target sections overridden by CLI flags"
+        "    project config: nearest build.ysa, with build defaults and target sections overridden by CLI flags"
     );
     eprintln!("  ysa repl [-l file.ysa]");
     eprintln!("  ysa lsp");
@@ -895,10 +854,7 @@ fn resolve_source_input(
         }
         return Ok(input.to_string());
     }
-    let project = resolve_project_manifest(input_path).map_err(|error| {
-        eprintln!("{error}");
-        ExitCode::from(1)
-    })?;
+    let project = resolve_project(input_path).map_err(emit_project_error)?;
     write_project_lockfile(&project).map_err(|error| {
         eprintln!("{error}");
         ExitCode::from(1)
@@ -909,6 +865,13 @@ fn resolve_source_input(
             .iter()
             .find(|target| target.name == name),
         None if project.executables.len() == 1 => project.executables.first(),
+        None if project.executables.is_empty() => {
+            eprintln!(
+                "project `{}` has no executable targets; declare one in build.ysa",
+                project.package_name
+            );
+            return Err(ExitCode::from(2));
+        }
         None => {
             eprintln!(
                 "project `{}` has multiple executable targets; select one with `--bin <name>`",
@@ -945,17 +908,14 @@ fn resolve_library_source_input(input: Option<&str>) -> Result<String, ExitCode>
     {
         return Ok(input.to_string());
     }
-    let project = resolve_project_manifest(input_path).map_err(|error| {
-        eprintln!("{error}");
-        ExitCode::from(1)
-    })?;
+    let project = resolve_project(input_path).map_err(emit_project_error)?;
     write_project_lockfile(&project).map_err(|error| {
         eprintln!("{error}");
         ExitCode::from(1)
     })?;
     let Some(library) = project.library else {
         eprintln!(
-            "project `{}` has no [library] target for the requested output",
+            "project `{}` has no library target in build.ysa for the requested output",
             project.package_name
         );
         return Err(ExitCode::from(2));
@@ -976,10 +936,7 @@ fn format_input_paths(input: Option<&str>) -> Result<Vec<PathBuf>, ExitCode> {
     if path.extension().is_some_and(|extension| extension == "ysa") {
         return Ok(vec![path.to_path_buf()]);
     }
-    let project = resolve_project_manifest(path).map_err(|error| {
-        eprintln!("{error}");
-        ExitCode::from(1)
-    })?;
+    let project = resolve_project(path).map_err(emit_project_error)?;
     let mut paths = Vec::new();
     collect_ysa_files(&project.source_root, &mut paths).map_err(|error| {
         eprintln!(
@@ -1007,11 +964,11 @@ fn collect_ysa_files(directory: &std::path::Path, paths: &mut Vec<PathBuf>) -> i
 
 fn command_init(path: Option<String>) -> ExitCode {
     let root = PathBuf::from(path.unwrap_or_else(|| ".".to_string()));
-    let manifest_path = root.join("ysa.toml");
+    let script_path = root.join("build.ysa");
     let source_path = root.join("src/main.ysa");
-    if manifest_path.exists() || source_path.exists() {
+    if script_path.exists() || source_path.exists() {
         eprintln!(
-            "refusing to overwrite an existing ysa.toml or src/main.ysa in {}",
+            "refusing to overwrite an existing build.ysa or src/main.ysa in {}",
             root.display()
         );
         return ExitCode::from(1);
@@ -1032,9 +989,11 @@ fn command_init(path: Option<String>) -> ExitCode {
         eprintln!("failed to create {}: {error}", root.display());
         return ExitCode::from(1);
     }
-    let manifest = format!("[package]\nname = \"{package_name}\"\nsource = \"src\"\n");
-    if let Err(error) = fs::write(&manifest_path, manifest) {
-        eprintln!("failed to write {}: {error}", manifest_path.display());
+    let script = format!(
+        "std :: @import(\"std\")\n\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {{\n    _ = config\n    return std.build.Graph.{{\n        name: \"{package_name}\",\n    }}\n}}\n"
+    );
+    if let Err(error) = fs::write(&script_path, script) {
+        eprintln!("failed to write {}: {error}", script_path.display());
         return ExitCode::from(1);
     }
     if let Err(error) = fs::write(&source_path, "main :: proc() i32 {\n    return 0\n}\n") {
@@ -1088,14 +1047,7 @@ fn parse_native_options(
 ) -> Result<(NativeBuildOptions, Vec<String>), ExitCode> {
     let defaults = match build_defaults_for_input(path) {
         Ok(defaults) => defaults,
-        Err(NativeBuildError::Unsupported(message) | NativeBuildError::Config(message)) => {
-            eprintln!("{message}");
-            return Err(ExitCode::from(1));
-        }
-        Err(_) => {
-            eprintln!("failed to determine build defaults");
-            return Err(ExitCode::from(1));
-        }
+        Err(error) => return Err(emit_project_error(error)),
     };
     let mut target = defaults.target;
     let mut backend = defaults.backend;
@@ -1184,6 +1136,30 @@ fn parse_native_options(
         },
         program_args,
     ))
+}
+
+fn emit_project_error(error: NativeBuildError) -> ExitCode {
+    if let NativeBuildError::Diagnostics(diagnostics) = error {
+        for diagnostic in diagnostics {
+            let Some(path) = diagnostic.source_path.as_deref() else {
+                eprintln!("{}", diagnostic.message);
+                continue;
+            };
+            match fs::read_to_string(path) {
+                Ok(source) => {
+                    let source = ysa_diagnostics::SourceFile::new(path, source);
+                    eprintln!("{}", diagnostic.render(&source));
+                }
+                Err(error) => {
+                    eprintln!("{path}: {}", diagnostic.message);
+                    eprintln!("failed to read diagnostic source: {error}");
+                }
+            }
+        }
+    } else {
+        eprintln!("{error}");
+    }
+    ExitCode::from(1)
 }
 
 fn emit_native_build_error(
@@ -1293,60 +1269,13 @@ enum DumpMode {
 
 #[cfg(test)]
 mod tests {
-    use super::{TestSourceSpan, parse_native_options, test_source_overlay, write_api_docs};
+    use super::{parse_native_options, write_api_docs};
     use std::{
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
     use ysa_driver::LinkMode;
     use ysa_driver::compile_text;
-    use ysa_syntax::{ItemSyntax, parse};
-
-    #[test]
-    fn declaration_test_overlay_selects_exactly_one_non_callable_body() {
-        let source = r#"
-            helper :: proc() bool { return true }
-            test "first" { helper() }
-            test "second" { helper() }
-        "#;
-        let parsed = parse(source);
-        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        let spans = parsed
-            .module
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                ItemSyntax::Test(test) => Some(TestSourceSpan {
-                    span: test.span,
-                    body_span: test.body_span,
-                }),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let overlay = test_source_overlay(source, &spans, 1);
-        let reparsed = parse(&overlay);
-        assert!(
-            reparsed.diagnostics.is_empty(),
-            "{:?}",
-            reparsed.diagnostics
-        );
-        assert_eq!(
-            reparsed
-                .module
-                .items
-                .iter()
-                .filter(|item| matches!(item, ItemSyntax::Proc(proc) if proc.name == "main"))
-                .count(),
-            1
-        );
-        assert!(
-            !reparsed
-                .module
-                .items
-                .iter()
-                .any(|item| matches!(item, ItemSyntax::Test(_)))
-        );
-    }
 
     #[test]
     fn api_docs_include_only_public_declarations() -> Result<(), Box<dyn std::error::Error>> {

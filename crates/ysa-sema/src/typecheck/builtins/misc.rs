@@ -6,6 +6,38 @@ use super::{
     resolve_import_target, types_compatible_with_value,
 };
 
+pub(crate) fn evaluate_assert_builtin(
+    span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if !(1..=2).contains(&args.len()) {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@assert",
+            "a boolean condition and an optional compile-time string message",
+            Some(span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    if !matches!(args[0].ty, Type::Bool | Type::Unknown) {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@assert",
+            "a boolean condition",
+            Some(args[0].span),
+        ));
+    }
+    if let Some(message) = args.get(1)
+        && !matches!(message.const_value, Some(Value::String(_)))
+    {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@assert",
+            "a compile-time string message",
+            Some(message.span),
+        ));
+    }
+    (Type::Unit, None, None)
+}
+
 pub(crate) fn reject_global_asm(
     callee_span: Span,
     diagnostics: &mut Vec<Diagnostic>,

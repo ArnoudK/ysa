@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
+#[cfg(target_os = "windows")]
+mod windows;
+
 mod allocation;
 mod ffi;
 mod stack_maps;
@@ -31,7 +34,7 @@ struct GcRuntime {
     next_thread_id: AtomicUsize,
     allocations: Mutex<HashMap<usize, AllocationRecord>>,
     threads: Mutex<HashMap<usize, ThreadRecord>>,
-    spawned_threads: Mutex<HashMap<u64, u64>>,
+    spawned_threads: Mutex<HashMap<u64, JoinHandle<()>>>,
     collection_lock: Mutex<()>,
     ffi_exclusion: Mutex<FfiExclusionState>,
     ffi_exclusion_cv: Condvar,
@@ -267,7 +270,7 @@ thread_local! {
     static REGISTERED_THREAD: Cell<Option<RegisteredThread>> = const { Cell::new(None) };
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 global_asm!(
     r#"
     .global ysa_gc_collect
@@ -359,6 +362,9 @@ ysa_gc_safepoint_poll:
     .cfi_endproc
 "#
 );
+
+#[cfg(target_os = "windows")]
+global_asm!(include_str!("safepoint_windows_x86_64.s"));
 
 #[cfg(target_arch = "aarch64")]
 global_asm!(

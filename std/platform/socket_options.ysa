@@ -1,0 +1,11 @@
+pub Shutdown :: tag {
+    read : void,
+    write : void,
+    both : void,
+}
+
+pub BooleanOption :: tag {
+    no_delay : void,
+    keep_alive : void,
+    broadcast : void,
+}

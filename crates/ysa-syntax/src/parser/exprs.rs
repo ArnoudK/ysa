@@ -447,7 +447,11 @@ impl Parser<'_> {
                     }
                 }
                 self.expect(TokenKind::RParen, "expected `)` after call arguments");
-                expr = ExprSyntax::Call(Box::new(expr), args);
+                let span = Span::new(
+                    syntax_expr_span(&expr).start,
+                    self.tokens[self.index.saturating_sub(1)].span.end,
+                );
+                expr = ExprSyntax::Call(Box::new(expr), args, span);
                 continue;
             }
             if self.at(&TokenKind::Catch) {
@@ -510,7 +514,10 @@ impl Parser<'_> {
         let start = self.index;
         let diagnostics_len = self.diagnostics.len();
         let ty = self.parse_type();
-        if !self.at(&TokenKind::Dot) || self.peek_kind_n(1) != Some(&TokenKind::LBrace) {
+        if self.diagnostics.len() != diagnostics_len
+            || !self.at(&TokenKind::Dot)
+            || self.peek_kind_n(1) != Some(&TokenKind::LBrace)
+        {
             self.index = start;
             self.diagnostics.truncate(diagnostics_len);
             return None;
