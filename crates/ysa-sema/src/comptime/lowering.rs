@@ -18,6 +18,19 @@ pub(super) fn lower_comptime_body(body: &syntax::BlockSyntax) -> Option<Vec<Comp
 
 fn lower_comptime_stmt(statement: &syntax::StmtSyntax) -> Option<ComptimeStmtIr> {
     match statement {
+        syntax::StmtSyntax::Assign(assignment) => Some(ComptimeStmtIr::Assign {
+            root: assignment.target.root.clone(),
+            fields: assignment
+                .target
+                .projections
+                .iter()
+                .map(|projection| match projection {
+                    syntax::PlaceProjectionSyntax::Field(name, _) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?,
+            value: lower_comptime_expr(&assignment.value)?,
+        }),
         syntax::StmtSyntax::Binding(binding) => Some(ComptimeStmtIr::Bind {
             name: binding.name.clone(),
             value: lower_comptime_expr(&binding.value)?,
@@ -54,7 +67,6 @@ fn lower_comptime_stmt(statement: &syntax::StmtSyntax) -> Option<ComptimeStmtIr>
         syntax::StmtSyntax::Return { value: None, .. }
         | syntax::StmtSyntax::Give(_)
         | syntax::StmtSyntax::Asm(_)
-        | syntax::StmtSyntax::Assign(_)
         | syntax::StmtSyntax::For(_)
         | syntax::StmtSyntax::While(_)
         | syntax::StmtSyntax::Defer { .. }
@@ -76,15 +88,16 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
         syntax::ExprSyntax::Name(name) if name.name == "None" => {
             Some(ComptimeExprIr::OptionNone(name.span))
         }
-        syntax::ExprSyntax::Name(name) => Some(ComptimeExprIr::Name(name.name.clone())),
+        syntax::ExprSyntax::Name(name) => Some(ComptimeExprIr::Name(name.name.clone(), name.span)),
         syntax::ExprSyntax::InferredMember(name) => {
-            Some(ComptimeExprIr::Name(format!(".{}", name.name)))
+            Some(ComptimeExprIr::Name(format!(".{}", name.name), name.span))
         }
-        syntax::ExprSyntax::Field(base, field) => Some(ComptimeExprIr::Field(
-            Box::new(lower_comptime_expr(base)?),
-            field.name.clone(),
-            field.span,
-        )),
+        syntax::ExprSyntax::Field(base, field) => Some(ComptimeExprIr::Field {
+            base: Box::new(lower_comptime_expr(base)?),
+            field: field.name.clone(),
+            field_span: field.span,
+            span: syntax_expr_span(expr),
+        }),
         syntax::ExprSyntax::StructType(members, span) => Some(ComptimeExprIr::StructType {
             members: members
                 .iter()
@@ -129,6 +142,11 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
         syntax::ExprSyntax::Not(expr, _) => {
             Some(ComptimeExprIr::Not(Box::new(lower_comptime_expr(expr)?)))
         }
+        syntax::ExprSyntax::OrElse(value, fallback, span) => Some(ComptimeExprIr::OrElse(
+            Box::new(lower_comptime_expr(value)?),
+            Box::new(lower_comptime_expr(fallback)?),
+            *span,
+        )),
         syntax::ExprSyntax::Float(_, _)
         | syntax::ExprSyntax::FlagsValue(_, _, _)
         | syntax::ExprSyntax::Builtin(_)
@@ -137,7 +155,6 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
         | syntax::ExprSyntax::Index(_, _, _)
         | syntax::ExprSyntax::SliceRange { .. }
         | syntax::ExprSyntax::Try(_, _)
-        | syntax::ExprSyntax::OrElse(_, _, _)
         | syntax::ExprSyntax::Catch { .. }
         | syntax::ExprSyntax::Binary(_, _, _, _) => None,
     }
@@ -195,7 +212,7 @@ fn lower_comptime_call(
     {
         return Some(ComptimeExprIr::Assert {
             condition: Box::new(lower_comptime_expr(&args[0])?),
-            text: super::format_comptime_arg_syntax(&args[0]),
+            condition_span: syntax_expr_span(&args[0]),
             message: match args.get(1) {
                 Some(arg) => Some(Box::new(lower_comptime_expr(arg)?)),
                 None => None,

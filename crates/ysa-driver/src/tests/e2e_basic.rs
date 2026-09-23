@@ -77,39 +77,60 @@ fn builds_and_runs_an_explicit_environment_callable() {
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());
 }
+#[cfg(unix)]
 #[test]
-fn builds_and_runs_a_native_host_executable_with_fixed_array_index_assignment() {
-    let temp_dir = unique_temp_dir("ysa-driver-fixed-array").required();
-    fs::create_dir_all(&temp_dir).required();
-    let source_path = temp_dir.join("main.ysa");
-    fs::write(
-        &source_path,
-        r"
-                main :: proc() i32 {
-                    items : mut [3]i32 = [1, 2, 3]
-                    items[1] = 7
-                    return items[1]
-                }
-            ",
-    )
-    .required();
+fn native_index_bounds_trap_before_reads_writes_and_addresses() {
+    use std::os::unix::process::ExitStatusExt;
 
-    let artifact = build_native_executable(
-        source_path.to_str().required(),
-        &NativeBuildOptions {
-            target: native_e2e_target(),
-            output_path: Some(temp_dir.join("demo")),
-            ..NativeBuildOptions::default()
-        },
-    )
-    .required();
-
-    let output = Command::new(&artifact.execution_plan.program)
-        .args(&artifact.execution_plan.args)
-        .output()
-        .required();
-    assert_eq!(output.status.code(), Some(7));
-    assert!(output.stdout.is_empty());
+    let target = native_e2e_target();
+    let signal = match target {
+        Target::LinuxX86_64 => 4,
+        Target::LinuxAarch64 => 5,
+        _ => return,
+    };
+    let directory = unique_temp_dir("ysa-index-bounds").required();
+    fs::create_dir_all(&directory).required();
+    let path = directory.join("main.ysa");
+    let array = "items : mut [3]i32 = [1, 2, 3]";
+    let slice = "allocator :: @createAlloc(.c_alloc) items :: allocator.alloc(i32, 3)";
+    for (declaration, index_type, index_value, access) in [
+        (array, "usize", "@sizeOf([3]u8)", "return items[index]"),
+        (slice, "isize", "-1", "return items[index]"),
+        (array, "i8", "-1", "items[index] = 7 return 0"),
+        (
+            slice,
+            "usize",
+            "@sizeOf([3]u8)",
+            "item :: ^items[index] return item^",
+        ),
+    ] {
+        fs::write(&path, format!(
+            "access :: proc(index: {index_type}) i32 {{ {declaration} {access} }}\nmain :: proc() i32 {{ return access({index_value}) }}"
+        )).required();
+        for profile in [BuildProfile::Dev, BuildProfile::Release] {
+            let artifact = build_native_executable(
+                path.to_str().required(),
+                &NativeBuildOptions {
+                    target,
+                    profile,
+                    output_path: Some(directory.join("bounds")),
+                    ..NativeBuildOptions::default()
+                },
+            )
+            .required();
+            let output = Command::new(&artifact.execution_plan.program)
+                .current_dir(&directory)
+                .args(&artifact.execution_plan.args)
+                .output()
+                .required();
+            assert_eq!(
+                output.status.signal(),
+                Some(signal),
+                "{index_type}: {access}: {output:?}"
+            );
+        }
+    }
+    fs::remove_dir_all(directory).required();
 }
 #[test]
 fn builds_and_runs_a_native_host_executable_with_ptr_cast_slice_to_unknown_array() {

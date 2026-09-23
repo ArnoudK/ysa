@@ -35,53 +35,23 @@ pub(crate) fn current_proc_error_type(current_proc: Option<&ProcHead>) -> Option
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LoweredBinarySyntax {
     Binary(BinaryOp),
-    Compare { op: CompareOp, swap_operands: bool },
+    Compare(CompareOp),
 }
 
 pub(crate) fn lower_binary_syntax(op: syntax::BinaryOpSyntax) -> LoweredBinarySyntax {
     use syntax::BinaryOpSyntax as Syntax;
 
     match op {
-        Syntax::Eq => LoweredBinarySyntax::Compare {
-            op: CompareOp::Eq,
-            swap_operands: false,
-        },
-        Syntax::Lt => LoweredBinarySyntax::Compare {
-            op: CompareOp::Lt,
-            swap_operands: false,
-        },
-        Syntax::Le => LoweredBinarySyntax::Compare {
-            op: CompareOp::Le,
-            swap_operands: false,
-        },
-        Syntax::Gt => LoweredBinarySyntax::Compare {
-            op: CompareOp::Lt,
-            swap_operands: true,
-        },
-        Syntax::Ge => LoweredBinarySyntax::Compare {
-            op: CompareOp::Le,
-            swap_operands: true,
-        },
-        Syntax::FloatEq => LoweredBinarySyntax::Compare {
-            op: CompareOp::FloatEq,
-            swap_operands: false,
-        },
-        Syntax::FloatLt => LoweredBinarySyntax::Compare {
-            op: CompareOp::FloatLt,
-            swap_operands: false,
-        },
-        Syntax::FloatLe => LoweredBinarySyntax::Compare {
-            op: CompareOp::FloatLe,
-            swap_operands: false,
-        },
-        Syntax::FloatGt => LoweredBinarySyntax::Compare {
-            op: CompareOp::FloatLt,
-            swap_operands: true,
-        },
-        Syntax::FloatGe => LoweredBinarySyntax::Compare {
-            op: CompareOp::FloatLe,
-            swap_operands: true,
-        },
+        Syntax::Eq => LoweredBinarySyntax::Compare(CompareOp::Eq),
+        Syntax::Lt => LoweredBinarySyntax::Compare(CompareOp::Lt),
+        Syntax::Le => LoweredBinarySyntax::Compare(CompareOp::Le),
+        Syntax::Gt => LoweredBinarySyntax::Compare(CompareOp::Gt),
+        Syntax::Ge => LoweredBinarySyntax::Compare(CompareOp::Ge),
+        Syntax::FloatEq => LoweredBinarySyntax::Compare(CompareOp::FloatEq),
+        Syntax::FloatLt => LoweredBinarySyntax::Compare(CompareOp::FloatLt),
+        Syntax::FloatLe => LoweredBinarySyntax::Compare(CompareOp::FloatLe),
+        Syntax::FloatGt => LoweredBinarySyntax::Compare(CompareOp::FloatGt),
+        Syntax::FloatGe => LoweredBinarySyntax::Compare(CompareOp::FloatGe),
         Syntax::Add => LoweredBinarySyntax::Binary(BinaryOp::Add),
         Syntax::Sub => LoweredBinarySyntax::Binary(BinaryOp::Sub),
         Syntax::Mul => LoweredBinarySyntax::Binary(BinaryOp::Mul),
@@ -161,8 +131,14 @@ pub(crate) fn analyze_compare_expr(
             Some(Value::Bool(match op {
                 CompareOp::Lt => left < right,
                 CompareOp::Le => left <= right,
+                CompareOp::Gt => left > right,
+                CompareOp::Ge => left >= right,
                 CompareOp::Eq => left == right,
-                CompareOp::FloatLt | CompareOp::FloatLe | CompareOp::FloatEq => {
+                CompareOp::FloatLt
+                | CompareOp::FloatLe
+                | CompareOp::FloatGt
+                | CompareOp::FloatGe
+                | CompareOp::FloatEq => {
                     diagnostics.push(Diagnostic::float_comparison_requires_float(Some(span)));
                     return (Type::Bool, None);
                 }
@@ -178,8 +154,10 @@ pub(crate) fn analyze_compare_expr(
             Some(Value::Bool(match op {
                 CompareOp::FloatLt => left < right,
                 CompareOp::FloatLe => left <= right,
+                CompareOp::FloatGt => left > right,
+                CompareOp::FloatGe => left >= right,
                 CompareOp::FloatEq => left == right,
-                CompareOp::Lt | CompareOp::Le | CompareOp::Eq => {
+                CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge | CompareOp::Eq => {
                     diagnostics.push(Diagnostic::plain_comparison_does_not_compare_floats(Some(
                         span,
                     )));
@@ -192,8 +170,12 @@ pub(crate) fn analyze_compare_expr(
                 CompareOp::Eq => left == right,
                 CompareOp::Lt
                 | CompareOp::Le
+                | CompareOp::Gt
+                | CompareOp::Ge
                 | CompareOp::FloatLt
                 | CompareOp::FloatLe
+                | CompareOp::FloatGt
+                | CompareOp::FloatGe
                 | CompareOp::FloatEq => {
                     diagnostics.push(Diagnostic::ordered_comparison_requires_numeric(Some(span)));
                     return (Type::Bool, None);
@@ -457,7 +439,11 @@ pub(crate) fn is_float_op(op: BinaryOp) -> bool {
 pub(crate) fn is_float_compare_op(op: CompareOp) -> bool {
     matches!(
         op,
-        CompareOp::FloatLt | CompareOp::FloatLe | CompareOp::FloatEq
+        CompareOp::FloatLt
+            | CompareOp::FloatLe
+            | CompareOp::FloatGt
+            | CompareOp::FloatGe
+            | CompareOp::FloatEq
     )
 }
 
@@ -981,30 +967,10 @@ fn lower_builtin_type(kind: &syntax::BuiltinTypeSyntax) -> Type {
 }
 
 fn lower_named_type(name: &str) -> Type {
-    match name {
-        "type" => Type::Type,
-        "Allocator" => Type::Allocator,
-        "GC" => Type::Gc,
-        "Abi" => Type::Abi,
-        "Link" => Type::Link,
-        "LinkSet" => Type::LinkSet,
-        "bool" => Type::Bool,
-        "i8" => Type::I8,
-        "i16" => Type::I16,
-        "i32" => Type::I32,
-        "i64" => Type::I64,
-        "u8" => Type::U8,
-        "u16" => Type::U16,
-        "u32" => Type::U32,
-        "u64" => Type::U64,
-        "usize" => Type::USize,
-        "isize" => Type::ISize,
-        "f32" => Type::F32,
-        "f64" => Type::F64,
-        "string" => Type::String,
-        "void" => Type::Unit,
-        _ => Type::Aggregate(AggregateType::unresolved(name.to_string())),
-    }
+    syntax::BuiltinTypeSyntax::from_name(name).map_or_else(
+        || Type::Aggregate(AggregateType::unresolved(name.to_string())),
+        |kind| lower_builtin_type(&kind),
+    )
 }
 
 /// Public format type syntax semantic operation.

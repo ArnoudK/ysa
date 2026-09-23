@@ -605,6 +605,12 @@ impl DiagnosticKind {
             Self::DuplicateMatchArm { pattern } => {
                 format!("duplicate `{pattern}` match arm")
             }
+            Self::ShadowedName { name, location, .. } => {
+                format!("`{name}` shadows a declaration at {}:{}; use a different name", location.line, location.column)
+            }
+            Self::ShadowedBuiltinType { name } => {
+                format!("`{name}` shadows a primitive type; use a different name")
+            }
             Self::DuplicatePatternBinding { name } => {
                 format!("match pattern binds `{name}` more than once")
             }

@@ -38,8 +38,10 @@ impl Analyzer {
             syntax::ExprSyntax::Neg(expr, span) => {
                 self.analyze_neg_expr(expr_id, expr, span, ctx, env)
             }
-            syntax::ExprSyntax::Not(expr, span) => {
-                self.analyze_not_expr(expr_id, expr, span, ctx, env)
+            syntax::ExprSyntax::Not(inner, span) => {
+                let mut value = self.analyze_not_expr(expr_id, inner, span, ctx, env);
+                value.span = syntax_expr_span(expr);
+                value
             }
             syntax::ExprSyntax::ArrayValue(values, span) => {
                 self.analyze_array_value_expr(expr_id, values, span, ctx, env)
@@ -75,7 +77,9 @@ impl Analyzer {
                 self.analyze_address_of_expr(expr_id, inner, span, ctx, env)
             }
             syntax::ExprSyntax::Deref(inner, span) => {
-                self.analyze_deref_expr(expr_id, inner, span, ctx, env)
+                let mut value = self.analyze_deref_expr(expr_id, inner, span, ctx, env);
+                value.span = syntax_expr_span(expr);
+                value
             }
             syntax::ExprSyntax::Field(base, field) => {
                 let mut value = self.analyze_field_expr(expr_id, base, field, ctx, env);
@@ -117,6 +121,7 @@ impl Analyzer {
                 binding,
                 block,
                 span,
+                ..
             } => self.analyze_catch_expr(expr_id, expr, (binding.as_ref(), block), span, ctx, env),
             syntax::ExprSyntax::Binary(lhs, op, rhs, span) => {
                 self.analyze_binary_syntax_expr(expr_id, (lhs, rhs), *op, span, ctx, env)

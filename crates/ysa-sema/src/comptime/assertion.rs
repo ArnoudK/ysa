@@ -3,30 +3,92 @@ use super::{
     display_comptime_value,
 };
 use std::fmt::Write;
+use ysa_diagnostics::SourceLocation;
 use ysa_diagnostics::assertion::{
-    ASSERT_TRACE_LIMIT, ASSERT_VALUE_DEPTH, ASSERT_VALUE_ELEMENTS, write_assertion_string,
+    ASSERT_CAPTURE_LIMIT, ASSERT_TRACE_LIMIT, ASSERT_VALUE_DEPTH, ASSERT_VALUE_ELEMENTS,
+    write_assertion_string,
 };
 
-pub(super) fn capture_label(expr: &ComptimeExprIr) -> Option<String> {
+pub(super) fn capture_span(expr: &ComptimeExprIr) -> Option<Span> {
     match expr {
-        ComptimeExprIr::Name(name) => Some(name.clone()),
-        ComptimeExprIr::Field(base, field, _) => Some(format!("{}.{field}", capture_label(base)?)),
-        ComptimeExprIr::Call { callee, .. } => Some(format!("{}(...)", callee.join("."))),
+        ComptimeExprIr::Name(_, span)
+        | ComptimeExprIr::Field { span, .. }
+        | ComptimeExprIr::Call { span, .. } => Some(*span),
         _ => None,
     }
+}
+
+fn collect_captures(
+    expr: &ComptimeExprIr,
+    captures: &mut Vec<(Span, Option<ComptimeValue>)>,
+) -> Result<(), Span> {
+    match expr {
+        ComptimeExprIr::Field { base, .. }
+        | ComptimeExprIr::Neg(base)
+        | ComptimeExprIr::Not(base)
+        | ComptimeExprIr::OptionSome(base, _) => collect_captures(base, captures)?,
+        ComptimeExprIr::Compare(lhs, _, rhs, _) | ComptimeExprIr::OrElse(lhs, rhs, _) => {
+            collect_captures(lhs, captures)?;
+            collect_captures(rhs, captures)?;
+        }
+        ComptimeExprIr::Array(values, _)
+        | ComptimeExprIr::Call { args: values, .. }
+        | ComptimeExprIr::BuiltinCall { args: values, .. } => {
+            for value in values {
+                collect_captures(value, captures)?;
+            }
+        }
+        ComptimeExprIr::StructValue(fields, _) => {
+            for (_, value) in fields {
+                collect_captures(value, captures)?;
+            }
+        }
+        ComptimeExprIr::Variant {
+            payload: Some(value),
+            ..
+        } => collect_captures(value, captures)?,
+        ComptimeExprIr::Assert { .. }
+        | ComptimeExprIr::StructType { .. }
+        | ComptimeExprIr::Type(_)
+        | ComptimeExprIr::Int(_)
+        | ComptimeExprIr::Bool(_)
+        | ComptimeExprIr::String(_)
+        | ComptimeExprIr::OptionNone(_)
+        | ComptimeExprIr::Name(..)
+        | ComptimeExprIr::Variant { payload: None, .. } => {}
+    }
+    if let Some(span) = capture_span(expr) {
+        if captures.len() == ASSERT_CAPTURE_LIMIT {
+            return Err(span);
+        }
+        captures.push((span, None));
+    }
+    Ok(())
 }
 
 impl ComptimeVm<'_, '_> {
     pub(super) fn eval_assertion(
         &mut self,
         condition: &ComptimeExprIr,
-        text: &str,
+        condition_span: Span,
         message: Option<&ComptimeExprIr>,
         span: Span,
         frame: &ComptimeFrame,
         effects: &mut Vec<VmEffect>,
     ) -> Option<ComptimeValue> {
-        let previous = self.assertion_captures.replace(Vec::new());
+        let mut captures = Vec::new();
+        if let Err(span) = collect_captures(condition, &mut captures) {
+            self.diagnostics.push(
+                Diagnostic::invalid_builtin_use(
+                    "@assert",
+                    "exceeds 64 captured expressions; split the condition",
+                    Some(span),
+                )
+                .with_source_path(frame.scope_module.display()),
+            );
+            return None;
+        }
+        let previous = self.assertion_captures.replace(captures);
         let result = self.eval_expr(condition, frame, effects);
         let captures = self.assertion_captures.take();
         self.assertion_captures = previous;
@@ -56,30 +118,16 @@ impl ComptimeVm<'_, '_> {
         match result? {
             ComptimeValue::Bool(true) => Some(ComptimeValue::Unit),
             ComptimeValue::Bool(false) => {
-                let mut report = format!(
-                    "assertion failed in {}\n  {text}\n",
-                    frame.proc_head.canonical_path.mangle()
-                );
-                if let Some(message) = message {
-                    let _ = writeln!(report, "  message: {message}");
-                }
-                for (name, value) in captures {
-                    let _ = writeln!(report, "  {name} = {}", format_capture(&value, 0));
-                }
-                report.push_str("  stack:\n");
-                for (name, path, location) in
-                    self.assertion_stack.iter().rev().take(ASSERT_TRACE_LIMIT)
-                {
-                    let _ = writeln!(
-                        report,
-                        "    {name} at {} (byte {})",
-                        path.display(),
-                        location.start
-                    );
-                }
-                if self.assertion_stack.len() > ASSERT_TRACE_LIMIT {
-                    report.push_str("    <trace truncated after 32 frames>\n");
-                }
+                let report = match self.assertion_report(
+                    condition_span,
+                    message.as_deref(),
+                    span,
+                    frame,
+                    &captures,
+                ) {
+                    Ok(report) => report,
+                    Err(reason) => format!("cannot report compile-time assertion: {reason}"),
+                };
                 self.diagnostics.push(
                     Diagnostic::compile_error(report, Some(span))
                         .with_source_path(frame.scope_module.display()),
@@ -97,6 +145,88 @@ impl ComptimeVm<'_, '_> {
             }
         }
     }
+
+    fn assertion_report(
+        &self,
+        condition_span: Span,
+        message: Option<&str>,
+        span: Span,
+        frame: &ComptimeFrame,
+        captures: &[(Span, Option<ComptimeValue>)],
+    ) -> Result<String, &'static str> {
+        let source = self
+            .module_envs
+            .get(&frame.scope_module)
+            .ok_or("assertion module has no source")?
+            .source;
+        let text = excerpt(source, condition_span)?;
+        let mut report = format!(
+            "assertion failed in {}\n  {text}\n",
+            frame.proc_head.canonical_path.mangle()
+        );
+        if let Some(message) = message {
+            let _ = writeln!(report, "  message: {message}");
+        }
+        for (span, value) in captures {
+            let name = excerpt(source, *span)?;
+            let location = source_location(source, *span)?;
+            let value = value.as_ref().map_or_else(
+                || "<not evaluated>".to_owned(),
+                |value| format_capture(value, 0),
+            );
+            let _ = writeln!(
+                report,
+                "  {name} = {value} (at {}:{})",
+                location.line, location.column
+            );
+        }
+        let location = source_location(source, span)?;
+        let _ = writeln!(
+            report,
+            "  stack:\n    {} at {}:{}:{}",
+            frame.proc_head.canonical_path.mangle(),
+            frame.scope_module.display(),
+            location.line,
+            location.column
+        );
+        for (name, path, span) in self
+            .assertion_stack
+            .iter()
+            .rev()
+            .take(ASSERT_TRACE_LIMIT - 1)
+        {
+            let source = self
+                .module_envs
+                .get(path)
+                .ok_or("call-site module has no source")?
+                .source;
+            let location = source_location(source, *span)?;
+            let _ = writeln!(
+                report,
+                "    called {name} from {}:{}:{}",
+                path.display(),
+                location.line,
+                location.column
+            );
+        }
+        if self.assertion_stack.len() >= ASSERT_TRACE_LIMIT {
+            report.push_str("    <trace truncated after 32 frames>\n");
+        }
+        Ok(report)
+    }
+}
+
+fn excerpt(source: &str, span: Span) -> Result<&str, &'static str> {
+    source
+        .get(span.start..span.end)
+        .ok_or("expression span lies outside its original source")
+}
+
+fn source_location(source: &str, span: Span) -> Result<SourceLocation, &'static str> {
+    let prefix = source
+        .get(..span.start)
+        .ok_or("location lies outside its original source")?;
+    Ok(SourceLocation::after_prefix(prefix))
 }
 
 fn format_capture(value: &ComptimeValue, depth: usize) -> String {

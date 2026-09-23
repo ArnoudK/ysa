@@ -1,0 +1,17 @@
+access :: proc(index: u8, signed_index: isize) i32 {
+    items : mut [3]i32 = [1, 2, 3]
+    one :: @sizeOf(u8)
+    items[one] = 7
+
+    allocator :: @createAlloc(.c_alloc)
+    values :: allocator.alloc(i32, @sizeOf([256]u8))
+    values[index] = items[signed_index]
+    view :: values[one..@sizeOf([256]u8)]
+    result :: view[199]
+    allocator.free(values)
+    return result
+}
+
+main :: proc() i32 {
+    return access(200, 1)
+}

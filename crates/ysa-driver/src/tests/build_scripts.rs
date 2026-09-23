@@ -1,39 +1,42 @@
 use super::helpers::*;
 
-fn write_graph(directory: &std::path::Path, fields: &str) {
-    fs::write(
-        directory.join("build.ysa"),
-        format!(
-            "std :: @import(\"std\")\n\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {{\n    return std.build.Graph.{{name: \"app\", {fields}}}\n}}\n"
-        ),
-    )
-    .required();
+fn write_graph(directory: &std::path::Path, body: &str) {
+    fs::write(directory.join("build.ysa"), format!(
+        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {{\n    graph : mut std.build.Graph = std.build.graph(\"app\", config) {body} return graph\n}}\n"
+    )).required();
+}
+
+fn assert_build_error(directory: &std::path::Path, expected: &str) {
+    let Err(NativeBuildError::Diagnostics(diagnostics)) = resolve_project(directory) else {
+        panic!("expected build diagnostic: {expected}");
+    };
+    assert!(
+        diagnostics.iter().any(|d| d.message.contains(expected)
+            && d.span.is_some()
+            && d.source_path.as_deref() == directory.join("build.ysa").to_str()),
+        "expected {expected}: {diagnostics:?}"
+    );
 }
 
 #[test]
-fn build_script_distinguishes_omitted_empty_and_library_targets() {
-    let directory = unique_temp_dir("ysa-build-target-defaults").required();
-    fs::create_dir_all(&directory).required();
-    for (fields, names, has_library) in [
+fn build_script_constructs_targets_and_options() {
+    let directory = unique_temp_dir("ysa-build-options").required();
+    fs::create_dir_all(directory.join("math")).required();
+    for (body, names, library) in [
         ("", vec!["app"], false),
-        ("executables: []", vec![], false),
+        ("graph.executables = []", vec![], false),
         (
-            "library: Some(std.build.Library.{path: \"lib.ysa\"})",
+            "graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\"))",
             vec![],
             true,
         ),
         (
-            "library: Some(std.build.Library.{path: \"lib.ysa\"}), executables: []",
-            vec![],
-            true,
-        ),
-        (
-            "library: Some(std.build.Library.{path: \"lib.ysa\"}), executables: [std.build.executable(\"cli\", \"cli.ysa\")]",
+            "graph.executables = [std.build.executable(\"cli\", \"cli.ysa\")] graph.library = Some(std.build.library(\"lib.ysa\", \"\"))",
             vec!["cli"],
             true,
         ),
     ] {
-        write_graph(&directory, fields);
+        write_graph(&directory, body);
         let project = resolve_project(&directory).required();
         assert_eq!(
             project
@@ -41,33 +44,31 @@ fn build_script_distinguishes_omitted_empty_and_library_targets() {
                 .iter()
                 .map(|target| target.name.as_str())
                 .collect::<Vec<_>>(),
-            names,
-            "{fields}"
+            names
         );
-        assert_eq!(project.library.is_some(), has_library, "{fields}");
+        assert_eq!(project.library.is_some(), library);
     }
-    fs::remove_dir_all(directory).required();
-}
-
-#[test]
-fn build_script_named_options_keep_unspecified_defaults() {
-    let directory = unique_temp_dir("ysa-build-named-options").required();
-    fs::create_dir_all(&directory).required();
+    write_graph(
+        &directory.join("math"),
+        "graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\"))",
+    );
     write_graph(
         &directory,
         r#"
-        defaults: std.build.Defaults.{profile: "release"},
-        targets: [
-            std.build.TargetOptions.{target: std.build.Target.x86_64_linux},
-            std.build.TargetOptions.{
-                target: std.build.Target.aarch64_linux,
-                runner: ["qemu-aarch64", "-L", "/sysroot"],
-                llvm: std.build.LlvmOptions.{cpu: "cortex-a72", code_model: "small"},
-            },
-        ],
+        graph.dependencies = [std.build.pathDependency("math", "math")]
+        options : mut std.build.TargetOptions = std.build.targetOptions(std.build.Target.aarch64_linux)
+        options.runner = ["qemu-aarch64", "-L", "/sysroot"]
+        options.llvm.cpu = "cortex-a72"
+        options.llvm.code_model = "small"
+        match config.profile { "dev" => { graph.defaults.profile = "release" } _ => {} }
+        graph.targets = [std.build.targetOptions(std.build.Target.x86_64_linux), options]
     "#,
     );
     let project = resolve_project(&directory).required();
+    assert_eq!(
+        project.dependencies.get("math").required().library_path,
+        directory.join("math/src/lib.ysa")
+    );
     let linux = project.build.targets.get("x86_64-linux").required();
     assert_eq!(linux.runtime.runner, None);
     assert_eq!(linux.link.dynamic_linker, None);
@@ -90,103 +91,139 @@ fn build_script_named_options_keep_unspecified_defaults() {
 }
 
 #[test]
-fn build_script_named_path_dependency_omits_git_fields() {
-    let directory = unique_temp_dir("ysa-build-named-dependency").required();
-    let dependency = directory.join("math");
-    fs::create_dir_all(&dependency).required();
-    write_graph(
-        &dependency,
-        "library: Some(std.build.Library.{path: \"lib.ysa\"})",
-    );
-    write_graph(
-        &directory,
-        r#"dependencies: [std.build.Dependency.{alias: "math", path: "math"}]"#,
-    );
-    let project = resolve_project(&directory).required();
-    assert_eq!(
-        project.dependencies.get("math").required().library_path,
-        dependency.join("src/lib.ysa")
-    );
-    fs::remove_dir_all(directory).required();
-}
-
-#[test]
 fn build_script_rejects_invalid_configuration_before_target_selection() {
     let directory = unique_temp_dir("ysa-build-invalid-options").required();
     fs::create_dir_all(&directory).required();
-    let script = directory.join("build.ysa");
-    for (fields, expected) in [
+    for (body, expected) in [
         (
-            r#"defaults: std.build.Defaults.{profile: "debug"}"#,
+            r#"graph.defaults.profile = "debug""#,
             "unknown Defaults.profile",
         ),
         (
-            r#"defaults: std.build.Defaults.{backend: "other"}"#,
+            r#"graph.defaults.backend = "other""#,
             "unknown Defaults.backend",
         ),
         (
-            "defaults: std.build.Defaults.{default_target: 1}",
-            "must be a `Target` enum member",
-        ),
-        (
-            r#"targets: [std.build.TargetOptions.{target: "aarch64-linux"}]"#,
-            "must be a `Target` enum member",
-        ),
-        (
-            r#"targets: [std.build.TargetOptions.{target: std.build.Target.aarch64_linux, llvm: std.build.LlvmOptions.{code_model: "typo"}}]"#,
+            r#"options : mut std.build.TargetOptions = std.build.targetOptions(config.target) options.llvm.code_model = "typo" graph.targets = [options]"#,
             "unknown llvm.code_model",
         ),
         (
-            r#"targets: [std.build.TargetOptions.{target: std.build.Target.aarch64_linux, runner: [""]}]"#,
+            r#"options : mut std.build.TargetOptions = std.build.targetOptions(config.target) options.runner = [""] graph.targets = [options]"#,
             "runner command must not be empty",
         ),
         (
-            r#"executables: [std.build.Executable.{name: "cli", path: ""}]"#,
+            r#"graph.executables = [std.build.executable("cli", "")]"#,
             "non-empty `path`",
         ),
         (
-            r#"executables: [std.build.Executable.{path: "main.ysa"}]"#,
-            "non-empty `name`",
-        ),
-        (
-            r#"library: Some(std.build.Library.{path: ""})"#,
+            r#"graph.library = Some(std.build.library("", ""))"#,
             "non-empty `path`",
         ),
         (
-            r#"executables: [std.build.executable("cli", "one.ysa"), std.build.executable("cli", "two.ysa")]"#,
+            r#"graph.executables = [std.build.executable("cli", "one.ysa"), std.build.executable("cli", "two.ysa")]"#,
             "duplicate executable target",
         ),
         (
-            r#"dependencies: [std.build.pathDependency("math", "missing"), std.build.pathDependency("math", "missing")]"#,
+            r#"graph.dependencies = [std.build.pathDependency("math", "missing"), std.build.pathDependency("math", "missing")]"#,
             "duplicate dependency alias",
         ),
         (
-            r#"targets: [std.build.TargetOptions.{target: std.build.Target.x86_64_linux, runer: ["qemu"]}]"#,
-            "unknown `TargetOptions` field `runer`",
+            "graph.targets = [std.build.targetOptions(config.target), std.build.targetOptions(config.target)]",
+            "duplicate target",
         ),
     ] {
-        write_graph(&directory, fields);
-        let Err(NativeBuildError::Diagnostics(diagnostics)) = resolve_project(&directory) else {
-            panic!("expected a located diagnostic for {fields}");
-        };
-        assert!(
-            diagnostics.iter().any(|diagnostic| {
-                diagnostic.message.contains(expected)
-                    && diagnostic.span.is_some()
-                    && diagnostic.source_path.as_deref() == script.to_str()
-            }),
-            "{expected}: {diagnostics:?}"
-        );
+        write_graph(&directory, body);
+        assert_build_error(&directory, expected);
     }
     fs::remove_dir_all(directory).required();
 }
 
 #[test]
-fn build_script_accepts_public_entry_and_rejects_duplicates() {
-    let directory = unique_temp_dir("ysa-build-public-entry").required();
+fn build_script_assertion_reports_its_entry_without_a_synthetic_caller() {
+    let directory = unique_temp_dir("ysa-build-assertion").required();
+    fs::create_dir_all(&directory).required();
+    write_graph(&directory, "@assert(graph.checks.forbid_recursion)");
+    let Err(NativeBuildError::Diagnostics(diagnostics)) = resolve_project(&directory) else {
+        panic!("expected build assertion failure");
+    };
+    let Some(assertion) = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.message.contains("assertion failed"))
+    else {
+        panic!("expected assertion report: {diagnostics:?}");
+    };
+    let path = directory.join("build.ysa");
+    assert_eq!(assertion.source_path.as_deref(), path.to_str());
+    assert!(
+        assertion
+            .message
+            .contains("graph.checks.forbid_recursion = false"),
+        "{assertion:?}"
+    );
+    let (_, trace) = assertion.message.split_once("  stack:\n").required();
+    assert_eq!(trace.lines().count(), 1, "{trace}");
+    assert!(
+        trace
+            .trim_end()
+            .ends_with(&format!(" at {}:3:66", path.display())),
+        "{trace}"
+    );
+    fs::remove_dir_all(directory).required();
+}
+
+#[test]
+fn build_scripts_use_normal_type_errors_before_interpretation() {
+    let directory = unique_temp_dir("ysa-build-typing").required();
+    fs::create_dir_all(&directory).required();
+    for (body, expected) in [
+        ("graph.checks = std.build.Checks.{}", "missing"),
+        ("graph.name = 1", "string"),
+        ("graph.targets = [true]", "TargetOptions"),
+        ("graph.defaults.default_target = 1", "Target"),
+        (
+            "graph.library = std.build.library(\"lib.ysa\", \"\")",
+            "Library",
+        ),
+        ("graph.checks.max_line_width = Some(true)", "u32"),
+        ("graph.checks.max_line_width = Some(4294967296)", "u32"),
+        ("graph.checks.max_line_width = 80", "?u32"),
+        (
+            "match false { true => { graph.name = 1 } false => {} }",
+            "string",
+        ),
+        ("graph.runer = []", "runer"),
+        (
+            "fixed :: std.build.graph(\"fixed\", config) fixed.name = \"changed\"",
+            "nonmut",
+        ),
+    ] {
+        write_graph(&directory, body);
+        assert_build_error(&directory, expected);
+    }
+    fs::write(
+        directory.join("helper.ysa"),
+        "pub name :: comptime proc() string { return 1 }",
+    )
+    .required();
+    fs::write(directory.join("build.ysa"), "std :: @import(\"std\") helper :: @import(\"./helper.ysa\") build :: comptime proc(config: std.build.Config) std.build.Graph { return std.build.graph(helper.name(), config) }").required();
+    let Err(NativeBuildError::Diagnostics(diagnostics)) = resolve_project(&directory) else {
+        panic!("expected imported type error")
+    };
+    assert!(
+        diagnostics.iter().any(|d| d.message.contains("string")
+            && d.span.is_some()
+            && d.source_path.as_deref() == directory.join("helper.ysa").to_str()),
+        "{diagnostics:?}"
+    );
+    fs::remove_dir_all(directory).required();
+}
+
+#[test]
+fn build_script_checks_entry_signature_and_duplicates() {
+    let directory = unique_temp_dir("ysa-build-entry").required();
     fs::create_dir_all(&directory).required();
     let script = directory.join("build.ysa");
-    let entry = "pub build :: comptime proc(config: std.build.Config) std.build.Graph { return std.build.Graph.{name: \"app\"} }";
+    let entry = "pub build :: comptime proc(config: std.build.Config) std.build.Graph { return std.build.graph(\"app\", config) }";
     fs::write(&script, format!("std :: @import(\"std\")\n{entry}")).required();
     assert_eq!(resolve_project(&directory).required().package_name, "app");
     fs::write(
@@ -194,19 +231,22 @@ fn build_script_accepts_public_entry_and_rejects_duplicates() {
         format!("std :: @import(\"std\")\n{entry}\n{entry}"),
     )
     .required();
-    let Err(NativeBuildError::Diagnostics(diagnostics)) = resolve_project(&directory) else {
-        panic!("expected a duplicate build diagnostic");
-    };
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("duplicate `build`"))
-    );
+    assert_build_error(&directory, "`build` shadows");
+    for entry in [
+        "build :: comptime proc(config: i32) std.build.Graph { return std.build.graph(\"app\", std.build.Config.{target: std.build.Target.x86_64_linux, profile: \"dev\"}) }",
+        "Graph :: struct {} build :: comptime proc(config: std.build.Config) Graph { return Graph.{} }",
+    ] {
+        fs::write(&script, format!("std :: @import(\"std\")\n{entry}")).required();
+        assert_build_error(
+            &directory,
+            "must take `std.build.Config` and return `std.build.Graph`",
+        );
+    }
     fs::remove_dir_all(directory).required();
 }
 
 #[test]
-fn build_source_limits_validate_types_ranges_and_defaults() {
+fn build_checks_validate_ranges_and_constructor_defaults() {
     let directory = unique_temp_dir("ysa-build-source-limits").required();
     fs::create_dir_all(&directory).required();
     write_graph(&directory, "");
@@ -214,62 +254,29 @@ fn build_source_limits_validate_types_ranges_and_defaults() {
         resolve_project(&directory).required().build.checks,
         ysa_db::BuildChecks::default()
     );
-    write_graph(
-        &directory,
-        "checks: std.build.Checks.{no_external_dependencies: true, max_line_width: Some(4294967295), max_function_body_length: Some(100)}",
-    );
-    let checks = resolve_project(&directory).required().build.checks;
-    assert!(checks.no_external_dependencies);
-    assert_eq!(checks.max_line_width, Some(u32::MAX));
-    assert_eq!(checks.max_function_body_length, Some(100));
-    write_graph(
-        &directory,
-        "checks: std.build.Checks.{max_line_width: None, max_function_body_length: None}",
-    );
-    assert_eq!(
-        resolve_project(&directory).required().build.checks,
-        ysa_db::BuildChecks::default()
-    );
-    for name in ["max_line_width", "max_function_body_length"] {
-        for value in [
-            "Some(0)",
-            "Some(-1)",
-            "Some(4294967296)",
-            "Some(true)",
-            "Some(1.5)",
-            "Some(None)",
-            "80",
-            "false",
-        ] {
-            write_graph(
-                &directory,
-                &format!("checks: std.build.Checks.{{{name}: {value}}}"),
-            );
-            let Err(NativeBuildError::Diagnostics(diagnostics)) = resolve_project(&directory)
-            else {
-                panic!("expected a located diagnostic for {name}: {value}");
-            };
-            assert!(
-                diagnostics.iter().any(|d| (d.message.contains(name)
-                    || (value == "Some(1.5)"
-                        && d.message.contains("could not evaluate comptime proc")))
-                    && d.span.is_some()
-                    && d.source_path.as_deref() == directory.join("build.ysa").to_str()),
-                "{name}: {value}: {diagnostics:?}"
-            );
-        }
+    for (body, nesting) in [(3, 0), (u32::MAX, u32::MAX)] {
+        write_graph(
+            &directory,
+            &format!(
+                "graph.checks = std.build.Checks.{{forbid_recursion: true, no_external_dependencies: true, require_fixed_width_integers: true, max_line_width: Some(4294967295), max_function_body_length: Some({body}), max_nesting: Some({nesting})}}"
+            ),
+        );
+        assert_eq!(
+            resolve_project(&directory).required().build.checks,
+            ysa_db::BuildChecks {
+                forbid_recursion: true,
+                no_external_dependencies: true,
+                require_fixed_width_integers: true,
+                max_line_width: Some(u32::MAX),
+                max_function_body_length: Some(body),
+                max_nesting: Some(nesting),
+            }
+        );
     }
-    write_graph(
-        &directory,
-        "checks: std.build.Checks.{no_external_dependencies: 1}",
-    );
-    let Err(NativeBuildError::Diagnostics(diagnostics)) = resolve_project(&directory) else {
-        panic!("expected a boolean validation error");
-    };
-    assert!(diagnostics.iter().any(|d| {
-        d.message
-            .contains("no_external_dependencies must be a bool")
-    }));
+    for name in ["max_line_width", "max_function_body_length"] {
+        write_graph(&directory, &format!("graph.checks.{name} = Some(0)"));
+        assert_build_error(&directory, "1..4294967295");
+    }
     fs::remove_dir_all(directory).required();
 }
 
@@ -277,38 +284,29 @@ fn build_source_limits_validate_types_ranges_and_defaults() {
 fn git_policy_rejects_direct_and_transitive_git_before_checkout_and_allows_paths() {
     let directory = unique_temp_dir("ysa-build-git-policy").required();
     fs::create_dir_all(directory.join("local")).required();
-    let forbidden = "dependencies: [std.build.gitDependency(\"remote\", \"invalid-url\", \"invalid-revision\")]";
+    let forbidden = "graph.dependencies = [std.build.gitDependency(\"remote\", \"invalid-url\", \"invalid-revision\")]";
     write_graph(
         &directory,
-        &format!("checks: std.build.Checks.{{no_external_dependencies: true}}, {forbidden}"),
+        &format!("graph.checks.no_external_dependencies = true {forbidden}"),
     );
-    let Err(NativeBuildError::Diagnostics(diagnostics)) = resolve_project(&directory) else {
-        panic!("expected a Git policy error before dependency resolution");
-    };
-    assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.message.contains("checks.no_external_dependencies")
-                && d.source_path.as_deref() == directory.join("build.ysa").to_str()),
-        "{diagnostics:?}"
-    );
+    assert_build_error(&directory, "checks.no_external_dependencies");
     write_graph(
         &directory.join("local"),
-        "library: Some(std.build.Library.{path: \"lib.ysa\"})",
+        "graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\"))",
     );
     write_graph(
         &directory,
-        "checks: std.build.Checks.{no_external_dependencies: true}, dependencies: [std.build.pathDependency(\"local\", \"local\")]",
+        "graph.checks.no_external_dependencies = true graph.dependencies = [std.build.pathDependency(\"local\", \"local\")]",
     );
     assert_eq!(resolve_project(&directory).required().dependencies.len(), 1);
     write_graph(
         &directory.join("local"),
         &format!(
-            "library: Some(std.build.Library.{{path: \"lib.ysa\"}}), checks: std.build.Checks.{{no_external_dependencies: false}}, {forbidden}"
+            "graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\")) {forbidden}"
         ),
     );
     let Err(NativeBuildError::Diagnostics(diagnostics)) = resolve_project(&directory) else {
-        panic!("a path package must not bypass an inherited Git restriction");
+        panic!("expected inherited Git restriction")
     };
     assert!(
         diagnostics.iter().any(
@@ -328,20 +326,18 @@ fn source_limits_govern_build_scripts_and_imports_even_with_type_errors() {
     fs::create_dir_all(directory.join("src")).required();
     write_graph(
         &directory,
-        "checks: std.build.Checks.{max_function_body_length: Some(1)}",
+        "value : usize = 0 graph.checks.require_fixed_width_integers = true graph.checks.max_function_body_length = Some(1) graph.checks.max_nesting = Some(0) match true { _ => {} }",
     );
-    let Err(NativeBuildError::Diagnostics(diagnostics)) = resolve_project(&directory) else {
-        panic!("the build body exceeds one line");
-    };
-    assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.message.contains("body of `build` has 3 lines")),
-        "{diagnostics:?}"
-    );
+    for expected in [
+        "checks.require_fixed_width_integers",
+        "body of `build` has 3 lines",
+        "checks.max_nesting: `match` body has nesting depth 1; maximum is 0",
+    ] {
+        assert_build_error(&directory, expected);
+    }
     write_graph(
         &directory,
-        "checks: std.build.Checks.{max_function_body_length: Some(3)}",
+        "graph.checks.max_function_body_length = Some(3)",
     );
     fs::write(
         directory.join("src/main.ysa"),
@@ -378,21 +374,24 @@ fn compilation_applies_dependency_source_limits_without_inheriting_parent_limits
     let dependency = directory.join("local");
     fs::create_dir_all(directory.join("src")).required();
     fs::create_dir_all(dependency.join("src")).required();
+    let library =
+        "graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\"))";
+    let imports = "graph.dependencies = [std.build.pathDependency(\"dep\", \"local\")]";
     write_graph(
         &dependency,
-        "library: Some(std.build.Library.{path: \"lib.ysa\"}), checks: std.build.Checks.{max_function_body_length: Some(3)}",
+        &format!("{library} graph.checks.max_function_body_length = Some(3)"),
     );
-    write_graph(
-        &directory,
-        "dependencies: [std.build.pathDependency(\"dep\", \"local\")]",
-    );
+    write_graph(&directory, imports);
     fs::write(
         directory.join("src/main.ysa"),
         "dep :: @import(\"dep\")\nmain :: proc() void { dep.work() }",
     )
     .required();
-    let body = "pub work :: proc() void {\n; comment\n\n}";
-    fs::write(dependency.join("src/lib.ysa"), body).required();
+    fs::write(
+        dependency.join("src/lib.ysa"),
+        "pub work :: proc() void {\n; comment\n\n}",
+    )
+    .required();
     let main = directory
         .join("src/main.ysa")
         .to_string_lossy()
@@ -408,13 +407,10 @@ fn compilation_applies_dependency_source_limits_without_inheriting_parent_limits
             .message
             .contains("max_function_body_length")
     );
-    write_graph(
-        &dependency,
-        "library: Some(std.build.Library.{path: \"lib.ysa\"})",
-    );
+    write_graph(&dependency, library);
     write_graph(
         &directory,
-        "dependencies: [std.build.pathDependency(\"dep\", \"local\")], checks: std.build.Checks.{max_function_body_length: Some(3)}",
+        &format!("{imports} graph.checks.max_function_body_length = Some(3)"),
     );
     let output = crate::compile_path(main).required();
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);

@@ -89,14 +89,14 @@ pub(crate) fn validate_rvalue(
             if info
                 .report
                 .as_ref()
-                .is_some_and(|report| report.capture_labels.len() != info.captures.len())
+                .is_some_and(|report| report.capture_sources.len() != info.captures.len())
             {
                 return Err(block_error(
                     module,
                     function,
                     block,
                     span,
-                    "assertion source labels do not match captures",
+                    "assertion source metadata does not match captures",
                 ));
             }
             for capture in &info.captures {

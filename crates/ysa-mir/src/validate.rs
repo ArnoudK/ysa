@@ -608,6 +608,7 @@ mod tests {
                 name: "main".to_string(),
                 canonical_path: CanonicalPath::new(ModuleKey::SourcePath("test.ysa".into()))
                     .child("main"),
+                source: None,
                 export: None,
                 gc_enabled: false,
                 param_count: 0,

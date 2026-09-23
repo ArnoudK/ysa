@@ -1,0 +1,414 @@
+use super::type_lowering::{
+    lower_type_expr_argument, lower_type_expr_argument_with_module, resolve_type_in_scope,
+    resolve_type_in_scope_with_module,
+};
+use super::{
+    Analyzer, Arc, BinaryOp, Block, BodyAnalysisCtx, ConstAnalysisResult, ConstDecl, ConstHead,
+    ContainerId, DeclHead, DeclTable, Diagnostic, Expr, ExprAnalysisCtx, ExprFact, ExprId,
+    ExprKind, ModuleId, ModuleKey, ModuleRegistry, ProcBodyAnalysisContext, ProcBodyResult,
+    ProcDecl, ProcHead, ScopeStack, Span, StructTable, Type, Value, block_guarantees_exit, calls,
+    current_module_key, integer_bit_width, is_compile_time_only_type, proc_is_runtime_lowerable,
+    syntax, syntax_expr_span, types_compatible_with_value, wrap_expr_for_expected_type,
+};
+
+/// Public analyze proc body semantic operation.
+#[must_use]
+pub fn analyze_proc_body(
+    proc: &syntax::ProcSyntax,
+    head: &ProcHead,
+    struct_table: &StructTable,
+    decl_table: &DeclTable,
+    heads: &[DeclHead],
+    local_module_id: ModuleId,
+    module_registry: &ModuleRegistry,
+) -> ProcBodyResult {
+    let local_module = current_module_key(heads);
+    analyze_proc_body_with_context(
+        proc,
+        head,
+        struct_table,
+        heads,
+        ProcBodyAnalysisContext {
+            decl_table,
+            module: &local_module,
+            module_id: local_module_id,
+            lexical_container: head.container_id,
+            container: head.container_id,
+        },
+        module_registry,
+    )
+}
+
+/// Analyzes a procedure body with an explicit lexical module and owning container context.
+#[must_use]
+pub fn analyze_proc_body_with_context(
+    proc: &syntax::ProcSyntax,
+    head: &ProcHead,
+    struct_table: &StructTable,
+    heads: &[DeclHead],
+    analysis: ProcBodyAnalysisContext<'_>,
+    module_registry: &ModuleRegistry,
+) -> ProcBodyResult {
+    let mut analyzer = Analyzer {
+        comptime: head.comptime,
+        ..Analyzer::default()
+    };
+    let mut env = ScopeStack::new();
+
+    for param in &head.params {
+        env.insert(
+            &param.binding.name,
+            param.name.span,
+            param.binding.ty.clone(),
+            param.binding.mutable,
+            param.binding.mutable,
+            None,
+        );
+    }
+
+    let body = analyzer.analyze_block(
+        &proc.body,
+        &BodyAnalysisCtx {
+            struct_table,
+            decl_table: analysis.decl_table,
+            heads,
+            local_module: analysis.module,
+            local_module_id: analysis.module_id,
+            module_registry,
+            return_type: &head.return_type,
+            give_type: None,
+            loop_depth: 0,
+            lexical_container_id: analysis.lexical_container,
+            current_container_id: analysis.container,
+            current_proc: Some(head),
+            runtime_lowerable: proc_is_runtime_lowerable(head),
+            in_defer: false,
+        },
+        &mut env,
+    );
+    if head.return_type != Type::Unit && !block_guarantees_exit(&body, struct_table) {
+        analyzer.diagnostics.push(Diagnostic::missing_return(
+            head.return_type.display(),
+            Some(proc.name_span),
+        ));
+    }
+    ProcBodyResult {
+        proc: ProcDecl::from_head_with_body(head, body),
+        expr_facts: analyzer.expr_facts,
+        specialization_uses: analyzer.specialization_uses,
+        diagnostics: analyzer.diagnostics,
+    }
+}
+
+pub(super) fn empty_proc_decl_from_head(head: &ProcHead) -> ProcDecl {
+    ProcDecl::from_head_with_body(
+        head,
+        Block {
+            statements: Vec::new(),
+        },
+    )
+}
+
+pub(super) fn analyze_const_decl(
+    item: &syntax::ConstSyntax,
+    head: &ConstHead,
+    struct_table: &StructTable,
+    decl_table: &DeclTable,
+    heads: &[DeclHead],
+    local_module_id: ModuleId,
+    module_registry: &ModuleRegistry,
+) -> ConstAnalysisResult {
+    let mut analyzer = Analyzer::default();
+    let env = ScopeStack::new();
+    let local_module = current_module_key(heads);
+    let expr_ctx = ExprAnalysisCtx {
+        struct_table,
+        decl_table,
+        heads,
+        local_module: &local_module,
+        local_module_id,
+        module_registry,
+        lexical_container_id: head.container_id,
+        current_container_id: head.container_id,
+        current_proc: None,
+        return_type: &Type::Unknown,
+        runtime_lowerable: false,
+        in_defer: false,
+    };
+    let mut value = analyzer.analyze_expr(&item.value, &expr_ctx, &env);
+    if value.const_value.is_none()
+        && let Some(mut ty) = lower_type_expr_argument(
+            &item.value,
+            head.container_id,
+            heads,
+            decl_table,
+            module_registry,
+        )
+    {
+        resolve_type_in_scope(
+            &mut ty,
+            head.container_id,
+            heads,
+            decl_table,
+            module_registry,
+        );
+        value.ty = Type::Type;
+        value.const_value = Some(Value::Type(ty));
+    }
+    if value.const_value.is_none() && value.ty != Type::Unknown {
+        analyzer
+            .diagnostics
+            .push(Diagnostic::const_requires_comptime_value(
+                head.name.clone(),
+                Some(head.source_name.span),
+            ));
+    }
+    ConstAnalysisResult {
+        decl: ConstDecl {
+            decl_id: head.decl_id,
+            container_id: head.container_id,
+            canonical_path: head.canonical_path.clone(),
+            source_name: head.source_name,
+            name: head.name.clone(),
+            visibility: head.visibility,
+            note: head.note.clone(),
+            ty: match value.ty {
+                Type::ConstFloat => Type::F64,
+                _ => value.ty.clone(),
+            },
+            value,
+        },
+        diagnostics: analyzer.diagnostics,
+    }
+}
+
+impl Analyzer {
+    pub(super) fn contextualize_expr_type(&mut self, mut expr: Expr, expected: &Type) -> Expr {
+        // The compile-time interpreter stores sequences as owned values, with no
+        // runtime pointer or backing-storage lifetime. Use ordinary element checking.
+        if self.comptime
+            && let Type::Slice {
+                element,
+                mutable: false,
+                gc_managed: false,
+                zero_terminated: false,
+                allocator: None,
+            } = expected
+            && let ExprKind::ArrayValueLiteral(values) = &mut expr.kind
+        {
+            for value in values.iter_mut() {
+                let original =
+                    std::mem::replace(value, calls::placeholder_expr(value.expr_id, value.span));
+                *value = self.contextualize_expr_type(original, element);
+            }
+            if values.iter().all(|value| {
+                types_compatible_with_value(element, &value.ty, value.const_value.as_ref())
+            }) {
+                expr.ty = expected.clone();
+                self.update_expr_type_fact(&expr);
+                return expr;
+            }
+        }
+        if expr.ty == Type::ConstInt
+            && let ExprKind::Binary(_, BinaryOp::BitShl | BinaryOp::BitShr, rhs) = &expr.kind
+            && let Some(Value::Int(count)) = rhs.const_value.as_ref()
+            && let Some(width) = integer_bit_width(expected)
+            && (*count < 0 || u64::try_from(*count).map_or(true, |count| count >= u64::from(width)))
+        {
+            self.diagnostics.push(Diagnostic::invalid_shift_count(
+                *count,
+                width,
+                Some(expr.span),
+            ));
+            expr.ty = Type::Unknown;
+            expr.const_value = None;
+            return expr;
+        }
+        if expr.ty != Type::Unknown
+            && expr.ty != *expected
+            && let Some(wrapped) = wrap_expr_for_expected_type(&expr, expected)
+        {
+            expr = wrapped;
+            self.update_expr_type_fact(&expr);
+            return expr;
+        }
+        if expr.ty != Type::Unknown
+            && expr.ty != *expected
+            && types_compatible_with_value(expected, &expr.ty, expr.const_value.as_ref())
+        {
+            expr.ty = contextualized_compatible_type(expected, &expr.ty);
+            self.update_expr_type_fact(&expr);
+        }
+        expr
+    }
+
+    fn update_expr_type_fact(&mut self, expr: &Expr) {
+        if let Some(fact) = self
+            .expr_facts
+            .iter_mut()
+            .rev()
+            .find(|fact| fact.expr_id == expr.expr_id)
+        {
+            fact.ty = expr.ty.clone();
+        }
+    }
+
+    pub(super) fn alloc_expr_id(&mut self) -> ExprId {
+        let id = self.next_expr_id;
+        self.next_expr_id += 1;
+        ExprId(id)
+    }
+
+    pub(super) fn finish_expr(&mut self, expr: Expr) -> Expr {
+        self.expr_facts.push(ExprFact {
+            expr_id: expr.expr_id,
+            span: expression_reference_span(&expr),
+            ty: expr.ty.clone(),
+            const_value: expr.const_value.clone(),
+            resolved_to: expr.resolved_to.clone(),
+        });
+        expr
+    }
+
+    pub(super) fn analyze_type_argument_expr(
+        &mut self,
+        expr: &syntax::ExprSyntax,
+        current_container_id: ContainerId,
+        heads: &[DeclHead],
+        decl_table: &DeclTable,
+        local_module: &ModuleKey,
+        module_registry: &ModuleRegistry,
+    ) -> Option<Expr> {
+        let mut ty = lower_type_expr_argument_with_module(
+            expr,
+            current_container_id,
+            heads,
+            decl_table,
+            local_module,
+            module_registry,
+        )?;
+        resolve_type_in_scope_with_module(
+            &mut ty,
+            current_container_id,
+            heads,
+            decl_table,
+            local_module,
+            module_registry,
+        );
+        let expr_id = self.alloc_expr_id();
+        Some(self.finish_expr(Expr {
+            expr_id,
+            span: syntax_expr_span(expr),
+            kind: ExprKind::Builtin(syntax::BuiltinKind::InternalTypeArg),
+            ty: Type::Type,
+            const_value: Some(Value::Type(ty)),
+            resolved_to: None,
+        }))
+    }
+
+    pub(super) fn diagnose_runtime_only_value_use(
+        &mut self,
+        ty: &Type,
+        span: Span,
+        message: &str,
+        ctx: &BodyAnalysisCtx<'_>,
+    ) {
+        if !ctx.runtime_lowerable || !is_compile_time_only_type(ty) {
+            return;
+        }
+
+        self.diagnostics.push(Diagnostic::runtime_only_value_use(
+            message,
+            ty.display(),
+            Some(span),
+        ));
+    }
+}
+
+fn contextualized_compatible_type(expected: &Type, actual: &Type) -> Type {
+    match (expected, actual) {
+        (
+            Type::Slice {
+                element,
+                zero_terminated,
+                mutable,
+                gc_managed,
+                allocator,
+            },
+            Type::Slice {
+                element: actual_element,
+                allocator: actual_allocator,
+                ..
+            },
+        ) => Type::Slice {
+            element: Arc::new(contextualized_compatible_type(element, actual_element)),
+            zero_terminated: *zero_terminated,
+            mutable: *mutable,
+            gc_managed: *gc_managed,
+            allocator: allocator.or(*actual_allocator),
+        },
+        (
+            Type::UnknownArray {
+                element,
+                zero_terminated,
+                mutable,
+                gc_managed,
+                allocator,
+            },
+            Type::UnknownArray {
+                element: actual_element,
+                allocator: actual_allocator,
+                ..
+            },
+        ) => Type::UnknownArray {
+            element: Arc::new(contextualized_compatible_type(element, actual_element)),
+            zero_terminated: *zero_terminated,
+            mutable: *mutable,
+            gc_managed: *gc_managed,
+            allocator: allocator.or(*actual_allocator),
+        },
+        (
+            Type::Pointer {
+                pointee,
+                mutable,
+                gc_managed,
+                allocator,
+            },
+            Type::Pointer {
+                pointee: actual_pointee,
+                allocator: actual_allocator,
+                ..
+            },
+        ) => Type::Pointer {
+            pointee: Arc::new(contextualized_compatible_type(pointee, actual_pointee)),
+            mutable: *mutable,
+            gc_managed: *gc_managed,
+            allocator: allocator.or(*actual_allocator),
+        },
+        (Type::Option(inner), Type::Option(actual_inner)) => Type::Option(Arc::new(
+            contextualized_compatible_type(inner, actual_inner),
+        )),
+        (
+            Type::ErrorUnion { error, payload },
+            Type::ErrorUnion {
+                error: actual_error,
+                payload: actual_payload,
+            },
+        ) => Type::ErrorUnion {
+            error: Arc::new(contextualized_compatible_type(error, actual_error)),
+            payload: Arc::new(contextualized_compatible_type(payload, actual_payload)),
+        },
+        _ => expected.clone(),
+    }
+}
+
+// IDE facts identify the referenced token; MIR retains the full expression span.
+fn expression_reference_span(expr: &Expr) -> Span {
+    match &expr.kind {
+        ExprKind::Call(callee, _) => expression_reference_span(callee),
+        ExprKind::Field(_, field) => {
+            Span::new(expr.span.end.saturating_sub(field.len()), expr.span.end)
+        }
+        _ => expr.span,
+    }
+}

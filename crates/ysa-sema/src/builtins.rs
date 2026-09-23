@@ -7,13 +7,14 @@ use std::{
 
 use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax as syntax;
+use ysa_syntax::syntax_visit::SyntaxVisitor;
 use ysa_target::Target;
 
 use crate::{
     AggregateKind, AggregateType, Decl, DeclInfo, DeclTable, ModuleId, ModuleInfo, ModuleKey,
     ModuleRegistry, ProcTypeParam, SemanticModule, StructTable, Type, Value, build_declared_module,
     collect_registration_requests, elaborate_declared_module_with_requests,
-    syntax_visit::SyntaxVisitor, typecheck_elaborated_module,
+    typecheck_elaborated_module,
 };
 
 pub(crate) fn resolve_import_target(
@@ -285,7 +286,7 @@ impl<'a> SyntaxVisitor<'a> for StdImportCollector<'_> {
         {
             self.imports.push(module_key);
         }
-        crate::syntax_visit::walk_expr(self, expr);
+        syntax::syntax_visit::walk_expr(self, expr);
     }
 }
 

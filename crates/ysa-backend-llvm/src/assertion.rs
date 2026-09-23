@@ -53,8 +53,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         if let Some(message) = &info.message {
             self.assert_text(&format!("  message: {message}\n"))?;
         }
-        for (capture, label) in info.captures.iter().zip(&report_source.capture_labels) {
-            self.assert_text(&format!("  {}: {} = ", label, capture.ty.display()))?;
+        for (capture, source) in info.captures.iter().zip(&report_source.capture_sources) {
+            self.assert_text(&format!("  {}: {} = ", source.label, capture.ty.display()))?;
             let snapshot = self
                 .lower_operand_with_type(
                     &capture.snapshot,
@@ -77,7 +77,10 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 },
                 |this| this.assert_text("<not evaluated>"),
             )?;
-            self.assert_text("\n")?;
+            self.assert_text(&format!(
+                " (at {}:{})\n",
+                source.location.line, source.location.column
+            ))?;
         }
         self.assert_trace(report_source)?;
         self.assert_terminate()?;

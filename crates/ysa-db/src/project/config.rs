@@ -39,7 +39,7 @@ pub fn resolve_project_in(
     db: &mut Database,
     input_path: &Path,
 ) -> Result<ProjectManifest, ProjectError> {
-    let Some(script_path) = find_build_script_path(db, input_path) else {
+    let Some(script_path) = find_build_script_path(db, input_path)? else {
         return default_project_manifest(input_path);
     };
     resolve_project_script(db, &script_path)
@@ -57,7 +57,7 @@ pub fn resolve_project_if_present(
     input_path: &Path,
 ) -> Result<Option<ProjectManifest>, ProjectError> {
     let db = &mut Database::new();
-    let Some(script_path) = find_build_script_path(db, input_path) else {
+    let Some(script_path) = find_build_script_path(db, input_path)? else {
         return Ok(None);
     };
     resolve_project_script(db, &script_path).map(Some)
@@ -77,8 +77,9 @@ fn resolve_project_script(
 /// executable at `<source>/main.ysa`. The script path names the expected
 /// `build.ysa` location, even though the file does not exist.
 fn default_project_manifest(input_path: &Path) -> Result<ProjectManifest, ProjectError> {
+    let input_path = std::path::absolute(input_path)?;
     let directory = if input_path.is_dir() {
-        input_path.to_path_buf()
+        input_path
     } else {
         input_path
             .parent()
@@ -122,23 +123,14 @@ fn assemble_project(
             &graph.tests
         }),
     );
-    let executables = if let Some(executables) = &graph.executables {
-        let mut targets = Vec::with_capacity(executables.len());
-        for (name, path) in executables {
-            targets.push(ProjectExecutable {
-                name: name.clone(),
-                path: resolve_source_path(&source_root, Path::new(path)),
-            });
-        }
-        targets
-    } else if graph.library.is_none() {
-        vec![ProjectExecutable {
-            name: package_name.clone(),
-            path: source_root.join("main.ysa"),
-        }]
-    } else {
-        Vec::new()
-    };
+    let executables = graph
+        .executables
+        .iter()
+        .map(|(name, path)| ProjectExecutable {
+            name: name.clone(),
+            path: resolve_source_path(&source_root, Path::new(path)),
+        })
+        .collect();
     let library = graph.resolved_library(&source_root);
     let dependencies = resolve_dependencies(db, graph, project_dir, script_path)?;
     Ok(ProjectManifest {

@@ -63,6 +63,11 @@ pub enum ComptimeValue {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ComptimeStmtIr {
+    Assign {
+        root: String,
+        fields: Vec<String>,
+        value: ComptimeExprIr,
+    },
     Bind {
         name: String,
         value: ComptimeExprIr,
@@ -87,7 +92,7 @@ pub(super) struct ComptimeMatchArmIr {
 pub(super) enum ComptimeExprIr {
     Assert {
         condition: Box<ComptimeExprIr>,
-        text: String,
+        condition_span: Span,
         message: Option<Box<ComptimeExprIr>>,
         span: Span,
     },
@@ -105,8 +110,13 @@ pub(super) enum ComptimeExprIr {
         span: Span,
     },
     Type(ComptimeTypeIr),
-    Name(String),
-    Field(Box<ComptimeExprIr>, String, Span),
+    Name(String, Span),
+    Field {
+        base: Box<ComptimeExprIr>,
+        field: String,
+        field_span: Span,
+        span: Span,
+    },
     BuiltinCall {
         builtin: String,
         args: Vec<ComptimeExprIr>,
@@ -127,6 +137,7 @@ pub(super) enum ComptimeExprIr {
         Box<ComptimeExprIr>,
         Span,
     ),
+    OrElse(Box<ComptimeExprIr>, Box<ComptimeExprIr>, Span),
     Neg(Box<ComptimeExprIr>),
     Not(Box<ComptimeExprIr>),
 }
@@ -221,7 +232,7 @@ pub(super) struct ComptimeCall<'a> {
 }
 
 pub(super) struct ComptimeVm<'a, 'b> {
-    pub(super) assertion_captures: Option<Vec<(String, ComptimeValue)>>,
+    pub(super) assertion_captures: Option<Vec<(Span, Option<ComptimeValue>)>>,
     pub(super) assertion_stack: Vec<(String, ModuleKey, Span)>,
     pub(super) module_envs: &'a ComptimeModuleEnvs<'a>,
     pub(super) seen_instantiations: &'b mut ComptimeInstantiations,
@@ -261,6 +272,7 @@ pub(super) struct ComptimeProcDef<'a> {
 }
 
 pub(super) struct ComptimeModuleEnv<'a> {
+    pub(super) source: &'a str,
     pub(super) declared: &'a DeclaredModule,
     pub(super) decl_table: DeclTable,
     pub(super) proc_defs: ComptimeProcDefsById<'a>,

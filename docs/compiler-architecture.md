@@ -53,6 +53,22 @@ becomes a structured error with source information when a source span exists.
 - `ysa-kernel-gc-runtime` implements the libc-free Linux GC provider.
 - `ysa-cli` exposes the compiler commands.
 
+## Compiler module layout
+
+The type checker lives in `ysa-sema/src/typecheck/`.
+Its entry module defines shared analysis state and exposes the checking API.
+Separate modules handle type syntax, type paths and aliases, procedure headers,
+module orchestration, declaration checks, and body analysis.
+
+The compile-time interpreter lives in `ysa-sema/src/comptime/vm/`.
+Its modules separate execution, expression evaluation, builtins, value operations,
+type evaluation, and generated declarations.
+
+MIR lowering lives in `ysa-mir/src/lower/`.
+Input collection, constant operands, aggregate layouts, and GC inference have separate modules.
+GC inference uses the shared semantic visitor to inspect procedure bodies.
+Lowering tests live in `lower/tests/`, grouped by control flow, calls, values, and errors.
+
 ## IDE Queries
 
 The LSP uses the same declared, elaborated, typed, and program-graph results as
@@ -65,9 +81,26 @@ actions.
 ## Assertion reports
 
 MIR stores assertion operands and unresolved source metadata separately.
-The database resolves the condition, capture labels, and location from the
-original procedure source. Generated procedures retain their definition source.
+The database resolves the condition, capture labels, and expression locations
+from the original procedure source. Each capture pairs its label with a location.
+Generated procedures retain their definition source.
 The interpreter and native backend reject missing report metadata.
+
+Each MIR procedure retains its original `SourceFile`, including procedures without assertions.
+Procedures from the same file share one source snapshot through `Arc`.
+The interpreter uses these snapshots for every assertion stack frame.
+Source edits invalidate MIR queries. Existing MIR retains its source version.
+Missing frame metadata or invalid offsets produce located runtime errors.
+
+The syntax tree retains shared original source text, including unsaved editor content.
+The compile-time IR retains condition and capture spans. The evaluator reserves
+capture entries before evaluation, then records values only for executed expressions.
+Reports resolve exact expression text and call-site locations from the retained
+module sources. Invalid spans produce compiler diagnostics.
+
+Semantic comparisons retain source operand order. MIR stores variable reads
+before later operands can change their values. Greater-than comparisons normalize
+after operand evaluation, so assertion captures retain that order.
 
 The native backend retains its assertion helpers by function identity.
 An application symbol with the same name cannot replace a reporting helper.
@@ -107,14 +140,31 @@ Lifecycle boundaries and external effect contracts remain planned.
 
 ## Build-controlled checks
 
+Project discovery resolves input paths to absolute paths before it searches ancestor directories for `build.ysa`.
+Build scripts enter the shared program-graph analysis at their `build` procedure, including reachable compile-time helpers.
+The same procedure-body analyzer checks application code and build code. Missing struct fields are errors.
+After type checking, the compile-time interpreter executes the script. The graph decoder checks configuration constraints such as positive source limits and unique target names.
+Defaults come from ordinary `std.build` constructors, not from omitted fields in the decoder.
+
+The syntax crate validates lexical names across each original AST before test selection or semantic analysis.
+Shadowing diagnostics retain both declaration spans and the original line and column. This language rule has no build option.
+Primitive type names cannot be rebound. Name validation and semantic type lookup use the same primitive-name table in `ysa-syntax`.
+The shared syntax visitor belongs to `ysa-syntax`, so parser validation and later compiler stages use one traversal contract.
+
 `std.build.Graph.checks.forbid_recursion` selects the first semantic build restriction.
 The database stores `BuildChecks` as an incremental input for each output root.
 Changing this input invalidates policy diagnostics without recomputing unchanged runtime effects.
 Both MIR diagnostics and full editor diagnostics include the policy result.
-Source-limit queries operate on original syntax, independently of semantic analysis.
+Source-check queries operate on original syntax, independently of semantic analysis.
 The parser preserves procedure body spans; a separate raw parse query retains tests before entry selection.
 Line checks count source columns. Body checks index physical line starts and use brace spans.
-Source traversal applies each package's own limits and skips the compiler's standard library.
+Nesting checks count control-flow bodies and reset at procedure and test boundaries.
+The fixed-width check visits written type names and unqualified type-value expressions. It does not inspect inferred types or qualified field names.
+The parser retains control-flow keyword spans for these diagnostics, including definitions before generic specialization.
+Shared syntax traversal includes match guards and type arguments that contain expressions or procedure definitions.
+Declaration collectors leave those type arguments to instantiation. Source checks and import collectors traverse them immediately.
+Target import selection retains later matching arms when an earlier arm has a guard.
+Source traversal applies each package's own checks and skips the compiler's standard library.
 The driver includes source violations even when type errors prevent MIR construction.
 
 The recursion check reports calls within synchronous recursion groups and rejects unresolved runtime boundaries.
@@ -125,7 +175,7 @@ Global assembly diagnostics use the original semantic spans.
 `ysa-db::project` evaluates build scripts and resolves project graphs for the driver and editor.
 The shared source loader preserves open buffers and selects active target imports.
 Project resolution rejects prohibited Git declarations before checkout and propagates the restriction through path dependencies.
-After graph evaluation, source limits also check each build script and its local imports.
+After graph evaluation, source checks also cover each build script and its local imports.
 The editor reevaluates configuration after source changes and republishes diagnostics across open documents.
 It checks declaration tests separately, then restores the ordinary source view.
 Invalid build scripts remain errors even when policy analysis cannot run.

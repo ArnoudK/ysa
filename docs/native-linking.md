@@ -85,7 +85,7 @@ A library target can declare the same metadata in `build.ysa` with the second
 argument of `std.build.library`:
 
 ```ysa
-library: Some(std.build.library("lib.ysa", "libcodec.so.1")),
+graph.library = Some(std.build.library("lib.ysa", "libcodec.so.1"))
 ```
 
 The SONAME must be one filename, not a path. A consumer that links the shared
@@ -120,12 +120,9 @@ dependency. Source-declared shared libraries remain explicit `@link` inputs.
 Projects can configure the target path. The CLI value overrides this setting:
 
 ```ysa
-targets: [
-    std.build.TargetOptions.{
-        target: std.build.Target.x86_64_linux,
-        dynamic_linker: "/lib64/ld-linux-x86-64.so.2",
-    },
-],
+linux : mut std.build.TargetOptions = std.build.targetOptions(std.build.Target.x86_64_linux)
+linux.dynamic_linker = "/lib64/ld-linux-x86-64.so.2"
+graph.targets = [linux]
 ```
 
 The target setting takes effect only for `--nolibc` executables. A custom loader

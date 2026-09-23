@@ -451,8 +451,11 @@ impl MirStats {
                 self.count_operand(condition);
                 if let Some(report) = &info.report {
                     self.string_bytes += report.condition_text.len();
-                    self.string_bytes +=
-                        report.capture_labels.iter().map(String::len).sum::<usize>();
+                    self.string_bytes += report
+                        .capture_sources
+                        .iter()
+                        .map(|source| source.label.len())
+                        .sum::<usize>();
                 }
                 for capture in &info.captures {
                     self.count_operand(&capture.snapshot);
@@ -686,6 +689,8 @@ pub struct MirFunction {
     pub name: String,
     /// The `canonical_path` component.
     pub canonical_path: CanonicalPath,
+    /// Original source shared by procedures from the same file, including generated bodies.
+    pub source: Option<Arc<ysa_diagnostics::SourceFile>>,
     /// Explicit native export attached to this procedure, when declared in source.
     pub export: Option<MirExport>,
     /// The `gc_enabled` component.

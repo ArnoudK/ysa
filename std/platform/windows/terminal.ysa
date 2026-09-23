@@ -6,9 +6,9 @@ pub Termios :: struct {
 
 get_handle :: @extern(.c, "GetStdHandle", proc(which: u32) ^mut u8)
 
-get_mode :: @extern(.c, "GetConsoleMode", proc(handle: ^mut u8, mode: ^mut u32) i32)
+get_mode :: @extern(.c, "GetConsoleMode", proc(console: ^mut u8, mode: ^mut u32) i32)
 
-set_mode :: @extern(.c, "SetConsoleMode", proc(handle: ^mut u8, mode: u32) i32)
+set_mode :: @extern(.c, "SetConsoleMode", proc(console: ^mut u8, mode: u32) i32)
 
 handle :: proc(fd: i32) Error!^mut u8 {
     match fd {

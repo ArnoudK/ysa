@@ -7,6 +7,8 @@ pub type Note = SmallVec<[String; 2]>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// module syntax syntax node.
 pub struct ModuleSyntax {
+    /// Original text shared by source-preserving transformations and diagnostics.
+    pub source: std::sync::Arc<str>,
     /// The `package` component of this syntax node.
     pub package: Option<String>,
     /// The `items` component of this syntax node.
@@ -392,6 +394,8 @@ pub struct AssignSyntax {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// match syntax syntax node.
 pub struct MatchSyntax {
+    /// Location of the `match` keyword.
+    pub keyword_span: Span,
     /// The `value` component of this syntax node.
     pub value: ExprSyntax,
     /// The `arms` component of this syntax node.
@@ -401,6 +405,8 @@ pub struct MatchSyntax {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// while syntax syntax node.
 pub struct WhileSyntax {
+    /// Location of the `while` keyword.
+    pub keyword_span: Span,
     /// Optional loop label for labeled break and continue.
     pub label: Option<(String, Span)>,
     /// The `condition` component of this syntax node.
@@ -412,6 +418,8 @@ pub struct WhileSyntax {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// for syntax syntax node.
 pub struct ForSyntax {
+    /// Location of the `for` keyword.
+    pub keyword_span: Span,
     /// Optional loop label for labeled break and continue.
     pub label: Option<(String, Span)>,
     /// The `source` component of this syntax node.
@@ -620,6 +628,8 @@ pub enum ExprSyntax {
     OrElse(Box<ExprSyntax>, Box<ExprSyntax>, Span),
     /// Represents catch syntax.
     Catch {
+        /// Location of the `catch` keyword.
+        keyword_span: Span,
         /// The `expr` component of this syntax form.
         expr: Box<ExprSyntax>,
         /// The `binding` component of this syntax form.
@@ -1015,6 +1025,35 @@ pub enum BuiltinTypeSyntax {
 }
 
 impl BuiltinTypeSyntax {
+    /// Resolves an unqualified primitive type spelling.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "type" => Self::Type,
+            "Allocator" => Self::Allocator,
+            "GC" => Self::Gc,
+            "Abi" => Self::Abi,
+            "Link" => Self::Link,
+            "LinkSet" => Self::LinkSet,
+            "bool" => Self::Bool,
+            "i8" => Self::I8,
+            "i16" => Self::I16,
+            "i32" => Self::I32,
+            "i64" => Self::I64,
+            "u8" => Self::U8,
+            "u16" => Self::U16,
+            "u32" => Self::U32,
+            "u64" => Self::U64,
+            "usize" => Self::USize,
+            "isize" => Self::ISize,
+            "f32" => Self::F32,
+            "f64" => Self::F64,
+            "string" => Self::String,
+            "void" => Self::Unit,
+            _ => return None,
+        })
+    }
+
     /// Returns the name representation for this syntax value.
     #[must_use]
     pub fn name(&self) -> &'static str {

@@ -122,6 +122,7 @@ fn link_runtime_dependencies(command: &mut std::process::Command, target: ysa_ta
             "-luserenv",
             "-lws2_32",
             "-ldbghelp",
+            "-lbcrypt",
         ]);
     }
 }

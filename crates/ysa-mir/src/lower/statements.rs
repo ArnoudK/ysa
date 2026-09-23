@@ -4,8 +4,8 @@ use ysa_sema::{AsmDirection, AsmStmt};
 
 use super::{
     BasicBlockId, Block, Expr, FunctionLowerer, GiveTarget, Local, LocalId, LocalIds,
-    MirAsmDirection, MirAsmOperand, MirLowerError, Place, PlaceProjections, SourceInfo, Span,
-    Statement, Stmt, Terminator, is_mir_lowerable_type,
+    MirAsmDirection, MirAsmOperand, MirLowerError, Operand, Place, PlaceProjections, SourceInfo,
+    Span, Statement, Stmt, Terminator, is_mir_lowerable_type,
 };
 
 impl<'a> FunctionLowerer<'a, '_> {
@@ -160,7 +160,6 @@ impl<'a> FunctionLowerer<'a, '_> {
                 AsmDirection::Out => MirAsmDirection::Out,
                 AsmDirection::InOut => MirAsmDirection::InOut,
             };
-            let value = self.lower_expr_operand(&operand.value, &mut current, local_ids)?;
             let writes = !matches!(direction, MirAsmDirection::In);
             let place = if writes {
                 let place = self.lower_expr_place(&operand.value, &mut current, local_ids)?;
@@ -173,6 +172,11 @@ impl<'a> FunctionLowerer<'a, '_> {
                 Some(place)
             } else {
                 None
+            };
+            let value = match (&place, direction) {
+                // Output-only operands name storage without reading its previous value.
+                (Some(place), MirAsmDirection::Out) => Operand::Copy(place.clone()),
+                _ => self.lower_expr_operand(&operand.value, &mut current, local_ids)?,
             };
             operands.push(MirAsmOperand {
                 direction,

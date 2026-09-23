@@ -1,58 +1,47 @@
-//! Strict decoding of build checks; no coercions or implicit numeric limits.
+//! Decodes typed build checks and validates source-limit lower bounds.
 
 use crate::{BuildChecks, project::ProjectError};
-use std::path::Path;
 use ysa_sema::ComptimeValue;
 
 pub(super) fn interpret_checks(
     fields: &[(String, ComptimeValue)],
-    script: &Path,
 ) -> Result<BuildChecks, ProjectError> {
-    let Some(fields) = super::optional_struct(fields, "checks", "Checks", script)? else {
-        return Ok(BuildChecks::default());
-    };
-    super::reject_unknown_fields(
-        fields,
-        &[
-            "forbid_recursion",
-            "no_external_dependencies",
-            "max_line_width",
-            "max_function_body_length",
-        ],
-        "Checks",
-        script,
-    )?;
     Ok(BuildChecks {
         forbid_recursion: boolean(fields, "forbid_recursion")?,
         no_external_dependencies: boolean(fields, "no_external_dependencies")?,
-        max_line_width: limit(fields, "max_line_width")?,
-        max_function_body_length: limit(fields, "max_function_body_length")?,
+        require_fixed_width_integers: boolean(fields, "require_fixed_width_integers")?,
+        max_line_width: limit(fields, "max_line_width", 1)?,
+        max_function_body_length: limit(fields, "max_function_body_length", 1)?,
+        max_nesting: limit(fields, "max_nesting", 0)?,
     })
 }
 
 fn boolean(fields: &[(String, ComptimeValue)], name: &str) -> Result<bool, ProjectError> {
-    match fields.iter().find(|(field, _)| field == name) {
-        None => Ok(false),
-        Some((_, ComptimeValue::Bool(value))) => Ok(*value),
-        Some(_) => Err(ProjectError::Config(format!(
-            "Checks.{name} must be a bool"
-        ))),
+    match super::field(fields, name)? {
+        ComptimeValue::Bool(value) => Ok(*value),
+        _ => Err(super::invalid_value(name)),
     }
 }
 
-fn limit(fields: &[(String, ComptimeValue)], name: &str) -> Result<Option<u32>, ProjectError> {
-    match fields.iter().find(|(field, _)| field == name) {
-        None | Some((_, ComptimeValue::OptionNone)) => return Ok(None),
-        Some((_, ComptimeValue::OptionSome(value))) => {
-            if let ComptimeValue::Int(value) = value.as_ref()
-                && let Ok(value @ 1..) = u32::try_from(*value)
-            {
-                return Ok(Some(value));
+fn limit(
+    fields: &[(String, ComptimeValue)],
+    name: &str,
+    minimum: u32,
+) -> Result<Option<u32>, ProjectError> {
+    match super::field(fields, name)? {
+        ComptimeValue::OptionNone => Ok(None),
+        ComptimeValue::OptionSome(value) => {
+            let ComptimeValue::Int(value) = value.as_ref() else {
+                return Err(super::invalid_value(name));
+            };
+            let value = u32::try_from(*value).map_err(|_| super::invalid_value(name))?;
+            if value < minimum {
+                return Err(ProjectError::Config(format!(
+                    "Checks.{name} must be in {minimum}..4294967295"
+                )));
             }
+            Ok(Some(value))
         }
-        Some(_) => {}
+        _ => Err(super::invalid_value(name)),
     }
-    Err(ProjectError::Config(format!(
-        "Checks.{name} must be None or Some of a positive u32 (1..4294967295)"
-    )))
 }

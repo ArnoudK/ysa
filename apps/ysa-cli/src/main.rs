@@ -990,7 +990,7 @@ fn command_init(path: Option<String>) -> ExitCode {
         return ExitCode::from(1);
     }
     let script = format!(
-        "std :: @import(\"std\")\n\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {{\n    _ = config\n    return std.build.Graph.{{\n        name: \"{package_name}\",\n    }}\n}}\n"
+        "std :: @import(\"std\")\n\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {{\n    return std.build.graph(\"{package_name}\", config)\n}}\n"
     );
     if let Err(error) = fs::write(&script_path, script) {
         eprintln!("failed to write {}: {error}", script_path.display());

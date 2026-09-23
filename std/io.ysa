@@ -46,7 +46,7 @@ pub group :: proc() Group {
     return context.group()
 }
 
-pub async_value :: proc(io: Io, T: type, task: proc(io: Io) Error!T) Error!Future(T) {
+pub async_value :: proc(io: Io, T: type, task: proc(task_io: Io) Error!T) Error!Future(T) {
     try check_canceled(io)
     future : mut Future(T) = Future(T).{
         done: false,
@@ -85,7 +85,7 @@ pub async_value :: proc(io: Io, T: type, task: proc(io: Io) Error!T) Error!Futur
     return future
 }
 
-pub concurrent_value :: proc(io: Io, T: type, task: proc(io: Io) Error!T) Error!Future(T) {
+pub concurrent_value :: proc(io: Io, T: type, task: proc(task_io: Io) Error!T) Error!Future(T) {
     try check_canceled(io)
     match io.mode {
         .sync => { return Error.concurrency_unavailable }

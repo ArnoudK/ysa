@@ -4,8 +4,9 @@
 ; at compile time with no filesystem, environment, or network access, so a
 ; script's output is determined by its source and the host target. The graph
 ; is evaluated before output defaults and command-line overrides are applied.
-; Use named fields to set Defaults, TargetOptions, and LlvmOptions. Omitted
-; fields use their documented defaults. Projects without a `build.ysa` use
+; Struct literals require every field, as in application code. The graph(),
+; checks(), and targetOptions() procedures construct complete values.
+; Projects without a `build.ysa` use
 ; their directory name, sources in `src`, tests in `tests`, and an executable
 ; at `src/main.ysa`.
 pub Config :: struct {
@@ -71,7 +72,7 @@ pub TargetOptions :: struct {
 }
 
 pub Defaults :: struct {
-    ; Target used when no `--target` flag is given. Omit this field to use the host.
+    ; Target used when no `--target` flag is given. graph() uses config.target.
     default_target: Target,
     ; Backend name; empty selects `llvm`.
     backend: string,
@@ -80,16 +81,20 @@ pub Defaults :: struct {
 }
 
 ; Checks apply to every output, target, and profile.
-; Source limits use each package's own settings; the compiler standard library is exempt.
+; Source checks use each package's own settings; the compiler standard library is exempt.
 pub Checks :: struct {
     ; Default false. Reject recursion and calls whose recursion behavior is unknown.
     forbid_recursion: bool,
     ; Default false. Reject Git packages, including transitive dependencies. Allow path packages.
     no_external_dependencies: bool,
+    ; Default false. Reject written usize/isize types. Inferred types remain allowed.
+    require_fixed_width_integers: bool,
     ; Default None. Source columns; tabs advance to four-column stops.
     max_line_width: ?u32,
     ; Default None. Physical body lines, including braces, comments, and blank lines.
     max_function_body_length: ?u32,
+    ; Default None. Nested control-flow bodies. Zero permits only straight-line code.
+    max_nesting: ?u32,
 }
 
 pub Graph :: struct {
@@ -102,7 +107,7 @@ pub Graph :: struct {
     ; Test root relative to the script directory.
     tests: string,
     ; Executable targets in declaration order. An empty array declares none.
-    ; If omitted, defaults to main.ysa only when there is no library target.
+    ; graph() declares main.ysa. Set this field to [] for a library-only project.
     executables: []Executable,
     ; Optional library target.
     library: ?Library,
@@ -116,6 +121,39 @@ pub Graph :: struct {
 
 pub executable :: comptime proc(name: string, path: string) Executable {
     return Executable.{name: name, path: path}
+}
+
+pub checks :: comptime proc() Checks {
+    return Checks.{
+        forbid_recursion: false,
+        no_external_dependencies: false,
+        require_fixed_width_integers: false,
+        max_line_width: None,
+        max_function_body_length: None,
+        max_nesting: None,
+    }
+}
+
+pub llvmOptions :: comptime proc() LlvmOptions {
+    return LlvmOptions.{cpu: "", features: [], relocation_model: "", code_model: ""}
+}
+
+pub targetOptions :: comptime proc(target: Target) TargetOptions {
+    return TargetOptions.{target: target, dynamic_linker: "", runner: [], llvm: llvmOptions()}
+}
+
+pub graph :: comptime proc(name: string, config: Config) Graph {
+    return Graph.{
+        name: name,
+        source: "src",
+        tests: "tests",
+        executables: [executable(name, "main.ysa")],
+        library: None,
+        dependencies: [],
+        defaults: Defaults.{default_target: config.target, backend: "llvm", profile: config.profile},
+        targets: [],
+        checks: checks(),
+    }
 }
 
 pub library :: comptime proc(path: string, soname: string) Library {

@@ -210,10 +210,10 @@ pub Ring :: struct {
         user_data_cell := u64_at(cq_base, entry)
         result_cell := i32_at(cq_base, entry + 8)
         flags_cell := u32_at(cq_base, entry + 12)
-        completion_result : CompletionResult = completion_result(result_cell^)
+        completed : CompletionResult = completion_result(result_cell^)
         return Some(Cqe.{
     user_data: user_data_cell^,
-    result: completion_result,
+    result: completed,
     flags: flags_cell^,
 })
     }

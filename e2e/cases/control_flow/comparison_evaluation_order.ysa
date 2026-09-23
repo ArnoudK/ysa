@@ -1,0 +1,36 @@
+next_int :: proc(counter: ^mut i32) i32 {
+    counter^ = counter^ + 1
+    return counter^
+}
+
+next_float :: proc(counter: ^mut f64) f64 {
+    counter^ = counter^ +. 1.0
+    return counter^
+}
+
+main :: proc() i32 {
+    integer : mut i32 = 0
+    floating : mut f64 = 0.0
+    results : [4]bool = [
+        next_int(^integer) > next_int(^integer),
+        next_int(^integer) >= next_int(^integer),
+        next_float(^floating) >. next_float(^floating),
+        next_float(^floating) >=. next_float(^floating),
+    ]
+    for 0..<4 |index| { @assert(not results[index]) }
+    @assert(integer == 4)
+    @assert(floating ==. 4.0)
+    read_before_call : bool = integer < next_int(^integer)
+    @assert(read_before_call)
+    sum : i32 = integer + next_int(^integer)
+    @assert(sum == 11)
+    difference : i32 = subtract(integer, next_int(^integer))
+    @assert(difference == -1)
+    @assert(2 > 1)
+    @assert(2 >= 2)
+    @assert(2.0 >. 1.0)
+    @assert(2.0 >=. 2.0)
+    return 0
+}
+
+subtract :: proc(left: i32, right: i32) i32 { return left - right }

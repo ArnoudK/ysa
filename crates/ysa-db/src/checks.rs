@@ -1,5 +1,7 @@
 //! Build-controlled source and semantic checks.
 
+mod integers;
+mod nesting;
 mod source;
 
 use crate::{
@@ -18,10 +20,14 @@ pub struct BuildChecks {
     pub forbid_recursion: bool,
     /// Reject direct and transitive Git packages during project resolution.
     pub no_external_dependencies: bool,
+    /// Reject written `usize` and `isize` types; inferred types remain permitted.
+    pub require_fixed_width_integers: bool,
     /// Maximum source columns per line; absent means unlimited.
     pub max_line_width: Option<u32>,
     /// Maximum physical lines per body, including its braces.
     pub max_function_body_length: Option<u32>,
+    /// Maximum nested control-flow bodies; zero permits only straight-line code.
+    pub max_nesting: Option<u32>,
 }
 
 impl Database {
@@ -30,7 +36,7 @@ impl Database {
         self.set_package_checks(source_id, checks, None);
     }
 
-    /// Sets checks and the package identity whose source limits apply to local imports.
+    /// Sets checks and the package identity whose source checks apply to local imports.
     pub fn set_package_checks(
         &mut self,
         source_id: SourceId,

@@ -385,12 +385,7 @@ impl Analyzer {
         let lhs = self.analyze_expr(lhs, ctx, env);
         let rhs = self.analyze_expr(rhs, ctx, env);
         match lower_binary_syntax(op) {
-            LoweredBinarySyntax::Compare { op, swap_operands } => {
-                let (lhs, rhs) = if swap_operands {
-                    (rhs, lhs)
-                } else {
-                    (lhs, rhs)
-                };
+            LoweredBinarySyntax::Compare(op) => {
                 let (ty, const_value) =
                     analyze_compare_expr(&lhs, op, &rhs, *span, &mut self.diagnostics);
                 Expr {

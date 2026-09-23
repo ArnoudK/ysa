@@ -336,9 +336,9 @@ pub File :: struct {
 pub Dir :: struct {
     handle : DirHandle,
 
-    open :: proc(self: ^mut Dir, io_value: io.Io, path: string, flags: OpenFlags) Error!File {
+    open :: proc(self: ^mut Dir, io_value: io.Io, path: string, options: OpenFlags) Error!File {
         try io.check_canceled(io_value)
-        fd :: file_platform.openat(self^.handle.fd, path, open_flag_bits(flags), 0)
+        fd :: file_platform.openat(self^.handle.fd, path, open_flag_bits(options), 0)
         zero : i32 : 0
         match fd < zero {
             true => {
@@ -354,9 +354,9 @@ pub Dir :: struct {
         }
     }
 
-    create :: proc(self: ^mut Dir, io_value: io.Io, path: string, flags: CreateFlags) Error!File {
+    create :: proc(self: ^mut Dir, io_value: io.Io, path: string, options: CreateFlags) Error!File {
         try io.check_canceled(io_value)
-        fd :: file_platform.openat(self^.handle.fd, path, create_flag_bits(flags), file_platform.DEFAULT_FILE_MODE)
+        fd :: file_platform.openat(self^.handle.fd, path, create_flag_bits(options), file_platform.DEFAULT_FILE_MODE)
         zero : i32 : 0
         match fd < zero {
             true => {

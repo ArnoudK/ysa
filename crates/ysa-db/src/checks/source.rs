@@ -1,10 +1,10 @@
-//! Source limits use original syntax, including unselected declaration tests.
+//! Source checks use original syntax, including unselected declaration tests.
 
 use std::{collections::HashSet, path::Path, sync::Arc};
 
 use crate::{BuildChecks, Db, ImportPathCollector, SourceProgram, source::raw_parse_query};
 use ysa_diagnostics::{Diagnostic, Span};
-use ysa_sema::syntax_visit::{self, SyntaxVisitor};
+use ysa_syntax::syntax_visit::{self, SyntaxVisitor};
 use ysa_syntax::{ItemSyntax, ProcSyntax};
 
 #[salsa::tracked]
@@ -60,7 +60,11 @@ fn file_diagnostics(
     source: SourceProgram,
     checks: BuildChecks,
 ) -> Arc<Vec<Diagnostic>> {
-    if checks.max_line_width.is_none() && checks.max_function_body_length.is_none() {
+    if checks.max_line_width.is_none()
+        && checks.max_function_body_length.is_none()
+        && checks.max_nesting.is_none()
+        && !checks.require_fixed_width_integers
+    {
         return Arc::new(Vec::new());
     }
     let text = source.text(db);
@@ -102,6 +106,17 @@ fn file_diagnostics(
             diagnostics: &mut diagnostics,
         }
         .visit_module(&raw_parse_query(db, source).module);
+    }
+    if let Some(limit) = checks.max_nesting {
+        super::nesting::check(
+            &raw_parse_query(db, source).module,
+            &path,
+            limit,
+            &mut diagnostics,
+        );
+    }
+    if checks.require_fixed_width_integers {
+        super::integers::check(&raw_parse_query(db, source).module, &path, &mut diagnostics);
     }
     Arc::new(diagnostics)
 }

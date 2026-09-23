@@ -4,7 +4,7 @@
 
 These are for both the language and the compiler.
 
-Never create unexpected behavior, it's better to panic (with a message) or give a clear error message than to have undefined behavior or unexpected behavior. We want to have a clear and consistent behavior for the language and compiler. 
+Never create unexpected behavior, it's better to panic (with a message) or give a clear error message than to have undefined behavior or unexpected behavior. We want to have a clear and consistent behavior for the language and compiler.
 
 ## Language design for ysa
 
@@ -32,7 +32,12 @@ Keep in mind that we want to have multi-threading support in the future, so we s
 Avoid `unsafe` there should only be shims for the runtime and FFI, there should be an explanation in the comments WHY we need to use it.
 We want to use `Result` and `Option` for error handling, and we want to avoid using `unwrap` and `expect` in the code. We want to handle errors gracefully and provide good error messages.
 
-
 ### Testing
 
-Make sure to limit the cores 10 threads
+Make sure to limit the cores 10 threads.
+Make sure that tests are deterministic.
+Test should have a clear purpose.
+
+The tests should be fast and not take too long to run. We want to have a fast feedback loop for the tests, so we can quickly catch any issues that arise. We want to have a good test coverage for the language and compiler, so we can catch any issues that arise.
+
+We do not want to tests removals or legacy crap. Remove old test that have little or no value. We want to have a clean and maintainable test suite.

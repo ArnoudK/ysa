@@ -5,13 +5,13 @@ use crate::{
 };
 use std::fmt::Write;
 use ysa_diagnostics::{
-    Span,
+    SourceLocation, Span,
     assertion::{
         ASSERT_TRACE_LIMIT, ASSERT_VALUE_DEPTH, ASSERT_VALUE_ELEMENTS, write_assertion_string,
     },
 };
-use ysa_mir::{AssertionInfo, MirModule, Operand};
-use ysa_sema::{ModuleKey, Type};
+use ysa_mir::{AssertionInfo, AssertionReport, MirModule, Operand};
+use ysa_sema::Type;
 
 pub(super) fn eval_assertion(
     module: &MirModule,
@@ -50,8 +50,8 @@ pub(super) fn eval_assertion(
     if let Some(message) = &info.message {
         let _ = writeln!(report, "  message: {message}");
     }
-    for (capture, label) in info.captures.iter().zip(&report_source.capture_labels) {
-        let _ = write!(report, "  {}: {} = ", label, capture.ty.display());
+    for (capture, source) in info.captures.iter().zip(&report_source.capture_sources) {
+        let _ = write!(report, "  {}: {} = ", source.label, capture.ty.display());
         match eval_operand(module, &capture.snapshot, frame, state)? {
             RuntimeValue::Option(None) => report.push_str("<not evaluated>"),
             RuntimeValue::Option(Some(value)) => {
@@ -65,35 +65,68 @@ pub(super) fn eval_assertion(
                 ));
             }
         }
-        report.push('\n');
+        let _ = writeln!(
+            report,
+            " (at {}:{})",
+            source.location.line, source.location.column
+        );
     }
-    report.push_str("  stack:\n");
-    for frame in state.frames().iter().rev().take(ASSERT_TRACE_LIMIT) {
-        if let Some(function) = module.function(frame.function) {
-            let path = match &function.canonical_path.module {
-                ModuleKey::SourcePath(path) => path.as_ref(),
-                _ => "<source>",
-            };
-            let _ = write!(report, "    {} at {}", function.name, path);
-            if let Some(span) = frame.current_span {
-                if module.source_path.as_deref() == Some(path) {
-                    let (line, column) = module.line_col(span.start);
-                    let _ = write!(report, ":{line}:{column}");
-                } else {
-                    let _ = write!(report, " (byte {})", span.start);
-                }
-            }
-            report.push('\n');
-        }
-    }
-    if state.frames().len() > ASSERT_TRACE_LIMIT {
-        report.push_str("    <trace truncated after 32 frames>\n");
-    }
+    write_stack(&mut report, module, state, report_source, span)?;
     Err(RuntimeError {
         kind: RuntimeErrorKind::Assertion(report),
         source_path: Some(report_source.source_path.clone()),
         span: Some(span),
     })
+}
+
+fn write_stack(
+    report: &mut String,
+    module: &MirModule,
+    state: &RuntimeState,
+    assertion: &AssertionReport,
+    assertion_span: Span,
+) -> Result<(), RuntimeError> {
+    let invalid = |message| {
+        RuntimeError::message(
+            message,
+            Some(assertion.source_path.clone()),
+            Some(assertion_span),
+        )
+    };
+    report.push_str("  stack:\n");
+    for frame in state.frames().iter().rev().take(ASSERT_TRACE_LIMIT) {
+        let function = module
+            .function(frame.function)
+            .ok_or_else(|| invalid("assertion stack function is missing".to_owned()))?;
+        let source = function.source.as_ref().ok_or_else(|| {
+            invalid(format!(
+                "assertion stack source metadata is unresolved for `{}`",
+                function.name,
+            ))
+        })?;
+        let span = frame.current_span.ok_or_else(|| {
+            invalid(format!(
+                "assertion stack location is missing for `{}`",
+                function.name
+            ))
+        })?;
+        let prefix = source.text.get(..span.start).ok_or_else(|| {
+            invalid(format!(
+                "assertion stack location lies outside the source for `{}`",
+                function.name
+            ))
+        })?;
+        let location = SourceLocation::after_prefix(prefix);
+        let _ = writeln!(
+            report,
+            "    {} at {}:{}:{}",
+            function.name, source.path, location.line, location.column
+        );
+    }
+    if state.frames().len() > ASSERT_TRACE_LIMIT {
+        report.push_str("    <trace truncated after 32 frames>\n");
+    }
+    Ok(())
 }
 
 fn format_value(

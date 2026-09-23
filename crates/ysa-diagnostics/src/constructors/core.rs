@@ -1,8 +1,37 @@
 //! Core diagnostic constructors shared across compiler stages.
 
-use crate::{Diagnostic, DiagnosticKind, Severity, Span};
+use crate::{Diagnostic, DiagnosticKind, Severity, SourceLocation, Span};
 
 impl Diagnostic {
+    /// Reports a declaration that hides a primitive type name.
+    #[must_use]
+    pub fn shadowed_builtin_type(name: impl Into<String>, span: Span) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::ShadowedBuiltinType { name: name.into() },
+            Some(span),
+        )
+    }
+
+    /// Reports both the new binding and the original declaration it hides.
+    #[must_use]
+    pub fn shadowed_name(
+        name: impl Into<String>,
+        span: Span,
+        previous: Span,
+        location: SourceLocation,
+    ) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::ShadowedName {
+                name: name.into(),
+                previous,
+                location,
+            },
+            Some(span),
+        )
+    }
+
     /// Creates a source diagnostic for an unavailable target feature.
     #[must_use]
     pub fn unsupported_target_feature(message: impl Into<String>, span: Option<Span>) -> Self {

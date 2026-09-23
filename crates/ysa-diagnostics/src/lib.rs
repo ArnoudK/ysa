@@ -113,6 +113,20 @@ pub enum DiagnosticKind {
         /// message information used to render this diagnostic.
         message: String,
     },
+    /// A declaration reuses a compiler primitive type name.
+    ShadowedBuiltinType {
+        /// Primitive type name reused by the declaration.
+        name: String,
+    },
+    /// A declaration hides another name in the same lexical environment.
+    ShadowedName {
+        /// The repeated name.
+        name: String,
+        /// Original declaration span in the same source file.
+        previous: Span,
+        /// Original declaration's line and character column.
+        location: SourceLocation,
+    },
     /// Reports return type mismatch.
     ReturnTypeMismatch {
         /// expected information used to render this diagnostic.

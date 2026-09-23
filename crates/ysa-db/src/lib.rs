@@ -1,8 +1,8 @@
 //! Incremental compiler database and IDE query APIs.
 use std::{collections::HashSet, io, sync::Arc};
 
-mod assertion;
 mod checks;
+mod mir_source;
 pub mod project;
 pub use checks::BuildChecks;
 mod completion_context;
@@ -37,6 +37,7 @@ use source::{SourceCatalog, SourceProgram, SourcePrograms, diagnostic_source_pat
 use ysa_diagnostics::{Diagnostic, ProcSyntaxAction, SourceFile, Span};
 use ysa_midend::optimize;
 use ysa_mir::{MirModule, lower_to_mir_with_imports};
+use ysa_sema::sema_visit::SemaVisitor;
 use ysa_sema::{
     BuiltinRuntime, CanonicalPath, ComptimeModuleInput, Decl, DeclHead, DeclaredModule,
     ElaboratedModule, ElaborationResult, Expr, ExprFact, GeneratedDeclSyntax, ModuleId, ModuleKey,
@@ -47,11 +48,11 @@ use ysa_sema::{
     collect_struct_table_from_heads, collect_type_references_with_heads,
     elaborate_declared_module_with_requests, elaborated_heads, extend_struct_table_from_decls,
     package_source_path, source_module_decl_table, standard_library_source_path,
-    struct_table_from_decls_with_imports, syntax_visit, typecheck_elaborated_module,
+    struct_table_from_decls_with_imports, typecheck_elaborated_module,
     typecheck_elaborated_module_headers, validate_reference_safety, validate_semantic_module,
 };
-use ysa_sema::{sema_visit::SemaVisitor, syntax_visit::SyntaxVisitor};
 use ysa_syntax::ModuleSyntax;
+use ysa_syntax::syntax_visit::{self, SyntaxVisitor};
 use ysa_target::Target;
 
 /// Result of MIR construction. Invalid MIR is reported as a diagnostic and no
@@ -539,7 +540,7 @@ fn mir_query(db: &dyn Db, source: SourceProgram) -> Arc<MirPipelineResult> {
         }
     };
     mir.line_starts = compute_line_starts(&source.text(db));
-    if let Err(diagnostic) = assertion::resolve_sources(db, &graph, &mut mir) {
+    if let Err(diagnostic) = mir_source::resolve_sources(db, &graph, &mut mir) {
         return Arc::new(MirPipelineResult {
             mir: None,
             diagnostic: Some(*diagnostic),

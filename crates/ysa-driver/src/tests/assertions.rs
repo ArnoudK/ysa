@@ -1,11 +1,6 @@
 use super::helpers::*;
 
-fn execute(
-    source: &str,
-    profile: BuildProfile,
-    link_mode: LinkMode,
-    test: Option<&str>,
-) -> std::process::Output {
+fn execute(source: &str, profile: BuildProfile, link_mode: LinkMode) -> std::process::Output {
     let directory = unique_temp_dir("ysa-assertion-test").required();
     fs::create_dir_all(&directory).required();
     let path = directory.join("main.ysa");
@@ -17,13 +12,7 @@ fn execute(
         output_path: Some(directory.join("assertion")),
         ..NativeBuildOptions::default()
     };
-    let artifact = match test {
-        Some(name) => {
-            crate::build_native_test_executable(path.to_str().required(), source, name, &options)
-        }
-        None => build_native_executable(path.to_str().required(), &options),
-    }
-    .required();
+    let artifact = build_native_executable(path.to_str().required(), &options).required();
     let output = Command::new(&artifact.execution_plan.program)
         .args(&artifact.execution_plan.args)
         .output()
@@ -33,36 +22,33 @@ fn execute(
 }
 
 #[test]
-fn native_assertion_reports_values_in_dev_and_release() {
-    let source = "check :: proc(index: i32, count: u64) void {\n    @assert(@intCast(i64, index) > @intCast(i64, count), \"index must exceed count\")\n}\nmain :: proc() i32 { check(-12, 8) return 0 }";
+fn native_assertion_reports_values_and_unicode_location_in_dev_and_release() {
+    let source = "check :: proc(index: i32, count: u64) void {\n    text : string = \"日本\" @assert(@intCast(i64, index) + @intCast(i64, index) > @intCast(i64, count), \"index must exceed count\")\n}\nmain :: proc() i32 { check(-12, 8) return 0 }";
     for profile in [BuildProfile::Dev, BuildProfile::Release] {
-        let output = execute(source, profile, LinkMode::Libc, None);
+        let output = execute(source, profile, LinkMode::Libc);
         let report = String::from_utf8(output.stderr).required();
         assert_eq!(output.status.code(), Some(134), "{report}");
         for fragment in [
-            "main.ysa:2:5: assertion failed in check",
-            "index: i32 = -12",
-            "count: u64 = 8",
+            "main.ysa:2:26: assertion failed in check",
+            "  @intCast(i64, index) + @intCast(i64, index) > @intCast(i64, count)\n",
             "message: index must exceed count",
             "partial trace",
         ] {
             assert!(report.contains(fragment), "missing {fragment}: {report}");
         }
+        assert_eq!(
+            report
+                .lines()
+                .filter(|line| line.starts_with("  index:") || line.starts_with("  count:"))
+                .collect::<Vec<_>>(),
+            [
+                "  index: i32 = -12 (at 2:48)",
+                "  index: i32 = -12 (at 2:71)",
+                "  count: u64 = 8 (at 2:94)",
+            ],
+            "{report}"
+        );
     }
-}
-
-#[test]
-fn native_assertion_uses_character_columns_after_unicode() {
-    let source = "main :: proc() i32 { text : string = \"日本\" @assert(false) return 0 }";
-    let offset = source.find("@assert").required();
-    let column = source[..offset].chars().count() + 1;
-    let output = execute(source, BuildProfile::Dev, LinkMode::Libc, None);
-    let report = String::from_utf8(output.stderr).required();
-    assert_eq!(output.status.code(), Some(134), "{report}");
-    assert!(
-        report.contains(&format!("main.ysa:1:{column}: assertion failed")),
-        "{report}"
-    );
 }
 
 #[test]
@@ -78,7 +64,7 @@ fn native_assertion_helpers_do_not_reuse_application_symbols() {
             return 0
         }
     "#;
-    let output = execute(source, BuildProfile::Release, LinkMode::Libc, None);
+    let output = execute(source, BuildProfile::Release, LinkMode::Libc);
     let report = String::from_utf8(output.stderr).required();
     assert_eq!(output.status.code(), Some(134), "{report}");
     assert!(report.contains("value: i32 = 46"), "{report}");
@@ -95,21 +81,26 @@ fn native_assertion_preserves_lazy_evaluation_and_captures_read_values() {
             @assert(present orelse bump(^count))
             @assert(bump(^count))
             @assert(count == 1)
-            @assert(count == change(^count), "single read")
+            @assert(count == change(^count) + count, "single read")
             return 0
         }
     "#;
     // The first three assertions prove skipped calls and single evaluation.
-    // This final predicate must fail after reading count=1, even though bump changes it to 2.
+    // The final predicate reads count=1 before the call and count=2 after it.
     let source = format!(
         "change :: proc(value: ^mut i32) i32 {{ value^ = value^ + 1 return value^ }}\n{source}"
     );
-    let output = execute(&source, BuildProfile::Release, LinkMode::Libc, None);
+    let output = execute(&source, BuildProfile::Release, LinkMode::Libc);
     let report = String::from_utf8(output.stderr).required();
     assert_eq!(output.status.code(), Some(134), "{report}");
-    assert!(report.contains("count: i32 = 1"), "{report}");
-    assert!(report.contains("change(^count): i32 = 2"), "{report}");
-    assert!(report.contains("message: single read"), "{report}");
+    for fragment in [
+        "count: i32 = 1 (at 10:21)",
+        "change(^count): i32 = 2 (at 10:30)",
+        "count: i32 = 2 (at 10:47)",
+        "message: single read",
+    ] {
+        assert!(report.contains(fragment), "missing {fragment}: {report}");
+    }
 }
 
 #[test]
@@ -123,11 +114,11 @@ fn native_assertion_marks_skipped_values_and_bypasses_defer() {
             return 0
         }
     "#;
-    let output = execute(source, BuildProfile::Dev, LinkMode::Libc, None);
+    let output = execute(source, BuildProfile::Dev, LinkMode::Libc);
     let report = String::from_utf8(output.stderr).required();
     assert_eq!(output.status.code(), Some(134), "{report}");
     assert!(
-        report.contains("stop(): bool = <not evaluated>"),
+        report.contains("stop(): bool = <not evaluated> (at 6:36)"),
         "{report}"
     );
     assert!(report.contains("present: ?bool = Some(false)"), "{report}");
@@ -136,21 +127,7 @@ fn native_assertion_marks_skipped_values_and_bypasses_defer() {
 }
 
 #[test]
-fn native_assertion_test_selection_preserves_original_spans() {
-    let source = "test \"unicode 日本\" { unused :: @import(\"./missing.ysa\") @assert(false, \"unselected\") }\ntest \"x\" { @assert(false, \"selected\") }\n";
-    let output = execute(source, BuildProfile::Dev, LinkMode::Libc, Some("x"));
-    let report = String::from_utf8(output.stderr).required();
-    assert_eq!(output.status.code(), Some(134), "{report}");
-    assert!(
-        report.contains("main.ysa:2:12: assertion failed"),
-        "{report}"
-    );
-    assert!(report.contains("message: selected"), "{report}");
-    assert!(!report.contains("unselected"), "{report}");
-}
-
-#[test]
-fn native_assertion_test_selection_is_part_of_the_object_cache_key() {
+fn native_assertion_test_selection_preserves_spans_and_separates_cached_objects() {
     let directory = unique_temp_dir("ysa-assertion-cache").required();
     fs::create_dir_all(&directory).required();
     fs::write(
@@ -158,21 +135,22 @@ fn native_assertion_test_selection_is_part_of_the_object_cache_key() {
         r#"
         std :: @import("std")
         build :: comptime proc(config: std.build.Config) std.build.Graph {
-            _ = config
-            return std.build.Graph.{ name: "assertion_cache", executables: [] }
+            graph : mut std.build.Graph = std.build.graph("assertion_cache", config)
+            graph.executables = []
+            return graph
         }
     "#,
     )
     .required();
     let path = directory.join("checks.ysa");
-    let source = "test \"first\" { @assert(false, \"first\") }\ntest \"second\" { @assert(false, \"second\") }\n";
+    let source = "test \"unselected 日本\" { unused :: @import(\"./missing.ysa\") @assert(false, \"unselected\") }\ntest \"first\" { @assert(false, \"first\") }\ntest \"second\" { @assert(false, \"second\") }\n";
     fs::write(&path, source).required();
     let options = NativeBuildOptions {
         target: native_e2e_target(),
         output_path: Some(directory.join("assertion")),
         ..NativeBuildOptions::default()
     };
-    for (name, line) in [("first", 1), ("second", 2), ("first", 1)] {
+    for (name, line, column) in [("first", 2, 16), ("second", 3, 17), ("first", 2, 16)] {
         let artifact =
             crate::build_native_test_executable(path.to_str().required(), source, name, &options)
                 .required();
@@ -182,8 +160,12 @@ fn native_assertion_test_selection_is_part_of_the_object_cache_key() {
             .required();
         let report = String::from_utf8(output.stderr).required();
         assert_eq!(output.status.code(), Some(134), "{report}");
-        assert!(report.contains(&format!("checks.ysa:{line}:")), "{report}");
+        assert!(
+            report.contains(&format!("checks.ysa:{line}:{column}: assertion failed")),
+            "{report}"
+        );
         assert!(report.contains(&format!("message: {name}")), "{report}");
+        assert!(!report.contains("unselected"), "{report}");
     }
     fs::remove_dir_all(directory).required();
 }
@@ -197,7 +179,6 @@ fn native_assertion_kernel_reporting_needs_no_libc() {
         "main :: proc() i32 { @assert(false, \"without libc\") return 0 }",
         BuildProfile::Release,
         LinkMode::Kernel,
-        None,
     );
     assert_eq!(output.status.code(), Some(134));
     assert!(
@@ -205,39 +186,6 @@ fn native_assertion_kernel_reporting_needs_no_libc() {
             .required()
             .contains("message: without libc")
     );
-}
-
-#[test]
-fn assertion_comptime_failure_reaches_driver_and_lsp_queries() {
-    let source = r#"
-        Checked :: comptime proc(size: i32) type {
-            @assert(size > 0, "size must be positive")
-            return struct { value: i32 }
-        }
-        main :: proc(item: Checked(0)) i32 { return item.value }
-    "#;
-    let output = crate::compile_text("assert-comptime.ysa", source).required();
-    for diagnostics in [
-        output.diagnostics,
-        output.db.full_diagnostics(output.source_id),
-    ] {
-        let assertion = diagnostics
-            .iter()
-            .find(|diagnostic| diagnostic.message.contains("size = 0"))
-            .required();
-        assert!(
-            assertion.message.contains("size must be positive"),
-            "{assertion:?}"
-        );
-        assert_eq!(
-            assertion.span.required().start,
-            source.find("@assert").required()
-        );
-        assert_eq!(
-            assertion.source_path.as_deref(),
-            Some("assert-comptime.ysa")
-        );
-    }
 }
 
 #[test]
@@ -256,7 +204,7 @@ fn native_assertion_formats_bounded_aggregates_and_exact_numbers() {
             return 0
         }
     "#;
-    let output = execute(source, BuildProfile::Release, LinkMode::Libc, None);
+    let output = execute(source, BuildProfile::Release, LinkMode::Libc);
     let report = String::from_utf8(output.stderr).required();
     assert_eq!(output.status.code(), Some(134), "{report}");
     for fragment in [
@@ -273,10 +221,10 @@ fn native_assertion_formats_bounded_aggregates_and_exact_numbers() {
 #[test]
 fn assertion_rejects_bad_arguments() {
     for (body, expected) in [
-        ("@assert()".to_owned(), "@assert"),
-        ("@assert(1)".to_owned(), "boolean condition"),
-        ("@assert(true, 3)".to_owned(), "compile-time string"),
-        ("@assert(true, \"message\", false)".to_owned(), "@assert"),
+        ("@assert()", "@assert"),
+        ("@assert(1)", "boolean condition"),
+        ("@assert(true, 3)", "compile-time string"),
+        ("@assert(true, \"message\", false)", "@assert"),
     ] {
         let source = format!("main :: proc() i32 {{ {body} return 0 }}");
         let output = crate::compile_text("invalid-assert.ysa", source).required();
@@ -315,7 +263,7 @@ fn assertion_rejects_excessive_captures() {
 }
 
 #[test]
-fn assertion_imported_comptime_failure_keeps_its_defining_source() {
+fn assertion_imported_comptime_failure_reaches_driver_and_editor_at_its_source() {
     let directory = unique_temp_dir("ysa-imported-assertion").required();
     fs::create_dir_all(&directory).required();
     let helper = directory.join("helper.ysa");
@@ -324,11 +272,19 @@ fn assertion_imported_comptime_failure_keeps_its_defining_source() {
     fs::write(&helper, source).required();
     fs::write(&root, "helper :: @import(\"./helper.ysa\")\nmain :: proc(value: helper.Checked(0)) i32 { return value.value }").required();
     let output = compile_path(root.to_str().required()).required();
+    assert_eq!(
+        output.db.full_diagnostics(output.source_id),
+        output.diagnostics
+    );
     let assertion = output
         .diagnostics
         .iter()
         .find(|d| d.message.contains("size = 0"))
         .required();
+    assert!(
+        assertion.message.contains("size must be positive"),
+        "{assertion:?}"
+    );
     assert_eq!(assertion.source_path.as_deref(), helper.to_str());
     assert_eq!(
         assertion.span.required().start,
@@ -365,6 +321,6 @@ fn native_assertion_in_imported_generated_method_keeps_original_source() {
         report.contains("helper.ysa:5:13: assertion failed"),
         "{report}"
     );
-    assert!(report.contains("self.value: i32 = 9"), "{report}");
+    assert!(report.contains("self.value: i32 = 9 (at 5:21)"), "{report}");
     fs::remove_dir_all(directory).required();
 }

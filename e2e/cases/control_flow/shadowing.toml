@@ -1,0 +1,2 @@
+kind = "compile_error"
+messages = ["`count` shadows a declaration at 1:1; use a different name"]

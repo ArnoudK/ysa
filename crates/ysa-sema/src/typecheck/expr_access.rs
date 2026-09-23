@@ -3,7 +3,7 @@ use super::expr::{address_of_place_allocator, unknown_expr};
 use super::{
     AggregateKind, AllocatorKind, Analyzer, Expr, ExprAnalysisCtx, ExprKind, ResolvedKind,
     ResolvedName, ScopeStack, Type, Value, abi_kind_for_member, allocator_kind_for_member,
-    can_resolve_container_member, expr_is_place, expr_place_is_mutable, gc_length_argument_valid,
+    can_resolve_container_member, expr_is_place, expr_place_is_mutable, integer_argument_valid,
     lookup_field_type, resolve_container_member, resolve_current_module_member,
 };
 use std::sync::Arc;
@@ -386,7 +386,7 @@ impl Analyzer {
     ) -> Expr {
         let base = self.analyze_expr(base, ctx, env);
         let index = self.analyze_expr(index, ctx, env);
-        if !gc_length_argument_valid(&index) {
+        if !integer_argument_valid(&index) {
             self.diagnostics.push(Diagnostic::invalid_index_type(
                 index.ty.display(),
                 Some(index.span),
@@ -428,7 +428,7 @@ impl Analyzer {
         let (start, end) = bounds;
         let base = self.analyze_expr(base, ctx, env);
         let start = self.analyze_expr(start, ctx, env);
-        if !gc_length_argument_valid(&start) {
+        if !integer_argument_valid(&start) {
             self.diagnostics.push(Diagnostic::invalid_slice_range_bound(
                 SliceRangeBound::Start,
                 start.ty.display(),
@@ -437,7 +437,7 @@ impl Analyzer {
         }
         let end = end.map(|end| {
             let end = self.analyze_expr(end, ctx, env);
-            if !gc_length_argument_valid(&end) {
+            if !integer_argument_valid(&end) {
                 self.diagnostics.push(Diagnostic::invalid_slice_range_bound(
                     SliceRangeBound::End,
                     end.ty.display(),

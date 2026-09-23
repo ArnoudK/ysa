@@ -20,7 +20,7 @@ pub Endpoint :: struct {
 
 native_socket :: @extern(.c, "ysa_windows_socket", proc(kind: i32) i32)
 
-native_address :: @extern(.c, "ysa_windows_socket_address", proc(fd: i32, address: u32, port: u16, connect: i32) i32)
+native_address :: @extern(.c, "ysa_windows_socket_address", proc(fd: i32, address: u32, port: u16, should_connect: i32) i32)
 
 native_listen :: @extern(.c, "ysa_windows_listen", proc(fd: i32, backlog: u32) i32)
 

@@ -1,5 +1,7 @@
 use super::{ItemSyntax, StructMemberSyntax, parse};
 
+mod shadowing;
+
 #[test]
 fn parses_name_first_items_and_bindings() {
     let source = r"
@@ -503,25 +505,33 @@ fn parses_proc_members_in_anonymous_struct_type_exprs() {
 }
 
 #[test]
-fn parses_slice_index_expressions() {
-    let source = r"
-            main :: proc(items: []i32) i32 {
-                return items[0]
-            }
-        ";
-
-    let result = parse(source);
-    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-    let ItemSyntax::Proc(proc) = &result.module.items[0] else {
-        panic!("expected proc");
-    };
-    let super::StmtSyntax::Return {
-        value: Some(super::ExprSyntax::Index(_, _, _)),
-        ..
-    } = &proc.body.statements[0]
-    else {
-        panic!("expected index expression");
-    };
+fn preserves_complete_expression_extents() {
+    for expression in [
+        "items[0]",
+        "items[1..]",
+        "items[1..2]",
+        "not flag",
+        "^pointer^",
+        "try read()",
+        "-1 + 2 * 3 < 4 + 5",
+        "Choice.value{1}",
+        "Choice.empty{}",
+    ] {
+        let source = format!("main :: proc() {{ return {expression} }}");
+        let result = parse(&source);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let ItemSyntax::Proc(proc) = &result.module.items[0] else {
+            panic!("expected proc");
+        };
+        let super::StmtSyntax::Return {
+            value: Some(value), ..
+        } = &proc.body.statements[0]
+        else {
+            panic!("expected return expression");
+        };
+        let span = super::syntax_expr_span(value);
+        assert_eq!(&source[span.start..span.end], expression);
+    }
 }
 
 #[test]

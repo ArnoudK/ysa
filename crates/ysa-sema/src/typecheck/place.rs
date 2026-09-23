@@ -1,6 +1,6 @@
 use super::{
     Analyzer, Diagnostic, ExprAnalysisCtx, Place, PlaceProjection, PlaceProjections, ScopeStack,
-    Span, Type, gc_length_argument_valid, lookup_field_decl, lookup_field_type, syntax,
+    Span, Type, integer_argument_valid, lookup_field_decl, lookup_field_type, syntax,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +74,7 @@ impl Analyzer {
                 }
                 syntax::PlaceProjectionSyntax::Index(index, _) => {
                     let index = self.analyze_expr(index, ctx, env);
-                    if gc_length_argument_valid(&index) {
+                    if integer_argument_valid(&index) {
                         current = match current.clone() {
                             Type::Slice {
                                 element, mutable, ..
@@ -109,7 +109,7 @@ impl Analyzer {
             }
         }
 
-        if !can_assign {
+        if !can_assign && current != Type::Unknown {
             report_assignment_failure(&mut self.diagnostics, place, assign_failure);
         }
 

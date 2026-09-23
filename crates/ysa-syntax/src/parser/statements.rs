@@ -98,6 +98,7 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_match_statement(&mut self) -> Option<MatchSyntax> {
+        let keyword_span = self.current_span();
         self.expect(TokenKind::Match, "expected `match`");
         let value = self.parse_expr_before_block()?;
         self.skip_newlines();
@@ -124,7 +125,11 @@ impl Parser<'_> {
         }
 
         self.expect(TokenKind::RBrace, "expected `}` after match arms");
-        Some(MatchSyntax { value, arms })
+        Some(MatchSyntax {
+            keyword_span,
+            value,
+            arms,
+        })
     }
 
     pub(crate) fn parse_optional_loop_label(&mut self) -> Option<(String, Span)> {
@@ -137,12 +142,14 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_while_statement(&mut self) -> Option<WhileSyntax> {
+        let keyword_span = self.current_span();
         self.expect(TokenKind::While, "expected `while`");
         let label = self.parse_optional_loop_label();
         let condition = self.parse_expr_before_block()?;
         self.skip_newlines();
         let body = self.parse_block();
         Some(WhileSyntax {
+            keyword_span,
             label,
             condition,
             body,
@@ -156,6 +163,7 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_for_statement(&mut self) -> Option<ForSyntax> {
+        let keyword_span = self.current_span();
         self.expect(TokenKind::For, "expected `for`");
         let label = self.parse_optional_loop_label();
         let first = self.parse_expr()?;
@@ -197,6 +205,7 @@ impl Parser<'_> {
         self.skip_newlines();
         let body = self.parse_block();
         Some(ForSyntax {
+            keyword_span,
             label,
             source,
             bindings,

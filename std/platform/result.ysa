@@ -111,13 +111,13 @@ pub count :: proc(
         false => {
         }
     }
-    count : u64 = @intCast(u64, result)
-    match count > maximum {
+    byte_count : u64 = @intCast(u64, result)
+    match byte_count > maximum {
         true => {
             return Error.unexpected
         }
         false => {
-            return count
+            return byte_count
         }
     }
 }

@@ -58,6 +58,7 @@ pub Child :: struct {
     self: ^mut Child,
     io_value: io.Io,
 ) Error!Exit {
+        try check_canceled(io_value)
         match self^.waited {
             true => {
                 return Error.invalid_argument
@@ -128,7 +129,7 @@ pub Command :: struct {
     stdout: output,
     stderr: error_output,
 }
-        id := platform.spawn(self.executable, self.arguments, alloc, stdio) catch |err| {
+        child_id := platform.spawn(self.executable, self.arguments, alloc, stdio) catch |err| {
     match err {
         .invalid_argument => {
             return Error.invalid_argument
@@ -142,7 +143,7 @@ pub Command :: struct {
     }
 }
         return Child.{
-    id: id,
+    id: child_id,
     waited: false,
 }
     }

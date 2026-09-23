@@ -1,0 +1,10 @@
+count :: 1
+
+main :: proc() i32 {
+    return 0
+}
+
+; Unselected tests still obey lexical name rules.
+test "unused" {
+    count :: 2
+}

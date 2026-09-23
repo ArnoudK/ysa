@@ -135,7 +135,7 @@ fn load_source_graph_source_as<S: std::hash::BuildHasher>(
 }
 
 fn collect_source_imports(module: &ModuleSyntax, target: Option<Target>) -> Vec<String> {
-    use ysa_sema::syntax_visit::SyntaxVisitor;
+    use ysa_syntax::syntax_visit::SyntaxVisitor;
     let mut visitor = ImportCollector {
         imports: Vec::new(),
         target,
@@ -149,7 +149,7 @@ struct ImportCollector {
     target: Option<Target>,
 }
 
-impl<'a> ysa_sema::syntax_visit::SyntaxVisitor<'a> for ImportCollector {
+impl<'a> ysa_syntax::syntax_visit::SyntaxVisitor<'a> for ImportCollector {
     fn visit_stmt(&mut self, statement: &'a StmtSyntax) {
         if let StmtSyntax::Match(statement) = statement
             && let Some(selected) = self
@@ -157,16 +157,23 @@ impl<'a> ysa_sema::syntax_visit::SyntaxVisitor<'a> for ImportCollector {
                 .and_then(|target| target_member_value(&statement.value, target))
         {
             self.visit_expr(&statement.value);
-            if let Some(arm) = statement
+            for arm in statement
                 .arms
                 .iter()
-                .find(|arm| target_pattern_matches(&arm.pattern, selected))
+                .filter(|arm| target_pattern_matches(&arm.pattern, selected))
             {
-                ysa_sema::syntax_visit::walk_block(self, &arm.block);
+                if let Some(guard) = &arm.guard {
+                    self.visit_expr(guard);
+                }
+                ysa_syntax::syntax_visit::walk_block(self, &arm.block);
+                // A guarded arm can fail, so later matching arms remain possible.
+                if arm.guard.is_none() {
+                    break;
+                }
             }
             return;
         }
-        ysa_sema::syntax_visit::walk_stmt(self, statement);
+        ysa_syntax::syntax_visit::walk_stmt(self, statement);
     }
 
     fn visit_expr(&mut self, expr: &'a ExprSyntax) {
@@ -187,7 +194,7 @@ impl<'a> ysa_sema::syntax_visit::SyntaxVisitor<'a> for ImportCollector {
                 self.imports.push(path.clone());
             }
         }
-        ysa_sema::syntax_visit::walk_expr(self, expr);
+        ysa_syntax::syntax_visit::walk_expr(self, expr);
     }
 }
 
@@ -325,60 +332,47 @@ mod tests {
     }
 
     #[test]
-    fn target_match_import_discovery_keeps_only_selected_os_arm() {
+    fn import_discovery_respects_targets_guards_and_first_unguarded_match() {
         let parsed = parse(
             r#"
             builtin :: @import("builtin")
-
             main :: proc() void {
                 match builtin.target.os {
-                    .linux {
-                        linux :: @import("./linux.ysa")
-                    }
-                    .windows {
-                        windows :: @import("./windows.ysa")
-                    }
-                    _ {
-                        other :: @import("./other.ysa")
-                    }
+                    .windows => { _ = @import("./windows.ysa") }
+                    .linux if @import("./guard.ysa").enabled() => { _ = @import("./first.ysa") }
+                    .linux => { _ = @import("./second.ysa") }
+                    _ => { _ = @import("./other.ysa") }
                 }
             }
-            "#,
+        "#,
         );
-
-        assert_eq!(
-            collect_source_imports(&parsed.module, Some(Target::LINUX_X86_64)),
-            vec![builtin_module_path(), "./linux.ysa"]
-        );
-        assert_eq!(
-            collect_source_imports(&parsed.module, Some(Target::WINDOWS_X86_64)),
-            vec![builtin_module_path(), "./windows.ysa"]
-        );
-    }
-
-    #[test]
-    fn targetless_match_import_discovery_keeps_all_arms() {
-        let parsed = parse(
-            r#"
-            builtin :: @import("builtin")
-
-            main :: proc() void {
-                match builtin.target.arch {
-                    .x86_64 {
-                        x86 :: @import("./x86.ysa")
-                    }
-                    .aarch64 {
-                        arm :: @import("./arm.ysa")
-                    }
-                }
-            }
-            "#,
-        );
-
-        assert_eq!(
-            collect_source_imports(&parsed.module, None),
-            vec![builtin_module_path(), "./x86.ysa", "./arm.ysa"]
-        );
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        for (target, expected) in [
+            (
+                Some(Target::LINUX_X86_64),
+                &["./guard.ysa", "./first.ysa", "./second.ysa"][..],
+            ),
+            (Some(Target::WINDOWS_X86_64), &["./windows.ysa"]),
+            (Some(Target::JAVASCRIPT), &["./other.ysa"]),
+            (
+                None,
+                &[
+                    "./windows.ysa",
+                    "./guard.ysa",
+                    "./first.ysa",
+                    "./second.ysa",
+                    "./other.ysa",
+                ],
+            ),
+        ] {
+            let mut imports = vec![builtin_module_path()];
+            imports.extend_from_slice(expected);
+            assert_eq!(
+                collect_source_imports(&parsed.module, target),
+                imports,
+                "{target:?}"
+            );
+        }
     }
 
     #[test]
@@ -400,10 +394,10 @@ mod tests {
 
             main :: proc() void {
                 match builtin.target.os {
-                    .linux {
+                    .linux => {
                         linux :: @import("./linux.ysa")
                     }
-                    _ {
+                    _ => {
                         missing :: @import("./missing.ysa")
                     }
                 }
@@ -416,20 +410,20 @@ mod tests {
         let mut db = Database::new();
         db.set_target(Target::LINUX_X86_64);
         let mut visited = HashSet::new();
-        load_source_graph(
+        let source = load_source_graph(
             &mut db,
             root.to_str().required(),
             &mut visited,
             Some(Target::LINUX_X86_64),
         )
         .required();
-
-        assert!(db.source_id_for_path(root.to_str().required()).is_some());
+        assert!(db.parse(source).diagnostics.is_empty());
         assert!(db.source_id_for_path(linux.to_str().required()).is_some());
         assert!(
             db.source_id_for_path(dir.join("missing.ysa").to_str().required())
                 .is_none()
         );
+        fs::remove_dir_all(dir).required();
     }
 
     #[test]

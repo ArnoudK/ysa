@@ -381,10 +381,7 @@ impl Parser<'_> {
                     } else {
                         Some(Box::new(self.parse_expr()?))
                     };
-                    let end = range_end.as_ref().map_or_else(
-                        || syntax_expr_span(&index).end,
-                        |expr| syntax_expr_span(expr).end,
-                    );
+                    let end = self.current_span().end;
                     self.expect(TokenKind::RBracket, "expected `]` after slice range");
                     expr = ExprSyntax::SliceRange {
                         base: Box::new(expr),
@@ -393,7 +390,7 @@ impl Parser<'_> {
                         span: Span::new(start, end),
                     };
                 } else {
-                    let end = syntax_expr_span(&index).end;
+                    let end = self.current_span().end;
                     self.expect(TokenKind::RBracket, "expected `]` after index expression");
                     expr =
                         ExprSyntax::Index(Box::new(expr), Box::new(index), Span::new(start, end));
@@ -404,15 +401,16 @@ impl Parser<'_> {
                 && self.at(&TokenKind::LBrace)
                 && matches!(expr, ExprSyntax::Field(_, _))
             {
-                let span = self.current_span();
+                let start = syntax_expr_span(&expr).start;
                 self.bump();
                 let value = if self.at(&TokenKind::RBrace) {
                     None
                 } else {
                     Some(Box::new(self.parse_expr()?))
                 };
+                let end = self.current_span().end;
                 self.expect(TokenKind::RBrace, "expected `}` after tag payload");
-                expr = ExprSyntax::TagValue(Box::new(expr), value, span);
+                expr = ExprSyntax::TagValue(Box::new(expr), value, Span::new(start, end));
                 continue;
             }
             if self.at(&TokenKind::LParen) {
@@ -455,6 +453,7 @@ impl Parser<'_> {
                 continue;
             }
             if self.at(&TokenKind::Catch) {
+                let keyword_span = self.current_span();
                 let start = syntax_expr_span(&expr).start;
                 self.bump();
                 let binding = if self.at(&TokenKind::Pipe) {
@@ -488,6 +487,7 @@ impl Parser<'_> {
                 let block = self.parse_block();
                 let end = self.tokens[self.index - 1].span.end;
                 expr = ExprSyntax::Catch {
+                    keyword_span,
                     expr: Box::new(expr),
                     binding,
                     block,

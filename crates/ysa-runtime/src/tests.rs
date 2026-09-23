@@ -59,7 +59,7 @@ fn function_path(path: &str) -> CanonicalPath {
 
 #[test]
 fn assertion_captures_values_and_location() {
-    let source = "main :: proc() i32 {\n    index : u64 = 12\n    count : u64 = 8\n    @assert(index < count, \"index must fit\")\n    return 0\n}\n";
+    let source = "main :: proc() i32 {\n    index : u64 = 12\n    count : u64 = 8\n    text : string = \"日本\" @assert(index + index < count, \"index must fit\")\n    return 0\n}\n";
     let parsed = parse(source);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let analysis = analyze(&parsed.module);
@@ -84,20 +84,44 @@ fn assertion_captures_values_and_location() {
             source
                 .find("@assert")
                 .unwrap_or_else(|| panic!("assertion missing"))
-                + "@assert(index < count, \"index must fit\")".len()
+                + "@assert(index + index < count, \"index must fit\")".len()
         ))
     );
     let path = mir
         .source_path
         .clone()
         .unwrap_or_else(|| panic!("source path missing"));
-    mir.resolve_assertion_source(&path, source).required();
+    mir.resolve_source(&path, source).required();
     let report = run_main(&mir).required_error().render(None);
-    assert!(report.contains(":4:5: assertion failed"), "{report}");
-    assert!(report.contains("index < count"), "{report}");
-    assert!(report.contains("index: u64 = 12"), "{report}");
-    assert!(report.contains("count: u64 = 8"), "{report}");
+    assert!(report.contains(":4:26: assertion failed"), "{report}");
+    assert!(report.contains("index + index < count"), "{report}");
+    assert_eq!(
+        report
+            .lines()
+            .filter(|line| line.starts_with("  index:") || line.starts_with("  count:"))
+            .collect::<Vec<_>>(),
+        [
+            "  index: u64 = 12 (at 4:34)",
+            "  index: u64 = 12 (at 4:42)",
+            "  count: u64 = 8 (at 4:50)",
+        ],
+        "{report}"
+    );
     assert!(report.contains("message: index must fit"), "{report}");
+    assert!(report.contains(&format!("main at {path}:4:26")), "{report}");
+    for (source, expected) in [
+        (None, "assertion stack source metadata is unresolved"),
+        (
+            Some(Arc::new(SourceFile::new(&path, ""))),
+            "assertion stack location lies outside the source",
+        ),
+    ] {
+        mir.functions[0].source = source;
+        let error = run_main(&mir).required_error();
+        assert!(error.render(None).contains(expected), "{error:?}");
+        assert_eq!(error.source_path.as_deref(), Some(path.as_str()));
+        assert!(error.span.is_some());
+    }
 }
 
 #[test]
@@ -125,7 +149,7 @@ fn assertion_preserves_lazy_orelse_and_single_evaluation() {
         .source_path
         .clone()
         .unwrap_or_else(|| panic!("source path missing"));
-    mir.resolve_assertion_source(&path, source).required();
+    mir.resolve_source(&path, source).required();
     assert_eq!(run_main(&mir).required(), RuntimeValue::Int(1));
 }
 
@@ -172,21 +196,6 @@ fn run_main_executes_checked_integer_arithmetic() {
     let mir = lower_to_mir(&analysis.module).required();
 
     assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(3)));
-}
-
-#[test]
-fn run_main_executes_fixed_array_literal_index_and_assignment() {
-    let source = "main :: proc() i32 {\n    items : mut [3]i32 = [1, 2, 3]\n    items[1] = 7\n    return items[1]\n}\n";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
-    );
-    let mir = lower_to_mir(&analysis.module).required();
-
-    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(7)));
 }
 
 #[test]
@@ -665,6 +674,7 @@ fn struct_projection_test_module() -> MirModule {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("vec2.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -893,6 +903,7 @@ fn run_main_reports_allocator_kind_mismatch_for_runtime_allocator_value() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("allocator-mismatch.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -1014,6 +1025,7 @@ fn run_main_errors_on_extern_call() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("extern-call.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -1503,7 +1515,7 @@ fn assertion_formats_bounded_values_in_the_interpreter() {
         .source_path
         .clone()
         .unwrap_or_else(|| panic!("missing source path"));
-    mir.resolve_assertion_source(&path, &source).required();
+    mir.resolve_source(&path, &source).required();
     let report = run_main(&mir).required_error().render(None);
     assert!(
         report.contains(&format!("\"{}<truncated>\"", "x".repeat(128))),

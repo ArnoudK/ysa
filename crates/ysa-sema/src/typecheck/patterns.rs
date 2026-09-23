@@ -35,7 +35,10 @@ pub(crate) fn lookup_field_type(
             .get_aggregate(aggregate)
             .and_then(|info| match info.kind {
                 AggregateKind::Struct | AggregateKind::Union => {
-                    info.fields.get(field).map(|field| field.ty.clone())
+                    Some(info.fields.get(field).map_or_else(
+                        || missing_field_type(ty, field, field_span, diagnostics),
+                        |field| field.ty.clone(),
+                    ))
                 }
                 AggregateKind::Tag => {
                     diagnostics.push(Diagnostic::missing_tag_value_field(
@@ -117,15 +120,22 @@ pub(crate) fn lookup_field_type(
             diagnostics.push(Diagnostic::module_value_field(field, Some(field_span)));
             Type::Unknown
         }
-        other => {
-            diagnostics.push(Diagnostic::missing_type_field(
-                other.display(),
-                field,
-                Some(field_span),
-            ));
-            Type::Unknown
-        }
+        other => missing_field_type(other, field, field_span, diagnostics),
     }
+}
+
+fn missing_field_type(
+    ty: &Type,
+    field: &str,
+    span: Span,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Type {
+    diagnostics.push(Diagnostic::missing_type_field(
+        ty.display(),
+        field,
+        Some(span),
+    ));
+    Type::Unknown
 }
 
 pub(crate) fn analyze_match_pattern(

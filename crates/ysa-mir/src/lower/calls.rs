@@ -86,8 +86,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             ExprKind::Builtin(
                 BuiltinKind::SizeOf | BuiltinKind::AlignOf | BuiltinKind::OffsetOf,
             ) => {
-                let Some(constant) = super::helpers::constant_from_expr_with_hint(expr, None)
-                else {
+                let Some(constant) = super::constant_from_expr_with_hint(expr, None) else {
                     return Err(self.error(
                         Some(expr.span),
                         "layout builtin did not resolve to a compile-time constant",

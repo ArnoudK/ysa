@@ -13,7 +13,7 @@ pub const PROJECT_LOCK_FILE: &str = "ysa.lock";
 /// A validated YSA project and its source targets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectManifest {
-    /// Absolute or input-relative path to `build.ysa`.
+    /// Absolute path to `build.ysa`.
     pub script_path: PathBuf,
     /// Package name used for target defaults and dependency identity.
     pub package_name: String,

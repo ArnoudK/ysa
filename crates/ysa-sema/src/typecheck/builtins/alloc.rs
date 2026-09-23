@@ -3,7 +3,7 @@
 use super::{
     AllocatorKind, Arc, BuiltinKind, Diagnostic, Expr, ExprKind, ResolvedName, Span, Type, Value,
     allocator_kind_from_value, builtin_allocator_argument, gc_allocatable_type,
-    gc_length_argument_valid, types_compatible_with_value,
+    integer_argument_valid, types_compatible_with_value,
 };
 pub(crate) fn evaluate_mem_set_builtin(
     callee_span: Span,
@@ -318,7 +318,7 @@ pub(crate) fn validate_nonnegative_length(
     value: &Expr,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> bool {
-    if !gc_length_argument_valid(value) {
+    if !integer_argument_valid(value) {
         diagnostics.push(Diagnostic::builtin_integer_argument_type_mismatch(
             builtin,
             argument,

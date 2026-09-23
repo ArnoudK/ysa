@@ -1,4 +1,4 @@
-//! Validates the value returned by a build script and decodes its graph.
+//! Decodes a type-checked build value and validates configuration constraints.
 
 mod checks;
 use super::build_script::BuildGraph;
@@ -16,100 +16,57 @@ pub(super) fn interpret_graph(
     value: &ComptimeValue,
     script_path: &Path,
 ) -> Result<BuildGraph, ProjectError> {
-    let fields = struct_fields(value, "Graph", script_path)?;
-    reject_unknown_fields(fields, GRAPH_FIELDS, "Graph", script_path)?;
-
-    let executables = match field_values(fields, "executables", script_path)? {
-        Some(values) => Some(
-            values
-                .iter()
-                .map(|item| {
-                    let fields = struct_fields(item, "Executable", script_path)?;
-                    reject_unknown_fields(fields, &["name", "path"], "Executable", script_path)?;
-                    Ok((
-                        string_field(fields, "name", "Executable", script_path)?,
-                        string_field(fields, "path", "Executable", script_path)?,
-                    ))
-                })
-                .collect::<Result<Vec<_>, ProjectError>>()?,
-        ),
-        None => None,
-    };
-    let library = match library_fields(fields, script_path)? {
-        Some(fields) => {
-            reject_unknown_fields(fields, &["path", "soname"], "Library", script_path)?;
+    let fields = struct_fields(value)?;
+    let executables = field_values(fields, "executables")?
+        .iter()
+        .map(|value| {
+            let fields = struct_fields(value)?;
+            Ok((
+                nonempty_string(fields, "name", "Executable")?,
+                nonempty_string(fields, "path", "Executable")?,
+            ))
+        })
+        .collect::<Result<Vec<_>, ProjectError>>()?;
+    let library = match field(fields, "library")? {
+        ComptimeValue::OptionNone => None,
+        ComptimeValue::OptionSome(value) => {
+            let fields = struct_fields(value)?;
             Some((
-                string_field(fields, "path", "Library", script_path)?,
-                optional_string_field(fields, "soname", "Library", script_path)?
-                    .unwrap_or_default(),
+                nonempty_string(fields, "path", "Library")?,
+                string_field(fields, "soname")?,
             ))
         }
-        None => None,
+        _ => return Err(invalid_value("library")),
     };
-    let dependencies = match field_values(fields, "dependencies", script_path)? {
-        Some(values) => values
-            .iter()
-            .map(|item| {
-                let fields = struct_fields(item, "Dependency", script_path)?;
-                reject_unknown_fields(
-                    fields,
-                    &["alias", "path", "git", "rev"],
-                    "Dependency",
-                    script_path,
-                )?;
-                Ok((
-                    string_field(fields, "alias", "Dependency", script_path)?,
-                    optional_string_field(fields, "path", "Dependency", script_path)?
-                        .unwrap_or_default(),
-                    optional_string_field(fields, "git", "Dependency", script_path)?
-                        .unwrap_or_default(),
-                    optional_string_field(fields, "rev", "Dependency", script_path)?
-                        .unwrap_or_default(),
-                ))
-            })
-            .collect::<Result<Vec<_>, ProjectError>>()?,
-        None => Vec::new(),
-    };
-    let targets = match field_values(fields, "targets", script_path)? {
-        Some(values) => values
-            .iter()
-            .map(|item| interpret_target_options(item, script_path))
-            .collect::<Result<Vec<_>, ProjectError>>()?,
-        None => Vec::new(),
-    };
+    let dependencies = field_values(fields, "dependencies")?
+        .iter()
+        .map(|value| {
+            let fields = struct_fields(value)?;
+            Ok((
+                nonempty_string(fields, "alias", "Dependency")?,
+                string_field(fields, "path")?,
+                string_field(fields, "git")?,
+                string_field(fields, "rev")?,
+            ))
+        })
+        .collect::<Result<Vec<_>, ProjectError>>()?;
+    let targets = field_values(fields, "targets")?
+        .iter()
+        .map(interpret_target_options)
+        .collect::<Result<Vec<_>, ProjectError>>()?;
     validate_target_keys(&targets, script_path)?;
-    let (default_target, backend, profile) =
-        match optional_struct(fields, "defaults", "Defaults", script_path)? {
-            Some(fields) => {
-                reject_unknown_fields(
-                    fields,
-                    &["default_target", "backend", "profile"],
-                    "Defaults",
-                    script_path,
-                )?;
-                (
-                    optional_target_key_field(fields, script_path)?.unwrap_or_default(),
-                    optional_string_field(fields, "backend", "Defaults", script_path)?
-                        .unwrap_or_default(),
-                    optional_string_field(fields, "profile", "Defaults", script_path)?
-                        .unwrap_or_default(),
-                )
-            }
-            None => (String::new(), String::new(), String::new()),
-        };
-
-    let checks = interpret_checks(fields, script_path)?;
+    let defaults = struct_fields(field(fields, "defaults")?)?;
     let graph = BuildGraph {
-        checks,
-        name: optional_string_field(fields, "name", "Graph", script_path)?.unwrap_or_default(),
-        source: optional_string_field(fields, "source", "Graph", script_path)?.unwrap_or_default(),
-        tests: optional_string_field(fields, "tests", "Graph", script_path)?.unwrap_or_default(),
+        checks: interpret_checks(struct_fields(field(fields, "checks")?)?)?,
+        name: string_field(fields, "name")?,
+        source: string_field(fields, "source")?,
+        tests: string_field(fields, "tests")?,
         executables,
         library,
         dependencies,
-        default_target,
-        backend,
-        profile,
+        default_target: target_value_key(field(defaults, "default_target")?)?,
+        backend: string_field(defaults, "backend")?,
+        profile: string_field(defaults, "profile")?,
         targets,
     };
     validate_graph(&graph, script_path)?;
@@ -139,7 +96,7 @@ fn validate_graph(graph: &BuildGraph, script_path: &Path) -> Result<(), ProjectE
         }
     }
     let mut names = HashSet::new();
-    for (name, _) in graph.executables.iter().flatten() {
+    for (name, _) in &graph.executables {
         super::paths::validate_package_name(name, script_path)?;
         if !names.insert(name) {
             return Err(ProjectError::Config(format!(
@@ -161,274 +118,122 @@ fn validate_graph(graph: &BuildGraph, script_path: &Path) -> Result<(), ProjectE
     Ok(())
 }
 
-const GRAPH_FIELDS: &[&str] = &[
-    "name",
-    "source",
-    "tests",
-    "executables",
-    "library",
-    "dependencies",
-    "defaults",
-    "targets",
-    "checks",
-];
-
 fn interpret_target_options(
     value: &ComptimeValue,
-    script_path: &Path,
 ) -> Result<(String, ProjectTargetConfig), ProjectError> {
-    let fields = struct_fields(value, "TargetOptions", script_path)?;
-    reject_unknown_fields(
-        fields,
-        &["target", "dynamic_linker", "runner", "llvm"],
-        "TargetOptions",
-        script_path,
-    )?;
-    let dynamic_linker =
-        optional_string_field(fields, "dynamic_linker", "TargetOptions", script_path)?
-            .map(PathBuf::from);
-    let runner = match field_values(fields, "runner", script_path)? {
-        Some([]) | None => None,
-        Some(values) => Some(
-            values
-                .iter()
-                .map(|item| match item {
-                    ComptimeValue::String(value) => Ok(value.clone()),
-                    _ => Err(ProjectError::Config(format!(
-                        "{} field `runner` must hold string values",
-                        script_path.display()
-                    ))),
-                })
-                .collect::<Result<Vec<_>, ProjectError>>()?,
-        ),
-    };
-    let llvm = match optional_struct(fields, "llvm", "LlvmOptions", script_path)? {
-        Some(fields) => {
-            reject_unknown_fields(
-                fields,
-                &["cpu", "features", "relocation_model", "code_model"],
-                "LlvmOptions",
-                script_path,
-            )?;
-            let features = match field_values(fields, "features", script_path)? {
-                Some(values) => values
-                    .iter()
-                    .map(|item| match item {
-                        ComptimeValue::String(value) => Ok(value.clone()),
-                        _ => Err(ProjectError::Config(format!(
-                            "{} field `features` must hold string values",
-                            script_path.display()
-                        ))),
-                    })
-                    .collect::<Result<Vec<_>, ProjectError>>()?,
-                None => Vec::new(),
-            };
-            ProjectLlvmConfig {
-                cpu: optional_string_field(fields, "cpu", "LlvmOptions", script_path)?,
-                features,
-                relocation_model: optional_string_field(
-                    fields,
-                    "relocation_model",
-                    "LlvmOptions",
-                    script_path,
-                )?,
-                code_model: optional_string_field(
-                    fields,
-                    "code_model",
-                    "LlvmOptions",
-                    script_path,
-                )?,
-            }
-        }
-        None => ProjectLlvmConfig::default(),
-    };
+    let fields = struct_fields(value)?;
+    let runner = strings(field_values(fields, "runner")?)?;
+    let llvm = struct_fields(field(fields, "llvm")?)?;
     Ok((
-        target_key_field(fields, script_path)?,
+        target_value_key(field(fields, "target")?)?,
         ProjectTargetConfig {
             backend: None,
-            runtime: ProjectRuntimeConfig { runner },
-            llvm,
-            link: ProjectLinkConfig { dynamic_linker },
+            runtime: ProjectRuntimeConfig {
+                runner: (!runner.is_empty()).then_some(runner),
+            },
+            link: ProjectLinkConfig {
+                dynamic_linker: optional_string(fields, "dynamic_linker")?.map(PathBuf::from),
+            },
+            llvm: ProjectLlvmConfig {
+                cpu: optional_string(llvm, "cpu")?,
+                features: strings(field_values(llvm, "features")?)?,
+                relocation_model: optional_string(llvm, "relocation_model")?,
+                code_model: optional_string(llvm, "code_model")?,
+            },
         },
     ))
 }
 
-fn target_key_field(
-    fields: &[(String, ComptimeValue)],
-    script_path: &Path,
-) -> Result<String, ProjectError> {
-    let Some((_, value)) = fields.iter().find(|(field, _)| field == "target") else {
-        return Err(ProjectError::Config(format!(
-            "{} `TargetOptions` requires a `target` enum",
-            script_path.display()
-        )));
-    };
-    target_value_key(value, "TargetOptions.target", script_path)
+// These readers check the interpreter's value representation. Source types,
+// field presence, and field names have already passed the shared type checker.
+fn invalid_value(field: &str) -> ProjectError {
+    ProjectError::Config(format!(
+        "compiler produced an invalid interpreted build value for `{field}`"
+    ))
 }
 
-fn optional_target_key_field(
-    fields: &[(String, ComptimeValue)],
-    script_path: &Path,
-) -> Result<Option<String>, ProjectError> {
-    let Some((_, value)) = fields.iter().find(|(field, _)| field == "default_target") else {
-        return Ok(None);
-    };
-    target_value_key(value, "Defaults.default_target", script_path).map(Some)
+fn field<'a>(
+    fields: &'a [(String, ComptimeValue)],
+    name: &str,
+) -> Result<&'a ComptimeValue, ProjectError> {
+    fields
+        .iter()
+        .find(|(field, _)| field == name)
+        .map(|(_, value)| value)
+        .ok_or_else(|| invalid_value(name))
 }
 
-fn target_value_key(
-    value: &ComptimeValue,
-    field_name: &str,
-    script_path: &Path,
+fn struct_fields(value: &ComptimeValue) -> Result<&[(String, ComptimeValue)], ProjectError> {
+    match value {
+        ComptimeValue::StructValue(fields) => Ok(fields),
+        _ => Err(invalid_value("struct")),
+    }
+}
+
+fn field_values<'a>(
+    fields: &'a [(String, ComptimeValue)],
+    name: &str,
+) -> Result<&'a [ComptimeValue], ProjectError> {
+    match field(fields, name)? {
+        ComptimeValue::Array(values) => Ok(values),
+        _ => Err(invalid_value(name)),
+    }
+}
+
+fn strings(values: &[ComptimeValue]) -> Result<Vec<String>, ProjectError> {
+    values
+        .iter()
+        .map(|value| match value {
+            ComptimeValue::String(value) => Ok(value.clone()),
+            _ => Err(invalid_value("string array")),
+        })
+        .collect()
+}
+
+fn string_field(fields: &[(String, ComptimeValue)], name: &str) -> Result<String, ProjectError> {
+    match field(fields, name)? {
+        ComptimeValue::String(value) => Ok(value.clone()),
+        _ => Err(invalid_value(name)),
+    }
+}
+
+fn nonempty_string(
+    fields: &[(String, ComptimeValue)],
+    name: &str,
+    kind: &str,
 ) -> Result<String, ProjectError> {
-    let ComptimeValue::Variant {
-        type_name: Some(type_name),
-        name,
-        payload: None,
-    } = value
-    else {
+    let value = string_field(fields, name)?;
+    if value.is_empty() {
         return Err(ProjectError::Config(format!(
-            "{} `{field_name}` must be a `Target` enum member",
-            script_path.display()
-        )));
-    };
-    if type_name != "Target" {
-        return Err(ProjectError::Config(format!(
-            "{} `{field_name}` must be a `Target` enum member, found `{type_name}`",
-            script_path.display()
+            "`{kind}` requires a non-empty `{name}` string"
         )));
     }
+    Ok(value)
+}
+
+fn optional_string(
+    fields: &[(String, ComptimeValue)],
+    name: &str,
+) -> Result<Option<String>, ProjectError> {
+    let value = string_field(fields, name)?;
+    Ok((!value.is_empty()).then_some(value))
+}
+
+fn target_value_key(value: &ComptimeValue) -> Result<String, ProjectError> {
+    let ComptimeValue::Variant {
+        name,
+        payload: None,
+        ..
+    } = value
+    else {
+        return Err(invalid_value("Target"));
+    };
     match name.as_str() {
         "x86_64_linux" => Ok("x86_64-linux".to_string()),
         "aarch64_linux" => Ok("aarch64-linux".to_string()),
         "x86_64_windows" => Ok("x86_64-windows".to_string()),
-        _ => Err(ProjectError::Config(format!(
-            "{} unknown `Target` enum member `{name}` in `{field_name}`",
-            script_path.display()
-        ))),
+        _ => Err(invalid_value("Target")),
     }
-}
-
-fn struct_fields<'a>(
-    value: &'a ComptimeValue,
-    expected: &str,
-    script_path: &Path,
-) -> Result<&'a [(String, ComptimeValue)], ProjectError> {
-    match value {
-        ComptimeValue::StructValue(fields) => Ok(fields),
-        _ => Err(ProjectError::Config(format!(
-            "{} expected a `{expected}` struct value",
-            script_path.display()
-        ))),
-    }
-}
-
-fn reject_unknown_fields(
-    fields: &[(String, ComptimeValue)],
-    known: &[&str],
-    kind: &str,
-    script_path: &Path,
-) -> Result<(), ProjectError> {
-    let mut seen = HashSet::new();
-    for (name, _) in fields {
-        if !seen.insert(name) {
-            return Err(ProjectError::Config(format!(
-                "{} duplicate `{kind}` field `{name}`",
-                script_path.display()
-            )));
-        }
-        if !known.contains(&name.as_str()) {
-            return Err(ProjectError::Config(format!(
-                "{} unknown `{kind}` field `{name}`",
-                script_path.display()
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Reads an array field without coercing scalar values into arrays.
-fn field_values<'a>(
-    fields: &'a [(String, ComptimeValue)],
-    name: &str,
-    script_path: &Path,
-) -> Result<Option<&'a [ComptimeValue]>, ProjectError> {
-    match fields.iter().find(|(field, _)| field == name) {
-        Some((_, ComptimeValue::Array(items))) => Ok(Some(items)),
-        None => Ok(None),
-        Some(_) => Err(ProjectError::Config(format!(
-            "{} field `{name}` must be an array",
-            script_path.display()
-        ))),
-    }
-}
-
-/// Reads a nested struct field. Absence uses the graph's declared defaults.
-fn optional_struct<'a>(
-    fields: &'a [(String, ComptimeValue)],
-    name: &str,
-    expected: &str,
-    script_path: &Path,
-) -> Result<Option<&'a [(String, ComptimeValue)]>, ProjectError> {
-    match fields.iter().find(|(field, _)| field == name) {
-        None => Ok(None),
-        Some((_, value)) => struct_fields(value, expected, script_path).map(Some),
-    }
-}
-
-fn library_fields<'a>(
-    fields: &'a [(String, ComptimeValue)],
-    script_path: &Path,
-) -> Result<Option<&'a [(String, ComptimeValue)]>, ProjectError> {
-    match fields.iter().find(|(field, _)| field == "library") {
-        None | Some((_, ComptimeValue::OptionNone)) => Ok(None),
-        Some((_, ComptimeValue::OptionSome(value))) => {
-            struct_fields(value, "Library", script_path).map(Some)
-        }
-        Some(_) => Err(ProjectError::Config(format!(
-            "{} field `library` must be an option containing a `Library`",
-            script_path.display()
-        ))),
-    }
-}
-
-fn string_field(
-    fields: &[(String, ComptimeValue)],
-    name: &str,
-    kind: &str,
-    script_path: &Path,
-) -> Result<String, ProjectError> {
-    optional_string_field(fields, name, kind, script_path)?.ok_or_else(|| {
-        ProjectError::Config(format!(
-            "{} `{kind}` requires a non-empty `{name}` string",
-            script_path.display()
-        ))
-    })
-}
-
-fn read_string_field(
-    fields: &[(String, ComptimeValue)],
-    name: &str,
-    kind: &str,
-    script_path: &Path,
-) -> Result<Option<String>, ProjectError> {
-    match fields.iter().find(|(field, _)| field == name) {
-        Some((_, ComptimeValue::String(value))) => Ok(Some(value.clone())),
-        Some(_) => Err(ProjectError::Config(format!(
-            "{} `{kind}` field `{name}` must be a string",
-            script_path.display()
-        ))),
-        None => Ok(None),
-    }
-}
-
-fn optional_string_field(
-    fields: &[(String, ComptimeValue)],
-    name: &str,
-    kind: &str,
-    script_path: &Path,
-) -> Result<Option<String>, ProjectError> {
-    Ok(read_string_field(fields, name, kind, script_path)?.filter(|value| !value.is_empty()))
 }
 
 fn validate_target_keys(

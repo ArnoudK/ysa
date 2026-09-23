@@ -37,6 +37,7 @@ fn function(name: &str, statements: Vec<Statement>) -> MirFunction {
     MirFunction {
         name: name.into(),
         canonical_path: CanonicalPath::new(ModuleKey::SourcePath("effects.ysa".into())).child(name),
+        source: None,
         export: None,
         gc_enabled: false,
         param_count: 0,

@@ -20,21 +20,24 @@ use super::{
 use super::graph::interpret_graph;
 
 /// Finds the build script governing a file or directory by walking upward.
-pub(crate) fn find_build_script_path(db: &Database, input_path: &Path) -> Option<PathBuf> {
-    if is_standard_build_module(input_path) {
-        return None;
+pub(crate) fn find_build_script_path(
+    db: &Database,
+    input_path: &Path,
+) -> Result<Option<PathBuf>, ProjectError> {
+    let input_path = PathBuf::from(super::normalize_path(&std::path::absolute(input_path)?));
+    if is_standard_build_module(&input_path) {
+        return Ok(None);
     }
     if input_path
         .file_name()
         .is_some_and(|name| name == BUILD_SCRIPT_FILE)
     {
-        return (input_path.is_file()
+        return Ok((input_path.is_file()
             || db
-                .source_id_for_path(&super::normalize_path(input_path))
+                .source_id_for_path(&super::normalize_path(&input_path))
                 .is_some())
-        .then(|| input_path.to_path_buf());
+        .then_some(input_path));
     }
-    let input_path = PathBuf::from(super::normalize_path(input_path));
     let mut dir = if input_path.is_dir() {
         input_path
     } else {
@@ -51,9 +54,11 @@ pub(crate) fn find_build_script_path(db: &Database, input_path: &Path) -> Option
                     .source_id_for_path(&super::normalize_path(&candidate))
                     .is_some())
         {
-            return Some(candidate);
+            return Ok(Some(candidate));
         }
-        let parent = dir.parent()?;
+        let Some(parent) = dir.parent() else {
+            return Ok(None);
+        };
         dir = parent.to_path_buf();
     }
 }
@@ -75,8 +80,8 @@ pub(crate) struct BuildGraph {
     pub(crate) source: String,
     /// Declared test root, empty for the `tests` default.
     pub(crate) tests: String,
-    /// Declared executable targets as `(name, path)` pairs, absent for defaults.
-    pub(crate) executables: Option<Vec<(String, String)>>,
+    /// Declared executable targets as `(name, path)` pairs.
+    pub(crate) executables: Vec<(String, String)>,
     /// Declared library target as `(path, soname)` with an empty soname when unset.
     pub(crate) library: Option<(String, String)>,
     /// Declared dependencies as `(alias, path, git, rev)` tuples.
@@ -173,6 +178,13 @@ pub(crate) fn evaluate_build_graph(
 
     let (root_syntax, root_declared) = &module_entries[root_index];
     let (proc_syntax, proc_head) = build_entry(root_syntax, root_declared, script_path)?;
+    validate_build_entry(
+        db,
+        root_source,
+        proc_head.decl_id,
+        proc_syntax.name_span,
+        script_path,
+    )?;
 
     let arguments = vec![ComptimeValue::StructValue(vec![
         ("target".to_string(), target_enum_value(target)?),
@@ -218,6 +230,75 @@ pub(crate) fn evaluate_build_graph(
         graph,
         forbid_git,
     )
+}
+
+fn validate_build_entry(
+    db: &Database,
+    root_source: crate::SourceProgram,
+    decl_id: ysa_sema::DeclId,
+    span: Span,
+    script_path: &Path,
+) -> Result<(), ProjectError> {
+    let typed = crate::program_graph::build_program_graph(db, root_source, Some(decl_id));
+    let diagnostics = typed
+        .modules
+        .iter()
+        .flat_map(|module| {
+            module.typed.diagnostics.iter().cloned().map(|diagnostic| {
+                crate::source::diagnostic_source_path(diagnostic, &module.source.path(db))
+            })
+        })
+        .collect::<Vec<_>>();
+    if !diagnostics.is_empty() {
+        return Err(ProjectError::Diagnostics(diagnostics));
+    }
+
+    let entry = typed
+        .modules
+        .iter()
+        .find(|module| module.source == root_source)
+        .and_then(|module| {
+            module
+                .typed
+                .module
+                .decls
+                .iter()
+                .find_map(|decl| match decl {
+                    ysa_sema::Decl::Proc(proc) if proc.decl_id == decl_id => Some(proc),
+                    _ => None,
+                })
+        })
+        .ok_or_else(|| {
+            build_script_error(
+                script_path,
+                span,
+                "compiler could not type the build entry".into(),
+            )
+        })?;
+    if !entry
+        .params
+        .first()
+        .is_some_and(|param| is_build_type(&param.binding.ty, "Config"))
+        || !is_build_type(&entry.return_type, "Graph")
+    {
+        return Err(build_script_error(
+            script_path,
+            span,
+            "`build` must take `std.build.Config` and return `std.build.Graph`".into(),
+        ));
+    }
+
+    Ok(())
+}
+
+fn is_build_type(ty: &ysa_sema::Type, name: &str) -> bool {
+    let standard =
+        PathBuf::from(ysa_sema::standard_library_source_path()).with_file_name(BUILD_SCRIPT_FILE);
+    matches!(ty, ysa_sema::Type::Aggregate(aggregate)
+        if aggregate.name.as_ref() == name
+            && aggregate.generated_identity.is_none()
+            && aggregate.module_key.as_ref().is_some_and(|key|
+                matches!(key, ysa_sema::ModuleKey::SourcePath(path) if Path::new(path.as_ref()) == standard)))
 }
 
 fn check_build_graph(

@@ -18,23 +18,26 @@ The minimal build script is:
 std :: @import("std")
 
 build :: comptime proc(config: std.build.Config) std.build.Graph {
-    _ = config
-    return std.build.Graph.{
-        name: "my_app",
-    }
+    return std.build.graph("my_app", config)
 }
 ```
 
-The compiler evaluates the graph on the host before it selects output options.
+Build scripts use the same type checker as application code before interpretation.
+Struct literals must supply every field. Missing fields and incorrect types are errors, including in inactive branches.
+The `std.build` constructors are ordinary compile-time procedures that return complete values.
+The compiler interprets the graph on the host before it selects output options.
 `config.target` contains the typed `std.build.Target` host target. `config.profile` is `"dev"`.
 Use `defaults` and `targets` to configure output targets and profiles.
 
-`source` defaults to `src`. If both `executables` and `library` are omitted,
-the package has one executable named after the package at `src/main.ysa`.
-An explicit `executables: []` declares no executables. A library package has
-only its library unless it also declares executable targets.
-Test discovery defaults to the package-relative `tests` directory and can be
-changed with `tests: "another/directory"` in the returned `Graph`.
+`std.build.graph` sets `source` to `src` and `tests` to `tests`.
+It declares one executable named after the package at `src/main.ysa`.
+Set `graph.executables = []` for a library-only package.
+Set `graph.tests = "another/directory"` to change the test directory.
+
+The compile-time interpreter supports bindings, procedure calls, matches, and assignments to bindings and struct fields.
+Compile-time array literals can initialize plain read-only slices such as `[]std.build.Executable`; the interpreter owns these values.
+Each array element must match the slice's element type. Runtime array and slice rules remain unchanged.
+Scripts cannot access the filesystem, environment, or network. Unsupported interpreter operations produce errors.
 
 ## Targets
 
@@ -44,20 +47,18 @@ Explicit executable and library roots are relative to the package source root:
 std :: @import("std")
 
 build :: comptime proc(config: std.build.Config) std.build.Graph {
-    _ = config
-    return std.build.Graph.{
-        name: "tools",
-        source: "source",
-        executables: [
-            std.build.executable("index", "index.ysa"),
-            std.build.executable("serve", "server/main.ysa"),
-        ],
-        library: Some(std.build.library("lib.ysa", "libtools.so.1")),
-    }
+    graph : mut std.build.Graph = std.build.graph("tools", config)
+    graph.source = "source"
+    graph.executables = [
+        std.build.executable("index", "index.ysa"),
+        std.build.executable("serve", "server/main.ysa"),
+    ]
+    graph.library = Some(std.build.library("lib.ysa", "libtools.so.1"))
+    return graph
 }
 ```
 
-`soname` is optional and applies only to shared output. Shared output otherwise
+An empty `soname` selects the default and applies only to shared output. Shared output otherwise
 uses its output filename as the ELF SONAME.
 
 Select among multiple executables with `--bin`:
@@ -71,13 +72,13 @@ ysa run --bin serve
 Commands reject an ambiguous project instead of selecting an executable based
 on declaration order.
 
-A library-only graph can use a named field without an empty SONAME argument:
+A library-only build procedure can construct its graph as follows:
 
 ```ysa
-return std.build.Graph.{
-    name: "math",
-    library: Some(std.build.Library.{path: "lib.ysa"}),
-}
+graph : mut std.build.Graph = std.build.graph("math", config)
+graph.executables = []
+graph.library = Some(std.build.library("lib.ysa", ""))
+return graph
 ```
 
 `ysa build --emit static` and `ysa build --emit shared` select the library target.
@@ -88,9 +89,9 @@ Local dependencies are declared with an import alias and a path relative to the
 declaring script:
 
 ```ysa
-dependencies: [
+graph.dependencies = [
     std.build.pathDependency("math", "../math"),
-],
+]
 ```
 
 Dependency aliases and package names use identifier spelling: ASCII letters,
@@ -113,9 +114,9 @@ Git dependencies require a full commit id; branches, tags, and abbreviated ids
 are rejected because they can resolve differently in a clean checkout:
 
 ```ysa
-dependencies: [
+graph.dependencies = [
     std.build.gitDependency("codec", "https://example.com/codec.git", "0123456789abcdef0123456789abcdef01234567"),
-],
+]
 ```
 
 Git checkouts are cached beneath `.ysa/dependencies` using the repository URL
@@ -126,19 +127,15 @@ rejected; aliases currently must identify one package throughout the graph.
 
 ## Build configuration
 
-Build configuration uses named fields. Omitted fields keep their defaults:
-the host target, the `llvm` backend, the `dev` profile, and a generic LLVM CPU.
-Only `TargetOptions.target` is required within a target entry.
+Build constructors select the host target, the `llvm` backend, the `dev` profile, and a generic LLVM CPU.
+Assignments change individual fields after construction:
 
 ```ysa
-defaults: std.build.Defaults.{profile: "release"},
-targets: [
-    std.build.TargetOptions.{
-        target: std.build.Target.x86_64_linux,
-        dynamic_linker: "/lib64/ld-linux-x86-64.so.2",
-        llvm: std.build.LlvmOptions.{cpu: "x86-64-v3"},
-    },
-],
+graph.defaults.profile = "release"
+linux : mut std.build.TargetOptions = std.build.targetOptions(std.build.Target.x86_64_linux)
+linux.dynamic_linker = "/lib64/ld-linux-x86-64.so.2"
+linux.llvm.cpu = "x86-64-v3"
+graph.targets = [linux]
 ```
 
 The native targets are `x86_64-linux`, `aarch64-linux`, and `x86_64-windows`.
@@ -148,10 +145,8 @@ Windows executables use `.exe`. The compiler appends `.exe` to extensionless Win
 For Windows development on Linux, add this target configuration:
 
 ```ysa
-defaults: std.build.Defaults.{default_target: std.build.Target.x86_64_windows},
-targets: [
-    std.build.TargetOptions.{target: std.build.Target.x86_64_windows, runner: ["wine"]},
-],
+graph.defaults.default_target = std.build.Target.x86_64_windows
+graph.targets = [std.build.targetOptions(std.build.Target.x86_64_windows)]
 ```
 
 The compiler uses `x86_64-w64-mingw32-gcc` to link Windows binaries.
@@ -170,15 +165,19 @@ by `--nolibc` dynamic executables.
 
 ## Semantic checks
 
+[Shadowing](reference.md#names-and-scopes) is always an error and has no build option.
+
 The build graph configures compiler and editor checks:
 
 ```ysa
-checks: std.build.Checks.{
+graph.checks = std.build.Checks.{
     forbid_recursion: true,
     no_external_dependencies: true,
     max_line_width: Some(100),
     max_function_body_length: Some(70),
-},
+    max_nesting: Some(3),
+    require_fixed_width_integers: true,
+}
 ```
 
 | Setting | Type | Default | Effect |
@@ -187,9 +186,12 @@ checks: std.build.Checks.{
 | `no_external_dependencies` | `bool` | `false` | Reject Git packages, including transitive dependencies. Allow local path packages. |
 | `max_line_width` | `?u32` | `None` | Limit source columns per physical line. |
 | `max_function_body_length` | `?u32` | `None` | Limit physical lines per procedure or test body. |
+| `max_nesting` | `?u32` | `None` | Limit nested control-flow bodies. Zero forbids these bodies. |
+| `require_fixed_width_integers` | `bool` | `false` | Reject written `usize` and `isize` type names. Allow inferred types. |
 
-Numeric limits must be positive. Use `None` or omit the field to disable a limit.
-Zero, negative values, values above `4294967295`, and incorrect field types produce located build-script errors.
+Line-width and body-length limits must be positive. The nesting limit also accepts zero.
+Use `None` to disable a limit. The `std.build.checks()` constructor disables all checks.
+Negative values, values above `4294967295`, and incorrect field types produce located build-script errors.
 
 `no_external_dependencies` rejects Git declarations before checkout, including declarations in local path packages.
 A dependency cannot disable an inherited Git restriction.
@@ -207,11 +209,25 @@ The limit covers ordinary and compile-time procedures, methods, and declaration 
 Methods in generic struct definitions are checked at their original source locations, before instantiation.
 Protocol signatures have no body and receive no body-length check.
 
-Source limits check the build script and each output's loaded import graph, including relative imports and imports of the package's own library.
-Each dependency retains its own source limits; the compiler's standard library is exempt.
+Nesting depth starts at zero in each procedure and test body.
+Each `match`, `for`, `while`, `defer`, or `catch` body adds one level.
+Match arms share the match's level. Guards receive checks at their arm's level.
+Loop conditions, loop sources, match values, and expressions before `catch` receive checks at the enclosing level.
+Sibling bodies do not add to each other's depth. A method inside a generic factory starts its own count at zero.
+Methods embedded in type arguments also receive checks, including types in fields and procedure signatures.
+The diagnostic identifies each control-flow keyword that exceeds the limit.
+Struct literals, calls, operators, and parentheses do not add levels. This limit measures source nesting, not call-stack depth.
+
+The fixed-width check rejects written `usize` and `isize` names in annotations, aliases, casts, and type arguments.
+It does not restrict inferred types, including array lengths, indices, and the results of layout queries.
+Imported aliases without these written names remain allowed. Qualified field names, comments, and strings do not count as type uses.
+Array and slice bounds checks remain independent of this setting.
+
+Source checks cover the build script and each output's loaded import graph, including relative imports and imports of the package's own library.
+Each dependency retains its own source checks. The compiler's standard library is exempt.
 Files outside the loaded graph are not scanned. Imported files follow the compilation target's source loading.
-Within a loaded file, all bodies count, including unselected tests and inactive branches.
-These checks use original source text, independent of formatting and successful type checking.
+Within a loaded file, all definitions receive checks, including unselected tests, inactive branches, and unused generic definitions.
+These checks use original source text and syntax, independent of formatting and successful type checking.
 
 `Checks.forbid_recursion` is a `bool` with a default of `false`.
 When enabled, the compiler rejects direct and mutual recursion after generic specialization.

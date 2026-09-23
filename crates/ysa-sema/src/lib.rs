@@ -17,7 +17,6 @@ mod reference_safety;
 pub mod sema_visit;
 mod specialization;
 /// Reusable visitors for source syntax trees.
-pub mod syntax_visit;
 mod typecheck;
 
 pub use builtins::{

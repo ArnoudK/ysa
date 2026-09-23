@@ -8,9 +8,8 @@ use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax as syntax;
 
 use crate::builtins::resolve_import_target;
-use crate::comptime::comptime_vm::GeneratedStructLiteral;
+use crate::comptime::vm::GeneratedStructLiteral;
 use crate::elaboration::{next_generated_container_id, next_generated_decl_id};
-use crate::syntax_visit::SyntaxVisitor;
 use crate::typecheck::syntax_expr_span;
 use crate::{
     AggregateKind, AggregateType, AllocatorKind, Binding, CanonicalPath, ConstHead, Container,
@@ -20,17 +19,17 @@ use crate::{
     RegistrationRequest, RequestCollectionResult, StructDecl, SymbolInterner, Type, Value,
     Visibility, collect_decl_table,
 };
+use ysa_syntax::syntax_visit::SyntaxVisitor;
 
 mod assertion;
 mod comptime_collector;
-#[path = "comptime_vm.rs"]
-mod comptime_vm;
 mod conversion;
 mod instantiate;
 mod lowering;
 mod model;
 mod support;
 mod type_syntax;
+mod vm;
 
 use conversion::{comptime_tag_name, comptime_value_from_semantic_value, display_comptime_value};
 pub use instantiate::instantiate_proc_syntax_with_type_args;
@@ -745,7 +744,7 @@ pub fn evaluate_comptime_proc_with_modules(
         call_span: proc_head.source_name.span,
     };
     let value = vm
-        .execute_call(&call)
+        .execute_proc(&call)
         .map(|result: ComptimeVmResult| result.value);
     if value.is_none() && diagnostics.is_empty() {
         diagnostics.push(Diagnostic::comptime_proc_could_not_evaluate(
@@ -767,6 +766,7 @@ fn build_comptime_module_env<'a>(
     collect_comptime_proc_defs(input, &mut proc_defs, diagnostics);
 
     ComptimeModuleEnv {
+        source: &input.module.source,
         declared: input.declared,
         decl_table,
         proc_defs,
@@ -811,6 +811,9 @@ impl<'a> ComptimeConstValueCollector<'a, '_> {
 }
 
 impl<'a> SyntaxVisitor<'a> for ComptimeConstValueCollector<'a, '_> {
+    // Declarations embedded in type expressions are evaluated during instantiation.
+    fn visit_type(&mut self, _: &'a syntax::TypeSyntax) {}
+
     fn visit_const(&mut self, item: &'a syntax::ConstSyntax) {
         let Some(const_head) = self.const_head_for_syntax(item) else {
             self.diagnostics.push(Diagnostic::compile_error(
@@ -896,6 +899,9 @@ impl<'a> ComptimeProcDefCollector<'a, '_> {
 }
 
 impl<'a> SyntaxVisitor<'a> for ComptimeProcDefCollector<'a, '_> {
+    // Declarations embedded in type expressions are registered during instantiation.
+    fn visit_type(&mut self, _: &'a syntax::TypeSyntax) {}
+
     fn visit_proc(&mut self, item: &'a syntax::ProcSyntax) {
         let Some(proc_head) = self.proc_head_for_syntax(item) else {
             self.diagnostics.push(Diagnostic::compile_error(

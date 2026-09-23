@@ -15,30 +15,43 @@ use ysa_sema::{
 mod assertion;
 mod calls;
 mod cfg;
+mod constants;
 mod control;
 mod error;
 mod finish;
 mod flow;
+mod gc;
 mod gc_threads;
-#[path = "helpers.rs"]
 mod helpers;
+mod inputs;
 mod operands;
 mod patterns;
 mod payloads;
 mod places;
+mod shapes;
 mod state;
 mod statements;
+#[cfg(test)]
+mod tests;
 mod values;
+
+use constants::{
+    compare_operand_type, constant_from_expr, constant_from_expr_with_hint,
+    contextual_operand_type, expr_can_lower_to_operand, lower_compare_op,
+    lower_simple_operand_with_hint,
+};
 pub use error::MirLowerError;
 use error::{lower_error, try_index_u32};
 use finish::finish_lowered_function;
-use helpers::{
-    aggregate_info_by_type, build_struct_shapes, collect_function_ids, collect_gc_enabled_procs,
-    collect_mir_lowering_inputs, collect_runtime_proc_param_types, compare_operand_type,
-    constant_from_expr, constant_from_expr_with_hint, contextual_operand_type, current_field_type,
-    expr_can_lower_to_operand, field_projection_index, for_stmt_is_mir_lowerable,
-    is_mir_lowerable_type, local_id_for_name, lower_compare_op, lower_simple_operand_with_hint,
-    struct_field_order, tag_variant_index_from_type, tag_variant_payload_index, value_source_span,
+use gc::collect_gc_enabled_procs;
+use helpers::{local_id_for_name, value_source_span};
+use inputs::{
+    collect_function_ids, collect_mir_lowering_inputs, collect_runtime_proc_param_types,
+    for_stmt_is_mir_lowerable, is_mir_lowerable_type,
+};
+use shapes::{
+    aggregate_info_by_type, build_struct_shapes, current_field_type, field_projection_index,
+    struct_field_order, tag_variant_index_from_type, tag_variant_payload_index,
 };
 use state::{
     BasicBlockDraft, CatchOperandLowering, ForRangeLowering, FunctionIds, FunctionLowerer,

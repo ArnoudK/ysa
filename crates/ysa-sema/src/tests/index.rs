@@ -550,6 +550,7 @@ fn invalid_index_diagnostics_are_structured() {
             main :: proc() i32 {
                 items : [3]i32 : [1, 2, 3]
                 bad_index :: items[true]
+                bad_float_index :: items[1.0]
                 bad_start :: items[false..2]
                 bad_end :: items[0..true]
                 value : mut i32 = 1
@@ -564,14 +565,17 @@ fn invalid_index_diagnostics_are_structured() {
         &parsed.module,
         ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
-    assert!(
-        analyzed.diagnostics.iter().any(|diagnostic| matches!(
-            &diagnostic.kind,
-            DiagnosticKind::InvalidIndexType { actual } if actual == "bool"
-        )),
-        "{:?}",
-        analyzed.diagnostics
-    );
+    for invalid_type in ["bool", "untyped float"] {
+        assert!(
+            analyzed.diagnostics.iter().any(|diagnostic| matches!(
+                &diagnostic.kind,
+                DiagnosticKind::InvalidIndexType { actual }
+                    if actual == invalid_type && diagnostic.span.is_some()
+            )),
+            "{:?}",
+            analyzed.diagnostics
+        );
+    }
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| matches!(
             &diagnostic.kind,

@@ -52,8 +52,8 @@ pub Builder :: struct {
         return
     }
 
-    pub append_validated_bytes :: proc(self: ^mut Builder, bytes: []u8) void {
-        self^.storage.append(bytes)
+    pub append_validated_bytes :: proc(self: ^mut Builder, input: []u8) void {
+        self^.storage.append(input)
     }
 
     pub bytes :: proc(self: Builder) []u8 {

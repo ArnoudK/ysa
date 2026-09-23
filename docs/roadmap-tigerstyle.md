@@ -2,8 +2,9 @@
 
 This roadmap records the agreed direction for TigerStyle support in YSA.
 It tracks implemented assertion support and the remaining compiler checks.
-`checks.forbid_recursion`, `no_external_dependencies`, `max_line_width`, and `max_function_body_length` are implemented.
+Implemented settings are `checks.forbid_recursion`, `no_external_dependencies`, `max_line_width`, `max_function_body_length`, `max_nesting`, and `require_fixed_width_integers`.
 Other build policy fields remain proposals.
+Shadowing is an unconditional language error across the original AST, including unused definitions and unselected tests.
 The [language reference](reference.md) remains the current language contract.
 
 ## Implementation status
@@ -14,13 +15,17 @@ Tests use the intrinsic directly. Test selection preserves original source spans
 The [reference](reference.md#assertions) defines capture limits and current behavior.
 
 Remaining assertion work includes effect checks for predicates, full native
-stack unwinding, and line information for all compile-time and interpreter frames.
+stack unwinding, and compile-time value types.
 Native traces currently identify the assertion frame and caller return address,
-with an explicit partial-trace message. Duplicate expression labels appear in
-source evaluation order; distinct occurrence locations remain planned.
-Compile-time reports still need exact call labels, value types, and skipped
-expression entries. Reference snapshots retain addresses; bounded deep copies
-of mutable string contents remain a separate design question.
+with an explicit partial-trace message. All three execution modes include
+each expression's source line and column, including skipped expressions.
+Repeated labels remain separate in evaluation order.
+
+Compile-time reports preserve exact condition and call argument text.
+Their traces include the assertion location and each call site's path, line, and column, including imported calls.
+Interpreter traces locate every frame in its original source, including imported and generated procedures.
+Source snapshots preserve the locations from compilation, including unsaved editor content. Reference snapshots retain addresses.
+Bounded deep copies of mutable string contents remain a separate design question.
 
 Shared runtime effect analysis is available through `Database::runtime_effects`.
 It records direct operations, transitive effects, source witnesses, and known
@@ -36,9 +41,15 @@ Unresolved procedure pointers, protocol calls, native calls, and assembly preven
 Build-script edits invalidate editor diagnostics. Native caches include the effective checks.
 The [project guide](projects-and-packages.md#semantic-checks) defines current behavior and limits.
 
-Source limits cover original procedure and test bodies, physical line widths, and the build script.
-Dependencies use their own source limits. Git restrictions propagate through local path packages and reject Git declarations before checkout.
+Build scripts use the shared compiler type checker before compile-time interpretation.
+Struct literals require all fields. Ordinary `std.build` constructors provide complete initial values for configuration through field assignments.
+Project discovery walks filesystem ancestors from an absolute input path, including when commands start in a project subdirectory.
+
+Source checks cover original procedure and test bodies, physical line widths, control-flow nesting, written integer types, and the build script.
+The fixed-width check rejects written `usize` and `isize` types. Inferred types remain allowed, including array lengths and indices.
+Dependencies use their own source checks. Git restrictions propagate through local path packages and reject Git declarations before checkout.
 Other build policies and deterministic application testing remain unimplemented.
+The parser rejects names that hide enclosing declarations, earlier declarations, or primitive types. This rule has no build option.
 Allocation enforcement still needs the lifecycle boundary and external effect contracts.
 
 ## Agreed scope
@@ -84,9 +95,9 @@ A target report after full stack unwinding support is:
 src/parser.ysa:42:5: assertion failed in parse_record
   index < items.len
   message: index must fit in items
-  index: u64 = 12
-  items: []u8 = { length: 8 }
-  items.len: u64 = 8
+  index: u64 = 12 (at 42:13)
+  items: []u8 = { length: 8 } (at 42:21)
+  items.len: u64 = 8 (at 42:21)
   stack:
     parse_record at src/parser.ysa:42:5
     process_batch at src/main.ysa:18:9
@@ -231,7 +242,7 @@ Bounded loops do not prove bounded waiting in I/O, locks, or external calls.
 
 ## D. Shared build and editor enforcement
 
-`std.build.Graph.checks` accepts the four implemented fields below.
+`std.build.Graph.checks` accepts the six implemented fields below.
 Unimplemented rows remain proposals and are rejected as build options:
 
 | Setting | Type | Default | Effect when configured |
@@ -243,13 +254,12 @@ Unimplemented rows remain proposals and are rejected as build options:
 | `no_external_dependencies` (implemented) | `bool` | `false` | Rejects direct and transitive Git packages; permits local path packages. |
 | `max_line_width` (implemented) | `?u32` | `None` | Limits physical source columns, with four-column tab stops. |
 | `max_function_body_length` (implemented) | `?u32` | `None` | Limits physical body lines, including braces, comments, and blank lines. |
-| `max_nesting` | `?u32` | `None` | Rejects control-flow nesting beyond the configured depth. |
-| `forbid_shadowing` | `bool` | `false` | Rejects a binding that hides another visible binding. |
-| `require_fixed_width_integers` | `bool` | `false` | Requires explicit-width integers in application declarations. |
+| `max_nesting` (implemented) | `?u32` | `None` | Limits nested `match`, `for`, `while`, `defer`, and `catch` bodies. Zero forbids these bodies. |
+| `require_fixed_width_integers` (implemented) | `bool` | `false` | Rejects written `usize` and `isize` types. Permits inferred types. |
 | `warnings_as_errors` | `bool` | `false` | Makes compiler warnings fail the build. |
 
 The initial API applies at the project boundary. Define lifecycle fields before publishing allocation options.
-The project guide defines the implemented source counting rules.
+The project guide defines the implemented source checks.
 Compiler-owned layout queries retain their target-specific meaning.
 Optional assertion-density reporting can aid review. It does not establish
 that the assertions check useful invariants.
@@ -282,10 +292,11 @@ must remain errors while the corresponding check is enabled.
    summaries and known recursion groups are implemented. Lifecycle boundaries,
    external contracts, and indirect target refinement remain open.
 4. Add typed build settings, shared database inputs, and CLI/LSP enforcement
-   together with the corresponding analysis. The four implemented settings include CLI and LSP enforcement.
+   together with the corresponding analysis. The six implemented settings include CLI and LSP enforcement.
    Do not accept ineffective options.
 5. Extend recursion target resolution and add loop-bound analysis and target stack accounting.
-6. Extend source checks beyond the implemented line-width and body-length limits, with permanent conformance cases.
+6. Extend source checks beyond the implemented line-width, body-length, nesting, and written integer-type checks, with permanent conformance cases.
+   Shadowing is now a language error, independent of build settings.
 
 Each stage needs applicable parser, diagnostic, semantic, MIR, interpreter,
 and supported native-target coverage. Assertion cases need development and

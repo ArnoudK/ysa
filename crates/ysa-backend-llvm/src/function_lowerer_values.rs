@@ -14,67 +14,66 @@ use super::{
 };
 
 fn is_noop_load_coercion(actual: &Type, expected: &Type) -> bool {
-    matches!(
-        (actual, expected),
+    match (actual, expected) {
         (
             Type::Pointer {
                 pointee: actual_pointee,
-                mutable: true,
+                mutable: actual_mutable,
                 gc_managed: actual_gc,
                 allocator: actual_allocator,
             },
             Type::Pointer {
                 pointee: expected_pointee,
-                mutable: false,
+                mutable: expected_mutable,
                 gc_managed: expected_gc,
                 allocator: expected_allocator,
             },
-        ) if actual_pointee == expected_pointee
-            && actual_gc == expected_gc
-            && actual_allocator == expected_allocator
-    ) || matches!(
-        (actual, expected),
-        (
-            Type::Slice {
-                element: actual_element,
-                zero_terminated: actual_zero_terminated,
-                mutable: true,
-                gc_managed: actual_gc,
-                allocator: actual_allocator,
-            },
-            Type::Slice {
-                element: expected_element,
-                zero_terminated: expected_zero_terminated,
-                mutable: false,
-                gc_managed: expected_gc,
-                allocator: expected_allocator,
-            },
-        ) if actual_element == expected_element
-            && actual_zero_terminated == expected_zero_terminated
-            && actual_gc == expected_gc
-            && actual_allocator == expected_allocator
-    ) || matches!(
-        (actual, expected),
+        ) => {
+            actual_pointee == expected_pointee
+                && actual_gc == expected_gc
+                && (!expected_mutable || *actual_mutable)
+                && (expected_allocator.is_none() || expected_allocator == actual_allocator)
+        }
         (
             Type::Slice {
                 element: actual_element,
                 zero_terminated: actual_zero_terminated,
                 mutable: actual_mutable,
                 gc_managed: actual_gc,
-                ..
+                allocator: actual_allocator,
             },
             Type::Slice {
                 element: expected_element,
                 zero_terminated: expected_zero_terminated,
                 mutable: expected_mutable,
                 gc_managed: expected_gc,
-                allocator: None,
+                allocator: expected_allocator,
             },
-        ) if actual_element == expected_element
-            && actual_zero_terminated == expected_zero_terminated
-            && actual_mutable == expected_mutable
-            && actual_gc == expected_gc
-    )
+        )
+        | (
+            Type::UnknownArray {
+                element: actual_element,
+                zero_terminated: actual_zero_terminated,
+                mutable: actual_mutable,
+                gc_managed: actual_gc,
+                allocator: actual_allocator,
+            },
+            Type::UnknownArray {
+                element: expected_element,
+                zero_terminated: expected_zero_terminated,
+                mutable: expected_mutable,
+                gc_managed: expected_gc,
+                allocator: expected_allocator,
+            },
+        ) => {
+            actual_element == expected_element
+                && actual_zero_terminated == expected_zero_terminated
+                && actual_gc == expected_gc
+                && (!expected_mutable || *actual_mutable)
+                && (expected_allocator.is_none() || expected_allocator == actual_allocator)
+        }
+        _ => false,
+    }
 }
 
 impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
@@ -328,7 +327,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             let target_ty = self.module.integer_type_for(expected_ty)?;
             let value = self
                 .builder
-                .build_int_cast(value.into_int_value(), target_ty, "int_cast")
+                .build_int_cast_sign_flag(
+                    value.into_int_value(),
+                    target_ty,
+                    self.module.is_signed_int(actual_ty),
+                    "int_cast",
+                )
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
             return Ok(value.into());
         }
@@ -452,11 +456,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .map_err(|error| BackendError::Llvm(error.to_string()))?
             .into_int_value();
         let index = self.lower_place_index_value(index)?;
-        let out_of_bounds = self
-            .builder
-            .build_int_compare(IntPredicate::UGE, index, len, "slice_oob")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        self.build_checked_trap(out_of_bounds, "slice index out of bounds")?;
+        self.check_index_bounds(index, len, "slice index out of bounds")?;
         let data_ptr = self
             .builder
             .build_extract_value(slice, 1, "slice_ptr")
@@ -506,11 +506,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
     ) -> Result<(PointerValue<'ctx>, Type), BackendError> {
         let index = self.lower_place_index_value(index)?;
         let len_value = self.module.context.i64_type().const_int(len, false);
-        let out_of_bounds = self
-            .builder
-            .build_int_compare(IntPredicate::UGE, index, len_value, "array_oob")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        self.build_checked_trap(out_of_bounds, "fixed array index out of bounds")?;
+        self.check_index_bounds(index, len_value, "fixed array index out of bounds")?;
         let array_ty = self.module.lower_basic_type(ty)?;
         // SAFETY: the emitted trap proves `index < len`; `ptr` addresses this fixed-array type.
         let element_ptr = unsafe {

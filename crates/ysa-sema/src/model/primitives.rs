@@ -64,12 +64,20 @@ pub enum CompareOp {
     Lt,
     /// Represents the le semantic form.
     Le,
+    /// Integer greater-than comparison in source operand order.
+    Gt,
+    /// Integer greater-than-or-equal comparison in source operand order.
+    Ge,
     /// Represents the eq semantic form.
     Eq,
     /// Represents the float lt semantic form.
     FloatLt,
     /// Represents the float le semantic form.
     FloatLe,
+    /// Ordered floating-point greater-than comparison.
+    FloatGt,
+    /// Ordered floating-point greater-than-or-equal comparison.
+    FloatGe,
     /// Represents the float eq semantic form.
     FloatEq,
 }

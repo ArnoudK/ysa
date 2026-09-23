@@ -48,6 +48,7 @@ fn links_gc_runtime_for_gc_enabled_procs_without_allocations() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("demo.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: true,
             param_count: 0,
@@ -88,6 +89,7 @@ fn links_alloc_runtime_for_realloc() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("demo.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -134,6 +136,7 @@ fn links_alloc_runtime_for_runtime_allocator_values() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("demo.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -193,8 +196,9 @@ fn loads_nearest_project_runtime_config() {
                     executables: [],
                     library: None,
                     dependencies: [],
-                    defaults: std.build.Defaults.{backend: "", profile: ""},
-                    targets: [std.build.TargetOptions.{target: std.build.Target.aarch64_linux, dynamic_linker: "/lib/ld-linux-aarch64.so.1", runner: ["qemu-aarch64"]}],
+                    defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                    targets: [std.build.TargetOptions.{target: std.build.Target.aarch64_linux, dynamic_linker: "/lib/ld-linux-aarch64.so.1", runner: ["qemu-aarch64"], llvm: std.build.llvmOptions()}],
+                    checks: std.build.checks(),
                 }
             }
         "#,
@@ -377,6 +381,7 @@ fn loads_build_defaults_from_project_config() {
                         dependencies: [],
                         defaults: std.build.Defaults.{default_target: std.build.Target.aarch64_linux, backend: "llvm", profile: "release"},
                         targets: [],
+                        checks: std.build.checks(),
                     }
                 }
             "#,
@@ -411,7 +416,8 @@ fn resolves_project_targets_and_path_dependencies() {
                     ],
                     library: Some(std.build.library("lib.ysa", "libysa_answer.so.1")),
                     dependencies: [std.build.pathDependency("math", "../math")],
-                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                    checks: std.build.checks(),
                     targets: [],
                 }
             }
@@ -431,7 +437,8 @@ fn resolves_project_targets_and_path_dependencies() {
                     executables: [],
                     library: Some(std.build.library("lib.ysa", "")),
                     dependencies: [],
-                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                    checks: std.build.checks(),
                     targets: [],
                 }
             }
@@ -500,7 +507,8 @@ fn compiles_explicit_named_package_imports() {
                     executables: [],
                     library: None,
                     dependencies: [std.build.pathDependency("math", "../math")],
-                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                    checks: std.build.checks(),
                     targets: [],
                 }
             }
@@ -531,7 +539,8 @@ fn compiles_explicit_named_package_imports() {
                     executables: [],
                     library: Some(std.build.library("lib.ysa", "")),
                     dependencies: [std.build.pathDependency("util", "../util")],
-                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                    checks: std.build.checks(),
                     targets: [],
                 }
             }
@@ -556,7 +565,8 @@ fn compiles_explicit_named_package_imports() {
                     executables: [],
                     library: Some(std.build.library("lib.ysa", "")),
                     dependencies: [],
-                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                    checks: std.build.checks(),
                     targets: [],
                 }
             }
@@ -599,7 +609,9 @@ fn project_defaults_to_package_named_main_target() {
                     tests: "",
                     library: None,
                     dependencies: [],
-                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                    checks: std.build.checks(),
+                    executables: [std.build.executable("demo", "main.ysa")],
                     targets: [],
                 }
             }
@@ -637,7 +649,8 @@ fn project_rejects_duplicate_executable_names() {
                     ],
                     library: None,
                     dependencies: [],
-                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                    checks: std.build.checks(),
                     targets: [],
                 }
             }
@@ -679,7 +692,8 @@ fn project_rejects_unpinned_git_dependencies() {
                         "https://example.invalid/math.git",
                         "main",
                     )],
-                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                    checks: std.build.checks(),
                     targets: [],
                 }
             }
@@ -712,7 +726,8 @@ fn project_native_build_reuses_content_addressed_objects() {
                     executables: [],
                     library: None,
                     dependencies: [],
-                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                    checks: std.build.checks(),
                     targets: [],
                 }
             }
@@ -764,7 +779,8 @@ fn parallel_project_builds_publish_the_same_cache_entries_safely() {
                     executables: [],
                     library: None,
                     dependencies: [],
-                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                    checks: std.build.checks(),
                     targets: [],
                 }
             }
@@ -884,7 +900,8 @@ fn builds_object_static_and_shared_library_outputs_without_main() {
                     executables: [],
                     library: Some(std.build.library("lib.ysa", "libysa_answer.so.1")),
                     dependencies: [],
-                    defaults: std.build.Defaults.{backend: "", profile: ""},
+                    defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                    checks: std.build.checks(),
                     targets: [],
                 }
             }
@@ -1267,8 +1284,9 @@ fn rejects_unknown_llvm_target_config_values() {
                         executables: [],
                         library: None,
                         dependencies: [],
-                        defaults: std.build.Defaults.{backend: "", profile: ""},
-                        targets: [std.build.TargetOptions.{target: std.build.Target.aarch64_linux, llvm: std.build.LlvmOptions.{relocation_model: "weird"}}],
+                        defaults: std.build.Defaults.{backend: "", profile: "", default_target: config.target},
+                        targets: [std.build.TargetOptions.{target: std.build.Target.aarch64_linux, llvm: std.build.LlvmOptions.{relocation_model: "weird", cpu: "", features: [], code_model: ""}, dynamic_linker: "", runner: []}],
+                        checks: std.build.checks(),
                     }
                 }
             "#,
@@ -2660,75 +2678,6 @@ fn builds_and_runs_kernel_direct_main_with_arguments() {
 }
 
 #[test]
-fn build_graph_rejects_malformed_values_with_source_locations() {
-    let directory = unique_temp_dir("ysa-build-graph-validation").required();
-    fs::create_dir_all(&directory).required();
-    let script_path = directory.join("build.ysa");
-    for (fields, expected) in [
-        (
-            "executables: std.build.executable(\"app\", \"main.ysa\")",
-            "must be an array",
-        ),
-        ("name: 1", "must be a string"),
-        ("defaults: None", "expected a `Defaults` struct"),
-        (
-            "library: std.build.library(\"lib.ysa\", \"\")",
-            "must be an option",
-        ),
-        ("name: \"one\", name: \"two\"", "duplicate"),
-        (
-            "targets: [std.build.TargetOptions.{target: std.build.Target.x86_64_linux}, std.build.TargetOptions.{target: std.build.Target.x86_64_linux}]",
-            "duplicate target",
-        ),
-        (
-            "targets: [std.build.TargetOptions.{target: std.build.Target.typo}]",
-            "unknown `Target` enum member",
-        ),
-    ] {
-        fs::write(&script_path, format!(
-            "std :: @import(\"std\")\n build :: comptime proc(config: std.build.Config) std.build.Graph {{ return std.build.Graph.{{{fields}}} }}"
-        )).required();
-        match resolve_project(&directory) {
-            Err(NativeBuildError::Diagnostics(diagnostics)) => assert!(
-                diagnostics.iter().any(|diagnostic| {
-                    diagnostic.message.contains(expected)
-                        && diagnostic.span.is_some()
-                        && diagnostic.source_path.as_deref() == script_path.to_str()
-                }),
-                "expected {expected}: {diagnostics:?}"
-            ),
-            other => panic!("expected a located diagnostic for {fields}, got {other:?}"),
-        }
-    }
-    fs::remove_dir_all(directory).required();
-}
-
-#[test]
-fn build_graph_empty_target_options_use_documented_defaults() {
-    let directory = unique_temp_dir("ysa-build-empty-options").required();
-    fs::create_dir_all(&directory).required();
-    fs::write(
-        directory.join("build.ysa"),
-        r#"
-        std :: @import("std")
-        build :: comptime proc(config: std.build.Config) std.build.Graph {
-            return std.build.Graph.{
-                name: "app",
-                targets: [std.build.TargetOptions.{target: std.build.Target.x86_64_linux}],
-            }
-        }
-    "#,
-    )
-    .required();
-    let project = resolve_project(&directory).required();
-    let target = project.build.targets.get("x86_64-linux").required();
-    assert_eq!(target.link.dynamic_linker, None);
-    let options = merge_llvm_options(Some(target), &NativeLlvmOptions::default()).required();
-    assert_eq!(options, NativeLlvmOptions::default());
-    fs::remove_dir_all(directory).required();
-}
-
-#[test]
 fn default_project_lockfile_stays_in_project_directory() {
     let directory = unique_temp_dir("ysa_default_project")
         .required()
@@ -2749,7 +2698,7 @@ fn build_script_parse_errors_are_not_ignored() {
     let directory = unique_temp_dir("ysa-build-parse-error").required();
     fs::create_dir_all(&directory).required();
     let script_path = directory.join("build.ysa");
-    fs::write(&script_path, "std :: @import(\"std\")\n build :: comptime proc(config: std.build.Config) std.build.Graph { return std.build.Graph.{} }\ninvalid ::").required();
+    fs::write(&script_path, "std :: @import(\"std\")\n build :: comptime proc(config: std.build.Config) std.build.Graph { return std.build.graph(\"app\", config) }\ninvalid ::").required();
     match resolve_project(&directory) {
         Err(NativeBuildError::Diagnostics(diagnostics)) => {
             assert!(diagnostics.iter().any(|diagnostic| {
@@ -2792,10 +2741,7 @@ fn build_script_config_describes_graph_evaluation() {
         r#"
         std :: @import("std")
         build :: comptime proc(config: std.build.Config) std.build.Graph {
-            return std.build.Graph.{
-                name: "app",
-                defaults: std.build.Defaults.{default_target: config.target, backend: "llvm", profile: config.profile},
-            }
+            return std.build.graph("app", config)
         }
     "#,
     )

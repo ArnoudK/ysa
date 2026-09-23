@@ -987,7 +987,7 @@ fn type_mentions_protocol_self(ty: &Type) -> bool {
     }
 }
 
-fn placeholder_expr(expr_id: ExprId, span: ysa_diagnostics::Span) -> Expr {
+pub(super) fn placeholder_expr(expr_id: ExprId, span: ysa_diagnostics::Span) -> Expr {
     Expr {
         expr_id,
         span,

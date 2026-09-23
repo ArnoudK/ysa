@@ -116,6 +116,14 @@ main :: proc(args: []string) u8 {
             return 15
         }
     }
+    canceled_io : mut std.io.Io = io
+    canceled_io.canceled = true
+    canceled_wait : std.process.Error!std.process.Exit = process.wait(canceled_io)
+    match canceled_wait {
+        .err |err| => { match err { .canceled => {} _ => { return 46 } } }
+        .ok |_| => { return 47 }
+    }
+    @assert(not process.waited)
     status :: process.wait(io) catch |_| {
     return 16
 }

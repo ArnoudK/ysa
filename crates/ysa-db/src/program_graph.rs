@@ -162,11 +162,30 @@ impl<'a> ProcLocations<'a> {
         })
     }
 
-    fn enqueue_root_main(&self, root: SourceProgram, queue: &mut VecDeque<ProcKey>) {
+    fn enqueue_entry_points(
+        &self,
+        root: SourceProgram,
+        entry: Option<DeclId>,
+        headers: &ProgramHeaders,
+        queue: &mut VecDeque<ProcKey>,
+    ) {
+        if let Some(entry) = entry {
+            queue.push_back(ProcKey::source_proc(root, entry));
+            return;
+        }
         for (key, location) in &self.entries {
             if location.source == root && location.head.name == "main" {
                 queue.push_back(key.clone());
             }
+        }
+        for (source, typed) in headers {
+            queue.extend(
+                typed
+                    .module
+                    .exports
+                    .iter()
+                    .map(|export| ProcKey::source_proc(*source, export.decl_id)),
+            );
         }
     }
 
@@ -204,11 +223,15 @@ impl SourceProgramsByModuleId {
 
 #[salsa::tracked]
 pub(crate) fn program_graph_query(db: &dyn Db, root: SourceProgram) -> Arc<ProgramGraph> {
-    let graph = build_program_graph(db, root);
+    let graph = build_program_graph(db, root, None);
     Arc::new(graph)
 }
 
-fn build_program_graph(db: &dyn Db, root: SourceProgram) -> ProgramGraph {
+pub(crate) fn build_program_graph(
+    db: &dyn Db,
+    root: SourceProgram,
+    entry: Option<DeclId>,
+) -> ProgramGraph {
     let (headers, elaborated_modules) = collect_program_modules(db, root);
     let mut source_by_module_id = SourceProgramsByModuleId::default();
     let mut program_registry = ysa_sema::ModuleRegistry::new();
@@ -218,21 +241,16 @@ fn build_program_graph(db: &dyn Db, root: SourceProgram) -> ProgramGraph {
             db, *source,
         ));
     }
-    let mut proc_locations =
-        collect_proc_locations(&headers, &elaborated_modules, &source_by_module_id);
+    let mut proc_locations = collect_proc_locations(
+        &headers,
+        &elaborated_modules,
+        &source_by_module_id,
+        entry.is_some(),
+    );
     let mut next_specialization_decl_ids = next_specialization_decl_ids(&headers);
 
     let mut queue = VecDeque::new();
-    proc_locations.enqueue_root_main(root, &mut queue);
-    for (source, typed) in &headers {
-        queue.extend(
-            typed
-                .module
-                .exports
-                .iter()
-                .map(|export| ProcKey::source_proc(*source, export.decl_id)),
-        );
-    }
+    proc_locations.enqueue_entry_points(root, entry, &headers, &mut queue);
 
     let mut reachable = HashSet::new();
     let mut bodies = HashMap::new();
@@ -399,6 +417,7 @@ fn collect_proc_locations<'a>(
     headers: &[(SourceProgram, Arc<TypedModule>)],
     elaborated_modules: &'a HashMap<SourceProgram, Arc<ElaborationResult>>,
     source_by_module_id: &SourceProgramsByModuleId,
+    include_comptime: bool,
 ) -> ProcLocations<'a> {
     let mut locations = ProcLocations::default();
     for (source, typed) in headers {
@@ -409,7 +428,7 @@ fn collect_proc_locations<'a>(
             let Decl::Proc(proc) = decl else {
                 continue;
             };
-            if proc.comptime {
+            if proc.comptime && !include_comptime {
                 continue;
             }
             let head = ysa_sema::ProcHead::from(proc.as_ref());

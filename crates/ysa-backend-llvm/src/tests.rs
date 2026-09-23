@@ -711,6 +711,7 @@ fn emits_gc_trace_helpers_for_nested_gc_fields() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("test.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: true,
             param_count: 0,
@@ -783,6 +784,7 @@ fn emits_llvm_ir_with_function_signature_debug_types() {
         functions: vec![MirFunction {
             name: "flag".to_string(),
             canonical_path: function_path("sig.ysa::flag"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -814,6 +816,7 @@ fn emits_llvm_ir_with_lexical_block_for_local_scope() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("scope.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -849,6 +852,7 @@ fn source_less_blocks_do_not_inherit_another_functions_debug_scope() {
     let first = MirFunction {
         name: "first".to_string(),
         canonical_path: function_path("debug.ysa::first"),
+        source: None,
         export: None,
         gc_enabled: false,
         param_count: 0,
@@ -885,6 +889,7 @@ fn source_less_blocks_do_not_inherit_another_functions_debug_scope() {
     let second = MirFunction {
         name: "second".to_string(),
         canonical_path: function_path("debug.ysa::second"),
+        source: None,
         export: None,
         gc_enabled: false,
         param_count: 0,
@@ -963,6 +968,7 @@ fn demo_module() -> MirModule {
             MirFunction {
                 name: "add_one".to_string(),
                 canonical_path: function_path("demo.ysa::add_one"),
+                source: None,
                 export: None,
                 gc_enabled: false,
                 param_count: 1,
@@ -1003,6 +1009,7 @@ fn demo_module() -> MirModule {
             MirFunction {
                 name: "main".to_string(),
                 canonical_path: function_path("demo.ysa::main"),
+                source: None,
                 export: None,
                 gc_enabled: false,
                 param_count: 0,
@@ -1074,6 +1081,7 @@ fn string_match_module() -> MirModule {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("demo.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -1145,6 +1153,7 @@ fn switch_module() -> MirModule {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("switch.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -1228,6 +1237,7 @@ fn emits_llvm_ir_for_structs() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("vec2.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -1329,6 +1339,7 @@ fn emits_llvm_ir_with_tag_debug_field_metadata() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("tag.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -1372,6 +1383,7 @@ fn emits_llvm_ir_with_option_debug_field_metadata() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("option.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -1419,6 +1431,7 @@ fn emits_llvm_ir_with_error_union_debug_field_metadata() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("result.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -1466,6 +1479,7 @@ fn emits_llvm_ir_with_string_debug_field_metadata() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("string.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -1502,6 +1516,7 @@ fn emits_llvm_ir_with_slice_debug_field_metadata() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("slice.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -1578,16 +1593,8 @@ fn inout_asm_lowering_uses_output_and_tied_input_constraints() {
         .find(|line| line.contains("call i64 asm"))
         .unwrap_or_else(|| panic!("expected an inline-asm call in:\n{ir}"));
     assert!(
-        constraint_line.contains(r#""={rax},0""#),
-        "inout operands must lower to an output constraint plus a tied numeric input, got: {constraint_line}"
-    );
-    assert!(
-        !constraint_line.contains("+="),
-        "LLVM inline asm rejects the GCC `+` modifier, got: {constraint_line}"
-    );
-    assert!(
-        constraint_line.contains("(i64 %load)"),
-        "the tied input must receive the operand value, got: {constraint_line}"
+        constraint_line.contains(r#""={rax},0"(i64 %"#),
+        "inout requires an output constraint tied to the input value, got: {constraint_line}"
     );
 }
 

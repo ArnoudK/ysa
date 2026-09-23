@@ -17,7 +17,7 @@ project workflow.
 - All four supported applications run through the example test suite.
 - Invalid source and malformed MIR are covered by located diagnostics,
   regressions, and deterministic fuzzing. Remaining panics enforce internal or
-  runtime invariants and include explicit messages.
+  runtime invariants. Native checked-operation traps still need located reports.
 
 ## Required Coverage
 
@@ -136,12 +136,18 @@ Open items feeding into that roadmap:
 
 [docs/roadmap-tigerstyle.md](docs/roadmap-tigerstyle.md) tracks TigerStyle support.
 `@assert` is implemented across native, interpreter, and compile-time execution.
+All three execution modes identify each captured occurrence by source line and column, including skipped expressions.
+Compile-time reports preserve exact expression text and locate call sites across imports.
+Interpreter traces locate imported and generated frames from the source snapshot used during compilation.
 Shared runtime effect summaries and known recursion groups are also implemented.
-`build.ysa` supports recursion checks, Git dependency restrictions, line-width limits, and function-body length limits.
+`build.ysa` supports recursion checks, Git dependency restrictions, source limits, and a check for written fixed-width integer types.
+The fixed-width check permits inferred types, including array lengths and indices. Bounds checks remain independent of this policy.
+Shadowing is an unconditional language error across the original AST, including primitive type names, unused code, and unselected tests.
 The compiler and language server enforce these settings.
 The remaining work includes:
 
-- Complete assertion effect checks, native unwinding, and compile-time report metadata.
+- Complete assertion effect checks, native unwinding, and compile-time value types.
+- Add source reports to native checked-operation failures, including bounds checks.
 - Configure allocation restrictions, loop bounds, stack
   budgets, and additional source checks through `build.ysa`.
 - Add external recursion contracts and complete indirect-target analysis.

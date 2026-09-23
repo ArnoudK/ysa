@@ -74,7 +74,7 @@ fn body_limit_uses_braces_and_retains_unselected_tests() {
 #[test]
 fn body_limit_checks_uninstantiated_methods_and_ignores_protocol_signatures() {
     let mut db = Database::new();
-    let root = db.insert_source("generic.ysa", "Factory :: comptime proc(T: type) type { return struct { method :: proc(self: @This()) void {\n; comment\n} } }\nInterface :: protocol { method :: proc(self: @This()) void }");
+    let root = db.insert_source("generic.ysa", "Factory :: comptime proc(T: type) type { return struct { field: Wrapped(struct { method :: proc(self: @This()) void {\n; comment\n} }) } }\nInterface :: protocol { method :: proc(self: @This()) void }");
     assert!(db.parse(root).diagnostics.is_empty());
     db.set_build_checks(
         root,
@@ -98,38 +98,53 @@ fn body_limit_checks_uninstantiated_methods_and_ignores_protocol_signatures() {
 }
 
 #[test]
-fn source_limits_follow_local_imports_and_use_each_packages_own_limits() {
+fn source_limits_follow_guard_imports_and_use_each_packages_own_limits() {
     let mut db = Database::new();
     let root = db.insert_source(
         "main.ysa",
-        "local :: @import(\"./local.ysa\")\ndep :: @import(\"dep\")\nmain :: proc() void {}",
+        "dep :: @import(\"dep\")\nmain :: proc() void { match true { _ if @import(\"./local.ysa\").ready() => {} } }",
     );
-    let local = db.insert_source("local.ysa", "pub unused :: proc() void {\n; comment\n}");
+    let local = db.insert_source(
+        "local.ysa",
+        "pub ready :: proc() bool { value : usize = 0\n; comment\nwhile false { while false {} }\nreturn true\n}",
+    );
     let dep = db.insert_source(
         ysa_sema::package_source_path("dep"),
-        "; a deliberately long dependency comment",
+        format!("; {}", "x".repeat(100)),
     );
+    for source in [root, local, dep] {
+        assert!(db.parse(source).diagnostics.is_empty());
+    }
     db.set_build_checks(
         root,
         BuildChecks {
-            max_function_body_length: Some(1),
-            max_line_width: Some(32),
+            max_function_body_length: Some(4),
+            max_line_width: Some(100),
+            max_nesting: Some(1),
+            require_fixed_width_integers: true,
             ..BuildChecks::default()
         },
     );
     let diagnostics = db.source_check_diagnostics(root);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    assert_eq!(diagnostics[0].source_path.as_deref(), Some("local.ysa"));
+    assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
+    for (diagnostic, check) in diagnostics.iter().zip([
+        "max_function_body_length",
+        "require_fixed_width_integers",
+        "max_nesting",
+    ]) {
+        assert_eq!(diagnostic.source_path.as_deref(), Some("local.ysa"));
+        assert!(diagnostic.message.contains(check), "{diagnostic:?}");
+    }
     db.set_package_checks(
         dep,
         BuildChecks {
-            max_line_width: Some(20),
+            max_line_width: Some(80),
             ..BuildChecks::default()
         },
         Some("dep".into()),
     );
-    assert_eq!(db.source_check_diagnostics(root).len(), 2);
-    db.update_source(local, "pub unused :: proc() void {}");
+    assert_eq!(db.source_check_diagnostics(root).len(), 4);
+    db.update_source(local, "pub ready :: proc() bool { return true }");
     assert_eq!(db.source_check_diagnostics(root).len(), 1);
     // A disabled root policy cannot disable the dependency's own source limits.
     db.set_build_checks(root, BuildChecks::default());
@@ -139,25 +154,37 @@ fn source_limits_follow_local_imports_and_use_each_packages_own_limits() {
 #[test]
 fn source_limits_are_reported_with_type_errors() {
     let mut db = Database::new();
-    let root = db.insert_source("bad.ysa", "main :: proc() Missing {\n    return 0\n}");
+    let root = db.insert_source(
+        "bad.ysa",
+        "main :: proc() Missing {\n    while false {}\n    value : usize = 0\n    return 0\n}",
+    );
     db.set_build_checks(
         root,
         BuildChecks {
             max_function_body_length: Some(1),
+            max_line_width: Some(22),
+            max_nesting: Some(0),
+            require_fixed_width_integers: true,
             ..BuildChecks::default()
         },
     );
     let diagnostics = db.full_diagnostics(root);
-    assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.message.contains("max_function_body_length")),
-        "{diagnostics:?}"
-    );
-    assert!(
-        diagnostics.iter().any(|d| d.message.contains("Missing")),
-        "{diagnostics:?}"
-    );
+    for message in [
+        "max_function_body_length",
+        "max_line_width",
+        "max_nesting",
+        "require_fixed_width_integers",
+        "Missing",
+    ] {
+        assert!(
+            diagnostics.iter().any(|d| d.message.contains(message)
+                && d.span.is_some()
+                && d.source_path.as_deref() == Some("bad.ysa")),
+            "missing {message}: {diagnostics:?}"
+        );
+    }
+    db.update_source(root, "main :: proc() void {}");
+    assert!(db.full_diagnostics(root).is_empty());
 }
 
 #[test]
@@ -174,7 +201,7 @@ fn editor_updates_source_limits_and_reports_git_policy_from_unsaved_scripts()
         .to_string_lossy()
         .into_owned();
     let script_path = directory.join("build.ysa").to_string_lossy().into_owned();
-    let script = "std :: @import(\"std\")\nbuild :: comptime proc(\n    config: std.build.Config,\n) std.build.Graph {\n    return std.build.Graph.{\n        name: \"app\",\n        checks: std.build.Checks.{\n            max_line_width: Some(80),\n            max_function_body_length: Some(12),\n        },\n    }\n}";
+    let script = "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {\n    graph : mut std.build.Graph = std.build.graph(\"app\", config)\n    graph.checks.max_line_width = Some(80)\n    graph.checks.max_function_body_length = Some(12)\n    return graph\n}";
     fs::write(&script_path, script)?;
     let mut workspace = LspWorkspace::new()?;
     workspace.open_document(
@@ -191,7 +218,7 @@ fn editor_updates_source_limits_and_reports_git_policy_from_unsaved_scripts()
             .required()
             .is_empty()
     );
-    workspace.change_document(&script_path, script.replace("max_line_width: Some(80)", "no_external_dependencies: true").replace("name: \"app\",", "name: \"app\",\n        dependencies: [std.build.gitDependency(\"dep\", \"invalid\", \"bad\")],"));
+    workspace.change_document(&script_path, script.replace("graph.checks.max_line_width = Some(80)", "graph.checks.no_external_dependencies = true").replace("return graph", "graph.dependencies = [std.build.gitDependency(\"dep\", \"invalid\", \"bad\")] return graph"));
     let diagnostics = workspace.located_full_diagnostics(&main).required();
     assert!(
         diagnostics

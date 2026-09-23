@@ -28,22 +28,18 @@ Dependencies are declared in `build.ysa`. Add a local package:
 
 ```ysa
 build :: comptime proc(config: std.build.Config) std.build.Graph {
-    return std.build.Graph.{
-        name: "hello",
-        source: "src",
-        dependencies: [
-            std.build.pathDependency("math", "../math"),
-        ],
-    }
+    graph : mut std.build.Graph = std.build.graph("hello", config)
+    graph.dependencies = [std.build.pathDependency("math", "../math")]
+    return graph
 }
 ```
 
 Or pin a Git dependency to a full commit identifier:
 
 ```ysa
-dependencies: [
+graph.dependencies = [
     std.build.gitDependency("codec", "https://example.com/codec.git", "0123456789abcdef0123456789abcdef01234567"),
-],
+]
 ```
 
 Import the dependency explicitly in source:

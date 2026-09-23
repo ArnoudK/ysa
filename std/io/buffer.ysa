@@ -145,16 +145,16 @@ pub BufferedWriter :: comptime proc(W: @conforms(protocols.Writer)) type {
     }
 }
 
-pub read_some :: proc(R: @conforms(protocols.Reader), io: Io, reader: ^mut R, out: []mut u8) Error!u64 {
-    count : u64 = try reader^.read(io, out)
+pub read_some :: proc(R: @conforms(protocols.Reader), io: Io, input: ^mut R, out: []mut u8) Error!u64 {
+    count : u64 = try input^.read(io, out)
     match count <= out.len {
         true => { return count }
         false => { return Error.unexpected }
     }
 }
 
-pub write_some :: proc(W: @conforms(protocols.Writer), io: Io, writer: ^mut W, bytes: []u8) Error!u64 {
-    count : u64 = try writer^.write(io, bytes)
+pub write_some :: proc(W: @conforms(protocols.Writer), io: Io, output: ^mut W, bytes: []u8) Error!u64 {
+    count : u64 = try output^.write(io, bytes)
     match count <= bytes.len {
         true => { return count }
         false => { return Error.unexpected }

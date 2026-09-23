@@ -4,16 +4,20 @@ use super::helpers::*;
 fn windows_configuration_selects_mingw_and_wine() {
     let directory = unique_temp_dir("ysa-windows-config").required();
     fs::create_dir_all(&directory).required();
-    fs::write(directory.join("build.ysa"), r#"
+    fs::write(
+        directory.join("build.ysa"),
+        r#"
         std :: @import("std")
         build :: comptime proc(config: std.build.Config) std.build.Graph {
-            return std.build.Graph.{
-                name: "windows_test",
-                defaults: std.build.Defaults.{default_target: std.build.Target.x86_64_windows, backend: "llvm", profile: "release"},
-                targets: [std.build.TargetOptions.{target: std.build.Target.x86_64_windows}],
-            }
+            graph : mut std.build.Graph = std.build.graph("windows_test", config)
+            graph.defaults.default_target = std.build.Target.x86_64_windows
+            graph.defaults.profile = "release"
+            graph.targets = [std.build.targetOptions(std.build.Target.x86_64_windows)]
+            return graph
         }
-    "#).required();
+    "#,
+    )
+    .required();
     let defaults = build_defaults_for_input(directory.to_str().required()).required();
     assert_eq!(defaults.target, Target::WINDOWS_X86_64);
     assert_eq!(defaults.profile, BuildProfile::Release);
@@ -141,9 +145,11 @@ fn windows_rejects_elf_interpreter_configuration() {
     fs::write(&path, r#"
         std :: @import("std")
         build :: comptime proc(config: std.build.Config) std.build.Graph {
-            return std.build.Graph.{
-                targets: [std.build.TargetOptions.{target: std.build.Target.x86_64_windows, dynamic_linker: "/lib/ld.so"}],
-            }
+            graph : mut std.build.Graph = std.build.graph("app", config)
+            options : mut std.build.TargetOptions = std.build.targetOptions(std.build.Target.x86_64_windows)
+            options.dynamic_linker = "/lib/ld.so"
+            graph.targets = [options]
+            return graph
         }
     "#).required();
     match resolve_project(&directory) {

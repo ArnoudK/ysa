@@ -362,19 +362,6 @@ pub(crate) fn gc_allocatable_type(ty: &Type) -> bool {
     !super::types::is_compile_time_only_type(ty) && !matches!(ty, Type::Unknown)
 }
 
-pub(crate) fn gc_length_argument_valid(expr: &Expr) -> bool {
-    matches!(
-        expr.ty,
-        Type::I8
-            | Type::I16
-            | Type::I32
-            | Type::I64
-            | Type::U8
-            | Type::U16
-            | Type::U32
-            | Type::U64
-            | Type::ConstInt
-            | Type::ConstFloat
-            | Type::Unknown
-    )
+pub(crate) fn integer_argument_valid(expr: &Expr) -> bool {
+    super::types::is_integer_like(&expr.ty) || expr.ty == Type::Unknown
 }

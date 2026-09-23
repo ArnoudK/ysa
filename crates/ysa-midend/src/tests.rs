@@ -24,6 +24,7 @@ fn rejects_malformed_mir_before_optimization() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("malformed.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -74,6 +75,7 @@ fn removes_dead_pure_assignments_and_compacts_locals() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("demo.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -158,6 +160,7 @@ fn keeps_calls_assigned_to_dead_locals() {
             MirFunction {
                 name: "callee".to_string(),
                 canonical_path: function_path("demo.ysa::callee"),
+                source: None,
                 export: None,
                 gc_enabled: false,
                 param_count: 0,
@@ -175,6 +178,7 @@ fn keeps_calls_assigned_to_dead_locals() {
             MirFunction {
                 name: "main".to_string(),
                 canonical_path: function_path("demo.ysa::main"),
+                source: None,
                 export: None,
                 gc_enabled: false,
                 param_count: 0,
@@ -233,6 +237,7 @@ fn keeps_dead_gc_alloc_assignments() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("demo.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: true,
             param_count: 0,
@@ -307,6 +312,7 @@ fn keeps_locals_used_only_in_index_projections() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("demo.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -402,6 +408,7 @@ fn preserves_deref_projections_when_compacting_locals() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("demo.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 1,
@@ -483,6 +490,7 @@ fn keeps_pointer_bindings_used_only_through_projection_targets() {
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("demo.ysa::main"),
+            source: None,
             export: None,
             gc_enabled: false,
             param_count: 0,

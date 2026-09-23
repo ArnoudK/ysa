@@ -1,9 +1,9 @@
 use ysa_syntax as syntax;
+use ysa_syntax::syntax_visit::{SyntaxVisitor, walk_item};
 
 use crate::{
     ContainerId, DeclHead, DeclId, DeclTable, Diagnostic, ElaboratedModule, GeneratedDeclSyntax,
     ModuleId, ModuleKey, ModuleRegistry, Provenance,
-    syntax_visit::{SyntaxVisitor, walk_item},
 };
 
 pub(super) fn collect_source_syntax_maps<'a>(
@@ -159,6 +159,9 @@ struct SourceSyntaxMapCollector<'syntax, 'table> {
 }
 
 impl<'syntax> SyntaxVisitor<'syntax> for SourceSyntaxMapCollector<'syntax, '_> {
+    // Declarations embedded in type expressions are registered during instantiation.
+    fn visit_type(&mut self, _: &'syntax syntax::TypeSyntax) {}
+
     fn visit_item(&mut self, item: &'syntax syntax::ItemSyntax) {
         if let syntax::ItemSyntax::Struct(item) = item {
             let Some(decl) = self

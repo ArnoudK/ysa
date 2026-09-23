@@ -31,11 +31,6 @@ impl<'a> FunctionLowerer<'a, '_> {
         if let Some(constant) = constant_from_expr_with_hint(expr, expected_ty) {
             return Ok(Operand::Const(constant));
         }
-        if expr_can_lower_to_operand(expr) {
-            return lower_simple_operand_with_hint(expr, expected_ty, self.struct_info, local_ids)
-                .map_err(|message| self.error(Some(expr.span), message));
-        }
-
         self.lower_expr_operand_as(expr, expected_ty, current, local_ids)
     }
 
@@ -69,10 +64,19 @@ impl<'a> FunctionLowerer<'a, '_> {
         if let Some(constant) = proc_ref_constant_from_expr(expr, self.function_ids) {
             return Ok(Operand::Const(constant));
         }
-        if expr_can_lower_to_operand(expr) {
-            return lower_simple_operand_with_hint(expr, expected_ty, self.struct_info, local_ids)
-                .map_err(|message| self.error(Some(expr.span), message));
-        }
+        let read = if expr_can_lower_to_operand(expr) {
+            let operand =
+                lower_simple_operand_with_hint(expr, expected_ty, self.struct_info, local_ids)
+                    .map_err(|message| self.error(Some(expr.span), message))?;
+            if matches!(operand, Operand::Const(_)) || self.assertion_captures.is_some() {
+                return Ok(operand);
+            }
+            // Read source places now, before later operands can mutate them through a call.
+            // Assertion capture already stores these reads in its own temporaries.
+            Some(operand)
+        } else {
+            None
+        };
         match &expr.kind {
             ExprKind::Try(inner) => {
                 return self.lower_try_operand(
@@ -116,7 +120,14 @@ impl<'a> FunctionLowerer<'a, '_> {
             ty: contextual_operand_type(expr, expected_ty),
             mutable: false,
         });
-        let value = self.lower_rvalue_as(expr, expected_ty, current, local_ids)?;
+        let value = match read {
+            Some(operand) => Rvalue::Use {
+                source: SourceInfo { span: expr.span },
+                ty: contextual_operand_type(expr, expected_ty),
+                operand,
+            },
+            None => self.lower_rvalue_as(expr, expected_ty, current, local_ids)?,
+        };
         self.push_statement(
             *current,
             Statement::Assign {
@@ -167,12 +178,21 @@ impl<'a> FunctionLowerer<'a, '_> {
             },
             ExprKind::Compare(lhs, op, rhs) => {
                 let operand_ty = compare_operand_type(lhs, rhs);
+                let lhs = self.lower_expr_operand_as(lhs, Some(&operand_ty), current, local_ids)?;
+                let rhs = self.lower_expr_operand_as(rhs, Some(&operand_ty), current, local_ids)?;
+                // Normalize greater-than only after evaluating both operands in source order.
+                let (op, swap_operands) = lower_compare_op(*op);
+                let (lhs, rhs) = if swap_operands {
+                    (rhs, lhs)
+                } else {
+                    (lhs, rhs)
+                };
                 Rvalue::Compare {
                     source: SourceInfo { span: expr.span },
-                    ty: operand_ty.clone(),
-                    lhs: self.lower_expr_operand_as(lhs, Some(&operand_ty), current, local_ids)?,
-                    op: lower_compare_op(*op),
-                    rhs: self.lower_expr_operand_as(rhs, Some(&operand_ty), current, local_ids)?,
+                    ty: operand_ty,
+                    lhs,
+                    op,
+                    rhs,
                 }
             }
             ExprKind::StructTypeLiteral(_) => {

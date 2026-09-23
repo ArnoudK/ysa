@@ -3,6 +3,8 @@
 mod ast;
 mod lexer;
 mod parser;
+mod shadowing;
+pub mod syntax_visit;
 
 pub use ast::*;
 use lexer::{LexResult, Lexer, Token, TokenKind};
@@ -18,6 +20,7 @@ pub fn parse(text: &str) -> ParseResult {
     let mut result = Parser::new(text, tokens).parse_module();
     result.diagnostics.splice(0..0, diagnostics);
     annotate_notes(text, &mut result.module);
+    shadowing::check(&result.module, text, &mut result.diagnostics);
     result
 }
 
@@ -70,6 +73,7 @@ impl<'a> Parser<'a> {
 
         ParseResult {
             module: ModuleSyntax {
+                source: self.source.into(),
                 package: None,
                 items,
             },
@@ -182,18 +186,20 @@ pub fn syntax_expr_span(expr: &ExprSyntax) -> Span {
         | ExprSyntax::StructType(_, span)
         | ExprSyntax::StructValue(_, _, span)
         | ExprSyntax::FlagsValue(_, _, span)
-        | ExprSyntax::AddressOf(_, span)
-        | ExprSyntax::Deref(_, span)
         | ExprSyntax::TagValue(_, _, span)
         | ExprSyntax::Index(_, _, span)
         | ExprSyntax::SliceRange { span, .. }
-        | ExprSyntax::Not(_, span)
-        | ExprSyntax::Try(_, span)
         | ExprSyntax::OrElse(_, _, span)
         | ExprSyntax::Catch { span, .. }
-        | ExprSyntax::Neg(_, span)
-        | ExprSyntax::Binary(_, _, _, span)
         | ExprSyntax::Call(_, _, span) => *span,
+        ExprSyntax::AddressOf(inner, span)
+        | ExprSyntax::Not(inner, span)
+        | ExprSyntax::Try(inner, span)
+        | ExprSyntax::Neg(inner, span) => Span::new(span.start, syntax_expr_span(inner).end),
+        ExprSyntax::Deref(inner, span) => Span::new(syntax_expr_span(inner).start, span.end),
+        ExprSyntax::Binary(lhs, _, rhs, _) => {
+            Span::new(syntax_expr_span(lhs).start, syntax_expr_span(rhs).end)
+        }
         ExprSyntax::Type(ty) => type_span(ty),
         ExprSyntax::Name(name) | ExprSyntax::InferredMember(name) => name.span,
         ExprSyntax::Builtin(name) => name.span,

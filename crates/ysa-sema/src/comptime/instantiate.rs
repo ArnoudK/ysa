@@ -141,6 +141,7 @@ pub(super) fn instantiate_stmt_syntax(
             value: instantiate_expr_syntax(&assign.value, frame),
         }),
         syntax::StmtSyntax::Match(match_stmt) => syntax::StmtSyntax::Match(syntax::MatchSyntax {
+            keyword_span: match_stmt.keyword_span,
             value: instantiate_expr_syntax(&match_stmt.value, frame),
             arms: match_stmt
                 .arms
@@ -156,6 +157,7 @@ pub(super) fn instantiate_stmt_syntax(
                 .collect(),
         }),
         syntax::StmtSyntax::For(for_stmt) => syntax::StmtSyntax::For(syntax::ForSyntax {
+            keyword_span: for_stmt.keyword_span,
             label: for_stmt.label.clone(),
             source: match &for_stmt.source {
                 syntax::ForSourceSyntax::Expr(expr) => {
@@ -175,6 +177,7 @@ pub(super) fn instantiate_stmt_syntax(
             body: instantiate_block_syntax(&for_stmt.body, frame),
         }),
         syntax::StmtSyntax::While(while_stmt) => syntax::StmtSyntax::While(syntax::WhileSyntax {
+            keyword_span: while_stmt.keyword_span,
             label: while_stmt.label.clone(),
             condition: instantiate_expr_syntax(&while_stmt.condition, frame),
             body: instantiate_block_syntax(&while_stmt.body, frame),
@@ -531,11 +534,13 @@ pub(super) fn instantiate_expr_syntax(
             *span,
         ),
         syntax::ExprSyntax::Catch {
+            keyword_span,
             expr,
             binding,
             block,
             span,
         } => syntax::ExprSyntax::Catch {
+            keyword_span: *keyword_span,
             expr: Box::new(instantiate_expr_syntax(expr, frame)),
             binding: binding.clone(),
             block: instantiate_block_syntax(block, frame),
@@ -760,7 +765,7 @@ pub(super) fn type_syntax_from_comptime_expr_in_frame(
     frame: &ComptimeFrame,
 ) -> Option<syntax::TypeSyntax> {
     match expr {
-        ComptimeExprIr::Name(name) => frame.local_type_syntaxes.get(name).cloned(),
+        ComptimeExprIr::Name(name, _) => frame.local_type_syntaxes.get(name).cloned(),
         _ => None,
     }
 }

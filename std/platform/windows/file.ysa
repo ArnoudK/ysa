@@ -68,8 +68,8 @@ pub write :: proc(
     return result.count(native_write(fd, bytes.ptr, bytes.len), bytes.len)
 }
 
-pub error_from_result :: proc(result: i32) Error {
-    return result.from_result(@intCast(i64, result))
+pub error_from_result :: proc(code: i32) Error {
+    return result.from_result(@intCast(i64, code))
 }
 
 pub close :: proc(fd: i32) i32 {

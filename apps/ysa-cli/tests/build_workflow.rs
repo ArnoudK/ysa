@@ -31,42 +31,73 @@ fn assert_success(output: &Output) {
 }
 
 #[test]
-fn build_recursion_policy_applies_to_commands_profiles_and_test_entries()
--> Result<(), Box<dyn Error>> {
-    let directory = temp_project("recursion-policy")?;
+fn build_checks_apply_to_commands_profiles_targets_and_cached_objects() -> Result<(), Box<dyn Error>>
+{
+    let directory = temp_project("build-checks")?;
     fs::create_dir_all(directory.join("src"))?;
     fs::create_dir_all(directory.join("tests"))?;
-    let script = "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph { return std.build.Graph.{name: \"app\", checks: std.build.Checks.{forbid_recursion: true}} }";
-    fs::write(directory.join("build.ysa"), script)?;
-    let recursive = "visit :: proc() i32 { return visit() }\nmain :: proc() i32 { return visit() }";
-    fs::write(directory.join("src/main.ysa"), recursive)?;
-    fs::write(
-        directory.join("tests/recursive.ysa"),
-        "visit :: proc() i32 { return visit() }\ntest \"recursive\" { _ = visit() }",
-    )?;
-    for args in [
-        vec!["check"],
-        vec!["check", "src/main.ysa"],
-        vec!["build"],
-        vec!["run"],
-        vec!["build", "--release"],
-        vec!["test"],
-        vec!["build", "--target", "aarch64-linux"],
-        vec!["build", "--target", "x86_64-windows"],
+    let script = "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {\n    graph : mut std.build.Graph = std.build.graph(\"app\", config)\n    graph.checks.forbid_recursion = true\n    graph.checks.require_fixed_width_integers = true\n    graph.checks.max_line_width = Some(80)\n    graph.checks.max_function_body_length = Some(12)\n    graph.checks.max_nesting = Some(1)\n    return graph\n}";
+    let body = format!(
+        "    value : usize = 0 while false {{ while false {{}} }}\n; {}\n{}    visit()\n",
+        "x".repeat(80),
+        "; comment\n".repeat(10)
+    );
+    for (path, entry, exit) in [
+        ("src/main.ysa", "main :: proc() i32", "return 0"),
+        ("tests/violations.ysa", "test \"violations\"", ""),
     ] {
-        let output = ysa(&directory, &args)?;
-        assert!(!output.status.success(), "{args:?}");
+        fs::write(
+            directory.join(path),
+            format!("visit :: proc() void {{ visit() }}\n{entry} {{\n{body}{exit}\n}}"),
+        )?;
+    }
+    // Warm the native cache before enabling both semantic and source checks.
+    fs::write(
+        directory.join("build.ysa"),
+        script
+            .replace("true", "false")
+            .replace("Some(80)", "None")
+            .replace("Some(12)", "None")
+            .replace("Some(1)", "None"),
+    )?;
+    assert_success(&ysa(&directory, &["build"])?);
+    fs::write(directory.join("build.ysa"), script)?;
+    for args in [
+        &["check"][..],
+        &["check", "src/main.ysa"],
+        &["build"],
+        &["run"],
+        &["build", "--release"],
+        &["test"],
+        &["build", "--target", "aarch64-linux"],
+        &["build", "--target", "x86_64-windows"],
+    ] {
+        let output = ysa(&directory, args)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}: {stderr}");
+        for check in [
+            "forbid_recursion",
+            "max_line_width",
+            "max_function_body_length",
+            "max_nesting",
+            "require_fixed_width_integers",
+        ] {
+            assert!(
+                stderr.contains(&format!("checks.{check}")),
+                "{args:?}: missing {check}: {stderr}"
+            );
+        }
+        let file = if args == ["test"] {
+            "violations.ysa"
+        } else {
+            "main.ysa"
+        };
+        assert!(stderr.contains(&format!("{file}:3:")), "{args:?}: {stderr}");
         assert!(
-            stderr.contains("checks.forbid_recursion") && stderr.contains("recursive cycle"),
+            stderr.contains(&format!("{file}:4:81")),
             "{args:?}: {stderr}"
         );
     }
-    // An existing object must not bypass a newly enabled check.
-    fs::write(directory.join("build.ysa"), script.replace("true", "false"))?;
-    assert_success(&ysa(&directory, &["build"])?);
-    fs::write(directory.join("build.ysa"), script)?;
-    assert!(!ysa(&directory, &["build"])?.status.success());
     fs::write(
         directory.join("src/main.ysa"),
         "main :: proc() i32 { return 0 }",
@@ -81,8 +112,23 @@ fn initialized_project_checks_and_runs() -> Result<(), Box<dyn Error>> {
     let directory = temp_project("init-workflow")?;
     assert_success(&ysa(&directory, &["init", "app"])?);
     let project = directory.join("app");
-    assert_success(&ysa(&project, &["check"])?);
-    assert_success(&ysa(&project, &["run"])?);
+    let nested = project.join("src/nested");
+    fs::create_dir_all(&nested)?;
+    for args in [&["check", "."][..], &["build", ".."], &["run"]] {
+        assert_success(&ysa(&nested, args)?);
+    }
+    fs::write(
+        project.join("src/main.ysa"),
+        "main :: proc() i32 { return 0 }\ntest \"unused\" { value :: 1 value :: 2 }",
+    )?;
+    let output = ysa(&project, &["check"])?;
+    let errors = String::from_utf8(output.stderr)?;
+    assert!(
+        !output.status.success()
+            && errors.contains("`value` shadows")
+            && errors.contains("main.ysa:2:"),
+        "{errors}"
+    );
     fs::remove_dir_all(directory)?;
     Ok(())
 }
@@ -97,7 +143,7 @@ fn project_commands_render_build_script_diagnostics() -> Result<(), Box<dyn Erro
     )?;
     fs::write(
         directory.join("build.ysa"),
-        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph { return std.build.Graph.{defaults: std.build.Defaults.{profile: \"debug\"}} }",
+        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph { graph : mut std.build.Graph = std.build.graph(\"app\", config) graph.defaults.profile = \"debug\" return graph }",
     )?;
     for args in [
         vec!["check"],
@@ -126,7 +172,7 @@ fn library_only_project_has_no_implicit_executable() -> Result<(), Box<dyn Error
     fs::create_dir_all(directory.join("src"))?;
     fs::write(
         directory.join("build.ysa"),
-        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph { return std.build.Graph.{name: \"math\", library: Some(std.build.Library.{path: \"lib.ysa\"})} }",
+        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph { graph : mut std.build.Graph = std.build.graph(\"math\", config) graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\")) return graph }",
     )?;
     fs::write(
         directory.join("src/lib.ysa"),
@@ -136,62 +182,6 @@ fn library_only_project_has_no_implicit_executable() -> Result<(), Box<dyn Error
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8(output.stderr)?.contains("has no executable targets"));
     assert_success(&ysa(&directory, &["build", "--emit", "static"])?);
-    fs::remove_dir_all(directory)?;
-    Ok(())
-}
-
-#[test]
-fn source_limits_apply_to_cli_commands_and_cached_builds() -> Result<(), Box<dyn Error>> {
-    let directory = temp_project("source-limits")?;
-    fs::create_dir_all(directory.join("src"))?;
-    fs::create_dir_all(directory.join("tests"))?;
-    let script = "std :: @import(\"std\")\nbuild :: comptime proc(\n    config: std.build.Config,\n) std.build.Graph {\n    return std.build.Graph.{\n        name: \"app\",\n        checks: std.build.Checks.{\n            max_line_width: Some(80),\n            max_function_body_length: Some(12),\n        },\n    }\n}";
-    let main = format!(
-        "main :: proc() i32 {{\n{}    return 0\n}}",
-        "; comment\n".repeat(11)
-    );
-    let test = format!("test \"long\" {{\n{}}}", "; comment\n".repeat(12));
-    fs::write(directory.join("src/main.ysa"), &main)?;
-    fs::write(directory.join("tests/long.ysa"), test)?;
-    fs::write(
-        directory.join("build.ysa"),
-        script.replace("Some(12)", "None"),
-    )?;
-    assert_success(&ysa(&directory, &["build"])?);
-    fs::write(directory.join("build.ysa"), script)?;
-    for args in [
-        vec!["check"],
-        vec!["check", "src/main.ysa"],
-        vec!["build"],
-        vec!["run"],
-        vec!["build", "--release"],
-        vec!["test"],
-        vec!["build", "--target", "aarch64-linux"],
-    ] {
-        let output = ysa(&directory, &args)?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success() && stderr.contains("checks.max_function_body_length"),
-            "{args:?}: {stderr}"
-        );
-    }
-    fs::write(
-        directory.join("src/main.ysa"),
-        format!("main :: proc() i32 {{ return 0 }}\n; {}", "x".repeat(80)),
-    )?;
-    let output = ysa(&directory, &["check"])?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success()
-            && stderr.contains("checks.max_line_width")
-            && stderr.contains("main.ysa:2:81"),
-        "{stderr}"
-    );
-    fs::write(
-        directory.join("src/main.ysa"),
-        "main :: proc() i32 { return 0 }",
-    )?;
-    assert_success(&ysa(&directory, &["run"])?);
     fs::remove_dir_all(directory)?;
     Ok(())
 }

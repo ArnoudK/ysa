@@ -76,30 +76,7 @@ pub(crate) fn resolve_type_reference(
                 })
         }
         syntax::TypeSyntax::Named { name, span }
-            if !matches!(
-                name.as_str(),
-                "type"
-                    | "Allocator"
-                    | "Abi"
-                    | "Target"
-                    | "TargetKind"
-                    | "TargetArch"
-                    | "TargetOs"
-                    | "Link"
-                    | "LinkSet"
-                    | "bool"
-                    | "i8"
-                    | "i16"
-                    | "i32"
-                    | "i64"
-                    | "u8"
-                    | "u16"
-                    | "u32"
-                    | "u64"
-                    | "f32"
-                    | "f64"
-                    | "string"
-            ) =>
+            if syntax::BuiltinTypeSyntax::from_name(name).is_none() =>
         {
             resolve_named_type_reference(
                 name,
@@ -272,7 +249,9 @@ pub(crate) fn resolve_type_reference_in_expr(
             decl_table,
             current_container_id,
         ),
-        syntax::ExprSyntax::Name(name) if !is_builtin_type_name(&name.name) => {
+        syntax::ExprSyntax::Name(name)
+            if syntax::BuiltinTypeSyntax::from_name(&name.name).is_none() =>
+        {
             resolve_named_type_reference(
                 &name.name,
                 name.span,
@@ -337,25 +316,6 @@ fn resolve_call_reference(
                 resolve_type_reference_in_expr(arg, struct_table, decl_table, current_container_id)
             })
         },
-    )
-}
-
-fn is_builtin_type_name(name: &str) -> bool {
-    matches!(
-        name,
-        "type"
-            | "bool"
-            | "i8"
-            | "i16"
-            | "i32"
-            | "i64"
-            | "u8"
-            | "u16"
-            | "u32"
-            | "u64"
-            | "f32"
-            | "f64"
-            | "string"
     )
 }
 
@@ -608,7 +568,7 @@ pub(crate) fn collect_block_type_references(
         current_container_id,
         refs,
     };
-    crate::syntax_visit::walk_block(&mut collector, block);
+    syntax::syntax_visit::walk_block(&mut collector, block);
 }
 
 struct BlockTypeReferenceCollector<'a, 'refs> {
@@ -618,7 +578,7 @@ struct BlockTypeReferenceCollector<'a, 'refs> {
     refs: &'refs mut Vec<TypeReference>,
 }
 
-impl<'syntax> crate::syntax_visit::SyntaxVisitor<'syntax> for BlockTypeReferenceCollector<'_, '_> {
+impl<'syntax> syntax::syntax_visit::SyntaxVisitor<'syntax> for BlockTypeReferenceCollector<'_, '_> {
     fn visit_stmt(&mut self, statement: &'syntax syntax::StmtSyntax) {
         match statement {
             syntax::StmtSyntax::Binding(binding) => {
@@ -643,7 +603,7 @@ impl<'syntax> crate::syntax_visit::SyntaxVisitor<'syntax> for BlockTypeReference
                     self.refs.push(reference);
                 }
                 for arm in &match_stmt.arms {
-                    crate::syntax_visit::walk_block(self, &arm.block);
+                    syntax::syntax_visit::walk_block(self, &arm.block);
                 }
             }
             syntax::StmtSyntax::Give(expr) => {
@@ -687,7 +647,7 @@ impl<'syntax> crate::syntax_visit::SyntaxVisitor<'syntax> for BlockTypeReference
                         }
                     }
                 }
-                crate::syntax_visit::walk_block(self, &for_stmt.body);
+                syntax::syntax_visit::walk_block(self, &for_stmt.body);
             }
             _ => {}
         }

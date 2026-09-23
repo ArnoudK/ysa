@@ -12,7 +12,7 @@ const RECURSIVE: &str =
 
 fn script(enabled: bool) -> String {
     format!(
-        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {{ return std.build.Graph.{{name: \"app\", checks: std.build.Checks.{{forbid_recursion: {enabled}}}}} }}"
+        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {{ graph : mut std.build.Graph = std.build.graph(\"app\", config) graph.checks.forbid_recursion = {enabled} return graph }}"
     )
 }
 
@@ -210,13 +210,13 @@ fn editor_uses_unsaved_build_settings_and_reports_invalid_settings() -> Result<(
     );
     workspace.change_document(
         &build,
-        script(true).replace("forbid_recursion: true", "forbid_recursion: 1"),
+        script(true).replace("forbid_recursion = true", "forbid_recursion = 1"),
     );
     let diagnostics = workspace.located_full_diagnostics(&main).required();
     assert!(
         diagnostics
             .iter()
-            .any(|d| d.message.contains("must be a bool")
+            .any(|d| d.message.contains("bool")
                 && d.source_path.as_deref() == Some(build.as_str())),
         "{diagnostics:?}"
     );
@@ -231,8 +231,8 @@ fn editor_loads_package_dependencies_for_policy_checks() -> Result<(), Box<dyn E
     fs::write(
         path.join("dep/build.ysa"),
         script(false).replace(
-            "name: \"app\"",
-            "name: \"dep\", library: Some(std.build.Library.{path: \"lib.ysa\"})",
+            "return graph",
+            "graph.name = \"dep\" graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\")) return graph",
         ),
     )?;
     fs::write(
@@ -242,8 +242,8 @@ fn editor_loads_package_dependencies_for_policy_checks() -> Result<(), Box<dyn E
     fs::write(
         path.join("build.ysa"),
         script(true).replace(
-            "name: \"app\"",
-            "name: \"app\", dependencies: [std.build.pathDependency(\"dep\", \"dep\")]",
+            "return graph",
+            "graph.dependencies = [std.build.pathDependency(\"dep\", \"dep\")] return graph",
         ),
     )?;
     let main = path.join("src/main.ysa").to_string_lossy().into_owned();

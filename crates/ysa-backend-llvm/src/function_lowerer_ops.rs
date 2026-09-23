@@ -210,6 +210,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 let slice = self
                     .lower_operand_with_type(slice, Some(&slice_ty))?
                     .into_struct_value();
+                let len = self
+                    .builder
+                    .build_extract_value(slice, 0, "slice_len")
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?
+                    .into_int_value();
+                self.check_index_bounds(index, len, "slice index out of bounds")?;
                 let ptr = self
                     .builder
                     .build_extract_value(slice, 1, "slice_ptr")
@@ -235,7 +241,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                         .map_err(|error| BackendError::Llvm(error.to_string()))?
                 }
             }
-            Type::FixedArray { .. } => {
+            Type::FixedArray { len, .. } => {
+                let len_value = self.context().i64_type().const_int(*len, false);
+                self.check_index_bounds(index, len_value, "fixed array index out of bounds")?;
                 let array_value = self.lower_operand_with_type(slice, Some(&slice_ty))?;
                 let array_ty = self.module.lower_basic_type(&slice_ty)?;
                 let array_slot = self
@@ -268,6 +276,21 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         self.builder
             .build_load(element_type, element_ptr, "slice_index_load")
             .map_err(|error| BackendError::Llvm(error.to_string()))
+    }
+
+    pub(super) fn check_index_bounds(
+        &mut self,
+        index: IntValue<'ctx>,
+        len: IntValue<'ctx>,
+        message: &str,
+    ) -> Result<(), BackendError> {
+        // Indices use the common 64-bit representation. Unsigned comparison also
+        // rejects negative signed indices, which were sign-extended before this check.
+        let out_of_bounds = self
+            .builder
+            .build_int_compare(IntPredicate::UGE, index, len, "index_oob")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.build_checked_trap(out_of_bounds, message)
     }
 
     pub(super) fn lower_slice_range(

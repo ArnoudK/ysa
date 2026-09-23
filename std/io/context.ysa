@@ -286,7 +286,7 @@ pub Io :: struct {
             return self.await(future)
         }
 
-    group_async :: proc(self: Io, group: ^mut Group, task: proc(io: Io) model.Error!void) model.Error!void {
+    group_async :: proc(self: Io, task_group: ^mut Group, task: proc(io: Io) model.Error!void) model.Error!void {
             match self.canceled {
                 true => {
                     return Error.canceled
@@ -294,7 +294,7 @@ pub Io :: struct {
                 false => {}
             }
     
-            match group^.canceled {
+            match task_group^.canceled {
                 true => {
                     return Error.canceled
                 }
@@ -304,48 +304,48 @@ pub Io :: struct {
             match self.mode {
                 .sync => {
                     task(self) catch |err| {
-                        group^.failed = true
-                        match group^.first_error {
+                        task_group^.failed = true
+                        match task_group^.first_error {
                             None => {
-                                group^.first_error = Some(err)
+                                task_group^.first_error = Some(err)
                             }
                             Some(_) => {}
                         }
-                        group^.completed = group^.completed + 1
+                        task_group^.completed = task_group^.completed + 1
                         return
                     }
-                    group^.completed = group^.completed + 1
+                    task_group^.completed = task_group^.completed + 1
                     return
                 }
                 .threaded => {
                     state : mut ^mut FutureState = try self.spawn_thread_task(task)
-                    match group^.head {
+                    match task_group^.head {
                         Some(_) => {}
                         None => {
-                            group^.head = Some(state)
+                            task_group^.head = Some(state)
                         }
                     }
-                    match group^.tail {
+                    match task_group^.tail {
                         Some(tail) => {
                             tail^.next = Some(state)
                         }
                         None => {}
                     }
-                    group^.tail = Some(state)
+                    task_group^.tail = Some(state)
                     return
                 }
             }
         }
 
-    group_wait :: proc(self: Io, group: ^mut Group) model.Error!void {
+    group_wait :: proc(self: Io, task_group: ^mut Group) model.Error!void {
             match self.canceled {
                 true => {
-                    self.request_group_cancel(group)
+                    self.request_group_cancel(task_group)
                 }
                 false => {}
             }
     
-            current : mut ?^mut FutureState = group^.head
+            current : mut ?^mut FutureState = task_group^.head
             keep_going : bool = true
             while keep_going {
                 match current {
@@ -373,26 +373,26 @@ pub Io :: struct {
                         }
                         match @atomicLoad(^state^.canceled, .acquire) {
                             true => {
-                                group^.canceled = true
+                                task_group^.canceled = true
                             }
                             false => {}
                         }
                         match state^.failed {
                             true => {
-                                group^.failed = true
-                                match group^.first_error {
+                                task_group^.failed = true
+                                match task_group^.first_error {
                                     None => {
-                                        group^.first_error = state^.failure
+                                        task_group^.first_error = state^.failure
                                     }
                                     Some(_) => {}
                                 }
                             }
                             false => {}
                         }
-                        group^.completed = group^.completed + 1
+                        task_group^.completed = task_group^.completed + 1
                         self.alloc.free(state)
                         current = next
-                        group^.head = current
+                        task_group^.head = current
                     }
                     None => {
                         keep_going = false
@@ -400,19 +400,19 @@ pub Io :: struct {
                 }
             }
     
-            group^.head = None
-            group^.tail = None
+            task_group^.head = None
+            task_group^.tail = None
     
-            match group^.canceled {
+            match task_group^.canceled {
                 true => {
                     return Error.canceled
                 }
                 false => {}
             }
     
-            match group^.failed {
+            match task_group^.failed {
                 true => {
-                    match group^.first_error {
+                    match task_group^.first_error {
                         Some(err) => {
                             return err
                         }
@@ -427,15 +427,15 @@ pub Io :: struct {
             return
         }
 
-    group_cancel :: proc(self: Io, group: ^mut Group) void {
-            self.request_group_cancel(group)
-            self.group_wait(group) catch |err| { return }
+    group_cancel :: proc(self: Io, task_group: ^mut Group) void {
+            self.request_group_cancel(task_group)
+            self.group_wait(task_group) catch |err| { return }
             return
         }
 
-    request_group_cancel :: proc(self: Io, group: ^mut Group) void {
-            group^.canceled = true
-            current : mut ?^mut FutureState = group^.head
+    request_group_cancel :: proc(self: Io, task_group: ^mut Group) void {
+            task_group^.canceled = true
+            current : mut ?^mut FutureState = task_group^.head
             keep_going : bool = true
             while keep_going {
                 match current {

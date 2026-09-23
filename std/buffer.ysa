@@ -3,10 +3,10 @@ pub Buffer :: struct {
     storage : []mut u8,
     alloc : Allocator,
 
-    pub append :: proc(self: ^mut Buffer, bytes: []u8) void {
-        required :: self^.len + bytes.len
+    pub append :: proc(self: ^mut Buffer, input: []u8) void {
+        required :: self^.len + input.len
         self^.reserve(required)
-        @memCopyN(self^.storage[self^.len..], bytes, bytes.len)
+        @memCopyN(self^.storage[self^.len..], input, input.len)
         self^.len = required
     }
 

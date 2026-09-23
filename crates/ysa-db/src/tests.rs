@@ -1,4 +1,6 @@
 mod checks;
+mod integers;
+mod nesting;
 mod source_limits;
 use std::sync::Arc;
 
@@ -43,6 +45,35 @@ use super::{
 
 mod effects;
 mod program_graph;
+
+#[test]
+fn comptime_assertion_reports_imported_sources_and_refreshes_capture_text() {
+    let mut db = Database::new();
+    let main = "helper :: @import(\"./helper.ysa\")\nmain :: proc(item: helper.Checked(0)) i32 { return item.value }";
+    let root = db.insert_source("src/main.ysa", main);
+    let source = "validate :: comptime proc(size: i32) bool {\n    @assert(size > 0, \"size must be positive\")\n    return true\n}\npub Checked :: comptime proc(size: i32) type {\n    _ = validate(size)\n    return struct { value: i32 }\n}";
+    let helper = db.insert_source("src/helper.ysa", source);
+    for condition in ["size > 0", "size  >  0"] {
+        db.update_source(helper, source.replace("size > 0", condition));
+        let diagnostics = db.full_diagnostics(root);
+        let diagnostic = diagnostics
+            .iter()
+            .find(|d| d.message.contains("assertion failed"))
+            .required();
+        assert_eq!(diagnostic.source_path.as_deref(), Some("src/helper.ysa"));
+        let report = &diagnostic.message;
+        for expected in [
+            format!("  {condition}\n"),
+            "size = 0 (at 2:13)".into(),
+            "at src/helper.ysa:2:5".into(),
+            "from src/helper.ysa:6:9".into(),
+            "from src/main.ysa:2:20".into(),
+        ] {
+            assert!(report.contains(&expected), "missing {expected}: {report}");
+        }
+        assert!(diagnostic.span.is_some());
+    }
+}
 
 #[test]
 fn default_database_initializes_the_source_catalog() {
@@ -107,7 +138,6 @@ fn exposes_parse_sema_and_mir_queries() {
             .generated_decls
             .is_empty()
     );
-    assert_eq!(db.typed_module(source_id).value.module.decls.len(), 2);
     assert_eq!(db.typed_module(source_id).value.module.decls.len(), 2);
     assert_eq!(db.typed_module(source_id).value.module.containers.len(), 2);
     assert_eq!(
@@ -1916,8 +1946,8 @@ fn resolves_imported_tag_values_and_matches() {
             main :: proc() i32 {
                 value := math.make_answer()
                 match value {
-                    .int |value| => {
-                        return value
+                    .int |integer| => {
+                        return integer
                     }
                     .empty => {
                         return 0

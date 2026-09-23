@@ -57,6 +57,33 @@ rule applies to nested declarations; private declarations are excluded from
 member completion and cross-module use produces a located diagnostic suggesting
 `pub`.
 
+## Names and scopes
+
+Shadowing is a language error. A declaration or binding cannot hide an enclosing name or reuse a name in its current scope.
+This rule always applies, including in build scripts, dependencies, unused procedures, unselected tests, and inactive branches.
+Generic definitions receive the check before specialization. No build setting can disable it.
+
+Module and container declarations are visible throughout their scope, including before their source position.
+Procedure parameters, local bindings, loop captures, match patterns, and catch captures all participate.
+Parameter names in procedure types and protocol signatures also participate.
+Declarations cannot reuse primitive type names, such as `u8`, `usize`, `bool`, or `Allocator`.
+A local initializer uses the surrounding scope before its new binding becomes visible.
+
+Each procedure, test, loop body, match arm, `defer` body, and `catch` body has a separate scope.
+Names can repeat in sibling scopes. Instance fields and tag variants require qualified access and do not introduce unqualified names.
+Loop labels use a separate namespace but cannot hide another enclosing loop label.
+Procedure, test, and `catch` boundaries start a new label scope.
+Assignment updates an existing binding and does not declare a new name.
+Diagnostics highlight the new declaration. For a source declaration, they also identify the original declaration's line and column in the same file.
+Primitive type names have no source declaration to identify.
+
+```ysa
+limit :: 10
+main :: proc() void {
+    limit :: 20 ; Error: shadows the module declaration.
+}
+```
+
 ## Evaluation order
 
 Expressions evaluate left to right. This includes call arguments, binary
@@ -64,9 +91,8 @@ operands, indexing operands, struct fields in source order, and allocation
 arguments. A place expression is resolved before the value assigned to it is
 evaluated.
 
-`&&` and `||` short-circuit. Only the selected `match` arm executes. `orelse`
-evaluates its right operand only for `none`; `catch` evaluates its block only
-for an error.
+Only the selected `match` arm executes. `orelse` evaluates its right operand
+only for `None`. `catch` evaluates its block only for an error.
 
 Procedure calls complete before the surrounding expression continues. YSA has
 no implicit asynchronous execution or hidden exception control flow.
@@ -187,10 +213,14 @@ Native and interpreter reports include the condition, message, source path,
 line, column, procedure, and captured values with their types.
 Columns count Unicode characters from one. The compiler resolves report text
 from the original source, including imported and generated procedures.
+Each capture ends with its expression location in that file, such as
+`index: u64 = 12 (at 2:13)` for the example above.
 
 The compiler captures variables, projections, and call results during normal
 evaluation. Each occurrence runs once, in the normal evaluation order.
-Skipped expressions are marked `<not evaluated>`.
+Repeated expressions have separate values and locations in evaluation order.
+Skipped expressions are marked `<not evaluated>` and retain their source locations.
+
 Pointer snapshots retain the pointer value. They do not copy the referenced
 storage. Slices show their length without reading their elements.
 Strings show up to 128 bytes of their contents at report time.
@@ -210,15 +240,18 @@ interrupt reporting before the exit request.
 
 The interpreter stops with a runtime error. Compile-time evaluation produces
 a located compiler diagnostic with captured names and values.
-Compile-time call labels currently use `callee(...)` instead of the original
-argument text. They do not yet include value types or skipped-expression entries.
+Compile-time reports preserve the original condition and call argument text.
+Each captured occurrence includes its source line and column, including skipped
+expressions. Compile-time captures do not yet include value types.
 
 Native traces contain the assertion frame and one caller return address.
 They explicitly report a partial trace. Full native unwinding and symbol lookup
 remain planned. Optimization can inline or remove caller frames, so the address
 does not always identify the immediate YSA caller.
 Interpreter and compile-time traces contain at most 32 frames.
-Imported interpreter frames and compile-time call sites use source byte offsets.
+Both show the assertion location and caller locations with source paths, lines,
+and Unicode character columns. Imported and generated procedures retain their
+original source locations. Reports use the source snapshot from compilation.
 
 Conditions permit ordinary procedure calls and their effects.
 Effect checks for predicates remain planned in the
@@ -269,6 +302,12 @@ compile-time execution, MIR, and native lowering.
 Slices contain a pointer and length. Unknown-length array views contain a
 pointer without a runtime length. Bounds checks are required when a length is
 available.
+
+Array indices, slice bounds, and allocation lengths accept integer types, including `usize` and `isize`.
+An inferred type follows the same rules as an explicit type.
+Fixed-array and slice indexing checks the bounds before a read, write, or address operation, including in release builds.
+Negative indices and indices at or beyond the length fail the check.
+Native bounds failures currently terminate through a target trap without a source report. Interpreter failures include the source location.
 
 A pointer is valid only while its allocation is live, correctly aligned, and
 large enough for the accessed type. Dereferencing null, dangling, misaligned,
@@ -375,6 +414,12 @@ Compile-time execution uses the same semantic types, control-flow rules, checked
 arithmetic, and failure behavior as runtime execution. It may perform only
 operations explicitly supported at compile time. Unsupported operations produce
 located diagnostics; they do not fall back to a second evaluator.
+
+Compile-time procedures support assignment to local bindings and struct fields.
+Assignments in a selected match arm update enclosing bindings. The usual mutability and type rules apply.
+Compile-time `orelse` evaluates its right operand only when its left operand is `None`.
+Array literals in compile-time procedures can initialize plain read-only slices (`[]T`) when every element has a compatible type.
+The interpreter owns these sequence values. This rule does not create runtime pointers or extend runtime array lifetimes.
 
 `@sizeOf(T)` and `@alignOf(T)` accept a single type argument and produce a
 `usize` constant describing the target layout of `T`. Both require a fully

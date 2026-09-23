@@ -37,6 +37,7 @@ pub(super) fn finish_lowered_function(
     Ok(MirFunction {
         name: proc.name.to_string(),
         canonical_path: proc.canonical_path.clone(),
+        source: None,
         export: export.map(|export| crate::MirExport {
             symbol: export.symbol.clone(),
             aliases: export
