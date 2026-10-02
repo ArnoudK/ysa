@@ -37,10 +37,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             return Ok(());
         }
         let continuation = self.branch_on_gc_registration("ffi_enter")?;
+        // Re-enter managed code while the unsafe borrow still excludes collection. Native
+        // allocation results are then safe to publish into typed roots before the next poll.
+        self.call_runtime_hook("ysa_gc_enter_managed", "ffi_enter_managed")?;
         if unsafe_borrow {
             self.call_runtime_hook("ysa_gc_end_unsafe_ffi", "ffi_end_unsafe")?;
         }
-        self.call_runtime_hook("ysa_gc_enter_managed", "ffi_enter_managed")?;
         self.finish_optional_transition(continuation)
     }
 

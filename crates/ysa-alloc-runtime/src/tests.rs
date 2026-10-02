@@ -7,18 +7,47 @@ use std::sync::{
 use std::thread;
 
 use super::{
-    SafepointContext, StackMapLocationKind, align_up, await_all_threads_parked,
-    current_safepoint_epoch, parse_stack_map_section, registered_thread_count, release_safepoint,
-    request_safepoint, ysa_gc_alloc_raw, ysa_gc_allocation_count, ysa_gc_begin_unsafe_ffi,
-    ysa_gc_end_unsafe_ffi, ysa_gc_enter_managed, ysa_gc_exit_managed, ysa_gc_mark_edge,
-    ysa_gc_register_current_thread, ysa_gc_registered_alignment_sum, ysa_gc_runtime_create,
-    ysa_gc_runtime_destroy, ysa_gc_safepoint_poll_impl, ysa_gc_stackmap_function_count,
-    ysa_gc_stackmap_record_count, ysa_gc_total_allocation_bytes, ysa_gc_unregister_current_thread,
+    SafepointContext, TraceVisitFn, await_all_threads_parked, current_safepoint_epoch,
+    registered_thread_count, release_safepoint, request_safepoint, ysa_gc_alloc_raw,
+    ysa_gc_allocation_count, ysa_gc_begin_unsafe_ffi, ysa_gc_end_unsafe_ffi, ysa_gc_enter_managed,
+    ysa_gc_exit_managed, ysa_gc_realloc_raw, ysa_gc_register_current_thread,
+    ysa_gc_registered_alignment_sum, ysa_gc_runtime_create, ysa_gc_runtime_destroy,
+    ysa_gc_safepoint_poll_impl, ysa_gc_total_allocation_bytes, ysa_gc_unregister_current_thread,
 };
 
 fn test_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
+}
+
+#[test]
+fn shutdown_cancels_collection_waiting_for_an_ffi_borrow() {
+    let runtime = Arc::new(super::GcRuntime::default());
+    match runtime.ffi_exclusion.lock() {
+        Ok(mut state) => state.unsafe_calls = 1,
+        Err(poisoned) => poisoned.into_inner().unsafe_calls = 1,
+    }
+    let started = Arc::new(Barrier::new(2));
+    let (finished, result) = std::sync::mpsc::channel();
+    let worker_runtime = Arc::clone(&runtime);
+    let worker_started = Arc::clone(&started);
+    let worker = thread::spawn(move || {
+        worker_started.wait();
+        let canceled = super::acquire_collection_permission(&worker_runtime).is_none();
+        finished
+            .send(canceled)
+            .unwrap_or_else(|error| panic!("cannot report shutdown result: {error}"));
+    });
+    started.wait();
+    super::stop_background_worker(&runtime);
+    assert_eq!(
+        result.recv_timeout(std::time::Duration::from_secs(1)),
+        Ok(true),
+        "shutdown must release the collection waiter without ending the FFI borrow",
+    );
+    worker
+        .join()
+        .unwrap_or_else(|_| panic!("collection waiter panicked"));
 }
 
 #[test]
@@ -266,126 +295,110 @@ fn active_barrier_shades_the_new_referent() {
     let runtime = create_runtime();
     let runtime_ref = super::runtime_from_handle(runtime);
     ysa_gc_register_current_thread(runtime);
+    let owner = ysa_gc_alloc_raw(runtime, 8, 8, None, 1);
     let child = ysa_gc_alloc_raw(runtime, 8, 8, None, 1);
+    let outside_child = ysa_gc_alloc_raw(runtime, 8, 8, None, 1);
     let mark_state = Arc::new(super::CollectorMarkState::new(super::with_allocations(
         runtime_ref,
         Clone::clone,
     )));
     super::publish_active_mark(runtime_ref, Arc::clone(&mark_state));
 
-    super::shade_active_edge(runtime_ref, child as usize);
+    let mut stack_slot = std::ptr::null_mut::<c_void>();
+    super::ysa_gc_write_barrier(std::ptr::from_mut(&mut stack_slot).cast(), outside_child);
+    super::ysa_gc_write_barrier(owner, child);
     super::clear_active_mark(runtime_ref);
     let marked = match mark_state.marked.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     assert_eq!(marked.len(), 1);
+    let child_id = mark_state
+        .address_index
+        .allocation_containing(child as usize)
+        .unwrap_or_else(|| panic!("child was not tracked"));
+    assert!(marked.contains(&child_id));
 
     ysa_gc_unregister_current_thread(runtime);
     destroy_runtime(runtime);
 }
 
 #[test]
-fn parses_stack_map_section_records() {
-    let _guard = match test_lock().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&[3, 0, 0, 0]);
-    bytes.extend_from_slice(&1u32.to_le_bytes());
-    bytes.extend_from_slice(&1u32.to_le_bytes());
-    bytes.extend_from_slice(&1u32.to_le_bytes());
-    bytes.extend_from_slice(&0x1000u64.to_le_bytes());
-    bytes.extend_from_slice(&0x80u64.to_le_bytes());
-    bytes.extend_from_slice(&1u64.to_le_bytes());
-    bytes.extend_from_slice(&42u64.to_le_bytes());
-    bytes.extend_from_slice(&99u64.to_le_bytes());
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&2u16.to_le_bytes());
-    bytes.push(0x3);
-    bytes.push(0);
-    bytes.extend_from_slice(&8u16.to_le_bytes());
-    bytes.extend_from_slice(&7u16.to_le_bytes());
-    bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&(-16i32).to_le_bytes());
-    bytes.push(0x5);
-    bytes.push(0);
-    bytes.extend_from_slice(&8u16.to_le_bytes());
-    bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&0i32.to_le_bytes());
-    bytes.resize(
-        align_up(bytes.len(), 8)
-            .unwrap_or_else(|error| panic!("test stack-map alignment failed: {error}")),
-        0,
-    );
-    bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&9u16.to_le_bytes());
-    bytes.push(0);
-    bytes.push(8);
-    bytes.resize(
-        align_up(bytes.len(), 8)
-            .unwrap_or_else(|error| panic!("test stack-map alignment failed: {error}")),
-        0,
-    );
-
-    let section = parse_stack_map_section(&bytes, 0)
-        .unwrap_or_else(|error| panic!("test stack map must parse: {error}"))
-        .unwrap_or_else(|| panic!("non-empty test stack map must produce a section"));
-    assert_eq!(section.functions.len(), 1);
-    assert_eq!(section.constants, vec![42]);
-    assert_eq!(section.functions[0].address, 0x1000);
-    assert_eq!(section.functions[0].stack_size, 0x80);
-    assert_eq!(section.functions[0].record_count, 1);
-    assert_eq!(section.records.len(), 1);
-    assert_eq!(section.records[0].instruction_offset, 16);
-    assert_eq!(section.records[0].locations.len(), 2);
-    assert_eq!(
-        section.records[0].locations[0].kind,
-        StackMapLocationKind::Indirect
-    );
-    assert_eq!(section.records[0].locations[0].dwarf_reg_num, 7);
-    assert_eq!(
-        section.records[0].locations[0].offset_or_small_constant,
-        -16
-    );
-    assert_eq!(
-        section.records[0].locations[1].kind,
-        StackMapLocationKind::ConstIndex
-    );
-}
-
-#[test]
-fn runtime_exposes_loaded_stack_map_counts() {
+fn realloc_keeps_the_old_allocation_during_a_concurrent_mark() {
     let _guard = match test_lock().lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     let runtime = create_runtime();
-    let _ = ysa_gc_stackmap_function_count(runtime);
-    let _ = ysa_gc_stackmap_record_count(runtime);
+    let runtime_ref = super::runtime_from_handle(runtime);
+    ysa_gc_register_current_thread(runtime);
+    assert!(ysa_gc_alloc_raw(runtime, 8, 0, None, 8).is_null());
+    assert!(ysa_gc_alloc_raw(runtime, 8, 3, None, 8).is_null());
+    let old = ysa_gc_alloc_raw(runtime, 8, 8, None, 8);
+    assert!(!old.is_null());
+    // SAFETY: the old allocation contains eight writable bytes.
+    unsafe { old.cast::<u8>().write_bytes(0x5a, 8) };
+    let mark_state = Arc::new(super::CollectorMarkState::new(super::with_allocations(
+        runtime_ref,
+        Clone::clone,
+    )));
+    let old_id = mark_state
+        .address_index
+        .allocation_containing(old as usize)
+        .unwrap_or_else(|| panic!("test old allocation is absent from the mark snapshot"));
+    super::publish_active_mark(runtime_ref, Arc::clone(&mark_state));
+
+    let new = ysa_gc_realloc_raw(runtime, old, 8, 16, 8, None, 16);
+    assert!(!new.is_null());
+    assert_ne!(new, old);
+    // SAFETY: both allocations remain live until collection, and the new buffer has 16 bytes.
+    unsafe {
+        assert_eq!(std::slice::from_raw_parts(new.cast::<u8>(), 8), &[0x5a; 8]);
+        assert_eq!(std::slice::from_raw_parts(old.cast::<u8>(), 8), &[0x5a; 8]);
+    }
+    let marked = match mark_state.marked.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    assert!(marked.contains(&old_id));
+    drop(marked);
+
+    let failed = ysa_gc_realloc_raw(runtime, old, 8, usize::MAX, 8, None, 16);
+    assert!(failed.is_null());
+    assert_eq!(ysa_gc_allocation_count(runtime), 2);
+    // SAFETY: a failed reallocation does not modify the old eight-byte allocation.
+    unsafe { assert_eq!(std::slice::from_raw_parts(old.cast::<u8>(), 8), &[0x5a; 8]) };
+    super::clear_active_mark(runtime_ref);
+    ysa_gc_unregister_current_thread(runtime);
     destroy_runtime(runtime);
 }
 
-unsafe extern "C" fn trace_single_edge(base: *mut c_void, count: usize, context: *mut c_void) {
+unsafe extern "C" fn trace_single_edge(
+    base: *mut c_void,
+    count: usize,
+    context: *mut c_void,
+    visit: TraceVisitFn,
+) {
     assert_eq!(count, 1);
     let field = base.cast::<*mut c_void>();
     // SAFETY: the test allocates the parent block with pointer-sized alignment and stores a
     // single child pointer in the first word before invoking the tracer.
     let child = unsafe { *field };
-    ysa_gc_mark_edge(context, child);
+    visit(context, child);
 }
 
-unsafe extern "C" fn trace_three_edges(base: *mut c_void, count: usize, context: *mut c_void) {
+unsafe extern "C" fn trace_three_edges(
+    base: *mut c_void,
+    count: usize,
+    context: *mut c_void,
+    visit: TraceVisitFn,
+) {
     assert_eq!(count, 1);
     let fields = base.cast::<*mut c_void>();
     for index in 0..3 {
         // SAFETY: randomized graph nodes are allocated as exactly three pointer-aligned fields.
         let child = unsafe { *fields.add(index) };
-        ysa_gc_mark_edge(context, child);
+        visit(context, child);
     }
 }
 

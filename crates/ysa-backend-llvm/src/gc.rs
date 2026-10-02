@@ -1,19 +1,11 @@
-use inkwell::{AddressSpace, values::PointerValue};
+use inkwell::AddressSpace;
 use ysa_mir::{MirFunction, MirModule, Operand, Rvalue, Statement, Terminator};
 use ysa_sema::{AllocatorKind, Type};
 
 use super::mir_struct_shape;
 
-pub(super) fn gc_address_space(gc_managed: bool) -> AddressSpace {
-    if gc_managed {
-        AddressSpace::from(1u16)
-    } else {
-        AddressSpace::default()
-    }
-}
-
-pub(super) fn points_into_gc_heap(ptr: PointerValue<'_>) -> bool {
-    ptr.get_type().get_address_space() == AddressSpace::from(1u16)
+pub(super) fn gc_address_space(_gc_managed: bool) -> AddressSpace {
+    AddressSpace::default()
 }
 
 pub(super) fn allocator_tag(kind: AllocatorKind) -> u64 {
@@ -61,7 +53,7 @@ fn terminator_uses_gc(terminator: &Terminator) -> bool {
 
 fn rvalue_uses_gc(value: &Rvalue) -> bool {
     match value {
-        Rvalue::Assert { .. } => false,
+        Rvalue::Assert { .. } | Rvalue::TypeTrace { .. } => false,
         Rvalue::Use { ty, operand, .. } => ty.uses_gc_managed_refs() || operand_uses_gc(operand),
         Rvalue::AtomicInit { .. }
         | Rvalue::AtomicLoad { .. }
@@ -92,7 +84,6 @@ fn rvalue_uses_gc(value: &Rvalue) -> bool {
         | Rvalue::InitGc { .. }
         | Rvalue::GcSpawn { .. }
         | Rvalue::GcJoin { .. } => true,
-        Rvalue::GcAllocator { gc, .. } | Rvalue::Collect { gc, .. } => operand_uses_gc(gc),
         Rvalue::Alloc {
             allocator_value,
             ty,
@@ -147,7 +138,9 @@ fn rvalue_uses_gc(value: &Rvalue) -> bool {
         } => {
             ty.uses_gc_managed_refs() || operand_uses_gc(object) || args.iter().any(operand_uses_gc)
         }
-        Rvalue::SliceIndex { .. } | Rvalue::SliceRange { .. } => slice_rvalue_uses_gc(value),
+        Rvalue::SliceIndex { .. } | Rvalue::SliceFromPtr { .. } | Rvalue::SliceRange { .. } => {
+            slice_rvalue_uses_gc(value)
+        }
     }
 }
 
@@ -159,6 +152,9 @@ fn slice_rvalue_uses_gc(value: &Rvalue) -> bool {
             index,
             ..
         } => element_ty.uses_gc_managed_refs() || operand_uses_gc(slice) || operand_uses_gc(index),
+        Rvalue::SliceFromPtr { ty, ptr, len, .. } => {
+            ty.uses_gc_managed_refs() || operand_uses_gc(ptr) || operand_uses_gc(len)
+        }
         Rvalue::SliceRange {
             ty,
             slice,
@@ -211,26 +207,14 @@ fn operand_uses_gc(operand: &Operand) -> bool {
 
 pub(super) fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
     match ty {
-        Type::Pointer {
-            gc_managed: true, ..
-        }
-        | Type::Slice {
-            gc_managed: true, ..
-        }
-        | Type::UnknownArray {
-            gc_managed: true, ..
-        } => true,
+        Type::Pointer { .. }
+        | Type::Slice { .. }
+        | Type::UnknownArray { .. }
+        | Type::String
+        | Type::Proc { .. }
+        | Type::DynamicProtocol(_) => true,
         Type::FixedArray { element, .. } => type_contains_gc_trace_edges(element, mir),
-        Type::Pointer {
-            gc_managed: false, ..
-        }
-        | Type::Slice {
-            gc_managed: false, ..
-        }
-        | Type::UnknownArray {
-            gc_managed: false, ..
-        }
-        | Type::Gc
+        Type::Gc
         | Type::Bool
         | Type::I8
         | Type::I16
@@ -245,7 +229,6 @@ pub(super) fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
         | Type::Flags { .. }
         | Type::F32
         | Type::F64
-        | Type::String
         | Type::ConstInt
         | Type::ConstFloat
         | Type::Unit
@@ -255,8 +238,6 @@ pub(super) fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
         | Type::Link
         | Type::LinkSet
         | Type::MemoryOrder
-        | Type::Proc { .. }
-        | Type::DynamicProtocol(_)
         | Type::Module(_)
         | Type::Unknown => false,
         Type::Atomic(inner) | Type::Option(inner) => type_contains_gc_trace_edges(inner, mir),
@@ -278,6 +259,14 @@ pub(super) fn type_contains_gc_trace_edges(ty: &Type, mir: &MirModule) -> bool {
                     .any(|field_ty| type_contains_gc_trace_edges(field_ty, mir))
             })
         }
+    }
+}
+
+pub(super) fn reference_pair_pointer_index(ty: &Type) -> Option<u32> {
+    match ty {
+        Type::DynamicProtocol(_) => Some(0),
+        Type::Slice { .. } | Type::String | Type::Proc { .. } => Some(1),
+        _ => None,
     }
 }
 

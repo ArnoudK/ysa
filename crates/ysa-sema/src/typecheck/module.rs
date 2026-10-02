@@ -204,7 +204,7 @@ fn resolve_struct_head(
         if let Some(origin) = generated_context.as_ref() {
             resolve_type_in_scope_with_module(
                 &mut field.ty,
-                origin.container,
+                origin.lexical_container,
                 heads,
                 origin.decl_table,
                 origin.module,
@@ -256,7 +256,7 @@ fn resolve_module_proc_head(
         |origin| {
             resolve_proc_head_types_with_module(
                 proc,
-                origin.container,
+                origin.lexical_container,
                 heads,
                 origin.decl_table,
                 origin.module,
@@ -396,7 +396,7 @@ fn normalize_analyzed_proc(
     if let Some(origin) = origin {
         normalize_proc_body_types_with_context(
             proc,
-            origin.container,
+            origin.lexical_container,
             heads,
             origin.decl_table,
             origin.module,

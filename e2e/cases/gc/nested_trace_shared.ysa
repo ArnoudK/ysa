@@ -1,0 +1,48 @@
+builtin :: @import("builtin")
+
+Choice :: tag { empty: void, pointer: ^mut i32, buffer: []mut i32 }
+
+Box :: struct {
+    child : ^mut i32,
+    values : []mut i32,
+    edges : [2]^mut i32,
+    choice : Choice,
+}
+
+make_boxes :: proc(alloc: builtin.Allocator) builtin.AllocationError![]mut Box {
+    @withGC()
+    child :: try alloc.alloc(i32, 1)
+    values :: try alloc.alloc(i32, 2)
+    boxes :: try alloc.alloc(Box, 2)
+    child[0] = 41
+    values[1] = 42
+    boxes[0] = Box.{
+        child: ^child[0],
+        values: values,
+        edges: [^child[0], ^child[0]],
+        choice: Choice.pointer{^child[0]},
+    }
+    boxes[1] = Box.{
+        child: ^child[0],
+        values: values,
+        edges: [^child[0], ^child[0]],
+        choice: Choice.buffer{values},
+    }
+    return boxes
+}
+
+pub run :: proc() i32 {
+    @withGC()
+    gc :: @createGC()
+    boxes :: make_boxes(gc.allocator()) catch |_| { return 1 }
+    first_collection :: gc.collect()
+    @assert(first_collection == 0)
+    @assert(boxes[0].child^ == 41)
+    @assert(boxes[1].values[1] == 42)
+    @assert(boxes[0].edges[1]^ == 41)
+    boxes[0].choice = Choice.empty{}
+    second_collection :: gc.collect()
+    @assert(second_collection == 0)
+    @assert(boxes[1].values[1] == 42)
+    return 0
+}

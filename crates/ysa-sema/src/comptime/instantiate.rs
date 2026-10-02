@@ -66,7 +66,7 @@ pub fn instantiate_proc_syntax_with_type_args(
     let mut arg_displays = Vec::with_capacity(type_args.len());
     for (name, ty) in type_args {
         locals.insert(name.clone(), ComptimeValue::Type(ty.clone()));
-        if let Some(syntax) = type_syntax_from_semantic_type(ty) {
+        if let Some(syntax) = type_syntax_from_semantic_type(ty, Span::new(0, 0)) {
             local_type_syntaxes.insert(name.clone(), syntax);
         }
         arg_displays.push(ty.display());
@@ -182,7 +182,12 @@ pub(super) fn instantiate_stmt_syntax(
             condition: instantiate_expr_syntax(&while_stmt.condition, frame),
             body: instantiate_block_syntax(&while_stmt.body, frame),
         }),
-        syntax::StmtSyntax::Defer { block, span } => syntax::StmtSyntax::Defer {
+        syntax::StmtSyntax::Defer {
+            block,
+            span,
+            error_only,
+        } => syntax::StmtSyntax::Defer {
+            error_only: *error_only,
             block: instantiate_block_syntax(block, frame),
             span: *span,
         },
@@ -246,6 +251,7 @@ pub(super) fn instantiate_type_syntax(
     frame: &ComptimeFrame,
 ) -> syntax::TypeSyntax {
     match ty {
+        syntax::TypeSyntax::Resolved { .. } => ty.clone(),
         syntax::TypeSyntax::Invalid { span } => syntax::TypeSyntax::Invalid { span: *span },
         syntax::TypeSyntax::Builtin { kind, span } => syntax::TypeSyntax::Builtin {
             kind: kind.clone(),
@@ -254,7 +260,7 @@ pub(super) fn instantiate_type_syntax(
         syntax::TypeSyntax::Named { name, span } => frame
             .locals
             .get(name)
-            .and_then(comptime_value_to_type_syntax)
+            .and_then(|value| comptime_value_to_type_syntax(value, *span))
             .or_else(|| frame.local_type_syntaxes.get(name).cloned())
             .unwrap_or_else(|| syntax::TypeSyntax::Named {
                 name: name.clone(),
@@ -455,7 +461,7 @@ pub(super) fn instantiate_expr_syntax(
         syntax::ExprSyntax::Name(name) => frame
             .locals
             .get(&name.name)
-            .and_then(comptime_value_to_expr_syntax)
+            .and_then(|value| comptime_value_to_expr_syntax(value, name.span))
             .unwrap_or_else(|| syntax::ExprSyntax::Name(name.clone())),
         syntax::ExprSyntax::Int(_, _)
         | syntax::ExprSyntax::Float(_, _)
@@ -618,46 +624,47 @@ fn instantiate_struct_value_expr(
     )
 }
 
-pub(super) fn comptime_value_to_expr_syntax(value: &ComptimeValue) -> Option<syntax::ExprSyntax> {
+pub(super) fn comptime_value_to_expr_syntax(
+    value: &ComptimeValue,
+    span: Span,
+) -> Option<syntax::ExprSyntax> {
     match value {
         ComptimeValue::Allocator(allocator) => {
             Some(syntax::ExprSyntax::InferredMember(syntax::NameExprSyntax {
                 name: allocator.display().trim_start_matches('.').to_string(),
-                span: Span::new(0, 0),
+                span,
             }))
         }
         ComptimeValue::Enum(value) => {
             Some(syntax::ExprSyntax::InferredMember(syntax::NameExprSyntax {
                 name: value.clone(),
-                span: Span::new(0, 0),
+                span,
             }))
         }
-        ComptimeValue::Int(value) => Some(syntax::ExprSyntax::Int(*value, Span::new(0, 0))),
-        ComptimeValue::Bool(value) => Some(syntax::ExprSyntax::Bool(*value, Span::new(0, 0))),
-        ComptimeValue::String(value) => {
-            Some(syntax::ExprSyntax::String(value.clone(), Span::new(0, 0)))
-        }
+        ComptimeValue::Int(value) => Some(syntax::ExprSyntax::Int(*value, span)),
+        ComptimeValue::Bool(value) => Some(syntax::ExprSyntax::Bool(*value, span)),
+        ComptimeValue::String(value) => Some(syntax::ExprSyntax::String(value.clone(), span)),
         ComptimeValue::Array(values) => Some(syntax::ExprSyntax::ArrayValue(
             values
                 .iter()
-                .map(comptime_value_to_expr_syntax)
+                .map(|value| comptime_value_to_expr_syntax(value, span))
                 .collect::<Option<Vec<_>>>()?,
-            Span::new(0, 0),
+            span,
         )),
         ComptimeValue::OptionNone => Some(syntax::ExprSyntax::Name(syntax::NameExprSyntax {
             name: "None".to_string(),
-            span: Span::new(0, 0),
+            span,
         })),
         ComptimeValue::OptionSome(value) => Some(syntax::ExprSyntax::Call(
             Box::new(syntax::ExprSyntax::Name(syntax::NameExprSyntax {
                 name: "Some".to_string(),
-                span: Span::new(0, 0),
+                span,
             })),
-            vec![comptime_value_to_expr_syntax(value)?],
-            Span::new(0, 0),
+            vec![comptime_value_to_expr_syntax(value, span)?],
+            span,
         )),
         ComptimeValue::ErrorOk(value) | ComptimeValue::ErrorErr(value) => {
-            comptime_value_to_expr_syntax(value)
+            comptime_value_to_expr_syntax(value, span)
         }
         ComptimeValue::Variant {
             name,
@@ -665,10 +672,10 @@ pub(super) fn comptime_value_to_expr_syntax(value: &ComptimeValue) -> Option<syn
             ..
         } => Some(syntax::ExprSyntax::InferredMember(syntax::NameExprSyntax {
             name: name.clone(),
-            span: Span::new(0, 0),
+            span,
         })),
         ComptimeValue::Type(_) => {
-            comptime_value_to_type_syntax(value).and_then(type_syntax_to_expr_syntax)
+            comptime_value_to_type_syntax(value, span).and_then(type_syntax_to_expr_syntax)
         }
         ComptimeValue::Unit
         | ComptimeValue::Link(_)
@@ -681,9 +688,12 @@ pub(super) fn comptime_value_to_expr_syntax(value: &ComptimeValue) -> Option<syn
     }
 }
 
-pub(super) fn comptime_value_to_type_syntax(value: &ComptimeValue) -> Option<syntax::TypeSyntax> {
+pub(super) fn comptime_value_to_type_syntax(
+    value: &ComptimeValue,
+    span: Span,
+) -> Option<syntax::TypeSyntax> {
     match value {
-        ComptimeValue::Type(ty) => type_syntax_from_semantic_type(ty),
+        ComptimeValue::Type(ty) => type_syntax_from_semantic_type(ty, span),
         _ => None,
     }
 }
@@ -729,20 +739,21 @@ pub(super) fn type_syntax_to_expr_syntax(ty: syntax::TypeSyntax) -> Option<synta
             args,
             span,
         )),
-        syntax::TypeSyntax::Invalid { .. }
+        syntax::TypeSyntax::Invalid { .. } => None,
+        syntax::TypeSyntax::Resolved { .. }
         | syntax::TypeSyntax::Slice { .. }
         | syntax::TypeSyntax::UnknownArray { .. }
         | syntax::TypeSyntax::FixedArray { .. }
         | syntax::TypeSyntax::Option { .. }
         | syntax::TypeSyntax::Pointer { .. }
         | syntax::TypeSyntax::ErrorUnion { .. }
-        | syntax::TypeSyntax::Proc { .. } => None,
+        | syntax::TypeSyntax::Proc { .. } => Some(syntax::ExprSyntax::Type(ty)),
     }
 }
 
 pub(super) fn type_syntax_from_comptime_value(value: &ComptimeValue) -> Option<syntax::TypeSyntax> {
     match value {
-        ComptimeValue::Type(ty) => type_syntax_from_semantic_type(ty),
+        ComptimeValue::Type(ty) => type_syntax_from_semantic_type(ty, Span::new(0, 0)),
         _ => None,
     }
 }
@@ -772,6 +783,7 @@ pub(super) fn type_syntax_from_comptime_expr_in_frame(
 
 pub(super) fn format_type_arg_syntax(ty: &syntax::TypeSyntax) -> String {
     match ty {
+        syntax::TypeSyntax::Resolved { binding, .. } => binding.name.to_string(),
         syntax::TypeSyntax::Builtin { kind, .. } => kind.name().to_string(),
         syntax::TypeSyntax::Named { name, .. } => name.clone(),
         syntax::TypeSyntax::Path { segments, .. } => display_syntax_path_segments(segments),

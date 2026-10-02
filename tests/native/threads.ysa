@@ -9,8 +9,8 @@ State :: struct {
 
 worker :: proc(raw: ^mut u8) ^mut u8 {
     gc :: @createGC()
-    live :: gc.allocator().create(i32)
-    live^ = 42
+    live :: gc.allocator().alloc(i32, 1) catch |_| { return raw }
+    live[0] = 42
     state : mut ^mut State = @ptrCast(^mut State, raw)
     std.sync.mutex_lock(state^.io, state^.mutex) catch |err| {
     return raw
@@ -23,7 +23,7 @@ worker :: proc(raw: ^mut u8) ^mut u8 {
     return raw
 }
     _ = gc.collect()
-    match live^ == 42 {
+    match live[0] == 42 {
         false => {
             @panic("worker lost its GC root")
         }
@@ -35,13 +35,19 @@ worker :: proc(raw: ^mut u8) ^mut u8 {
 
 main :: proc() i32 {
     gc :: @createGC()
-    live :: gc.allocator().alloc(i32, 128)
+    live :: gc.allocator().alloc(i32, 128) catch |_| { return 1 }
     live[64] = 42
-    alloc :: @createAlloc(.c_alloc)
+    backing :: std.mem.CBytesAllocator.{}
+    alloc :: backing.allocator()
     io :: std.io.sync()
+    mutex :: std.sync.mutex_create(alloc) catch |_| { return 1 }
+    condition :: std.sync.condition_create(alloc) catch |_| {
+        std.sync.mutex_destroy(alloc, mutex) catch |_| { return 1 }
+        return 1
+    }
     state : mut State = State.{
-    mutex: std.sync.mutex_create(alloc),
-    condition: std.sync.condition_create(alloc),
+    mutex: mutex,
+    condition: condition,
     io: io,
     ready: false,
 }
@@ -51,7 +57,7 @@ main :: proc() i32 {
     handle : mut std.thread.Handle = std.thread.Handle.{
     id: 0,
 }
-    result : i32 = gc.spawn(worker, @ptrCast(^mut u8, ^state), ^handle.id)
+    result : i32 = @gcSpawn(gc, worker, @ptrCast(^mut u8, ^state), ^handle.id)
     match result == 0 {
         true => {
         }

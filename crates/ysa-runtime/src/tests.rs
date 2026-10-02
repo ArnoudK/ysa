@@ -58,6 +58,26 @@ fn function_path(path: &str) -> CanonicalPath {
 }
 
 #[test]
+fn type_trace_metadata_retains_its_element_type() {
+    let source = "main :: proc() [*]u8 { return @typeTrace(?^mut i32) }";
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let value = run_main(&mir).required();
+    let RuntimeValue::Pointer(crate::RuntimePointer::TypeTrace(element)) = value else {
+        panic!("type metadata did not preserve its visitor entry point");
+    };
+    assert!(matches!(element.as_ref(), Type::Option(inner)
+        if matches!(inner.as_ref(), Type::Pointer { pointee, .. } if pointee.as_ref() == &Type::I32)));
+}
+
+#[test]
 fn assertion_captures_values_and_location() {
     let source = "main :: proc() i32 {\n    index : u64 = 12\n    count : u64 = 8\n    text : string = \"日本\" @assert(index + index < count, \"index must fit\")\n    return 0\n}\n";
     let parsed = parse(source);
@@ -844,41 +864,12 @@ fn run_main_executes_direct_proc_calls() {
 }
 
 #[test]
-fn run_main_executes_gc_allocations() {
-    let source = r"
-            main :: proc() i32 {
-                @withGC()
-                gc :: @createGC()
-                alloc :: gc.allocator()
-                single :: alloc.create(i32)
-                single^ = 7
-                many :: alloc.alloc(i32, 4)
-                head :: many.ptr
-                head[0] = 9
-                match many.len {
-                    4 => {
-                        return single^ + head[0] + 4
-                    }
-                    _ => {
-                        return 0
-                    }
-                }
-            }
-        ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-
-    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(20)));
-}
-
-#[test]
 fn run_main_executes_allocator_methods_on_values() {
     let source = r#"
             std :: @import("std")
 
             main :: proc() i32 {
-                c_alloc :: std.mem.c_allocator
+                c_alloc :: @createAlloc(.c_alloc)
                 raw :: c_alloc.alloc(i32, 2)
                 raw[0] = 3
                 single :: c_alloc.create(i32)
@@ -1081,94 +1072,12 @@ fn run_main_errors_on_extern_call() {
 }
 
 #[test]
-fn run_main_gc_collect_reclaims_unreachable_allocations() {
-    let source = r"
-            main :: proc() u64 {
-                @withGC()
-                gc :: @createGC()
-                alloc :: gc.allocator()
-                first := alloc.create(i32)
-                second := alloc.create(i32)
-                first = second
-                return gc.collect()
-            }
-        ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-
-    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(2)));
-}
-
-#[test]
-fn run_main_gc_collect_preserves_roots_across_calls() {
-    let source = r"
-            collect_inner :: proc() u64 {
-                @withGC()
-                gc :: @createGC()
-                alloc :: gc.allocator()
-                first := alloc.create(i32)
-                second := alloc.create(i32)
-                first = second
-                return gc.collect()
-            }
-
-            main :: proc() i32 {
-                @withGC()
-                gc :: @createGC()
-                keep := gc.allocator().create(i32)
-                keep^ = 41
-                collected : u64 = collect_inner()
-                match collected {
-                    2 => {
-                        return keep^ + 1
-                    }
-                    _ => {
-                        return 0
-                    }
-                }
-            }
-        ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-
-    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(42)));
-}
-
-#[test]
-fn run_main_infers_gc_enabled_for_nested_gc_helpers() {
-    let source = r"
-            make_value :: proc() i32 {
-                gc :: @createGC()
-                value := gc.allocator().create(i32)
-                value^ = 41
-                return value^
-            }
-
-            main :: proc() i32 {
-                return make_value() + 1
-            }
-        ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
-    );
-    let mir = lower_to_mir(&analysis.module).required();
-
-    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(42)));
-}
-
-#[test]
 fn run_main_executes_c_alloc_free() {
     let source = r#"
             std :: @import("std")
 
             main :: proc() i32 {
-                c_alloc :: std.mem.c_allocator
+                c_alloc :: @createAlloc(.c_alloc)
                 single :: c_alloc.create(i32)
                 single^ = 11
                 c_alloc.free(single)
@@ -1188,7 +1097,7 @@ fn run_main_executes_c_alloc_realloc() {
             std :: @import("std")
 
             main :: proc() i32 {
-                c_alloc :: std.mem.c_allocator
+                c_alloc :: @createAlloc(.c_alloc)
                 items := c_alloc.alloc(i32, 2)
                 head :: items.ptr
                 head[0] = 5
@@ -1205,34 +1114,12 @@ fn run_main_executes_c_alloc_realloc() {
 }
 
 #[test]
-fn run_main_executes_gc_realloc() {
-    let source = r"
-            main :: proc() i32 {
-                @withGC()
-                gc :: @createGC()
-                alloc :: gc.allocator()
-                items := alloc.alloc(i32, 2)
-                head :: items.ptr
-                head[0] = 5
-                items = alloc.realloc(items, 4)
-                grown_head :: items.ptr
-                return grown_head[0] + 4
-            }
-        ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-
-    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(9)));
-}
-
-#[test]
 fn run_main_reports_use_after_free_for_c_alloc_pointer() {
     let source = r#"
             std :: @import("std")
 
             main :: proc() i32 {
-                c_alloc :: std.mem.c_allocator
+                c_alloc :: @createAlloc(.c_alloc)
                 single :: c_alloc.create(i32)
                 single^ = 11
                 c_alloc.free(single)
@@ -1529,4 +1416,29 @@ fn assertion_formats_bounded_values_in_the_interpreter() {
         report.contains("Some(Some(Some(<depth limit>)))"),
         "{report}"
     );
+}
+
+#[test]
+fn pointer_backed_slice_checks_known_heap_bounds() {
+    for (length, expected) in [(2, None), (3, Some("slice length exceeds its allocation"))] {
+        let source = format!(
+            "main :: proc() i32 {{\n    allocator :: @createAlloc(.c_alloc)\n    bytes : mut []mut u8 = allocator.alloc(u8, 2)\n    bytes[1] = 27\n    view :: @sliceFromPtr(bytes.ptr, {length})\n    return @intCast(i32, view[1])\n}}\n"
+        );
+        let parsed = parse(&source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let analysis = analyze(&parsed.module);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let mir = lower_to_mir(&analysis.module).required();
+        match expected {
+            Some(message) => {
+                let error = run_main(&mir).required_error();
+                assert!(error.render(None).contains(message), "{error:?}");
+            }
+            None => assert_eq!(run_main(&mir).required(), RuntimeValue::Int(27)),
+        }
+    }
 }

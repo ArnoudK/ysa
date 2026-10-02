@@ -158,6 +158,7 @@ pub(super) enum ComptimeStructMemberIr {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ComptimeTypeIr {
+    Resolved(Type),
     Named(String),
     Call {
         callee: Vec<String>,
@@ -306,7 +307,7 @@ pub(super) struct ComptimeInstantiation {
     pub(super) container_id: ContainerId,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ComptimeInstantiations {
     entries: HashMap<(ModuleKey, InstantiationKey), ComptimeInstantiation>,
 }

@@ -1,0 +1,215 @@
+std :: @import("std")
+
+Faults :: struct {
+    backing : std.mem.Allocator,
+    calls : u64,
+    live : u64,
+    fail_at : u64,
+    allocator :: proc(self: ^mut Faults) std.mem.Allocator {
+        return std.mem.Allocator.{
+            context: @ptrCast(^mut u8, self),
+            alloc_fn: allocate,
+            realloc_fn: resize,
+            free_fn: release,
+        }
+    }
+}
+
+allocate :: proc(
+    context: ^mut u8,
+    count: u64,
+    layout: std.mem.Layout,
+    out: ^mut []mut u8,
+) bool {
+    faults :: @ptrCast(^mut Faults, context)
+    faults^.calls = faults^.calls + 1
+    match faults^.calls == faults^.fail_at {
+        true => {
+            return false
+        }
+        false => {
+        }
+    }
+    out^ = faults^.backing.alloc_layout(count, layout) catch |_| {
+        return false
+    }
+    faults^.live = faults^.live + 1
+    return true
+}
+
+resize :: proc(
+    context: ^mut u8,
+    values: []mut u8,
+    count: u64,
+    layout: std.mem.Layout,
+    out: ^mut []mut u8,
+) bool {
+    faults :: @ptrCast(^mut Faults, context)
+    faults^.calls = faults^.calls + 1
+    match faults^.calls == faults^.fail_at {
+        true => {
+            return false
+        }
+        false => {
+        }
+    }
+    out^ = faults^.backing.realloc_layout(values, count, layout) catch |_| {
+        return false
+    }
+    return true
+}
+
+release :: proc(
+    context: ^mut u8,
+    values: []mut u8,
+    layout: std.mem.Layout,
+) void {
+    faults :: @ptrCast(^mut Faults, context)
+    faults^.backing.free_layout(values, layout)
+    @assert(faults^.live > 0)
+    faults^.live = faults^.live - 1
+}
+
+check_error :: proc(err: std.io.Error) void {
+    match err {
+        .out_of_memory => {
+        }
+        _ => {
+            @assert(false, "expected allocation failure")
+        }
+    }
+}
+
+never_run :: proc(io_value: std.io.Io) std.io.Error!void {
+    @assert(false, "failed task construction must not start a worker")
+    return
+}
+
+never_produce :: proc(io_value: std.io.Io) std.io.Error!u64 {
+    @assert(false, "failed task construction must not start a worker")
+    return 0
+}
+
+pub run :: proc(backing: std.mem.Allocator) i32 {
+    faults : mut Faults = Faults.{
+        backing: backing,
+        calls: 0,
+        live: 0,
+        fail_at: 1,
+    }
+    alloc :: faults.allocator()
+    io_value :: std.io.sync()
+    while faults.fail_at <= 4 {
+        reader : mut std.io.buffers.BufferReader = std.io.buffer_reader("abc")
+        result :: std.io.transfers.read_all_alloc(std.io.buffers.BufferReader, io_value, ^reader, alloc, std.io.limits.unlimited())
+        match result {
+            .err |err| => {
+                check_error(err)
+            }
+            .ok |bytes| => {
+                alloc.free(u8, bytes)
+                @assert(false, "read must report the injected failure")
+            }
+        }
+        @assert(faults.calls == faults.fail_at)
+        @assert(faults.live == 0)
+        faults.calls = 0
+        faults.fail_at = faults.fail_at + 1
+    }
+    faults.fail_at = 0
+    reader : mut std.io.buffers.BufferReader = std.io.buffer_reader("abc")
+    bytes :: std.io.transfers.read_all_alloc(std.io.buffers.BufferReader, io_value, ^reader, alloc, std.io.limits.unlimited()) catch |_| {
+        return 1
+    }
+    @assert(std.bytes.equal(bytes, "abc"))
+    alloc.free(u8, bytes)
+    @assert(faults.live == 0)
+    faults.calls = 0
+    empty_reader : mut std.io.buffers.BufferReader = std.io.buffer_reader("abc")
+    empty :: std.io.transfers.read_all_alloc(std.io.buffers.BufferReader, io_value, ^empty_reader, alloc, std.io.limits.limited(0)) catch |_| {
+        return 2
+    }
+    @assert(empty.len == 0)
+    @assert(faults.calls == 1)
+    alloc.free(u8, empty)
+    @assert(faults.live == 0)
+    threaded :: std.io.threaded(alloc)
+    faults.fail_at = 1
+    while faults.fail_at <= 2 {
+        faults.calls = 0
+        result :: threaded.async(never_run)
+        match result {
+            .err |err| => {
+                check_error(err)
+            }
+            .ok |_| => {
+                @assert(false, "task must report allocation failure")
+            }
+        }
+        @assert(faults.calls == faults.fail_at)
+        @assert(faults.live == 0)
+        faults.fail_at = faults.fail_at + 1
+    }
+    faults.fail_at = 1
+    while faults.fail_at <= 3 {
+        faults.calls = 0
+        result :: std.io.async_value(threaded, u64, never_produce)
+        match result {
+            .err |err| => {
+                check_error(err)
+            }
+            .ok |_| => {
+                @assert(false, "value task must report allocation failure")
+            }
+        }
+        @assert(faults.calls == faults.fail_at)
+        @assert(faults.live == 0)
+        faults.fail_at = faults.fail_at + 1
+    }
+    faults.fail_at = 1
+    while faults.fail_at <= 3 {
+        faults.calls = 0
+        result :: std.process.run_shell(io_value, alloc, "exit 0")
+        match result {
+            .err |err| => {
+                match err {
+                    .out_of_memory => {}
+                    _ => { @assert(false, "shell argument allocation must fail") }
+                }
+            }
+            .ok |_| => { @assert(false, "shell must not start") }
+        }
+        @assert(faults.calls == faults.fail_at)
+        @assert(faults.live == 0)
+        faults.fail_at = faults.fail_at + 1
+    }
+    faults.fail_at = 1
+    while faults.fail_at <= 2 {
+        faults.calls = 0
+        mutex_result :: std.sync.mutex_create(alloc)
+        match mutex_result {
+            .err |err| => {
+                @assert(faults.fail_at == 1)
+                match err { .out_of_memory => {} _ => { @assert(false) } }
+            }
+            .ok |mutex| => {
+                @assert(faults.fail_at == 2)
+                condition_result :: std.sync.condition_create(alloc)
+                match condition_result {
+                    .err |err| => {
+                        match err { .out_of_memory => {} _ => { @assert(false) } }
+                    }
+                    .ok |condition| => {
+                        std.sync.condition_destroy(alloc, condition)
+                        @assert(false, "condition allocation must fail")
+                    }
+                }
+                std.sync.mutex_destroy(alloc, mutex) catch |_| { return 3 }
+            }
+        }
+        @assert(faults.calls == faults.fail_at)
+        @assert(faults.live == 0)
+        faults.fail_at = faults.fail_at + 1
+    }
+    return 0
+}

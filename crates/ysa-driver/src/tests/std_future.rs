@@ -479,7 +479,7 @@ fn builds_and_runs_imported_std_io_threaded_future_task() {
                         false => { return 3 }
                     }
                     alloc :: @createAlloc(.c_alloc)
-                    io_value :: std.io.threaded(alloc)
+                    io_value :: std.io.threaded(std.mem.default_allocator())
                     future : mut std.io.TaskFuture = io_value.async(noop) catch |err| {
                         return 1
                     }
@@ -535,7 +535,7 @@ fn builds_and_runs_imported_std_io_threaded_task_cancellation_point() {
 
                 main :: proc() u8 {
                     alloc :: @createAlloc(.c_alloc)
-                    io_value :: std.io.threaded(alloc)
+                    io_value :: std.io.threaded(std.mem.default_allocator())
                     future : mut std.io.TaskFuture = io_value.concurrent(wait_for_cancel) catch |err| {
                         return 1
                     }
@@ -584,7 +584,7 @@ fn builds_and_runs_imported_std_io_threaded_future_task_errors() {
 
                 main :: proc() u8 {
                     alloc :: @createAlloc(.c_alloc)
-                    io_value :: std.io.threaded(alloc)
+                    io_value :: std.io.threaded(std.mem.default_allocator())
                     future : mut std.io.TaskFuture = io_value.async(fail_task) catch |err| {
                         return 1
                     }
@@ -637,7 +637,7 @@ fn builds_and_runs_imported_std_io_threaded_typed_future_task() {
 
                 main :: proc() u8 {
                     alloc :: @createAlloc(.c_alloc)
-                    io_value :: std.io.threaded(alloc)
+                    io_value :: std.io.threaded(std.mem.default_allocator())
                     future : mut std.io.Future(u8) = std.io.concurrent_value(io_value, u8, produce) catch |err| {
                         return 1
                     }
@@ -683,7 +683,7 @@ fn builds_and_runs_imported_std_io_threaded_group_tasks() {
 
                 main :: proc() u8 {
                     alloc :: @createAlloc(.c_alloc)
-                    io_value :: std.io.threaded(alloc)
+                    io_value :: std.io.threaded(std.mem.default_allocator())
                     group : mut std.io.Group = std.io.group()
                     io_value.group_async(^group, noop) catch |err| {
                         return 1
@@ -740,7 +740,7 @@ fn builds_and_runs_imported_std_io_threaded_group_task_errors() {
 
                 main :: proc() u8 {
                     alloc :: @createAlloc(.c_alloc)
-                    io_value :: std.io.threaded(alloc)
+                    io_value :: std.io.threaded(std.mem.default_allocator())
                     group : mut std.io.Group = std.io.group()
                     io_value.group_async(^group, fail_task) catch |err| {
                         return 1

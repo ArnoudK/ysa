@@ -38,7 +38,7 @@ pub main :: proc() i32 {
     }
     state : mut State = State.{port: port}
     handle : mut u64 = 0
-    spawn_status :: gc.spawn(client, @ptrCast(^mut u8, ^state), ^handle)
+    spawn_status :: @gcSpawn(gc, client, @ptrCast(^mut u8, ^state), ^handle)
     match spawn_status == 0 {
         true => {}
         false => {

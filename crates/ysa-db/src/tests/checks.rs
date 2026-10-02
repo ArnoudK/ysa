@@ -16,6 +16,64 @@ fn script(enabled: bool) -> String {
     )
 }
 
+#[test]
+fn assertion_conditions_follow_calls_and_keep_original_locations() {
+    let mut db = Database::new();
+    let main = "lib :: @import(\"./lib.ysa\")\nmain :: proc() void { number : mut i32 = 0 @assert(lib.read(1)) @assert(lib.change(^number)) }";
+    let helper = "pub read :: proc(value: i32) bool { return value > 0 }\npub change :: proc(value: ^mut i32) bool { return change_inner(value) }\nchange_inner :: proc(value: ^mut i32) bool { value^ = 1 return true }";
+    let root = db.insert_source("src/main.ysa", main);
+    db.insert_source("src/lib.ysa", helper);
+    let diagnostics = db.mir_diagnostics(root);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic.source_path.as_deref(), Some("src/main.ysa"));
+    assert_eq!(
+        &main[diagnostic.span.required().start..diagnostic.span.required().end],
+        "lib.change(^number)"
+    );
+    assert!(
+        diagnostic.message.contains("writes through a reference"),
+        "{diagnostic:?}"
+    );
+    assert!(
+        diagnostic.message.contains("change_inner"),
+        "{diagnostic:?}"
+    );
+    assert_eq!(diagnostics, db.full_diagnostics(root));
+}
+
+#[test]
+fn assertion_conditions_reject_unknown_and_volatile_effects_but_allow_atomic_reads() {
+    let cases = [
+        (
+            "abs :: @extern(.c, \"abs\", proc(value: i32) i32)\nmain :: proc() void { @assert(abs(1) > 0) }",
+            Some("native call with unknown effects"),
+        ),
+        (
+            "main :: proc() void { value : bool = true p : ^bool = ^value @assert(@volatileLoad(p)) }",
+            Some("reads volatile state"),
+        ),
+        (
+            "main :: proc() void { value : @atomic(bool) = @atomicInit(bool, true) @assert(@atomicLoad(^value, .acquire)) }",
+            None,
+        ),
+    ];
+    for (source, expected) in cases {
+        let mut db = Database::new();
+        let root = db.insert_source("main.ysa", source);
+        let diagnostics = db.mir_diagnostics(root);
+        match expected {
+            Some(reason) => assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.message.contains(reason) && d.span.is_some()),
+                "{diagnostics:?}"
+            ),
+            None => assert!(diagnostics.is_empty(), "{diagnostics:?}"),
+        }
+    }
+}
+
 fn project() -> Result<PathBuf, Box<dyn Error>> {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let path = std::env::temp_dir().join(format!("ysa-policy-{}-{nonce}", std::process::id()));

@@ -6,6 +6,13 @@ use super::{
 };
 
 impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
+    pub(super) fn declare_runtime_gc_roots(&mut self) {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let signature = self.context.void_type().fn_type(&[ptr.into()], false);
+        self.declare_cached_function("ysa_gc_root_push", signature, true);
+        self.declare_cached_function("ysa_gc_root_pop", signature, true);
+    }
+
     pub(super) fn module_uses_gc(&self) -> bool {
         module_uses_gc(self.mir)
     }
@@ -364,15 +371,6 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         Ok(())
     }
 
-    pub(super) fn declare_runtime_gc_mark_edge(&mut self) {
-        let ptr_ty = self.context.ptr_type(AddressSpace::default());
-        let fn_type = self
-            .context
-            .void_type()
-            .fn_type(&[ptr_ty.into(), ptr_ty.into()], false);
-        self.declare_cached_function("ysa_gc_mark_edge", fn_type, true);
-    }
-
     pub(super) fn gc_trace_callback_ptr(
         &self,
         ty: &Type,
@@ -412,11 +410,10 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
 
     pub(super) fn declare_runtime_gc_write_barrier(&mut self) {
         let raw_ptr = self.context.ptr_type(AddressSpace::default());
-        let gc_ptr = self.context.ptr_type(AddressSpace::from(1u16));
         let fn_type = self
             .context
             .void_type()
-            .fn_type(&[raw_ptr.into(), gc_ptr.into()], false);
+            .fn_type(&[raw_ptr.into(), raw_ptr.into()], false);
         self.declare_cached_function("ysa_gc_write_barrier", fn_type, true);
     }
 

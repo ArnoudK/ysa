@@ -198,6 +198,8 @@ pub struct RuntimeSlice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Runtime alternatives for `RuntimePointer`.
 pub enum RuntimePointer {
+    /// Opaque entry point for a type's reference visitor. It has no readable data bytes.
+    TypeTrace(std::sync::Arc<ysa_sema::Type>),
     /// The `Dangling` alternative.
     Dangling,
     /// Immutable pointer into the owned bytes of an interpreted string value.

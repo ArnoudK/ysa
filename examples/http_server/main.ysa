@@ -6,7 +6,7 @@ pub main :: proc() i32 {
     listener : mut std.net.TcpListener = std.net.listen_tcp(io, std.net.any_ipv4, 8080, 16) catch |err| {
         return 1
     }
-    status :: server.serve_one(^listener, io, std.mem.c_allocator)
+    status :: server.serve_one(^listener, io, std.mem.default_allocator())
     listener.close(io) catch |err| {
         return 2
     }

@@ -2,6 +2,8 @@ dns :: @import("../dns.ysa")
 
 env :: @import("../env.ysa")
 
+mem :: @import("../mem.ysa")
+
 io :: @import("../io.ysa")
 
 net :: @import("../net.ysa")
@@ -38,7 +40,8 @@ test "std system wrappers expose process, terminal, and DNS behavior" {
             }
         }
     }
-    @assert(raw_mode_rejects_invalid_fd(io_value))
+    raw_mode_rejected :: raw_mode_rejects_invalid_fd(io_value)
+    @assert(raw_mode_rejected)
     localhost :: dns.resolve_ipv4(io_value, "localhost") catch |_| {
         @assert(false)
         return
@@ -48,7 +51,8 @@ test "std system wrappers expose process, terminal, and DNS behavior" {
 
 test "std.env sets, gets, and removes values in the isolated test process" {
     io_value :: io.sync()
-    alloc :: @createAlloc(.c_alloc)
+    backing :: mem.CBytesAllocator.{}
+    alloc :: backing.allocator()
     name : string = "YSA_STD_NATIVE_TEST_VALUE"
     env.set(io_value, name, "present", true) catch |_| {
         @assert(false)
@@ -61,7 +65,7 @@ test "std.env sets, gets, and removes values in the isolated test process" {
     match loaded {
         .found |value| => {
             @assert(value.len == 7)
-            alloc.free(value)
+            alloc.free_bytes(value, 1)
         }
         .missing => {
             @assert(false)

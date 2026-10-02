@@ -1,3 +1,4 @@
+mem :: @import("../mem.ysa")
 queues :: @import("../queue.ysa")
 
 assert_value :: proc(
@@ -15,15 +16,16 @@ assert_value :: proc(
 }
 
 test "std.queue preserves FIFO order through wrap and growth" {
-    values : mut queues.Queue(i32) = queues.Queue(i32).init(@createAlloc(.c_alloc))
-    values.push(10)
-    values.push(20)
+    backing :: mem.CBytesAllocator.{}
+    values : mut queues.Queue(i32) = queues.Queue(i32).init()
+    values.push(backing.allocator(), 10) catch |_| { @assert(false, "allocation failed") return }
+    values.push(backing.allocator(), 20) catch |_| { @assert(false, "allocation failed") return }
     assert_value(values.pop(), 10)
-    values.push(30)
-    values.push(40)
+    values.push(backing.allocator(), 30) catch |_| { @assert(false, "allocation failed") return }
+    values.push(backing.allocator(), 40) catch |_| { @assert(false, "allocation failed") return }
     assert_value(values.pop(), 20)
-    values.push(50)
-    values.push(60)
+    values.push(backing.allocator(), 50) catch |_| { @assert(false, "allocation failed") return }
+    values.push(backing.allocator(), 60) catch |_| { @assert(false, "allocation failed") return }
     assert_value(values.pop(), 30)
     assert_value(values.pop(), 40)
     assert_value(values.pop(), 50)
@@ -35,5 +37,5 @@ test "std.queue preserves FIFO order through wrap and growth" {
         None => {
         }
     }
-    values.deinit()
+    values.deinit(backing.allocator())
 }

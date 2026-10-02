@@ -268,147 +268,6 @@ fn emits_a_runtime_guard_for_dynamic_shift_counts() {
 }
 
 #[test]
-fn emits_gc_allocation_statepoints() {
-    let source = r"
-            bump :: proc() i32 {
-                @withGC()
-                return 1
-            }
-
-            main :: proc() i32 {
-                @withGC()
-                gc :: @createGC()
-                single :: gc.allocator().create(i32)
-                single^ = 7
-                extra :: bump()
-                return single^ + extra
-            }
-        ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-    let options = CodegenOptions {
-        optimize: true,
-        ..CodegenOptions::default()
-    };
-    let ir = emit_llvm_ir(&mir, &options).required();
-    let statepoint_count = ir.matches("llvm.experimental.gc.statepoint").count()
-        + ir.matches("llvm.gc.statepoint").count();
-
-    assert!(ir.contains("gc \"statepoint-example\""), "{ir}");
-    assert!(ir.contains("addrspace(1)"), "{ir}");
-    assert!(
-        ir.contains("declare ptr @ysa_gc_alloc_raw(ptr, i64, i64, ptr, i64)"),
-        "{ir}"
-    );
-    assert!(ir.contains("declare ptr @ysa_gc_runtime_create()"), "{ir}");
-    assert!(
-        ir.contains("declare void @ysa_gc_runtime_destroy(ptr)"),
-        "{ir}"
-    );
-    assert!(
-        ir.contains("declare void @ysa_gc_register_current_thread(ptr)"),
-        "{ir}"
-    );
-    assert!(
-        ir.contains("declare void @ysa_gc_unregister_current_thread(ptr)"),
-        "{ir}"
-    );
-    assert!(
-        ir.contains("call void @ysa_gc_register_current_thread(ptr %gc_runtime_create)"),
-        "{ir}"
-    );
-    assert!(
-        ir.contains("call void @ysa_gc_unregister_current_thread(ptr %gc_runtime_create)"),
-        "{ir}"
-    );
-    assert!(
-        ir.contains("gc.statepoint") || ir.contains("experimental.gc.statepoint"),
-        "{ir}"
-    );
-    assert!(ir.contains("@\"<memory>::bump\""), "{ir}");
-    assert!(statepoint_count >= 2, "{ir}");
-}
-
-#[test]
-fn keeps_loop_carried_gc_slice_live_across_allocations() {
-    let source = include_str!("../../../e2e/cases/gc/concurrent_stress.ysa");
-    let analysis = analyze(&parse(source).module);
-    assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
-    );
-    let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(
-        &mir,
-        &CodegenOptions {
-            optimize: true,
-            ..CodegenOptions::default()
-        },
-    )
-    .required();
-    let allocation_statepoints = ir
-        .lines()
-        .filter(|line| line.contains("gc.statepoint") && line.contains("@ysa_gc_alloc"))
-        .collect::<Vec<_>>();
-
-    assert!(allocation_statepoints.len() >= 2, "{ir}");
-    assert!(
-        allocation_statepoints
-            .iter()
-            .any(|line| line.contains("\"gc-live\"(ptr addrspace(1)")),
-        "{ir}"
-    );
-    assert!(ir.contains("gc.relocate.p1"), "{ir}");
-}
-
-#[test]
-fn gc_modules_keep_stack_maps_for_non_gc_call_frames() {
-    let source = r"
-            bump :: proc() i32 {
-                return 1
-            }
-
-            main :: proc() i32 {
-                @withGC()
-                gc :: @createGC()
-                single :: gc.allocator().create(i32)
-                single^ = 7
-                extra :: bump()
-                return single^ + extra
-            }
-        ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-    let options = CodegenOptions {
-        optimize: true,
-        ..CodegenOptions::default()
-    };
-    let ir = emit_llvm_ir(&mir, &options).required();
-
-    assert!(
-        ir.contains("define noundef i32 @\"<memory>::bump\"()"),
-        "{ir}"
-    );
-    let bump = ir
-        .lines()
-        .find(|line| line.contains("define noundef i32 @\"<memory>::bump\"()"))
-        .unwrap_or_else(|| panic!("missing bump definition:\n{ir}"));
-    assert!(bump.contains("gc \"statepoint-example\""), "{bump}");
-    assert!(
-        ir.contains("call void @ysa_gc_register_current_thread(ptr %gc_runtime_create)"),
-        "{ir}"
-    );
-    assert!(
-        ir.contains("call void @ysa_gc_unregister_current_thread(ptr %gc_runtime_create)"),
-        "{ir}"
-    );
-    assert!(!ir.contains("gc.result.i32"), "{ir}");
-}
-
-#[test]
 fn gc_functions_exit_around_native_calls() {
     let source = r#"
             native_value :: @extern(.c, "native_value", proc() i32)
@@ -434,10 +293,7 @@ fn gc_functions_exit_around_native_calls() {
 
     assert!(ir.contains("ysa_gc_exit_managed"), "{ir}");
     assert!(ir.contains("ysa_gc_enter_managed"), "{ir}");
-    assert!(
-        ir.matches("llvm.experimental.gc.statepoint").count() >= 2,
-        "{ir}"
-    );
+    assert!(ir.contains("ysa_gc_safepoint_poll"), "{ir}");
 }
 
 #[test]
@@ -529,132 +385,6 @@ fn leaves_runtime_gc_thread_hooks_out_of_non_gc_modules() {
 }
 
 #[test]
-fn emits_llvm_ir_for_gc_collect_calls() {
-    let source = r"
-            main :: proc() u64 {
-                @withGC()
-                gc :: @createGC()
-                alloc :: gc.allocator()
-                live :: alloc.create(i32)
-                dead :: alloc.create(i32)
-                live^ = 7
-                dead = live
-                return gc.collect()
-            }
-        ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-    let options = CodegenOptions {
-        optimize: true,
-        ..CodegenOptions::default()
-    };
-    let ir = emit_llvm_ir(&mir, &options).required();
-
-    assert!(ir.contains("declare i64 @ysa_gc_collect(ptr)"), "{ir}");
-    assert!(ir.contains("@ysa_gc_collect"), "{ir}");
-    assert!(
-        ir.contains("gc.statepoint") || ir.contains("experimental.gc.statepoint"),
-        "{ir}"
-    );
-    assert!(
-        ir.contains("gc.relocate") || ir.contains("experimental.gc.relocate"),
-        "{ir}"
-    );
-    assert!(
-        !ir.contains("i64 2882400000, i32 0, ptr elementtype(i64 ()) @ysa_gc_collect"),
-        "{ir}"
-    );
-}
-
-#[test]
-fn skips_write_barrier_for_stack_local_gc_pointer_assignments() {
-    let source = r"
-            main :: proc() i32 {
-                @withGC()
-                gc :: @createGC()
-                alloc :: gc.allocator()
-                first :: alloc.create(i32)
-                second :: alloc.create(i32)
-                first^ = 7
-                second = first
-                gc.collect()
-                return second^
-            }
-        ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-    let options = CodegenOptions {
-        optimize: true,
-        ..CodegenOptions::default()
-    };
-    let ir = emit_llvm_ir(&mir, &options).required();
-
-    assert!(
-        ir.contains("gc.relocate") || ir.contains("experimental.gc.relocate"),
-        "{ir}"
-    );
-    assert!(!ir.contains("call void @ysa_gc_write_barrier"), "{ir}");
-}
-
-#[test]
-fn optimized_gc_collect_preserves_live_slice_root_metadata() {
-    let source = r"
-            main :: proc() i32 {
-                @withGC()
-                gc :: @createGC()
-                live :: gc.allocator().alloc(i32, 8)
-                live[7] = 7
-                _ = gc.collect()
-                return live[7]
-            }
-        ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(
-        &mir,
-        &CodegenOptions {
-            optimize: true,
-            ..CodegenOptions::default()
-        },
-    )
-    .required();
-
-    assert!(ir.contains("gc-live"), "{ir}");
-}
-
-#[test]
-fn gc_realloc_result_remains_live_across_a_nested_safepoint() {
-    let source = r"
-            inner :: proc() u64 {
-                @withGC()
-                gc :: @createGC()
-                return gc.collect()
-            }
-
-            main :: proc() i32 {
-                @withGC()
-                gc :: @createGC()
-                values := gc.allocator().alloc(i32, 2)
-                values = gc.allocator().realloc(values, 4)
-                _ = inner()
-                return values[0]
-            }
-        ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
-    assert!(
-        ir.lines()
-            .any(|line| line.contains("@\"<memory>::inner\"") && line.contains("gc-live")),
-        "{ir}"
-    );
-}
-
-#[test]
 fn lowers_gc_enabled_functions_without_gc_allocations() {
     let source = r"
             main :: proc() i32 {
@@ -680,87 +410,27 @@ fn lowers_gc_enabled_functions_without_gc_allocations() {
 }
 
 #[test]
-fn emits_gc_trace_helpers_for_nested_gc_fields() {
-    let node_ty = aggregate("Node");
-    let node_ptr_ty = Type::Pointer {
-        pointee: Arc::new(node_ty.clone()),
-        mutable: true,
-        gc_managed: true,
-        allocator: Some(ysa_sema::AllocatorKind::Gc),
-    };
-    let mut structs = MirStructTable::new();
-    structs.insert(
-        ysa_sema::ModuleKey::SourcePath("test.ysa".to_string().into()),
-        DeclId(1),
-        ysa_mir::MirStruct {
-            name: "Node".to_string(),
-            kind: ysa_mir::MirAggregateKind::Struct,
-            field_names: vec!["child".to_string()],
-            field_types: vec![Type::Pointer {
-                pointee: Arc::new(Type::I32),
-                mutable: true,
-                gc_managed: true,
-                allocator: Some(ysa_sema::AllocatorKind::Gc),
-            }],
-        },
-    );
-    let module = MirModule {
-        source_path: Some("test.ysa".to_string()),
-        line_starts: vec![0],
-        structs,
-        functions: vec![MirFunction {
-            name: "main".to_string(),
-            canonical_path: function_path("test.ysa::main"),
-            source: None,
-            export: None,
-            gc_enabled: true,
-            param_count: 0,
-            locals: vec![Local {
-                name: "node".to_string(),
-                definition_span: None,
-                ty: node_ptr_ty.clone(),
-                mutable: false,
-            }],
-            blocks: vec![BasicBlock {
-                id: BasicBlockId(0),
-                statements: vec![Statement::Assign {
-                    source: SourceInfo {
-                        span: ysa_diagnostics::Span::new(0, 0),
-                    },
-                    target: Place {
-                        local: LocalId(0),
-                        projections: PlaceProjections::new(),
-                    },
-                    value: Rvalue::Alloc {
-                        source: SourceInfo {
-                            span: ysa_diagnostics::Span::new(0, 0),
-                        },
-                        allocator_value: Operand::Const(Constant::Allocator(
-                            ysa_sema::AllocatorKind::Gc,
-                        )),
-                        ty: node_ptr_ty,
-                        element_ty: node_ty,
-                        count: Operand::Const(Constant::Int(1)),
-                    },
-                }],
-                terminator: Terminator::Return {
-                    source: None,
-                    value: Some(Operand::Const(Constant::Int(0))),
-                },
-            }],
-            return_type: Type::I32,
-        }],
-        global_asm: Vec::new(),
-    };
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
-
+fn large_fixed_arrays_have_bounded_trace_code() {
+    let source = "main :: proc() [*]u8 { return @typeTrace([1000000]^mut i32) }";
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let analysis = analyze(&parsed.module);
     assert!(
-        ir.contains("declare void @ysa_gc_mark_edge(ptr, ptr)"),
-        "{ir}"
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
     );
-    assert!(ir.contains("define void @ysa_gc_trace_"), "{ir}");
-    assert!(ir.contains("call void @ysa_gc_mark_edge"), "{ir}");
-    assert!(ir.contains("ptr nonnull @ysa_gc_trace_"), "{ir}");
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    assert!(
+        ir.len() < 50_000,
+        "array length must not expand the trace code"
+    );
+    assert!(ir.contains("i64 1000000"), "{ir}");
+    assert!(
+        !ir.contains("ysa_gc_alloc"),
+        "type metadata must not require GC"
+    );
 }
 
 #[test]
@@ -1831,46 +1501,5 @@ fn native_calls_preserve_declared_integer_widths_across_call_sites() {
         .required();
         assert!(ir.contains("declare i32 @native_widths(i32, i16)"), "{ir}");
         assert!(ir.contains("call i32 @native_widths(i32 0, i16 1)"), "{ir}");
-    }
-}
-
-#[test]
-fn gc_calls_through_native_helpers_support_aggregate_results() {
-    let source = r#"
-        abs :: @extern(.c, "abs", proc(value: i32) i32)
-        Result :: struct { first: i32, second: i64, third: i64 }
-        helper :: proc(value: i32) Result {
-            return Result.{first: abs(value), second: 2, third: 3}
-        }
-        main :: proc() i32 {
-            @withGC()
-            live :: @createGC().allocator().create(i32)
-            live^ = 42
-            result := helper(-1)
-            return live^ + result.first
-        }
-    "#;
-    let analyzed = analyze(&parse(source).module);
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-    let mir = lower_to_mir(&analyzed.module).required();
-    for target in [
-        Target::LINUX_X86_64,
-        Target::LINUX_AARCH64,
-        Target::WINDOWS_X86_64,
-    ] {
-        for optimize in [false, true] {
-            let options = CodegenOptions {
-                target,
-                optimize,
-                ..CodegenOptions::default()
-            };
-            let ir = emit_llvm_ir(&mir, &options).required();
-            assert!(ir.contains("__ysa_gc_result"), "{ir}");
-            assert!(!emit_object(&mir, &options).required().is_empty());
-        }
     }
 }

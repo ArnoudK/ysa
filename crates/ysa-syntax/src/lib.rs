@@ -1,12 +1,14 @@
 //! Lexer, parser, and source-preserving abstract syntax tree for YSA.
 
 mod ast;
+mod identity;
 mod lexer;
 mod parser;
 mod shadowing;
 pub mod syntax_visit;
 
 pub use ast::*;
+pub use identity::*;
 use lexer::{LexResult, Lexer, Token, TokenKind};
 use ysa_diagnostics::{Diagnostic, Span};
 
@@ -158,7 +160,8 @@ fn extract_note_before(source: &str, span: Span) -> Option<Note> {
 
 fn type_span(ty: &TypeSyntax) -> Span {
     match ty {
-        TypeSyntax::Invalid { span }
+        TypeSyntax::Resolved { span, .. }
+        | TypeSyntax::Invalid { span }
         | TypeSyntax::Builtin { span, .. }
         | TypeSyntax::Named { span, .. }
         | TypeSyntax::Path { span, .. }

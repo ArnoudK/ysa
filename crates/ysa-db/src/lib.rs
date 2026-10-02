@@ -1,6 +1,7 @@
 //! Incremental compiler database and IDE query APIs.
 use std::{collections::HashSet, io, sync::Arc};
 
+mod assertion_checks;
 mod checks;
 mod mir_source;
 pub mod project;
@@ -218,10 +219,8 @@ fn generated_proc_body(
         .count();
     extend_struct_table_from_decls(
         &mut struct_table,
-        generated_decls
-            .iter()
-            .filter(|decl| decl.owner == location.source)
-            .map(|decl| &decl.decl),
+        // Type arguments can originate in another specialization's module.
+        generated_decls.iter().map(|decl| &decl.decl),
     );
     let mut analysis_head = location.analysis_head().clone();
     analysis_head.canonical_path = canonical_path.clone();
@@ -265,6 +264,11 @@ fn generated_proc_body(
         ),
         program_registry,
     );
+    for diagnostic in &mut analyzed.diagnostics {
+        if diagnostic.source_path.is_none() {
+            diagnostic.source_path = Some(origin_source.path(db));
+        }
+    }
     let body = std::mem::replace(
         &mut analyzed.proc.body,
         ysa_sema::Block {
@@ -748,6 +752,12 @@ struct ImportPathCollector<'a> {
 
 impl<'a> SyntaxVisitor<'a> for ImportPathCollector<'_> {
     fn visit_expr(&mut self, expr: &'a ysa_syntax::ExprSyntax) {
+        if let ysa_syntax::ExprSyntax::Call(callee, _, _) = expr
+            && let ysa_syntax::ExprSyntax::Builtin(builtin) = callee.as_ref()
+            && builtin.kind == ysa_syntax::BuiltinKind::CreateGc
+        {
+            self.imports.push(builtin_module_path().to_string());
+        }
         if let ysa_syntax::ExprSyntax::Call(callee, args, _) = expr
             && let ysa_syntax::ExprSyntax::Builtin(builtin) = callee.as_ref()
             && builtin.kind == ysa_syntax::BuiltinKind::Import
@@ -1067,6 +1077,11 @@ impl Database {
     pub fn mir_diagnostics(&self, source_id: SourceId) -> Vec<Diagnostic> {
         let source = self.lookup_source(source_id);
         let mut diagnostics = mir_diagnostics_query(self, source).as_ref().clone();
+        diagnostics.extend(
+            assertion_checks::diagnostics_query(self, source)
+                .iter()
+                .cloned(),
+        );
         diagnostics.extend(self.check_diagnostics(source_id));
         dedup_diagnostics(diagnostics)
     }
@@ -1091,6 +1106,11 @@ impl Database {
     pub fn full_diagnostics(&self, source_id: SourceId) -> Vec<Diagnostic> {
         let source = self.lookup_source(source_id);
         let mut diagnostics = (*full_diagnostics_query(self, source)).clone();
+        diagnostics.extend(
+            assertion_checks::diagnostics_query(self, source)
+                .iter()
+                .cloned(),
+        );
         diagnostics.extend(self.check_diagnostics(source_id));
         dedup_diagnostics(diagnostics)
     }

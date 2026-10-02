@@ -1,9 +1,10 @@
+mem :: @import("./mem.ysa")
 pub buffer :: @import("./buffer.ysa")
 
-pub append_u64 :: proc(out: ^mut buffer.Buffer, value: u64) void {
+pub append_u64 :: proc(out: ^mut buffer.Buffer, alloc: mem.Allocator, value: u64) mem.Error!void {
     match value == 0 {
         true => {
-            out^.append_byte(48)
+            try out^.append_byte(alloc, 48)
             return
         }
         false => {}
@@ -18,7 +19,7 @@ pub append_u64 :: proc(out: ^mut buffer.Buffer, value: u64) void {
     }
     while len > 0 {
         len = len - 1
-        out^.append_byte(reversed[len])
+        try out^.append_byte(alloc, reversed[len])
     }
     return
 }

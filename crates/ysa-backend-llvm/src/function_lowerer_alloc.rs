@@ -3,7 +3,7 @@ use inkwell::{
     types::{AnyType, BasicTypeEnum},
     values::{BasicValueEnum, IntValue, PointerValue},
 };
-use ysa_mir::{Constant, Operand, SourceInfo};
+use ysa_mir::{Constant, Operand};
 use ysa_sema::{AllocatorKind, Type};
 
 use super::{
@@ -115,7 +115,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .builder
             .build_int_mul(count, element_size, "memcopy_size")
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        if type_contains_gc_trace_edges(element, self.module.mir) {
+        if self.module.module_uses_gc() && type_contains_gc_trace_edges(element, self.module.mir) {
             self.lower_traced_mem_copy(element, element_ty, dst_ptr, src_ptr, count)?;
             return Ok(self.context().bool_type().const_zero().into());
         }
@@ -368,40 +368,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 display_type(result_ty)
             ))),
         }
-    }
-
-    pub(super) fn lower_collect(
-        &mut self,
-        gc: &Operand,
-        source: &SourceInfo,
-    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
-        let function = self
-            .module
-            .symbol_function_values
-            .get("ysa_gc_collect")
-            .copied()
-            .ok_or_else(|| {
-                BackendError::InvalidMir("missing declared callee `ysa_gc_collect`".to_string())
-            })?;
-        let gc_value = self
-            .lower_operand_with_type(gc, Some(&Type::Gc))?
-            .into_struct_value();
-        let gc_allocator = self
-            .builder
-            .build_extract_value(gc_value, 1, "gc_state")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?
-            .into_pointer_value();
-        let call = self
-            .builder
-            .build_call(function, &[gc_allocator.into()], "gc_collect")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        self.module
-            .annotate_safepoint_callsite(call, self.function, source, "ysa_gc_collect");
-        call.try_as_basic_value().basic().ok_or_else(|| {
-            BackendError::InvalidMir(
-                "native lowering for `gc.collect()` did not produce a value".to_string(),
-            )
-        })
     }
 
     pub(super) fn lower_free(
@@ -814,13 +780,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
 
         self.builder.position_at_end(trap_block);
-        let trap = self.module.get_or_declare_trap();
-        self.builder
-            .build_call(trap, &[], "trap")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        self.builder
-            .build_unreachable()
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.emit_checked_failure("invalid allocator kind")?;
 
         self.builder.position_at_end(cont_block);
         let phi = self

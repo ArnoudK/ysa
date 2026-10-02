@@ -79,7 +79,7 @@
     },
     {
       "name": "keyword.control.ysa",
-      "match": "\\b(if|match|for|while|defer|break|continue|try|orelse|catch|give|return)\\b"
+      "match": "\\b(if|match|for|while|defer|errdefer|break|continue|try|orelse|catch|give|return)\\b"
     },
     {
       "name": "storage.type.ysa",

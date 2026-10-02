@@ -96,7 +96,9 @@ impl TypeScopeLowerer<'_> {
     fn lower(self, ty: &syntax::TypeSyntax) -> Type {
         match ty {
             syntax::TypeSyntax::Invalid { .. } => Type::Unknown,
-            syntax::TypeSyntax::Builtin { .. } => lower_type(ty),
+            syntax::TypeSyntax::Builtin { .. } | syntax::TypeSyntax::Resolved { .. } => {
+                lower_type(ty)
+            }
             syntax::TypeSyntax::Named { .. } => self.lower_named(ty),
             syntax::TypeSyntax::Call { callee, args, .. } => self.lower_call(callee, args),
             syntax::TypeSyntax::BuiltinCall { builtin, args, .. } => lower_builtin_type_in_scope(

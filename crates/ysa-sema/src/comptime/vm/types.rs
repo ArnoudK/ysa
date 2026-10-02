@@ -14,6 +14,7 @@ impl ComptimeVm<'_, '_> {
         effects: &mut Vec<VmEffect>,
     ) -> Option<Type> {
         match ty {
+            ComptimeTypeIr::Resolved(ty) => Some(ty.clone()),
             ComptimeTypeIr::Named(name) if frame.locals.contains_key(name) => {
                 match frame.locals.get(name)? {
                     ComptimeValue::Type(ty) => Some(ty.clone()),

@@ -1,8 +1,6 @@
 //! Computes local, member, and inferred-member completion contexts.
 
-use ysa_sema::{
-    Decl, Expr, ModuleRegistry, SemanticModule, Stmt, StructTable, Type, source_module_struct_table,
-};
+use ysa_sema::{Decl, Expr, ModuleRegistry, SemanticModule, Stmt, StructTable, Type};
 
 use super::{CompletionItem, display_type};
 
@@ -44,7 +42,7 @@ pub(super) fn collect_local_completions_from_block(
                     collect_local_completions_from_block(&arm.block, byte_offset, prefix, items);
                 }
             }
-            Stmt::Defer(block) => {
+            Stmt::Defer { block, .. } => {
                 collect_local_completions_from_block(block, byte_offset, prefix, items);
             }
             Stmt::Asm(_)
@@ -235,7 +233,7 @@ fn expected_type_for_statement(
                 return Some(ty);
             }
         }
-        Stmt::Defer(block) => {
+        Stmt::Defer { block, .. } => {
             if let Some(ty) = expected_type_in_nested_block(
                 block,
                 return_type,
@@ -649,9 +647,11 @@ pub(super) fn completion_struct_table(
     module: &SemanticModule,
     module_registry: &ModuleRegistry,
 ) -> StructTable {
-    let mut struct_table = source_module_struct_table(module);
-    struct_table.extend_from_module_registry(module_registry);
-    struct_table
+    let mut imported = StructTable::default();
+    imported.extend_from_module_registry(module_registry);
+    let mut table = ysa_sema::struct_table_from_decls_with_imports(module.decls.iter(), &imported);
+    table.extend_from(&imported);
+    table
 }
 
 pub(super) fn tag_variant_completions(

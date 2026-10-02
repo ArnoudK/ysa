@@ -50,11 +50,13 @@ mod function_lowerer_gc_access;
 mod function_lowerer_gc_threads;
 mod function_lowerer_native_boundary;
 mod function_lowerer_ops;
+mod function_lowerer_roots;
 mod function_lowerer_rvalue;
 mod function_lowerer_values;
 mod gc;
 mod gc_call;
 mod gc_declarations;
+mod gc_tag;
 mod gc_trace;
 mod kernel_alloc;
 mod lowering_helpers;
@@ -69,7 +71,7 @@ use debug_info::{
 };
 use gc::{
     allocator_tag, function_uses_gc, gc_address_space, gc_trace_key, module_uses_gc,
-    points_into_gc_heap, type_contains_gc_trace_edges,
+    type_contains_gc_trace_edges,
 };
 use lowering_helpers::{
     display_type, lower_variant_value, op_name, operand_type, place_type_from_locals,
@@ -322,10 +324,15 @@ fn lower_module<'ctx>(
         // pointer values the machine backend will actually use. Running general optimization after
         // rewriting can fold relocated base pointers into derived pointers and erase their
         // `gc-live` entries, producing an empty stack map for a genuinely live allocation.
+        // LLVM 22 can crash while lowering a rewritten statepoint when a dangling local-variable
+        // debug record refers to a value folded by the rewrite. Keep source line tables for
+        // diagnostics and traces, but drop variable records before machine-code selection.
         let pipeline = if optimize {
-            "function(place-safepoints),default<O2>,module(rewrite-statepoints-for-gc)"
+            "function(place-safepoints),default<O2>"
         } else {
-            "function(place-safepoints),function(mem2reg),function(instcombine),module(rewrite-statepoints-for-gc)"
+            // LLVM 22's fixpoint verifier aborts on valid GC stress IR after one
+            // InstCombine iteration; the pass itself still runs in this mode.
+            "function(place-safepoints),function(mem2reg),function(instcombine<no-verify-fixpoint>)"
         };
         llvm_module
             .run_passes(pipeline, target_machine, PassBuilderOptions::create())
@@ -374,6 +381,7 @@ struct ModuleLowerer<'ctx, 'mir, 'm> {
     debug_aggregate_types: RefCell<HashMap<AggregateKey, DIDerivedType<'ctx>>>,
     gc_trace_functions: RefCell<HashMap<String, FunctionValue<'ctx>>>,
     assertion_writer: std::cell::Cell<Option<FunctionValue<'ctx>>>,
+    assertion_exit: std::cell::Cell<Option<FunctionValue<'ctx>>>,
     assertion_integer_writer: std::cell::Cell<Option<FunctionValue<'ctx>>>,
     struct_types: HashMap<AggregateKey, StructType<'ctx>>,
     mir_function_values: Vec<FunctionValue<'ctx>>,
@@ -413,12 +421,14 @@ struct FunctionLowerer<'ctx, 'a, 'mir, 'm> {
     module: &'a ModuleLowerer<'ctx, 'mir, 'm>,
     builder: &'a Builder<'ctx>,
     function: &'mir MirFunction,
+    current_source_span: Option<ysa_diagnostics::Span>,
     llvm_function: FunctionValue<'ctx>,
     debug_scope: Option<DISubprogram<'ctx>>,
     lexical_blocks: RefCell<HashMap<(u32, u32), DILexicalBlock<'ctx>>>,
     blocks: Vec<BasicBlock<'ctx>>,
     gc_allocator: Option<PointerValue<'ctx>>,
     locals: Vec<PointerValue<'ctx>>,
+    gc_roots: Option<function_lowerer_roots::GcRoots<'ctx>>,
 }
 
 fn mir_struct_shape<'a>(

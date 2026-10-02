@@ -293,8 +293,6 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
         }
         | Rvalue::Cast { value: operand, .. }
         | Rvalue::Not { operand, .. }
-        | Rvalue::GcAllocator { gc: operand, .. }
-        | Rvalue::Collect { gc: operand, .. }
         | Rvalue::Closure {
             environment: operand,
             ..
@@ -330,7 +328,7 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
             }
         }
         Rvalue::AddressOf { place, .. } => collect_place_locals(place, locals),
-        Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
+        Rvalue::TypeTrace { .. } | Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
         Rvalue::Alloc {
             allocator_value,
             count,
@@ -361,6 +359,10 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
         Rvalue::SliceIndex { slice, index, .. } => {
             collect_operand_uses(slice, locals);
             collect_operand_uses(index, locals);
+        }
+        Rvalue::SliceFromPtr { ptr, len, .. } => {
+            collect_operand_uses(ptr, locals);
+            collect_operand_uses(len, locals);
         }
         Rvalue::SliceRange {
             slice, start, end, ..
@@ -448,7 +450,6 @@ fn rvalue_is_pure(value: &Rvalue) -> bool {
             | Rvalue::AtomicRmw { .. }
             | Rvalue::AtomicCompareExchange { .. }
             | Rvalue::Alloc { .. }
-            | Rvalue::Collect { .. }
             | Rvalue::Realloc { .. }
             | Rvalue::Free { .. }
             | Rvalue::GcSpawn { .. }
@@ -475,16 +476,16 @@ fn rvalue_span(value: &Rvalue) -> Span {
         | Rvalue::AddressOf { source, .. }
         | Rvalue::Cast { source, .. }
         | Rvalue::SliceIndex { source, .. }
+        | Rvalue::SliceFromPtr { source, .. }
         | Rvalue::SliceRange { source, .. }
         | Rvalue::MemCopy { source, .. }
         | Rvalue::MemSet { source, .. }
+        | Rvalue::TypeTrace { source, .. }
         | Rvalue::GcEnable { source }
-        | Rvalue::InitGc { source }
-        | Rvalue::GcAllocator { source, .. }
+        | Rvalue::InitGc { source, .. }
         | Rvalue::GcSpawn { source, .. }
         | Rvalue::GcJoin { source, .. }
         | Rvalue::Alloc { source, .. }
-        | Rvalue::Collect { source, .. }
         | Rvalue::Realloc { source, .. }
         | Rvalue::Free { source, .. }
         | Rvalue::Call { source, .. }
@@ -623,6 +624,7 @@ fn remap_rvalue(
     function_name: &str,
 ) -> Result<Rvalue, MirOptimizationError> {
     match value {
+        value @ Rvalue::TypeTrace { .. } => Ok(value),
         Rvalue::Assert {
             source,
             condition,
@@ -654,11 +656,9 @@ fn remap_rvalue(
         | Rvalue::ProtocolObject { .. }) => remap_pure_rvalue(value, remap, function_name),
         value @ (Rvalue::GcEnable { .. }
         | Rvalue::InitGc { .. }
-        | Rvalue::GcAllocator { .. }
         | Rvalue::GcSpawn { .. }
         | Rvalue::GcJoin { .. }
         | Rvalue::Alloc { .. }
-        | Rvalue::Collect { .. }
         | Rvalue::Realloc { .. }
         | Rvalue::Free { .. }) => remap_allocation_rvalue(value, remap, function_name),
         value @ (Rvalue::AtomicInit { .. }
@@ -671,6 +671,7 @@ fn remap_rvalue(
         | Rvalue::VolatileLoad { .. }
         | Rvalue::VolatileStore { .. }
         | Rvalue::SliceIndex { .. }
+        | Rvalue::SliceFromPtr { .. }
         | Rvalue::SliceRange { .. }) => remap_memory_rvalue(value, remap, function_name),
         value @ (Rvalue::Call { .. } | Rvalue::CallPtr { .. } | Rvalue::ProtocolCall { .. }) => {
             remap_call_rvalue(value, remap, function_name)
@@ -823,11 +824,7 @@ fn remap_allocation_rvalue(
     let span = Some(rvalue_span(&value));
     Ok(match value {
         Rvalue::GcEnable { source } => Rvalue::GcEnable { source },
-        Rvalue::InitGc { source } => Rvalue::InitGc { source },
-        Rvalue::GcAllocator { source, gc } => Rvalue::GcAllocator {
-            source,
-            gc: remap_operand(gc, remap, function_name, span)?,
-        },
+        Rvalue::InitGc { source, ty } => Rvalue::InitGc { source, ty },
         Rvalue::GcSpawn {
             source,
             gc,
@@ -858,10 +855,6 @@ fn remap_allocation_rvalue(
             ty,
             element_ty,
             count: remap_operand(count, remap, function_name, span)?,
-        },
-        Rvalue::Collect { source, gc } => Rvalue::Collect {
-            source,
-            gc: remap_operand(gc, remap, function_name, span)?,
         },
         Rvalue::Realloc {
             source,
@@ -950,6 +943,17 @@ fn remap_memory_rvalue(
             element_ty,
             slice: remap_operand(slice, remap, function_name, span)?,
             index: remap_operand(index, remap, function_name, span)?,
+        },
+        Rvalue::SliceFromPtr {
+            source,
+            ty,
+            ptr,
+            len,
+        } => Rvalue::SliceFromPtr {
+            source,
+            ty,
+            ptr: remap_operand(ptr, remap, function_name, span)?,
+            len: remap_operand(len, remap, function_name, span)?,
         },
         Rvalue::SliceRange {
             source,

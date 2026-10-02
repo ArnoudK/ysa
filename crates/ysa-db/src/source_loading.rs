@@ -177,6 +177,12 @@ impl<'a> ysa_syntax::syntax_visit::SyntaxVisitor<'a> for ImportCollector {
     }
 
     fn visit_expr(&mut self, expr: &'a ExprSyntax) {
+        if let ExprSyntax::Call(callee, _, _) = expr
+            && let ExprSyntax::Builtin(name) = callee.as_ref()
+            && name.kind == ysa_syntax::BuiltinKind::CreateGc
+        {
+            self.imports.push(builtin_module_path().to_owned());
+        }
         if let ExprSyntax::Call(callee, args, _) = expr
             && let ExprSyntax::Builtin(name) = callee.as_ref()
             && name.kind == ysa_syntax::BuiltinKind::Import

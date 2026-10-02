@@ -48,6 +48,8 @@ pub FutureState :: struct {
     threaded : bool,
     handle : u64,
     worker : ?[*]mut u8,
+    worker_size : u64,
+    worker_alignment : u64,
     next : ?^mut FutureState,
 }
 

@@ -147,6 +147,13 @@ pub(crate) fn ptr_cast_allowed(target: &Type, actual: &Type) -> bool {
                 mutable: actual_mutable,
                 gc_managed: actual_gc_managed,
                 allocator: actual_allocator,
+            }
+            | Type::UnknownArray {
+                element: actual_element,
+                zero_terminated: false,
+                mutable: actual_mutable,
+                gc_managed: actual_gc_managed,
+                allocator: actual_allocator,
             },
         )
         | (
@@ -206,7 +213,7 @@ pub(crate) fn int_type_bits(ty: &Type) -> Option<u32> {
         Type::I8 | Type::U8 => Some(8),
         Type::I16 | Type::U16 => Some(16),
         Type::I32 | Type::U32 => Some(32),
-        Type::I64 | Type::U64 | Type::ConstInt => Some(64),
+        Type::I64 | Type::U64 | Type::ISize | Type::USize | Type::ConstInt => Some(64),
         _ => None,
     }
 }
@@ -216,11 +223,11 @@ pub(crate) fn int_value_fits_type(value: i64, ty: &Type) -> bool {
         Type::I8 => i8::try_from(value).is_ok(),
         Type::I16 => i16::try_from(value).is_ok(),
         Type::I32 => i32::try_from(value).is_ok(),
-        Type::I64 | Type::ConstInt => true,
+        Type::I64 | Type::ISize | Type::ConstInt => true,
         Type::U8 => u8::try_from(value).is_ok(),
         Type::U16 => u16::try_from(value).is_ok(),
         Type::U32 => u32::try_from(value).is_ok(),
-        Type::U64 => value >= 0,
+        Type::U64 | Type::USize => value >= 0,
         _ => false,
     }
 }

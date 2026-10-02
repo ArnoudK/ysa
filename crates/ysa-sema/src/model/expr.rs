@@ -271,7 +271,12 @@ pub enum Stmt {
     /// Represents typed inline-assembly.
     Asm(Box<AsmStmt>),
     /// Represents the defer semantic form.
-    Defer(Block),
+    Defer {
+        /// Cleanup executed when leaving the scope.
+        block: Block,
+        /// Restricts cleanup to an error return.
+        error_only: bool,
+    },
     /// Represents the break semantic form.
     Break {
         /// Optional loop label targeted by this break.

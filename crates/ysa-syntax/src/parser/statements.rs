@@ -36,9 +36,11 @@ impl Parser<'_> {
             TokenKind::Match => Some(StmtSyntax::Match(self.parse_match_statement()?)),
             TokenKind::For => Some(StmtSyntax::For(self.parse_for_statement()?)),
             TokenKind::While => Some(StmtSyntax::While(self.parse_while_statement()?)),
-            TokenKind::Defer => {
+            TokenKind::Defer | TokenKind::ErrDefer => {
                 let span = self.current_span();
+                let error_only = matches!(self.current_kind(), TokenKind::ErrDefer);
                 Some(StmtSyntax::Defer {
+                    error_only,
                     block: self.parse_defer_statement(),
                     span,
                 })
@@ -157,7 +159,7 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_defer_statement(&mut self) -> BlockSyntax {
-        self.expect(TokenKind::Defer, "expected `defer`");
+        self.bump();
         self.skip_newlines();
         self.parse_block()
     }

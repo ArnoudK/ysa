@@ -1,3 +1,4 @@
+mem :: @import("./mem.ysa")
 pub buffer :: @import("./buffer.ysa")
 
 pub Level :: tag {
@@ -7,24 +8,25 @@ pub Level :: tag {
     failure : void,
 }
 
-pub append :: proc(out: ^mut buffer.Buffer, level: Level, message: []u8) void {
-    out^.append_byte(91)
+pub append :: proc(out: ^mut buffer.Buffer, alloc: mem.Allocator, level: Level, message: []u8) mem.Error!void {
+    try out^.append_byte(alloc, 91)
     match level {
         .debug => {
-            out^.append_byte(68)
+            try out^.append_byte(alloc, 68)
         }
         .info => {
-            out^.append_byte(73)
+            try out^.append_byte(alloc, 73)
         }
         .warning => {
-            out^.append_byte(87)
+            try out^.append_byte(alloc, 87)
         }
         .failure => {
-            out^.append_byte(69)
+            try out^.append_byte(alloc, 69)
         }
     }
-    out^.append_byte(93)
-    out^.append_byte(32)
-    out^.append(message)
-    out^.append_byte(10)
+    try out^.append_byte(alloc, 93)
+    try out^.append_byte(alloc, 32)
+    try out^.append(alloc, message)
+    try out^.append_byte(alloc, 10)
+    return
 }

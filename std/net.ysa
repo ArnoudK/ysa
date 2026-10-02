@@ -271,13 +271,11 @@ wait_for :: proc(io: io_module.Io, fd: i32, events: i16, timeout_ms: i32) io_mod
         events: events,
         returned_events: 0,
     }
-    alloc :: @createAlloc(.stack)
-    descriptors :: alloc.alloc(event.PollFd, 1)
-    descriptors[0] = descriptor
+    descriptors : mut [1]event.PollFd = [descriptor]
     waiting : bool = true
     while waiting {
         try io_module.check_canceled(io)
-        result :: event.poll(descriptors, timeout_ms)
+        result :: event.poll(@sliceFromPtr(@ptrCast([*]mut event.PollFd, ^descriptors[0]), 1), timeout_ms)
         match result {
             .err |err| => {
                 match err {

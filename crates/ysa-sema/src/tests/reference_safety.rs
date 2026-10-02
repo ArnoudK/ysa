@@ -124,7 +124,7 @@ fn rejects_transferring_a_frame_address_to_a_gc_thread() {
                 gc :: @createGC()
                 value : mut u8 = 1
                 handle : mut u64 = 0
-                _ = gc.spawn(worker, ^value, ^handle)
+                _ = @gcSpawn(gc, worker, ^value, ^handle)
             }
         ",
         )

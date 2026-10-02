@@ -44,7 +44,8 @@ pub main :: proc() i32 {
         }
     }
 
-    response : mut std.buffer.Buffer = std.buffer.init(alloc)
+    buffer_backing :: std.mem.CBytesAllocator.{}
+    response : mut std.buffer.Buffer = std.buffer.init()
     reason : string = "OK"
     content_type : string = "text/plain"
     body : string = "healthy"
@@ -67,7 +68,7 @@ pub main :: proc() i32 {
         index = index + 1
     }
     std.http.response.append(
-        ^response,
+        ^response, buffer_backing.allocator(),
         200,
         reason_bytes,
         content_type_bytes,
@@ -76,7 +77,7 @@ pub main :: proc() i32 {
         alloc.free(body_bytes)
         alloc.free(content_type_bytes)
         alloc.free(reason_bytes)
-        response.deinit()
+        response.deinit(buffer_backing.allocator())
         alloc.free(request_bytes)
         return 6
     }
@@ -87,7 +88,7 @@ pub main :: proc() i32 {
             alloc.free(body_bytes)
             alloc.free(content_type_bytes)
             alloc.free(reason_bytes)
-            response.deinit()
+            response.deinit(buffer_backing.allocator())
             alloc.free(request_bytes)
             return 7
         }
@@ -97,7 +98,7 @@ pub main :: proc() i32 {
             alloc.free(body_bytes)
             alloc.free(content_type_bytes)
             alloc.free(reason_bytes)
-            response.deinit()
+            response.deinit(buffer_backing.allocator())
             alloc.free(request_bytes)
             return 42
         }
@@ -105,7 +106,7 @@ pub main :: proc() i32 {
             alloc.free(body_bytes)
             alloc.free(content_type_bytes)
             alloc.free(reason_bytes)
-            response.deinit()
+            response.deinit(buffer_backing.allocator())
             alloc.free(request_bytes)
             return 8
         }

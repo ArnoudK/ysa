@@ -188,8 +188,6 @@ fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
         }
         | Rvalue::Cast { value: operand, .. }
         | Rvalue::Not { operand, .. }
-        | Rvalue::GcAllocator { gc: operand, .. }
-        | Rvalue::Collect { gc: operand, .. }
         | Rvalue::Closure {
             environment: operand,
             ..
@@ -225,7 +223,7 @@ fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
             }
         }
         Rvalue::AddressOf { place, .. } => mark_place(place, live),
-        Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
+        Rvalue::TypeTrace { .. } | Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
         Rvalue::Alloc {
             allocator_value,
             count,
@@ -256,6 +254,10 @@ fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
         Rvalue::SliceIndex { slice, index, .. } => {
             mark_operand(slice, live);
             mark_operand(index, live);
+        }
+        Rvalue::SliceFromPtr { ptr, len, .. } => {
+            mark_operand(ptr, live);
+            mark_operand(len, live);
         }
         Rvalue::SliceRange {
             slice, start, end, ..
@@ -327,88 +329,5 @@ fn set_live(live: &mut [bool], local: crate::LocalId, value: bool) {
 fn union(target: &mut [bool], source: &[bool]) {
     for (target, source) in target.iter_mut().zip(source) {
         *target |= *source;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use ysa_sema::analyze;
-    use ysa_syntax::parse;
-
-    use super::*;
-    use crate::lower_to_mir;
-
-    trait Required<T> {
-        fn required(self) -> T;
-    }
-
-    impl<T, E: std::fmt::Debug> Required<T> for Result<T, E> {
-        fn required(self) -> T {
-            match self {
-                Ok(value) => value,
-                Err(error) => panic!("test operation failed: {error:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn dead_overwritten_gc_locals_are_not_live_at_collection() {
-        let source = r"
-            main :: proc() u64 {
-                @withGC()
-                gc :: @createGC()
-                alloc :: gc.allocator()
-                first := alloc.create(i32)
-                second := alloc.create(i32)
-                first = second
-                return gc.collect()
-            }
-        ";
-        let parsed = parse(source);
-        let analysis = analyze(&parsed.module);
-        assert!(
-            analysis.diagnostics.is_empty(),
-            "{:?}",
-            analysis.diagnostics
-        );
-        let module = lower_to_mir(&analysis.module).required();
-        let function = &module.functions[0];
-        let liveness = FunctionLiveness::analyze(function);
-        let first = function
-            .locals
-            .iter()
-            .position(|local| local.name == "first")
-            .unwrap_or_else(|| panic!("test MIR must contain `first`"));
-        let second = function
-            .locals
-            .iter()
-            .position(|local| local.name == "second")
-            .unwrap_or_else(|| panic!("test MIR must contain `second`"));
-        let (block, statement) = function
-            .blocks
-            .iter()
-            .enumerate()
-            .find_map(|(block_index, block)| {
-                block
-                    .statements
-                    .iter()
-                    .position(|statement| {
-                        matches!(
-                            statement,
-                            Statement::Assign {
-                                value: Rvalue::Collect { .. },
-                                ..
-                            }
-                        )
-                    })
-                    .map(|statement| (block_index, statement))
-            })
-            .unwrap_or_else(|| panic!("test MIR must contain a collection statement"));
-        let live = liveness
-            .before_statement(block, statement)
-            .unwrap_or_else(|| panic!("collection statement must have liveness"));
-
-        assert!(!live[first]);
-        assert!(!live[second]);
     }
 }

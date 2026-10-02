@@ -428,6 +428,7 @@ impl Parser<'_> {
                                     | BuiltinKind::Null
                                     | BuiltinKind::AtomicInit
                                     | BuiltinKind::SizeOf
+                                    | BuiltinKind::TypeTrace
                                     | BuiltinKind::AlignOf,
                                 ..
                             })

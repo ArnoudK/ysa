@@ -8,7 +8,8 @@ pub(crate) use syntax::syntax_expr_span;
 
 pub(crate) fn syntax_type_span(ty: &syntax::TypeSyntax) -> Span {
     match ty {
-        syntax::TypeSyntax::Invalid { span }
+        syntax::TypeSyntax::Resolved { span, .. }
+        | syntax::TypeSyntax::Invalid { span }
         | syntax::TypeSyntax::Builtin { span, .. }
         | syntax::TypeSyntax::Named { span, .. }
         | syntax::TypeSyntax::Path { span, .. }

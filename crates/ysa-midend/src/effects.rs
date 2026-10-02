@@ -24,8 +24,10 @@ pub enum RuntimeEffect {
     Collection,
     /// Writes through a pointer, slice, or unknown-size array.
     ReferenceWrite,
-    /// Atomic access, volatile access, or thread synchronization.
+    /// Atomic access, volatile writes, or thread synchronization.
     Synchronization,
+    /// A volatile read may observe device or externally managed state.
+    VolatileRead,
     /// Starts or joins a managed thread.
     Thread,
     /// Can report and terminate through an assertion failure.
@@ -41,13 +43,14 @@ pub enum RuntimeEffect {
 }
 
 impl RuntimeEffect {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Allocation,
         Self::StackAllocation,
         Self::Deallocation,
         Self::Collection,
         Self::ReferenceWrite,
         Self::Synchronization,
+        Self::VolatileRead,
         Self::Thread,
         Self::Assertion,
         Self::ExternalCall,

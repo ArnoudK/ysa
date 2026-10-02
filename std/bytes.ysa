@@ -1,3 +1,5 @@
+mem :: @import("./mem.ysa")
+
 pub compare :: proc(left: []u8, right: []u8) i8 {
     shared : u64 = left.len
     match right.len < shared {
@@ -46,8 +48,8 @@ pub equal :: proc(left: []u8, right: []u8) bool {
     return compare(left, right) == 0
 }
 
-pub clone :: proc(alloc: Allocator, source: []u8) []mut u8 {
-    result :: alloc.alloc(u8, source.len)
+pub clone :: proc(alloc: mem.Allocator, source: []u8) mem.Error![]mut u8 {
+    result :: try alloc.alloc(u8, source.len)
     @memCopyN(result, source, source.len)
     return result
 }

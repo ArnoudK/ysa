@@ -1,0 +1,196 @@
+; These are ordinary structs and methods. Standard libraries can re-export them.
+pub AllocationError :: error {
+    out_of_memory,
+    size_overflow,
+}
+
+; The trace entry point visits typed reference fields. It is opaque to application code.
+pub Layout :: struct {
+    size : u64,
+    alignment : u64,
+    trace : [*]u8,
+}
+
+pub type_layout :: proc(T: type) Layout {
+    return Layout.{
+        size: @intCast(u64, @sizeOf(T)),
+        alignment: @intCast(u64, @alignOf(T)),
+        trace: @typeTrace(T),
+    }
+}
+
+pub Allocator :: struct {
+    context : ^mut u8,
+    alloc_fn : proc(context: ^mut u8, count: u64, layout: Layout, out: ^mut []mut u8) bool,
+    realloc_fn : proc(context: ^mut u8, values: []mut u8, count: u64, layout: Layout, out: ^mut []mut u8) bool,
+    free_fn : proc(context: ^mut u8, values: []mut u8, layout: Layout) void,
+    pub alloc :: proc(
+    self: Allocator,
+    T: type,
+    count: u64,
+) AllocationError![]mut T {
+        bytes :: try self.alloc_layout(count, type_layout(T)())
+        return @sliceFromPtr(@ptrCast([*]mut T, bytes.ptr), count)
+    }
+    pub realloc :: proc(
+    self: Allocator,
+    T: type,
+    values: []mut T,
+    count: u64,
+) AllocationError![]mut T {
+        layout :: type_layout(T)()
+        raw :: @sliceFromPtr(@ptrCast([*]mut u8, values.ptr), values.len * layout.size)
+        bytes :: try self.realloc_layout(raw, count, layout)
+        return @sliceFromPtr(@ptrCast([*]mut T, bytes.ptr), count)
+    }
+    pub free :: proc(
+    self: Allocator,
+    T: type,
+    values: []mut T,
+) void {
+        layout :: type_layout(T)()
+        raw :: @sliceFromPtr(@ptrCast([*]mut u8, values.ptr), values.len * layout.size)
+        self.free_fn(self.context, raw, layout)
+    }
+    pub alloc_layout :: proc(
+    self: Allocator,
+    count: u64,
+    layout: Layout,
+) AllocationError![]mut u8 {
+        try check_allocation_layout(count, layout)
+        out : mut []mut u8 = @sliceFromPtr(@null([*]mut u8), 0)
+        match self.alloc_fn(self.context, count, layout, ^out) {
+            true => {
+                @assert(out.len == count * layout.size, "allocator returned an incorrect byte count")
+                return out
+            }
+            false => {
+                return AllocationError.out_of_memory
+            }
+        }
+    }
+    pub realloc_layout :: proc(
+    self: Allocator,
+    values: []mut u8,
+    count: u64,
+    layout: Layout,
+) AllocationError![]mut u8 {
+        try check_allocation_layout(count, layout)
+        out : mut []mut u8 = @sliceFromPtr(@null([*]mut u8), 0)
+        match self.realloc_fn(self.context, values, count, layout, ^out) {
+            true => {
+                @assert(out.len == count * layout.size, "allocator returned an incorrect byte count")
+                return out
+            }
+            false => {
+                return AllocationError.out_of_memory
+            }
+        }
+    }
+    pub alloc_bytes :: proc(
+    self: Allocator,
+    byte_count: u64,
+    alignment: u64,
+) AllocationError![]mut u8 {
+        layout : mut Layout = type_layout(u8)()
+        layout.alignment = alignment
+        return self.alloc_layout(byte_count, layout)
+    }
+    pub realloc_bytes :: proc(
+    self: Allocator,
+    values: []mut u8,
+    byte_count: u64,
+    alignment: u64,
+) AllocationError![]mut u8 {
+        layout : mut Layout = type_layout(u8)()
+        layout.alignment = alignment
+        return self.realloc_layout(values, byte_count, layout)
+    }
+    pub free_bytes :: proc(
+    self: Allocator,
+    values: []mut u8,
+    alignment: u64,
+) void {
+        layout : mut Layout = type_layout(u8)()
+        layout.alignment = alignment
+        self.free_fn(self.context, values, layout)
+    }
+    pub free_layout :: proc(
+    self: Allocator,
+    values: []mut u8,
+    layout: Layout,
+) void {
+        self.free_fn(self.context, values, layout)
+    }
+}
+
+; The callback functions identify GC-backed allocator values. The context is the
+; owning collector handle, so forwarding an Allocator preserves its provenance.
+pub Gc :: struct {
+    state : ^mut u8,
+
+    pub allocator :: proc(self: Gc) Allocator {
+        return Allocator.{ context: self.state, alloc_fn: gc_bytes_alloc, realloc_fn: gc_bytes_realloc, free_fn: gc_bytes_free }
+    }
+
+    pub collect :: proc(self: Gc) u64 {
+        return gc_collect_raw(self.state)
+    }
+}
+
+gc_alloc_raw :: @extern(.c, "ysa_gc_alloc_raw", proc(state: ^mut u8, size: u64, alignment: u64, trace: [*]u8, count: u64) [*]mut u8, .gc_unsafe)
+gc_realloc_raw :: @extern(.c, "ysa_gc_realloc_raw", proc(state: ^mut u8, old: [*]mut u8, old_size: u64, new_size: u64, alignment: u64, trace: [*]u8, count: u64) [*]mut u8, .gc_unsafe)
+gc_collect_raw :: @extern(.c, "ysa_gc_collect", proc(state: ^mut u8) u64)
+
+gc_bytes_alloc :: proc(context: ^mut u8, count: u64, layout: Layout, out: ^mut []mut u8) bool {
+    size :: count * layout.size
+    ptr :: gc_alloc_raw(context, size, layout.alignment, layout.trace, count)
+    match ptr == @null([*]mut u8) {
+        true => { return false }
+        false => {}
+    }
+    out^ = @sliceFromPtr(ptr, size)
+    return true
+}
+
+gc_bytes_realloc :: proc(context: ^mut u8, values: []mut u8, count: u64, layout: Layout, out: ^mut []mut u8) bool {
+    size :: count * layout.size
+    ptr :: gc_realloc_raw(context, values.ptr, values.len, size, layout.alignment, layout.trace, count)
+    match ptr == @null([*]mut u8) {
+        true => { return false }
+        false => {}
+    }
+    out^ = @sliceFromPtr(ptr, size)
+    return true
+}
+
+gc_bytes_free :: proc(context: ^mut u8, values: []mut u8, layout: Layout) void {
+    _ = context
+    _ = values
+    _ = layout
+    ; GC storage stays reachable through typed references until collection.
+}
+
+check_allocation_layout :: proc(
+    count: u64,
+    layout: Layout,
+) AllocationError!void {
+    @assert(layout.alignment > 0, "allocation alignment must be positive")
+    previous : u64 = layout.alignment - 1
+    @assert(layout.alignment bAnd previous == 0, "allocation alignment must be a power of two")
+    match layout.size == 0 {
+        true => {
+            return AllocationError.size_overflow
+        }
+        false => {
+        }
+    }
+    match count > 9223372036854775807 / layout.size {
+        true => {
+            return AllocationError.size_overflow
+        }
+        false => {
+        }
+    }
+    return
+}

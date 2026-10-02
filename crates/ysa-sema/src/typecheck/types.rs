@@ -278,6 +278,12 @@ pub(crate) fn resolve_compare_type(
     diagnostics: &mut Vec<Diagnostic>,
     span: Span,
 ) -> Option<Type> {
+    if matches!(lhs.ty, Type::Pointer { .. } | Type::UnknownArray { .. })
+        && lhs.ty == rhs.ty
+        && op == CompareOp::Eq
+    {
+        return Some(lhs.ty.clone());
+    }
     if matches!(lhs.ty, Type::Flags { .. }) || matches!(rhs.ty, Type::Flags { .. }) {
         if lhs.ty != rhs.ty {
             diagnostics.push(Diagnostic::comparison_operands_incompatible(
@@ -737,7 +743,7 @@ pub(crate) fn statement_guarantees_exit(statement: &Stmt, struct_table: &StructT
         Stmt::Bind { .. }
         | Stmt::Assign { .. }
         | Stmt::For(_)
-        | Stmt::Defer(_)
+        | Stmt::Defer { .. }
         | Stmt::Discard(_)
         | Stmt::Expr(_) => false,
     }
@@ -752,7 +758,7 @@ fn statement_breaks_current_loop(statement: &Stmt) -> bool {
         Stmt::Break { .. } => true,
         Stmt::Asm(asm) => asm.noreturn,
         Stmt::Match { arms, .. } => arms.iter().any(|arm| block_breaks_current_loop(&arm.block)),
-        Stmt::Defer(block) => block_breaks_current_loop(block),
+        Stmt::Defer { block, .. } => block_breaks_current_loop(block),
         Stmt::Bind { .. }
         | Stmt::Assign { .. }
         | Stmt::For(_)
@@ -858,6 +864,7 @@ pub(crate) fn resolve_for_range_type(
 
 pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
     match ty {
+        syntax::TypeSyntax::Resolved { binding, .. } => Type::Aggregate(binding.as_ref().into()),
         syntax::TypeSyntax::Invalid { .. } => Type::Unknown,
         syntax::TypeSyntax::Builtin { kind, .. } => lower_builtin_type(kind),
         syntax::TypeSyntax::Named { name, .. } => lower_named_type(name),
@@ -976,6 +983,7 @@ fn lower_named_type(name: &str) -> Type {
 /// Public format type syntax semantic operation.
 pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
     match ty {
+        syntax::TypeSyntax::Resolved { binding, .. } => binding.name.to_string(),
         syntax::TypeSyntax::Invalid { .. } => "<invalid>".to_string(),
         syntax::TypeSyntax::Builtin { kind, .. } => kind.name().to_string(),
         syntax::TypeSyntax::Named { name, .. } => name.clone(),

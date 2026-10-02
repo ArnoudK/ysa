@@ -5,8 +5,8 @@ produce :: proc(io: std.io.Io) std.io.Error!u8 {
 }
 
 main :: proc() u8 {
-    alloc :: @createAlloc(.c_alloc)
-    io_value :: std.io.threaded(alloc)
+    backing :: std.mem.CBytesAllocator.{}
+    io_value :: std.io.threaded(backing.allocator())
     future : mut std.io.Future(u8) = std.io.concurrent_value(io_value, u8, produce) catch |err| {
     return 1
 }

@@ -805,7 +805,7 @@ impl DiagnosticKind {
                 format!("unused value of type `{actual}`; explicitly discard it with `_ = expression`")
             }
             Self::ControlFlowInDefer { keyword } => {
-                format!("`{keyword}` cannot transfer control from inside a `defer` block")
+                format!("`{keyword}` cannot transfer control from inside a deferred cleanup block")
             }
             Self::InvalidShiftCount { count, width } => {
                 format!("shift count `{count}` is outside the valid range `0..{width}`")

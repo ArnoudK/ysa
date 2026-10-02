@@ -142,44 +142,6 @@ fn infers_gc_enabled_callees_from_gc_alloc_without_with_gc() {
 }
 
 #[test]
-fn named_gc_allocator_keeps_its_runtime_state_operand() {
-    let source = r"
-        main :: proc() i32 {
-            @withGC()
-            gc :: @createGC()
-            alloc :: gc.allocator()
-            value :: alloc.create(i32)
-            value^ = 1
-            return value^
-        }
-    ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
-    );
-    let mir = lower_to_mir(&analysis.module).required();
-    let function = &mir.functions[0];
-
-    assert!(function.blocks.iter().any(|block| {
-        block.statements.iter().any(|statement| {
-            matches!(
-                statement,
-                Statement::Assign {
-                    value: Rvalue::Alloc {
-                        allocator_value: Operand::Copy(_),
-                        ..
-                    },
-                    ..
-                }
-            )
-        })
-    }));
-}
-
-#[test]
 fn lowers_generated_struct_methods_with_anonymous_struct_members() {
     let source = r"
         ArrayList :: comptime proc(T: type) type {

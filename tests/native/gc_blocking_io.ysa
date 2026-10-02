@@ -64,7 +64,7 @@ main :: proc() i32 {
     handle : mut std.thread.Handle = std.thread.Handle.{
     id: 0,
 }
-    match gc.spawn(worker, @ptrCast(^mut u8, ^state), ^handle.id) == 0 {
+    match @gcSpawn(gc, worker, @ptrCast(^mut u8, ^state), ^handle.id) == 0 {
         false => {
             return 4
         }

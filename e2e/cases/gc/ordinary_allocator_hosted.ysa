@@ -1,0 +1,2 @@
+test_case :: @import("./ordinary_allocator_shared.ysa")
+pub main :: proc() i32 { return test_case.run() }

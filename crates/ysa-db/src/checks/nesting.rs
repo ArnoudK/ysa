@@ -88,8 +88,12 @@ impl<'syntax> SyntaxVisitor<'syntax> for NestingVisitor<'_> {
                 self.enter(statement.keyword_span, "while");
                 syntax_visit::walk_block(self, &statement.body);
             }
-            StmtSyntax::Defer { block, span } => {
-                self.enter(*span, "defer");
+            StmtSyntax::Defer {
+                block,
+                span,
+                error_only,
+            } => {
+                self.enter(*span, if *error_only { "errdefer" } else { "defer" });
                 syntax_visit::walk_block(self, block);
             }
             StmtSyntax::Asm(_)

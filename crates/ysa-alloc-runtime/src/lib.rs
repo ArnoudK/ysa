@@ -8,10 +8,10 @@
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use std::arch::global_asm;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
 #[cfg(target_os = "windows")]
@@ -19,13 +19,9 @@ mod windows;
 
 mod allocation;
 mod ffi;
-mod stack_maps;
 mod thread_spawn;
 use allocation::{AllocationAddressIndex, AllocationRecord, deallocate, deallocate_all};
 pub use ffi::*;
-#[cfg(test)]
-use stack_maps::{align_up, parse_stack_map_section};
-use stack_maps::{capture_current_stack_roots, load_current_process_executable};
 
 const DEFAULT_GC_TRIGGER_THRESHOLD: usize = 4 * 1024 * 1024;
 
@@ -33,6 +29,7 @@ struct GcRuntime {
     next_allocation_id: AtomicUsize,
     next_thread_id: AtomicUsize,
     allocations: Mutex<HashMap<usize, AllocationRecord>>,
+    live_ranges: Mutex<BTreeMap<usize, usize>>,
     threads: Mutex<HashMap<usize, ThreadRecord>>,
     spawned_threads: Mutex<HashMap<u64, JoinHandle<()>>>,
     collection_lock: Mutex<()>,
@@ -41,7 +38,6 @@ struct GcRuntime {
     active_mark: Mutex<Option<Arc<CollectorMarkState>>>,
     safepoint: Mutex<SafepointState>,
     safepoint_cv: Condvar,
-    executable: OnceLock<Option<ExecutableImage>>,
     total_allocated: AtomicUsize,
     allocation_trigger_bytes: AtomicUsize,
     gc_trigger_threshold: AtomicUsize,
@@ -57,6 +53,7 @@ impl Default for GcRuntime {
             next_allocation_id: AtomicUsize::new(0),
             next_thread_id: AtomicUsize::new(0),
             allocations: Mutex::new(HashMap::new()),
+            live_ranges: Mutex::new(BTreeMap::new()),
             threads: Mutex::new(HashMap::new()),
             spawned_threads: Mutex::new(HashMap::new()),
             collection_lock: Mutex::new(()),
@@ -65,7 +62,6 @@ impl Default for GcRuntime {
             active_mark: Mutex::new(None),
             safepoint: Mutex::new(SafepointState::default()),
             safepoint_cv: Condvar::new(),
-            executable: OnceLock::new(),
             total_allocated: AtomicUsize::new(0),
             allocation_trigger_bytes: AtomicUsize::new(0),
             gc_trigger_threshold: AtomicUsize::new(DEFAULT_GC_TRIGGER_THRESHOLD),
@@ -87,7 +83,25 @@ impl Drop for GcRuntime {
     }
 }
 
-type TraceFn = unsafe extern "C" fn(*mut c_void, usize, *mut c_void);
+// The visitor is supplied by the collector; generated type metadata has no runtime symbols.
+type TraceVisitFn = extern "C" fn(*mut c_void, *mut c_void);
+type TraceFn = unsafe extern "C" fn(*mut c_void, usize, *mut c_void, TraceVisitFn);
+
+#[repr(C)]
+/// One compiler-generated, typed local root slot.
+pub struct RootSlot {
+    base: *mut c_void,
+    trace: Option<TraceFn>,
+    active: usize,
+}
+
+#[repr(C)]
+/// A stack-owned chain node holding a function's root slots.
+pub struct RootFrame {
+    previous: *mut RootFrame,
+    slots: *const RootSlot,
+    count: usize,
+}
 
 unsafe extern "C" {
     fn calloc(count: usize, size: usize) -> *mut c_void;
@@ -152,50 +166,6 @@ impl Drop for CollectionPermission<'_> {
         state.collector_active = false;
         self.runtime.ffi_exclusion_cv.notify_all();
     }
-}
-
-#[derive(Clone, Debug)]
-struct StackMapSection {
-    load_bias: usize,
-    functions: Vec<StackMapFunction>,
-    constants: Vec<u64>,
-    records: Vec<StackMapRecord>,
-}
-
-struct ExecutableImage {
-    stack_maps: Option<StackMapSection>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct StackMapFunction {
-    address: u64,
-    stack_size: u64,
-    record_count: u64,
-}
-
-#[derive(Clone, Debug)]
-struct StackMapRecord {
-    patch_point_id: u64,
-    instruction_offset: u32,
-    locations: Vec<StackMapLocation>,
-    live_out_count: u16,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StackMapLocationKind {
-    Register,
-    Direct,
-    Indirect,
-    Constant,
-    ConstIndex,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct StackMapLocation {
-    kind: StackMapLocationKind,
-    size: u16,
-    dwarf_reg_num: u16,
-    offset_or_small_constant: i32,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -268,6 +238,56 @@ struct RegisteredThread {
 
 thread_local! {
     static REGISTERED_THREAD: Cell<Option<RegisteredThread>> = const { Cell::new(None) };
+    static ROOT_FRAME: Cell<*mut RootFrame> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+extern "C" fn record_typed_root(context: *mut c_void, value: *mut c_void) {
+    if !value.is_null() {
+        // SAFETY: capture_registered_roots supplies its live Vec as the callback context.
+        unsafe { &mut *context.cast::<Vec<usize>>() }.push(value as usize);
+    }
+}
+
+fn capture_registered_roots() -> Vec<usize> {
+    ROOT_FRAME.with(|top| {
+        let mut roots = Vec::new();
+        let mut frame = top.get();
+        let mut depth = 0usize;
+        while !frame.is_null() {
+            assert!(depth < 4096, "GC root frame chain exceeds 4096 frames");
+            // SAFETY: generated functions push stack-owned frames and pop them before return.
+            let current = unsafe { &*frame };
+            assert!(
+                current.count == 0 || !current.slots.is_null(),
+                "GC root frame has null slots"
+            );
+            let slots = if current.count == 0 {
+                &[][..]
+            } else {
+                // SAFETY: the generated frame owns exactly `count` initialized slots.
+                unsafe { std::slice::from_raw_parts(current.slots, current.count) }
+            };
+            for slot in slots {
+                if slot.active != 0
+                    && let Some(trace) = slot.trace
+                {
+                    // SAFETY: an active slot is initialized storage of the exact type for
+                    // which codegen produced `trace`. The owning thread is stopped here.
+                    unsafe {
+                        trace(
+                            slot.base,
+                            1,
+                            std::ptr::from_mut(&mut roots).cast(),
+                            record_typed_root,
+                        );
+                    }
+                }
+            }
+            frame = current.previous;
+            depth += 1;
+        }
+        roots
+    })
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -521,20 +541,6 @@ fn runtime_from_handle(handle: *mut c_void) -> &'static GcRuntime {
         .unwrap_or_else(|| panic!("ysa GC runtime received a null allocator handle"))
 }
 
-fn executable_image(runtime: &GcRuntime) -> Option<&ExecutableImage> {
-    let loaded = runtime
-        .executable
-        .get_or_init(|| match load_current_process_executable() {
-            Ok(image) => image,
-            Err(error) => panic!("failed to load current executable metadata: {error}"),
-        });
-    loaded.as_ref()
-}
-
-fn stack_maps(runtime: &GcRuntime) -> Option<&StackMapSection> {
-    executable_image(runtime).and_then(|image| image.stack_maps.as_ref())
-}
-
 fn with_allocations<R>(
     runtime: &GcRuntime,
     f: impl FnOnce(&HashMap<usize, AllocationRecord>) -> R,
@@ -629,10 +635,15 @@ fn shade_active_edge(runtime: &GcRuntime, value: usize) {
     }
 }
 
+fn with_live_ranges<R>(runtime: &GcRuntime, f: impl FnOnce(&mut BTreeMap<usize, usize>) -> R) -> R {
+    let mut ranges = match runtime.live_ranges.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    f(&mut ranges)
+}
+
 fn request_background_collection(runtime: &GcRuntime) {
-    if stack_maps(runtime).is_none() {
-        return;
-    }
     let mut requested = match runtime.background_requested.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -667,9 +678,9 @@ fn start_background_worker(runtime: &Arc<GcRuntime>) {
 
 fn stop_background_worker(runtime: &GcRuntime) {
     runtime.background_shutdown.store(true, Ordering::Release);
-    runtime.background_cv.notify_all();
-    runtime.safepoint_cv.notify_all();
-    runtime.ffi_exclusion_cv.notify_all();
+    wake_shutdown_waiters(&runtime.background_requested, &runtime.background_cv);
+    wake_shutdown_waiters(&runtime.safepoint, &runtime.safepoint_cv);
+    wake_shutdown_waiters(&runtime.ffi_exclusion, &runtime.ffi_exclusion_cv);
     let handle = {
         let mut worker = match runtime.background_worker.lock() {
             Ok(guard) => guard,
@@ -682,6 +693,16 @@ fn stop_background_worker(runtime: &GcRuntime) {
     {
         panic!("ysa GC background worker panicked");
     }
+}
+
+fn wake_shutdown_waiters<T>(state: &Mutex<T>, condition: &Condvar) {
+    // A waiter can check shutdown just before entering wait. Taking its mutex
+    // prevents the notification from being lost between that check and sleep.
+    let _state = match state.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    condition.notify_all();
 }
 
 fn background_worker_loop(runtime: &GcRuntime) {
@@ -952,11 +973,6 @@ fn clear_active_mark(runtime: &GcRuntime) {
 }
 
 fn collect_parked_roots(runtime: &GcRuntime, mark_state: &CollectorMarkState) {
-    assert!(
-        stack_maps(runtime).is_some(),
-        "native GC collection requires LLVM stack maps to be present"
-    );
-
     let mut roots = Vec::new();
     with_threads(runtime, |threads| {
         for record in threads.values() {
@@ -1006,6 +1022,7 @@ fn trace_marked_allocations(mark_state: &CollectorMarkState) {
                 allocation.base as *mut c_void,
                 allocation.element_count,
                 context,
+                ysa_gc_mark_edge,
             );
         }
     }
@@ -1023,6 +1040,9 @@ fn sweep_cycle_snapshot(
                 true
             } else {
                 reclaimed += 1;
+                with_live_ranges(runtime, |ranges| {
+                    ranges.remove(&allocation.base);
+                });
                 deallocate(allocation);
                 false
             }

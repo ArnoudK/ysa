@@ -1,3 +1,5 @@
+mem :: @import("../mem.ysa")
+
 current :: @import("./current.ysa")
 
 backend :: current.environment
@@ -7,7 +9,7 @@ pub Error :: backend.Error
 pub Value :: backend.Value
 
 pub get :: proc(
-    alloc: Allocator,
+    alloc: mem.Allocator,
     name: string,
 ) Error!Value {
     return backend.get(alloc, name)

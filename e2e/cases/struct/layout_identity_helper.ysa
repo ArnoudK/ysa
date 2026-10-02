@@ -1,0 +1,8 @@
+Record :: struct { value: u8 }
+
+pub measure :: proc(T: type, value: T) u64 {
+    size : u64 = @intCast(u64, @sizeOf(T))
+    alignment : u64 = @intCast(u64, @alignOf(T))
+    offset : u64 = @intCast(u64, @offsetOf(T, "value"))
+    return size + alignment + offset + value.value
+}

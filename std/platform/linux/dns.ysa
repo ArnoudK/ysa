@@ -1,3 +1,6 @@
+allocator_backend :: @import("./allocator.ysa").backend
+mem :: @import("../../mem.ysa")
+
 pub sys :: @import("./arch.ysa").sys
 
 types :: @import("./types.ysa")
@@ -43,23 +46,15 @@ pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
             return Error.invalid_argument
         }
     }
-    alloc :: @createAlloc(.c_alloc)
-    hosts_view : []mut u8 = alloc.alloc(u8, 4096)
-    hosts_pointer : ^u8 = @ptrCast(^u8, hosts_view.ptr)
-    match sys.pointer_to_int(hosts_pointer) == 0 {
-        true => {
-            return Error.out_of_memory
-        }
-        false => {
-        }
-    }
+    alloc :: allocator_backend.default_allocator()
+    hosts_view :: alloc.alloc(u8, 4096) catch |_| { return Error.out_of_memory }
     hosts_len : i64 = read_file(HOSTS_FILE, hosts_view)
     match hosts_len > 0 {
         true => {
             found := hosts_lookup(hosts_view[0..@intCast(u64, hosts_len)], hostname)
             match found {
                 Some(address) => {
-                    _ = alloc.free(hosts_view)
+                    alloc.free(u8, hosts_view)
                     return address
                 }
                 None => {
@@ -69,16 +64,8 @@ pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
         false => {
         }
     }
-    _ = alloc.free(hosts_view)
-    conf_view : []mut u8 = alloc.alloc(u8, 512)
-    conf_pointer : ^u8 = @ptrCast(^u8, conf_view.ptr)
-    match sys.pointer_to_int(conf_pointer) == 0 {
-        true => {
-            return Error.out_of_memory
-        }
-        false => {
-        }
-    }
+    alloc.free(u8, hosts_view)
+    conf_view :: alloc.alloc(u8, 512) catch |_| { return Error.out_of_memory }
     conf_len : i64 = read_file(RESOLV_CONF, conf_view)
     server : ?u32 = None
     match conf_len > 0 {
@@ -90,13 +77,13 @@ pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
     }
     match server {
         None => {
-            _ = alloc.free(conf_view)
+            alloc.free(u8, conf_view)
             return Error.temporary_failure
         }
         Some(_) => {
         }
     }
-    _ = alloc.free(conf_view)
+    alloc.free(u8, conf_view)
     identification := question_identifier() catch |err| {
     return err
 }
@@ -642,25 +629,11 @@ query_nameserver :: proc(
     hostname: string,
     identification: u16,
 ) Error!u32 {
-    alloc :: @createAlloc(.c_alloc)
-    packet : []mut u8 = alloc.alloc(u8, 512)
-    packet_pointer : ^u8 = @ptrCast(^u8, packet.ptr)
-    match sys.pointer_to_int(packet_pointer) == 0 {
-        true => {
-            return Error.out_of_memory
-        }
-        false => {
-        }
-    }
-    response : []mut u8 = alloc.alloc(u8, 1024)
-    response_pointer : ^u8 = @ptrCast(^u8, response.ptr)
-    match sys.pointer_to_int(response_pointer) == 0 {
-        true => {
-            _ = alloc.free(packet)
-            return Error.out_of_memory
-        }
-        false => {
-        }
+    alloc :: allocator_backend.default_allocator()
+    packet :: alloc.alloc(u8, 512) catch |_| { return Error.out_of_memory }
+    response :: alloc.alloc(u8, 1024) catch |_| {
+        alloc.free(u8, packet)
+        return Error.out_of_memory
     }
     packet[0] = high_byte(identification)
     packet[1] = low_byte(identification)
@@ -716,10 +689,8 @@ query_nameserver :: proc(
     events: POLLIN,
     returned_events: 0,
 }
-    stack :: @createAlloc(.stack)
-    descriptors :: stack.alloc(event.PollFd, 1)
-    descriptors[0] = descriptor
-    ready := event.poll(descriptors, QUERY_TIMEOUT_MS) catch |_| {
+    descriptors : mut [1]event.PollFd = [descriptor]
+    ready := event.poll(@sliceFromPtr(@ptrCast([*]mut event.PollFd, ^descriptors[0]), 1), QUERY_TIMEOUT_MS) catch |_| {
         _ = sys.close(fd)
         free_query(alloc, packet, response)
         return Error.temporary_failure
@@ -758,12 +729,12 @@ query_nameserver :: proc(
 }
 
 free_query :: proc(
-    alloc: Allocator,
+    alloc: mem.Allocator,
     packet: []mut u8,
     response: []mut u8,
 ) void {
-    _ = alloc.free(packet)
-    _ = alloc.free(response)
+    alloc.free(u8, packet)
+    alloc.free(u8, response)
 }
 
 write_question :: proc(

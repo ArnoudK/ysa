@@ -23,13 +23,23 @@ impl<'a> FunctionLowerer<'a, '_> {
     ) -> Result<Rvalue, MirLowerError> {
         use ysa_syntax::BuiltinKind;
         match &callee.kind {
+            ExprKind::Builtin(BuiltinKind::TypeTrace) => self.lower_type_trace_call(expr, args),
             ExprKind::Builtin(BuiltinKind::Assert) => {
                 self.lower_assertion(expr, args, current, local_ids)
             }
             ExprKind::Builtin(BuiltinKind::WithGc) => Ok(Self::lower_with_gc_call(expr)),
             ExprKind::Builtin(BuiltinKind::CreateGc) => Ok(Self::lower_create_gc_call(expr)),
-            ExprKind::Builtin(BuiltinKind::GcAllocator) => {
-                self.lower_gc_allocator_call(expr, args, current, local_ids)
+            ExprKind::Builtin(BuiltinKind::SliceFromPtr) => {
+                let ptr = self.call_arg(args, 0, expr, "@sliceFromPtr")?;
+                let len = self.call_arg(args, 1, expr, "@sliceFromPtr")?;
+                let ptr = self.lower_expr_operand(ptr, current, local_ids)?;
+                let len = self.lower_expr_operand(len, current, local_ids)?;
+                Ok(Rvalue::SliceFromPtr {
+                    source: SourceInfo { span: expr.span },
+                    ty: expr.ty.clone(),
+                    ptr,
+                    len,
+                })
             }
             ExprKind::Builtin(BuiltinKind::CreateAlloc) => {
                 self.lower_create_alloc_call(expr, args, current, local_ids)
@@ -48,9 +58,6 @@ impl<'a> FunctionLowerer<'a, '_> {
             }
             ExprKind::Builtin(BuiltinKind::AllocatorAlloc) => {
                 self.lower_allocator_alloc_call(expr, args, current, local_ids)
-            }
-            ExprKind::Builtin(BuiltinKind::GcCollect) => {
-                self.lower_gc_collect_call(expr, args, current, local_ids)
             }
             ExprKind::Builtin(BuiltinKind::GcSpawn) => {
                 self.lower_gc_spawn(expr, args, current, local_ids)
@@ -107,6 +114,15 @@ impl<'a> FunctionLowerer<'a, '_> {
             )),
             _ => self.lower_runtime_call(expr, callee, args, current, local_ids),
         }
+    }
+
+    fn lower_type_trace_call(&self, expr: &Expr, args: &[Expr]) -> Result<Rvalue, MirLowerError> {
+        Ok(Rvalue::TypeTrace {
+            source: SourceInfo { span: expr.span },
+            ty: expr.ty.clone(),
+            element_ty: builtin_element_type_at(args, 0, "typeTrace")
+                .map_err(|message| self.error(Some(expr.span), message))?,
+        })
     }
 
     fn lower_atomic_call(
@@ -284,21 +300,8 @@ impl<'a> FunctionLowerer<'a, '_> {
     fn lower_create_gc_call(expr: &'a Expr) -> Rvalue {
         Rvalue::InitGc {
             source: SourceInfo { span: expr.span },
+            ty: expr.ty.clone(),
         }
-    }
-
-    fn lower_gc_allocator_call(
-        &mut self,
-        expr: &'a Expr,
-        args: &'a [Expr],
-        current: &mut BasicBlockId,
-        local_ids: &LocalIds,
-    ) -> Result<Rvalue, MirLowerError> {
-        let gc = self.call_arg(args, 0, expr, "@gcAllocator")?;
-        Ok(Rvalue::GcAllocator {
-            source: SourceInfo { span: expr.span },
-            gc: self.lower_expr_operand(gc, current, local_ids)?,
-        })
     }
 
     fn lower_create_alloc_call(
@@ -418,20 +421,6 @@ impl<'a> FunctionLowerer<'a, '_> {
             element_ty: builtin_element_type_at(args, 1, "alloc")
                 .map_err(|message| self.error(Some(expr.span), message))?,
             count: self.lower_expr_operand(count, current, local_ids)?,
-        })
-    }
-
-    fn lower_gc_collect_call(
-        &mut self,
-        expr: &'a Expr,
-        args: &'a [Expr],
-        current: &mut BasicBlockId,
-        local_ids: &LocalIds,
-    ) -> Result<Rvalue, MirLowerError> {
-        let gc = self.call_arg(args, 0, expr, "gc.collect")?;
-        Ok(Rvalue::Collect {
-            source: SourceInfo { span: expr.span },
-            gc: self.lower_expr_operand(gc, current, local_ids)?,
         })
     }
 

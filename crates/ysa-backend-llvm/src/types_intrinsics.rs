@@ -181,14 +181,6 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         }
     }
 
-    pub(super) fn get_or_declare_trap(&self) -> FunctionValue<'ctx> {
-        if let Some(function) = self.module.get_function("llvm.trap") {
-            return function;
-        }
-        let fn_type = self.context.void_type().fn_type(&[], false);
-        self.module.add_function("llvm.trap", fn_type, None)
-    }
-
     pub(super) fn get_or_declare_overflow_intrinsic(
         &self,
         ty: &Type,

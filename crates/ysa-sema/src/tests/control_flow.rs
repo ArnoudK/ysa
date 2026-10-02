@@ -190,27 +190,31 @@ fn explicit_control_flow_rules_are_structured() {
 }
 #[test]
 fn defer_rejects_control_transfer_and_constant_shifts_are_checked() {
-    let deferred_return = analyze(
-        &parse(
-            r"
+    for cleanup in ["defer", "errdefer"] {
+        let deferred_return = analyze(
+            &parse(
+                r"
                 main :: proc() i32 {
                     defer { return 1 }
                     return 0
                 }
-            ",
-        )
-        .module,
-    );
-    assert!(
-        deferred_return
-            .diagnostics
-            .iter()
-            .any(|diagnostic| matches!(
-                &diagnostic.kind,
-                DiagnosticKind::ControlFlowInDefer { keyword }
-                    if keyword == "return" && diagnostic.span.is_some()
-            ))
-    );
+            "
+                .replace("defer", cleanup)
+                .as_str(),
+            )
+            .module,
+        );
+        assert!(
+            deferred_return
+                .diagnostics
+                .iter()
+                .any(|diagnostic| matches!(
+                    &diagnostic.kind,
+                    DiagnosticKind::ControlFlowInDefer { keyword }
+                        if keyword == "return" && diagnostic.span.is_some()
+                ))
+        );
+    }
 
     let invalid_shift = analyze(
         &parse(

@@ -309,7 +309,8 @@ pub fn walk_type<'a, V: SyntaxVisitor<'a> + ?Sized>(visitor: &mut V, ty: &'a syn
             return_type,
             ..
         } => walk_signature(visitor, params, return_type.as_deref()),
-        TypeSyntax::Invalid { .. }
+        TypeSyntax::Resolved { .. }
+        | TypeSyntax::Invalid { .. }
         | TypeSyntax::Builtin { .. }
         | TypeSyntax::Named { .. }
         | TypeSyntax::Path { .. } => {}

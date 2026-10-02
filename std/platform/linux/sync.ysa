@@ -1,3 +1,4 @@
+mem :: @import("../../mem.ysa")
 sys :: @import("./arch.ysa").sys
 types :: @import("./types.ysa")
 linux_result :: @import("../result.ysa")
@@ -51,19 +52,20 @@ futex_wake :: proc(word: ^mut types.AtomicU32, count: u32) Error!void {
     return
 }
 
-pub mutex_create :: proc(alloc: Allocator) ^mut Mutex {
-    storage :: alloc.create(MutexStorage)
+pub mutex_create :: proc(alloc: mem.Allocator) Error!^mut Mutex {
+    values :: alloc.alloc(MutexStorage, 1) catch |_| { return Error.out_of_memory }
+    storage : ^mut MutexStorage = @ptrCast(^mut MutexStorage, values.ptr)
     storage^.word = types.AtomicU32.{value: @atomicInit(u32, 0)}
     return @ptrCast(^mut Mutex, @ptrCast([*]mut u8, storage))
 }
 
-pub mutex_destroy :: proc(alloc: Allocator, mutex: ^mut Mutex) Error!void {
+pub mutex_destroy :: proc(alloc: mem.Allocator, mutex: ^mut Mutex) Error!void {
     storage : ^mut MutexStorage = @ptrCast(^mut MutexStorage, @ptrCast([*]mut u8, mutex))
     match @atomicLoad(^storage^.word.value, .acquire) == MUTEX_UNLOCKED {
         false => { return Error.invalid_argument }
         true => {}
     }
-    alloc.free(storage)
+    alloc.free(MutexStorage, @sliceFromPtr(@ptrCast([*]mut MutexStorage, storage), 1))
     return
 }
 
@@ -104,15 +106,16 @@ pub mutex_unlock :: proc(mutex: ^mut Mutex) Error!void {
     return
 }
 
-pub condition_create :: proc(alloc: Allocator) ^mut Condition {
-    storage :: alloc.create(ConditionStorage)
+pub condition_create :: proc(alloc: mem.Allocator) Error!^mut Condition {
+    values :: alloc.alloc(ConditionStorage, 1) catch |_| { return Error.out_of_memory }
+    storage : ^mut ConditionStorage = @ptrCast(^mut ConditionStorage, values.ptr)
     storage^.word = types.AtomicU32.{value: @atomicInit(u32, 0)}
     return @ptrCast(^mut Condition, @ptrCast([*]mut u8, storage))
 }
 
-pub condition_destroy :: proc(alloc: Allocator, condition: ^mut Condition) void {
+pub condition_destroy :: proc(alloc: mem.Allocator, condition: ^mut Condition) void {
     storage : ^mut ConditionStorage = @ptrCast(^mut ConditionStorage, @ptrCast([*]mut u8, condition))
-    alloc.free(storage)
+    alloc.free(ConditionStorage, @sliceFromPtr(@ptrCast([*]mut ConditionStorage, storage), 1))
 }
 
 pub condition_wait :: proc(condition: ^mut Condition, mutex: ^mut Mutex) Error!void {

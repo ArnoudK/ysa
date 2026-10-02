@@ -1,3 +1,4 @@
+mem :: @import("./mem.ysa")
 pub platform :: @import("./platform/process.ysa")
 
 io :: @import("./io.ysa")
@@ -118,7 +119,7 @@ pub Command :: struct {
     pub spawn :: proc(
     self: Command,
     io_value: io.Io,
-    alloc: Allocator,
+    alloc: mem.Allocator,
 ) Error!Child {
         try check_canceled(io_value)
         input :: try stdio_descriptor(self.stdin)
@@ -150,7 +151,7 @@ pub Command :: struct {
     pub run :: proc(
     self: Command,
     io_value: io.Io,
-    alloc: Allocator,
+    alloc: mem.Allocator,
 ) Error!Exit {
         child : mut Child = try self.spawn(io_value, alloc)
         return child.wait(io_value)
@@ -200,19 +201,19 @@ pub parent_id :: proc(io_value: io.Io) Error!ParentId {
 
 pub run_shell :: proc(
     io_value: io.Io,
-    alloc: Allocator,
+    alloc: mem.Allocator,
     command_text: string,
 ) Error!Exit {
-    arguments : mut []mut string = alloc.alloc(string, 2)
+    arguments : mut []mut string = alloc.alloc(string, 2) catch |_| { return Error.out_of_memory }
     arguments[0] = platform.backend.shell_argument
     executable :: platform.backend.shell_executable
     arguments[1] = command_text
     shell :: command(executable, arguments)
     result := shell.run(io_value, alloc) catch |err| {
-    alloc.free(arguments)
+    alloc.free(string, arguments)
     return err
 }
-    alloc.free(arguments)
+    alloc.free(string, arguments)
     return result
 }
 

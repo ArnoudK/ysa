@@ -1,3 +1,4 @@
+mem :: @import("../mem.ysa")
 pub Stdio :: @import("./process_io.ysa").Stdio
 
 
@@ -24,7 +25,7 @@ pub parent_id :: proc() Error!ParentId {
 pub spawn :: proc(
     executable: string,
     arguments: []string,
-    alloc: Allocator,
+    alloc: mem.Allocator,
     stdio: Stdio,
 ) Error!ProcessId {
     return backend.spawn(executable, arguments, alloc, stdio)

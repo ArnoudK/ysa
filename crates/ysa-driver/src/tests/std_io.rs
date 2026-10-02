@@ -640,7 +640,8 @@ fn builds_and_runs_imported_std_io_read_all_alloc() {
                     src[4] = 10
                     io_value :: std.io.sync()
                     reader : mut std.io.buffers.BufferReader = std.io.buffer_reader(src)
-                    out := std.io.transfers.read_all_alloc(std.io.buffers.BufferReader, io_value, ^reader, alloc, std.io.Limit.limited{3}) catch |err| {
+                    backing :: std.mem.CBytesAllocator.{}
+                    out := std.io.transfers.read_all_alloc(std.io.buffers.BufferReader, io_value, ^reader, backing.allocator(), std.io.Limit.limited{3}) catch |err| {
                         return 1
                     }
                     match out.len == 3 {

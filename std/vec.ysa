@@ -1,48 +1,49 @@
+mem :: @import("./mem.ysa")
+
 pub Vec :: comptime proc(T: type) type {
     return struct {
         len : u64,
         storage : []mut T,
-        alloc : Allocator,
 
-        init :: proc(alloc: Allocator) @This() {
-            return @This().{
-                len: 0,
-                storage: alloc.alloc(T, 1),
-                alloc: alloc,
-            }
+        init :: proc() @This() {
+            return @This().{ len: 0, storage: @sliceFromPtr(@null([*]mut T), 0) }
         }
 
-        append :: proc(self: ^mut Vec(T), value: T) void {
+        append :: proc(self: ^mut @This(), alloc: mem.Allocator, value: T) mem.Error!void {
             match self^.len == self^.storage.len {
                 true => {
-                    self^.storage = self^.alloc.realloc(self^.storage, self^.storage.len * 2 + 1)
+                    max_capacity : u64 = 4611686018427387903
+                    match self^.storage.len > max_capacity {
+                        true => { return mem.Error.size_overflow }
+                        false => {}
+                    }
+                    capacity : u64 = self^.storage.len * 2 + 1
+                    match self^.storage.len == 0 {
+                        true => { self^.storage = try alloc.alloc(T, capacity) }
+                        false => { self^.storage = try alloc.realloc(T, self^.storage, capacity) }
+                    }
                 }
                 false => {}
             }
             self^.storage[self^.len] = value
             self^.len = self^.len + 1
+            return
         }
 
-        get :: proc(self: Vec(T), index: u64) ?T {
+        get :: proc(self: @This(), index: u64) ?T {
             match index < self.len {
-                true => {
-                    return Some(self.storage[index])
-                }
-                false => {
-                    return None
-                }
+                true => { return Some(self.storage[index]) }
+                false => { return None }
             }
         }
 
-        at :: proc(self: Vec(T), index: u64) T {
+        at :: proc(self: @This(), index: u64) T {
             return self.storage[0..self.len][index]
         }
 
-        pop :: proc(self: ^mut Vec(T)) ?T {
+        pop :: proc(self: ^mut @This()) ?T {
             match self^.len == 0 {
-                true => {
-                    return None
-                }
+                true => { return None }
                 false => {
                     self^.len = self^.len - 1
                     return Some(self^.storage[self^.len])
@@ -50,21 +51,25 @@ pub Vec :: comptime proc(T: type) type {
             }
         }
 
-        clear :: proc(self: ^mut Vec(T)) void {
+        clear :: proc(self: ^mut @This()) void {
             self^.len = 0
         }
 
-        items :: proc(self: Vec(T)) []T {
+        items :: proc(self: @This()) []T {
             return self.storage[0..self.len]
         }
 
-        items_mut :: proc(self: ^mut Vec(T)) []mut T {
+        items_mut :: proc(self: ^mut @This()) []mut T {
             return self^.storage[0..self^.len]
         }
 
-        deinit :: proc(self: ^mut Vec(T)) void {
-            self^.alloc.free(self^.storage)
+        deinit :: proc(self: ^mut @This(), alloc: mem.Allocator) void {
+            match self^.storage.len > 0 {
+                true => { alloc.free(T, self^.storage) }
+                false => {}
+            }
             self^.len = 0
+            self^.storage = @sliceFromPtr(@null([*]mut T), 0)
         }
     }
 }

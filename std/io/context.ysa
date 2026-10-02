@@ -1,3 +1,5 @@
+mem :: @import("../mem.ysa")
+platform_current :: @import("../platform/current.ysa")
 time_platform :: @import("../platform/time.ysa")
 thread_platform :: @import("../platform/thread.ysa")
 times :: @import("./time.ysa")
@@ -79,7 +81,7 @@ pub Timeout :: times.Timeout
 pub Io :: struct {
     mode : Mode,
     canceled : bool,
-    alloc : Allocator,
+    alloc : mem.Allocator,
     cancel_state : ?^mut @atomic(bool),
 
     cancel_requested :: proc(self: Io) bool {
@@ -240,7 +242,7 @@ pub Io :: struct {
                     future^.canceled = @atomicLoad(^state^.canceled, .acquire)
                     future^.failed = state^.failed
                     future^.failure = state^.failure
-                    self.alloc.free(state)
+                    self.alloc.free_bytes(@sliceFromPtr(@ptrCast([*]mut u8, state), @intCast(u64, @sizeOf(FutureState))), @intCast(u64, @alignOf(FutureState)))
                     future^.state = None
                 }
                 None => {}
@@ -390,7 +392,7 @@ pub Io :: struct {
                             false => {}
                         }
                         task_group^.completed = task_group^.completed + 1
-                        self.alloc.free(state)
+                        self.alloc.free_bytes(@sliceFromPtr(@ptrCast([*]mut u8, state), @intCast(u64, @sizeOf(FutureState))), @intCast(u64, @alignOf(FutureState)))
                         current = next
                         task_group^.head = current
                     }
@@ -452,7 +454,9 @@ pub Io :: struct {
         }
 
     spawn_thread_task :: proc(self: Io, task: proc(io: Io) model.Error!void) model.Error!^mut FutureState {
-            state : mut ^mut FutureState = self.alloc.create(FutureState)
+            state_storage :: self.alloc.alloc(FutureState, 1) catch |_| { return Error.out_of_memory }
+            errdefer { self.alloc.free(FutureState, state_storage) }
+            state : mut ^mut FutureState = @ptrCast(^mut FutureState, state_storage.ptr)
             state^.done = false
             state^.canceled = @atomicInit(bool, false)
             state^.failed = false
@@ -462,20 +466,24 @@ pub Io :: struct {
             state^.threaded = true
             state^.handle = 0
             state^.worker = None
+            state^.worker_size = 0
+            state^.worker_alignment = 1
             state^.next = None
     
-            thread_task : mut ^mut ThreadTask = self.alloc.create(ThreadTask)
+            thread_task_storage :: self.alloc.alloc(ThreadTask, 1) catch |_| { return Error.out_of_memory }
+            errdefer { self.alloc.free(ThreadTask, thread_task_storage) }
+            thread_task : mut ^mut ThreadTask = @ptrCast(^mut ThreadTask, thread_task_storage.ptr)
             thread_task^.task = task
             thread_task^.io = self.child_io(state)
             thread_task^.state = state
             state^.worker = Some(@ptrCast([*]mut u8, thread_task))
+            state^.worker_size = @intCast(u64, @sizeOf(ThreadTask))
+            state^.worker_alignment = @intCast(u64, @alignOf(ThreadTask))
     
             result :: thread_platform.worker.create(^state^.handle, @null(^thread_platform.worker.ThreadAttributes), thread_start, @ptrCast([*]mut u8, thread_task))
             match result == 0 {
                 true => {}
                 false => {
-                    self.alloc.free(thread_task)
-                    self.alloc.free(state)
                     return errors.from_code(result)
                 }
             }
@@ -483,7 +491,9 @@ pub Io :: struct {
         }
 
     spawn_thread_value_task :: proc(self: Io, T: type, task: proc(io: Io) model.Error!T) model.Error!^mut FutureState {
-            state : mut ^mut FutureState = self.alloc.create(FutureState)
+            state_storage :: self.alloc.alloc(FutureState, 1) catch |_| { return Error.out_of_memory }
+            errdefer { self.alloc.free(FutureState, state_storage) }
+            state : mut ^mut FutureState = @ptrCast(^mut FutureState, state_storage.ptr)
             state^.done = false
             state^.canceled = @atomicInit(bool, false)
             state^.failed = false
@@ -493,24 +503,29 @@ pub Io :: struct {
             state^.threaded = true
             state^.handle = 0
             state^.worker = None
+            state^.worker_size = 0
+            state^.worker_alignment = 1
             state^.next = None
     
-            value_task : mut ^mut ThreadValueTask(T) = self.alloc.create(ThreadValueTask(T))
+            value_task_storage :: self.alloc.alloc(ThreadValueTask(T), 1) catch |_| { return Error.out_of_memory }
+            errdefer { self.alloc.free(ThreadValueTask(T), value_task_storage) }
+            value_task : mut ^mut ThreadValueTask(T) = @ptrCast(^mut ThreadValueTask(T), value_task_storage.ptr)
             value_task^.task = task
             value_task^.io = self.child_io(state)
             value_task^.state = state
-            value_ptr : mut ^mut T = self.alloc.create(T)
+            value_ptr_storage :: self.alloc.alloc(T, 1) catch |_| { return Error.out_of_memory }
+            errdefer { self.alloc.free(T, value_ptr_storage) }
+            value_ptr : mut ^mut T = @ptrCast(^mut T, value_ptr_storage.ptr)
             value_task^.output = value_ptr
             state^.value = Some(@ptrCast([*]mut u8, value_ptr))
             state^.worker = Some(@ptrCast([*]mut u8, value_task))
+            state^.worker_size = @intCast(u64, @sizeOf(ThreadValueTask(T)))
+            state^.worker_alignment = @intCast(u64, @alignOf(ThreadValueTask(T)))
     
             result :: thread_platform.worker.create(^state^.handle, @null(^thread_platform.worker.ThreadAttributes), thread_value_start(T), @ptrCast([*]mut u8, value_task))
             match result == 0 {
                 true => {}
                 false => {
-                    self.alloc.free(value_task)
-                    self.alloc.free(value_ptr)
-                    self.alloc.free(state)
                     return errors.from_code(result)
                 }
             }
@@ -520,7 +535,7 @@ pub Io :: struct {
     release_worker :: proc(self: Io, state: ^mut FutureState) void {
             match state^.worker {
                 Some(worker) => {
-                    self.alloc.free(@ptrCast(^mut u8, worker))
+                    self.alloc.free_bytes(@sliceFromPtr(worker, state^.worker_size), state^.worker_alignment)
                     state^.worker = None
                 }
                 None => {}
@@ -561,12 +576,12 @@ pub Io :: struct {
                 Some(raw) => {
                     value_ptr :: @ptrCast(^mut T, raw)
                     value :: value_ptr^
-                    self.alloc.free(value_ptr)
-                    self.alloc.free(state)
+                    self.alloc.free_bytes(@sliceFromPtr(@ptrCast([*]mut u8, value_ptr), @intCast(u64, @sizeOf(T))), @intCast(u64, @alignOf(T)))
+                    self.alloc.free_bytes(@sliceFromPtr(@ptrCast([*]mut u8, state), @intCast(u64, @sizeOf(FutureState))), @intCast(u64, @alignOf(FutureState)))
                     return value
                 }
                 None => {
-                    self.alloc.free(state)
+                    self.alloc.free_bytes(@sliceFromPtr(@ptrCast([*]mut u8, state), @intCast(u64, @sizeOf(FutureState))), @intCast(u64, @alignOf(FutureState)))
                     return Error.unexpected
                 }
             }
@@ -576,11 +591,11 @@ pub Io :: struct {
             match state^.value {
                 Some(raw) => {
                     value_ptr :: @ptrCast(^mut T, raw)
-                    self.alloc.free(value_ptr)
+                    self.alloc.free_bytes(@sliceFromPtr(@ptrCast([*]mut u8, value_ptr), @intCast(u64, @sizeOf(T))), @intCast(u64, @alignOf(T)))
                 }
                 None => {}
             }
-            self.alloc.free(state)
+            self.alloc.free_bytes(@sliceFromPtr(@ptrCast([*]mut u8, state), @intCast(u64, @sizeOf(FutureState))), @intCast(u64, @alignOf(FutureState)))
             return
         }
 
@@ -588,15 +603,10 @@ pub Io :: struct {
 
 
 pub sync :: proc() Io {
-    return Io.{
-        mode: Mode.sync{},
-        canceled: false,
-        alloc: @createAlloc(.c_alloc),
-        cancel_state: None,
-    }
+    return Io.{ mode: Mode.sync{}, canceled: false, alloc: platform_current.allocator_backend.default_allocator(), cancel_state: None }
 }
 
-pub threaded :: proc(alloc: Allocator) Io {
+pub threaded :: proc(alloc: mem.Allocator) Io {
     return Io.{
         mode: Mode.threaded{},
         canceled: false,

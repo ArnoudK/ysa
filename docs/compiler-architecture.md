@@ -117,10 +117,15 @@ Source edits, imported code, target changes, and test selection invalidate depen
 
 Each procedure has direct effect sites, resolved calls, and a transitive effect set.
 Effects include allocation, deallocation, collection, writes through references,
-synchronization, threads, and assertion failures.
+volatile reads, synchronization, threads, and assertion failures.
 Native calls, unresolved procedure pointers, dynamic dispatch, and inline assembly
 retain explicit unknown effects. Global assembly has a separate unknown flag.
 The analysis does not infer effects from procedure or allocator names.
+Runtime assertion diagnostics use these summaries to reject effects within a
+condition or any resolved callee. Unknown call targets also fail this check.
+The compile-time VM has no external I/O or shared mutable YSA values. It
+rejects generated declarations in assertion conditions and rolls back their
+registration state before reporting the error.
 
 Known stack allocation remains separate from dynamic allocation.
 A runtime-selected allocator contributes every possible backing strategy.

@@ -18,19 +18,23 @@ worker :: proc(raw: ^mut u8) ^mut u8 {
     return raw
 }
 
-pub run :: proc() i32 {
+pub run :: proc(alloc: std.mem.Allocator) i32 {
     gc :: @createGC()
-    alloc :: @createAlloc(.c_alloc)
     io :: std.io.sync()
+    mutex :: std.sync.mutex_create(alloc) catch |_| { return 1 }
+    condition :: std.sync.condition_create(alloc) catch |_| {
+        std.sync.mutex_destroy(alloc, mutex) catch |_| { return 1 }
+        return 1
+    }
     state : mut State = State.{
-        mutex: std.sync.mutex_create(alloc),
-        condition: std.sync.condition_create(alloc),
+        mutex: mutex,
+        condition: condition,
         io: io,
         ready: false,
     }
     std.sync.mutex_lock(io, state.mutex) catch |err| { return 3 }
     handle : mut std.thread.Handle = std.thread.Handle.{ id: 0 }
-    result : i32 = gc.spawn(worker, @ptrCast(^mut u8, ^state), ^handle.id)
+    result : i32 = @gcSpawn(gc, worker, @ptrCast(^mut u8, ^state), ^handle.id)
     match result == 0 {
         true => {}
         false => { return 4 }

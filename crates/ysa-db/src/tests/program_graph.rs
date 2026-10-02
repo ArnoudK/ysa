@@ -118,6 +118,155 @@ fn reachable_graph_specializes_imported_generic_in_owner_module() {
 }
 
 #[test]
+fn specialized_procedure_calls_use_runtime_signatures() {
+    let source = r"
+        measure :: proc(T: type) u64 { return @intCast(u64, @sizeOf(T)) }
+        add :: proc(T: type, left: T, right: T) T { return left + right }
+        main :: proc() u64 { return measure(u64)() + add(u64)(20, 14) }
+    ";
+    let (mut db, source_id) = Database::from_source("src/main.ysa", source).required();
+    let diagnostics = db.mir_diagnostics(source_id);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let invalid = source.replace("add(u64)(20, 14)", "add(u64)(true, 14)");
+    db.update_source(source_id, &invalid);
+    let diagnostics = db.mir_diagnostics(source_id);
+    let diagnostic = diagnostics
+        .iter()
+        .find(|diagnostic| {
+            matches!(
+                &diagnostic.kind,
+                ysa_diagnostics::DiagnosticKind::CallArgumentTypeMismatch { expected, actual, .. }
+                    if expected == "u64" && actual == "bool"
+            )
+        })
+        .required();
+    let offset = invalid.find("true").required();
+    assert_eq!(diagnostic.span, Some(Span::new(offset, offset + 4)));
+}
+
+#[test]
+fn imported_generic_measures_caller_aggregate_layout() {
+    let mut db = Database::new();
+    let main_id = db.insert_source(
+        "src/main.ysa",
+        r#"
+            helper :: @import("./helper.ysa")
+            Record :: struct { marker: u8, value: u64 }
+            main :: proc() u64 {
+                return helper.measure(Record, Record.{ marker: 1, value: 18 })
+            }
+        "#,
+    );
+    let helper_id = db.insert_source(
+        "src/helper.ysa",
+        r"
+            Record :: struct { value: u8 }
+            pub measure :: proc(T: type, value: T) u64 {
+                return value.value + @intCast(u64, @sizeOf(T)) + @intCast(u64, @alignOf(T))
+            }
+        ",
+    );
+    let diagnostics = db.mir_diagnostics(main_id);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let invalid = "pub measure :: proc(T: type, value: T) u64 { return @intCast(u64, T) }";
+    db.update_source(helper_id, invalid);
+    let diagnostics = db.mir_diagnostics(main_id);
+    let diagnostic = diagnostics
+        .iter()
+        .find(|diagnostic| {
+            matches!(
+                &diagnostic.kind,
+                ysa_diagnostics::DiagnosticKind::BuiltinConversionNotAllowed { actual, .. }
+                    if actual == "type"
+            )
+        })
+        .required();
+    let offset = invalid.rfind('T').required();
+    assert_eq!(diagnostic.span, Some(Span::new(offset, offset + 1)));
+    assert_eq!(diagnostic.source_path.as_deref(), Some("src/helper.ysa"));
+}
+
+#[test]
+fn imported_generated_methods_resolve_reexported_signature_types() {
+    let mut db = Database::new();
+    let main_id = db.insert_source(
+        "src/main.ysa",
+        r#"
+            interface :: @import("./api.ysa")
+            generic :: @import("./generic.ysa")
+            Unrelated :: struct { value: u64 }
+            Another :: struct { value: u64 }
+            main :: proc() i32 {
+                box :: generic.Box(i32).{ value: 42 }
+                return box.read(interface.Context.{}) catch |_| { return 1 }
+            }
+        "#,
+    );
+    db.insert_source(
+        "src/api.ysa",
+        r#"
+            types :: @import("./types.ysa")
+            pub Context :: types.Service
+            pub Error :: types.Failure
+        "#,
+    );
+    db.insert_source(
+        "src/types.ysa",
+        "pub Service :: struct {} pub Failure :: error { failed }",
+    );
+    let generic_id = db.insert_source(
+        "src/generic.ysa",
+        r#"
+            api :: @import("./api.ysa")
+            pub Box :: comptime proc(T: type) type {
+                return struct {
+                    value: T,
+                    read :: proc(self: @This(), context: api.Context) api.Error!T {
+                        _ = context
+                        match self.value == 0 {
+                            true => { return api.Error.failed }
+                            false => {}
+                        }
+                        return self.value
+                    }
+                }
+            }
+        "#,
+    );
+    let diagnostics = db.mir_diagnostics(main_id);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let invalid = r#"
+        api :: @import("./api.ysa")
+        pub Box :: comptime proc(T: type) type {
+            return struct {
+                value: T,
+                read :: proc(self: @This(), context: api.Context) api.Error!T {
+                    _ = context
+                    return missing
+                }
+            }
+        }
+    "#;
+    db.update_source(generic_id, invalid);
+    let diagnostics = db.mir_diagnostics(main_id);
+    let diagnostic = diagnostics
+        .iter()
+        .find(|diagnostic| {
+            matches!(
+                &diagnostic.kind,
+                ysa_diagnostics::DiagnosticKind::UnknownBinding { name } if name == "missing"
+            )
+        })
+        .required();
+    let offset = invalid.find("missing").required();
+    assert_eq!(diagnostic.span, Some(Span::new(offset, offset + 7)));
+    assert_eq!(diagnostic.source_path.as_deref(), Some("src/generic.ysa"));
+}
+
+#[test]
 fn imported_generated_methods_keep_their_lexical_module() {
     let main = r#"
             gen :: @import("./gen.ysa")

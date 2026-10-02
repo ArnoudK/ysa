@@ -349,7 +349,9 @@ fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
             out.push_str(&" ".repeat(indent));
             out.push(')');
         }
-        StmtSyntax::Defer { block, .. } => format_defer(out, block, indent),
+        StmtSyntax::Defer {
+            block, error_only, ..
+        } => format_defer(out, block, *error_only, indent),
         StmtSyntax::Break { label, .. } => {
             out.push_str("break");
             if let Some((name, _)) = label {
@@ -473,8 +475,12 @@ fn format_while(out: &mut String, while_stmt: &WhileSyntax, indent: usize) {
     out.push('}');
 }
 
-fn format_defer(out: &mut String, block: &BlockSyntax, indent: usize) {
-    out.push_str("defer {\n");
+fn format_defer(out: &mut String, block: &BlockSyntax, error_only: bool, indent: usize) {
+    out.push_str(if error_only {
+        "errdefer {\n"
+    } else {
+        "defer {\n"
+    });
     format_block(out, block, indent + 4);
     out.push_str(&" ".repeat(indent));
     out.push('}');
@@ -776,6 +782,7 @@ fn format_struct_value_field(out: &mut String, field: &StructValueFieldSyntax) {
 )]
 fn format_type(out: &mut String, ty: &TypeSyntax) {
     match ty {
+        TypeSyntax::Resolved { binding, .. } => out.push_str(&binding.name),
         TypeSyntax::Invalid { .. } => out.push_str("<invalid>"),
         TypeSyntax::Builtin { kind, .. } => out.push_str(kind.name()),
         TypeSyntax::Named { name, .. } => out.push_str(name),

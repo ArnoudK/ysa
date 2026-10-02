@@ -537,6 +537,13 @@ fn resolve_runtime_place(
                     ));
                 };
                 resolved = match pointer {
+                    RuntimePointer::TypeTrace(_) => {
+                        return Err(RuntimeError::message(
+                            "a type visitor entry point cannot be dereferenced",
+                            source_path,
+                            span,
+                        ));
+                    }
                     RuntimePointer::Dangling => {
                         return Err(RuntimeError::message(
                             "runtime dereference on dangling pointer",
@@ -992,7 +999,10 @@ pub(crate) fn coerce_runtime_value(
             Type::Aggregate(_) | Type::FixedArray { .. },
         )
         | (value @ RuntimeValue::Slice(_), Type::Slice { .. })
-        | (value @ RuntimeValue::Pointer(_), Type::Pointer { .. } | Type::UnknownArray { .. })
+        | (
+            value @ (RuntimeValue::Pointer(_) | RuntimeValue::Null),
+            Type::Pointer { .. } | Type::UnknownArray { .. },
+        )
         | (value @ (RuntimeValue::ProcRef(_) | RuntimeValue::Closure { .. }), Type::Proc { .. })
         | (value @ RuntimeValue::ProtocolObject { .. }, Type::DynamicProtocol(_))
         | (value @ RuntimeValue::Unit, Type::Unit) => Ok(value),

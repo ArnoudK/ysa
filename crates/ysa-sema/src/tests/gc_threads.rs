@@ -13,7 +13,7 @@ fn gc_spawn_requires_a_named_native_thread_entry() {
                 main :: proc() i32 {
                     gc :: @createGC()
                     handle : mut u64 = 0
-                    return gc.spawn(worker, @null(^mut u8), ^handle)
+                    return @gcSpawn(gc, worker, @null(^mut u8), ^handle)
                 }
             ",
         )
@@ -32,7 +32,7 @@ fn gc_spawn_requires_a_named_native_thread_entry() {
                 main :: proc() i32 {
                     gc :: @createGC()
                     handle : mut u64 = 0
-                    return gc.spawn(wrong, @null(^mut u8), ^handle)
+                    return @gcSpawn(gc, wrong, @null(^mut u8), ^handle)
                 }
             ",
         )
@@ -57,7 +57,7 @@ fn gc_join_requires_a_u64_runtime_handle() {
             r"
                 main :: proc() i32 {
                     gc :: @createGC()
-                    return gc.join(@intCast(u64, 1))
+                    return @gcJoin(gc, @intCast(u64, 1))
                 }
             ",
         )
@@ -74,7 +74,7 @@ fn gc_join_requires_a_u64_runtime_handle() {
             r"
                 main :: proc() i32 {
                     gc :: @createGC()
-                    return gc.join(true)
+                    return @gcJoin(gc, true)
                 }
             ",
         )

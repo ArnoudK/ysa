@@ -1,76 +1,101 @@
+mem :: @import("./mem.ysa")
 table :: @import("./hash_table.ysa")
 
 pub Set :: comptime proc(T: type) type {
     return struct {
-        len : u64,
-        occupied : []mut bool,
-        values : []mut T,
-        hash : proc(value: T) u64,
-        equal : proc(left: T, right: T) bool,
-        alloc : Allocator,
+        len: u64,
+        occupied: []mut bool,
+        values: []mut T,
+        hash: proc(value: T) u64,
+        equal: proc(left: T, right: T) bool,
 
-        init :: proc(alloc: Allocator, hash: proc(value: T) u64, equal: proc(left: T, right: T) bool) @This() {
+        init :: proc(hash: proc(value: T) u64, equal: proc(left: T, right: T) bool) @This() {
             return @This().{
                 len: 0,
-                occupied: table.allocate_occupied(alloc, 8),
-                values: alloc.alloc(T, 8),
+                occupied: @sliceFromPtr(@null([*]mut bool), 0),
+                values: @sliceFromPtr(@null([*]mut T), 0),
                 hash: hash,
                 equal: equal,
-                alloc: alloc,
             }
         }
 
-        insert :: proc(self: ^mut Set(T), value: T) void {
-            next_len :: self^.len + 1
-            used_scale :: next_len * 4
-            capacity_scale :: self^.occupied.len * 3
-            match used_scale > capacity_scale {
+        insert :: proc(self: ^mut @This(), alloc: mem.Allocator, value: T) mem.Error!void {
+            match self^.occupied.len > 0 {
                 true => {
-                    self^.grow()
+                    existing :: table.find_slot(T, self^.occupied, self^.values, self^.hash, self^.equal, value)
+                    match self^.occupied[existing] {
+                        true => { return }
+                        false => {}
+                    }
                 }
                 false => {}
             }
-            index :: table.find_slot(T, self^.occupied, self^.values, self^.hash, self^.equal, value)
-            match self^.occupied[index] {
-                true => {}
-                false => {
-                    self^.occupied[index] = true
-                    self^.values[index] = value
-                    self^.len = self^.len + 1
-                }
+            threshold :: self^.occupied.len - self^.occupied.len / 4
+            match self^.len >= threshold {
+                true => { try self^.grow(alloc) }
+                false => {}
             }
+            index :: table.find_slot(T, self^.occupied, self^.values, self^.hash, self^.equal, value)
+            self^.occupied[index] = true
+            self^.values[index] = value
+            self^.len = self^.len + 1
+            return
         }
 
-        contains :: proc(self: ^mut Set(T), value: T) bool {
+        contains :: proc(self: ^mut @This(), value: T) bool {
+            match self^.occupied.len == 0 {
+                true => { return false }
+                false => {}
+            }
             index :: table.find_slot(T, self^.occupied, self^.values, self^.hash, self^.equal, value)
             return self^.occupied[index]
         }
 
-        grow :: proc(self: ^mut Set(T)) void {
-            old_occupied :: self^.occupied
-            old_values :: self^.values
-            new_capacity :: old_occupied.len * 2
-            self^.occupied = table.allocate_occupied(self^.alloc, new_capacity)
-            self^.values = self^.alloc.alloc(T, new_capacity)
-            self^.len = 0
+        grow :: proc(self: ^mut @This(), alloc: mem.Allocator) mem.Error!void {
+            match self^.occupied.len > 4611686018427387903 {
+                true => { return mem.Error.size_overflow }
+                false => {}
+            }
+            capacity : u64 = self^.occupied.len * 2
+            match capacity == 0 {
+                true => { capacity = 8 }
+                false => {}
+            }
+            new_occupied :: try alloc.alloc(bool, capacity)
+            errdefer { alloc.free(bool, new_occupied) }
+            new_values :: try alloc.alloc(T, capacity)
+            errdefer { alloc.free(T, new_values) }
+            old_len :: self^.len
             index : u64 = 0
-            while index < old_occupied.len {
-                match old_occupied[index] {
+            while index < self^.occupied.len {
+                match self^.occupied[index] {
                     true => {
-                        self^.insert(old_values[index])
+                        slot :: table.find_slot(T, new_occupied, new_values, self^.hash, self^.equal, self^.values[index])
+                        new_occupied[slot] = true
+                        new_values[slot] = self^.values[index]
                     }
                     false => {}
                 }
                 index = index + 1
             }
-            self^.alloc.free(old_occupied)
-            self^.alloc.free(old_values)
+            self^.deinit(alloc)
+            self^.len = old_len
+            self^.occupied = new_occupied
+            self^.values = new_values
+            return
         }
 
-        deinit :: proc(self: ^mut Set(T)) void {
-            self^.alloc.free(self^.occupied)
-            self^.alloc.free(self^.values)
+        deinit :: proc(self: ^mut @This(), alloc: mem.Allocator) void {
+            match self^.occupied.len > 0 {
+                true => {
+                    alloc.free(bool, self^.occupied)
+                    alloc.free(T, self^.values)
+                }
+                false => {}
+            }
             self^.len = 0
+            self^.occupied = @sliceFromPtr(@null([*]mut bool), 0)
+            self^.values = @sliceFromPtr(@null([*]mut T), 0)
         }
     }
 }

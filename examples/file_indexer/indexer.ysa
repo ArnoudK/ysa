@@ -28,8 +28,8 @@ write_index :: proc(
 }
 
 pub run :: proc(args: []string) u8 {
-    raw :: @createAlloc(.c_alloc)
-    alloc :: raw
+    backing :: std.mem.CBytesAllocator.{}
+    byte_alloc :: backing.allocator()
     io_value :: std.io.sync()
     path : string = "."
     match args.len > 0 {
@@ -43,12 +43,12 @@ pub run :: proc(args: []string) u8 {
     dir : mut std.file.Dir = cwd.open_dir(io_value, path) catch |err| {
         return 1
     }
-    directory_buffer :: raw.alloc(u8, 4096)
-    scratch :: raw.alloc(u8, 1024)
-    newline :: raw.alloc(u8, 1)
+    directory_buffer :: byte_alloc.alloc(u8, 4096) catch |_| { return 5 }
+    scratch :: byte_alloc.alloc(u8, 1024) catch |_| { return 5 }
+    newline :: byte_alloc.alloc(u8, 1) catch |_| { return 5 }
     newline[0] = 10
     iterator : mut std.file.DirIterator = dir.iterate(directory_buffer)
-    entries : mut std.vec.Vec(IndexEntry) = std.vec.Vec(IndexEntry).init(alloc)
+    entries : mut std.vec.Vec(IndexEntry) = std.vec.Vec(IndexEntry).init()
     reading : bool = true
     while reading {
         entry :: iterator.next(io_value, scratch) catch |err| {
@@ -62,8 +62,11 @@ pub run :: proc(args: []string) u8 {
                 reading = false
             }
             false => {
-                name :: std.bytes.clone(alloc, entry.name)
-                entries.append(IndexEntry.{name: name})
+                name :: std.bytes.clone(byte_alloc, entry.name) catch |_| { return 5 }
+                entries.append(byte_alloc, IndexEntry.{name: name}) catch |_| {
+                    byte_alloc.free(u8, name)
+                    return 5
+                }
             }
         }
     }
@@ -78,12 +81,12 @@ pub run :: proc(args: []string) u8 {
     }
     index : u64 = 0
     while index < entries.len {
-        raw.free(entries.storage[index].name)
+        byte_alloc.free_bytes(entries.storage[index].name, 1)
         index = index + 1
     }
-    entries.deinit()
-    raw.free(newline)
-    raw.free(scratch)
-    raw.free(directory_buffer)
+    entries.deinit(byte_alloc)
+    byte_alloc.free_bytes(newline, 1)
+    byte_alloc.free_bytes(scratch, 1)
+    byte_alloc.free_bytes(directory_buffer, 1)
     return 0
 }

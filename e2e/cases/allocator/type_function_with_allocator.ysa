@@ -1,4 +1,4 @@
-pub ArrayList :: comptime proc(T: type, A: Allocator) type {
+pub ArrayList :: comptime proc(T: type, A: RawAllocator) type {
     return struct {
         items : []T,
         len : u64,

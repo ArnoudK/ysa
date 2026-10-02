@@ -130,6 +130,7 @@ impl Analyzer {
                             | syntax::BuiltinKind::Null
                             | syntax::BuiltinKind::AtomicInit
                             | syntax::BuiltinKind::SizeOf
+                            | syntax::BuiltinKind::TypeTrace
                             | syntax::BuiltinKind::AlignOf
                     )
                 ));

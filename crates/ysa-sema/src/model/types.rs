@@ -148,6 +148,17 @@ pub struct AggregateType {
     pub name: Arc<str>,
 }
 
+impl From<&ysa_syntax::ResolvedTypeSyntax> for AggregateType {
+    fn from(binding: &ysa_syntax::ResolvedTypeSyntax) -> Self {
+        Self {
+            decl_id: DeclId(binding.decl_id),
+            module_key: binding.module_key.clone(),
+            generated_identity: binding.generated_identity.clone(),
+            name: Arc::clone(&binding.name),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Semantic proc type param representation.
 pub struct ProcTypeParam {
@@ -247,7 +258,7 @@ impl Type {
     pub fn display(&self) -> String {
         match self {
             Type::Type => "type".to_string(),
-            Type::Allocator => "Allocator".to_string(),
+            Type::Allocator => "RawAllocator".to_string(),
             Type::Gc => "GC".to_string(),
             Type::Abi => "Abi".to_string(),
             Type::Link => "Link".to_string(),

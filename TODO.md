@@ -17,7 +17,7 @@ project workflow.
 - All four supported applications run through the example test suite.
 - Invalid source and malformed MIR are covered by located diagnostics,
   regressions, and deterministic fuzzing. Remaining panics enforce internal or
-  runtime invariants. Native checked-operation traps still need located reports.
+  runtime invariants. Native checked-operation failures have located reports.
 
 ## Required Coverage
 
@@ -111,9 +111,8 @@ Layering, bottom-up:
   string-match support in non-GC and GC executables.
 - GC allocation works without libc. The kernel GC uses mmap-backed allocation,
   futex-based stop-the-world coordination, clone-based registered threads, and
-  frame-pointer stack walks over a retained LLVM stack-map section. Concurrent
-  collection requests coalesce, dynamic stack frames resolve through retained
-  frame pointers, and futex broadcasts use Linux's bounded 32-bit wake count.
+  typed root frames. Concurrent collection requests coalesce, and futex
+  broadcasts use Linux's bounded 32-bit wake count.
 
 ## Manual Memory and Raw Capability
 
@@ -146,13 +145,27 @@ Shadowing is an unconditional language error across the original AST, including 
 The compiler and language server enforce these settings.
 The remaining work includes:
 
-- Complete assertion effect checks, native unwinding, and compile-time value types.
-- Add source reports to native checked-operation failures, including bounds checks.
+- Complete native assertion unwinding and compile-time value types.
 - Configure allocation restrictions, loop bounds, stack
   budgets, and additional source checks through `build.ysa`.
 - Add external recursion contracts and complete indirect-target analysis.
 - Extend shared compiler and LSP enforcement with each additional check.
 - Support custom standard libraries and allocators without special exemptions.
+- Migrate remaining local standard-library allocations to the ordinary
+  `std.mem.Allocator`, including environment mutation and fixed-size file path
+  scratch buffers. DNS and network poll descriptors now use ordinary stack
+  arrays. Production STD allocation paths propagate errors without byte-level
+  panic adapters. `std.mem.c_allocator` no longer exposes `RawAllocator`.
+  Typed allocation supports user-defined aggregates
+  across module boundaries. Remove the built-in `RawAllocator`,
+  `@createAlloc`, and allocator-specific MIR operations. `@createGC` now returns
+  the built-in `Gc` struct, whose ordinary `allocator()` method returns the shared
+  `Allocator` value. Heap tracing uses collector-supplied visitors for typed
+  reference fields. Native stack roots use typed frames; remove the remaining
+  semantic GC-pointer distinction. Shared allocator callbacks
+  preserve element layout and trace metadata. GC release defers reclamation; resize preserves old
+  references until collection.
+
 
 Allocation and bound policies remain planned. The roadmap records unresolved
 lifecycle and external-effect contracts, plus the required conformance work.

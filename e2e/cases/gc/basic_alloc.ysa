@@ -2,13 +2,13 @@ pub main :: proc() i32 {
     @withGC()
     gc :: @createGC()
     alloc :: gc.allocator()
-    single :: alloc.create(i32)
-    single^ = 7
-    many :: alloc.alloc(i32, 4)
+    single :: alloc.alloc(i32, 1) catch |_| { return 1 }
+    single[0] = 7
+    many :: alloc.alloc(i32, 4) catch |_| { return 1 }
     many[0] = 9
     match many.len {
         4 => {
-            return single^ + many[0] + 4
+            return single[0] + many[0] + 4
         }
         _ => {
             return 0

@@ -67,7 +67,9 @@ impl<'a> FunctionLowerer<'a, '_> {
             Stmt::While(statement) => {
                 self.lower_while_statement(statement, current, local_ids, give_target)
             }
-            Stmt::Defer(block) => Ok(self.lower_defer_statement(block, current)),
+            Stmt::Defer { block, error_only } => {
+                Ok(self.lower_defer_statement(block, *error_only, current))
+            }
             Stmt::Break { label, span } => {
                 self.lower_break_statement(label.as_ref(), *span, current, local_ids)
             }

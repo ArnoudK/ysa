@@ -105,7 +105,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             },
         );
         let mut err_locals = local_ids.clone();
-        let err_exit = self.lower_defers_from(err_block, &mut err_locals, 0)?;
+        let err_exit = self.lower_defers_from(err_block, &mut err_locals, 0, true)?;
         self.set_terminator(
             err_exit,
             Terminator::Return {

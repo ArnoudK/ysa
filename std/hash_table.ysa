@@ -6,12 +6,6 @@ pub clear_occupied :: proc(occupied: []mut bool) void {
     }
 }
 
-pub allocate_occupied :: proc(alloc: Allocator, capacity: u64) []mut bool {
-    occupied :: alloc.alloc(bool, capacity)
-    clear_occupied(occupied)
-    return occupied
-}
-
 pub find_slot :: proc(T: type, occupied: []bool, values: []T, hash: proc(value: T) u64, equal: proc(left: T, right: T) bool, value: T) u64 {
     index : u64 = hash(value) % occupied.len
     scanned : u64 = 0

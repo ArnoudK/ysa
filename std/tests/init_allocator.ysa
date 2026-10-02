@@ -1,0 +1,103 @@
+mem :: @import("../mem.ysa")
+vec :: @import("../vec.ysa")
+
+test "std.mem initialization allocator seals backing operations" {
+    phase : mut mem.InitPhase = mem.init_phase()
+    backing :: mem.CBytesAllocator.{}
+    init_alloc : mut mem.InitAllocator = mem.init_allocator(backing.allocator(), ^phase)
+    values : mut []mut u8 = init_alloc.allocator().alloc(u8, 2) catch |_| { @assert(false) return }
+    values[0] = 41
+    values[1] = 42
+    values = init_alloc.allocator().realloc(u8, values, 3) catch |_| { @assert(false) return }
+    values[2] = 43
+    object :: init_alloc.allocator().alloc(u8, 1) catch |_| { @assert(false) return }
+    object[0] = 44
+    init_alloc.allocator().free(u8, object)
+    temporary :: init_alloc.allocator().alloc(u8, 1) catch |_| { @assert(false) return }
+    init_alloc.allocator().free(u8, temporary)
+    copy :: init_alloc
+    init_alloc.seal()
+    @assert(init_alloc.is_sealed())
+    @assert(copy.is_sealed())
+    @assert(values[0] == 41)
+    @assert(values[1] == 42)
+    @assert(values[2] == 43)
+}
+
+test "std.mem initialization allocator works through allocator value" {
+    phase : mut mem.InitPhase = mem.init_phase()
+    backing :: mem.CBytesAllocator.{}
+    init_alloc : mut mem.InitAllocator = mem.init_allocator(backing.allocator(), ^phase)
+    alloc : mem.Allocator = init_alloc.allocator()
+    numbers : mut vec.Vec(u8) = vec.Vec(u8).init()
+    numbers.append(alloc, 41) catch |_| { @assert(false) return }
+    numbers.append(alloc, 42) catch |_| { @assert(false) return }
+    @assert(numbers.at(0) == 41)
+    @assert(numbers.at(1) == 42)
+    numbers.deinit(alloc)
+    init_alloc.seal()
+    @assert(init_alloc.is_sealed())
+}
+
+test "std.mem raw pointer can form a bounded slice" {
+    alloc :: mem.default_allocator()
+    bytes : mut []mut u8 = alloc.alloc(u8, 3) catch |_| { @assert(false) return }
+    bytes[0] = 7
+    bytes[1] = 8
+    bytes[2] = 9
+    view : []mut u8 = @sliceFromPtr(bytes.ptr, bytes.len)
+    @assert(view.len == 3)
+    @assert(view[1] == 8)
+    alloc.free(u8, bytes)
+}
+
+test "std.mem C bytes allocator is written in YSA" {
+    @assert(@intCast(u64, @sizeOf(u64)) == 8)
+    allocator :: mem.CBytesAllocator.{}
+    bytes : mut []mut u8 = allocator.alloc(0, 1) catch |_| { @assert(false) return }
+    @assert(bytes.len == 0)
+    bytes = allocator.realloc(bytes, 3, 1) catch |_| { @assert(false) return }
+    @assert(bytes[0] == 0)
+    bytes[1] = 23
+    bytes = allocator.realloc(bytes, 5, 1) catch |_| { @assert(false) return }
+    @assert(bytes[1] == 23)
+    @assert(bytes[4] == 0)
+    allocator.free(bytes, 1)
+}
+
+test "std.mem ordinary allocator value dispatches byte operations" {
+    backing :: mem.CBytesAllocator.{}
+    alloc :: backing.allocator()
+    values : mut []mut u8 = alloc.alloc_bytes(2, 1) catch |_| { @assert(false) return }
+    values[0] = 17
+    values = alloc.realloc_bytes(values, 3, 1) catch |_| { @assert(false) return }
+    @assert(values[0] == 17)
+    @assert(values[2] == 0)
+    alloc.free_bytes(values, 1)
+}
+
+test "std.mem allocator allocates typed slices and reports failure" {
+    backing :: mem.CBytesAllocator.{}
+    alloc :: backing.allocator()
+    numbers :: alloc.alloc(u32, 2) catch |_| { @assert(false) return }
+    @assert(numbers.len == 2)
+    @assert(numbers[0] == 0)
+    numbers[1] = 19
+    larger :: alloc.realloc(u32, numbers, 3) catch |_| { @assert(false) return }
+    @assert(larger[1] == 19)
+    @assert(larger[2] == 0)
+    alloc.free(u32, larger)
+    overflow : mem.Error![]mut u64 = alloc.alloc(u64, 9223372036854775807)
+    match overflow {
+        .err |err| => {
+            match err {
+                .size_overflow => {}
+                _ => { @assert(false) }
+            }
+        }
+        .ok |values| => {
+            alloc.free(u64, values)
+            @assert(false)
+        }
+    }
+}

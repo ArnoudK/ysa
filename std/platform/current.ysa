@@ -1,3 +1,5 @@
+mem :: @import("../mem.ysa")
+linux_memory :: @import("./linux/memory.ysa")
 windows_file :: @import("./windows/file.ysa")
 
 windows_time :: @import("./windows/time.ysa")
@@ -267,3 +269,18 @@ pub random_for_target :: comptime proc() type {
 }
 
 pub random :: random_for_target()
+
+pub allocator_for_target :: comptime proc() type {
+    match builtin.target.os {
+        .linux => {
+            match builtin.runtime {
+                .hosted => { return mem }
+                .kernel => { return linux_memory }
+            }
+        }
+        .windows => { return mem }
+        _ => { @compileError("no default allocator for this target") }
+    }
+}
+
+pub allocator_backend :: allocator_for_target()

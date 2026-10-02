@@ -1,3 +1,4 @@
+mem :: @import("../mem.ysa")
 pub context :: @import("./context.ysa")
 pub limits :: @import("./limit.ysa")
 pub protocols :: @import("./protocol.ysa")
@@ -63,34 +64,44 @@ pub write_all :: proc(W: @conforms(protocols.Writer), io: Io, writer: ^mut W, by
     return
 }
 
-pub read_all_alloc :: proc(R: @conforms(protocols.Reader), io: Io, reader: ^mut R, alloc: Allocator, limit: Limit) Error![]mut u8 {
-    items : []mut u8 = alloc.alloc(u8, 1)
+pub read_all_alloc :: proc(R: @conforms(protocols.Reader), io: Io, reader: ^mut R, alloc: mem.Allocator, limit: Limit) Error![]mut u8 {
+    try context.check_canceled(io)
+    items : mut []mut u8 = alloc.alloc(u8, limits.min_int(limit, 1)) catch |_| { return Error.out_of_memory }
+    errdefer { alloc.free(u8, items) }
     used : u64 = 0
     keep_going : bool = true
     while keep_going {
         try context.check_canceled(io)
         match limit {
-            .limited |max| if used == max => { return items[0..used] }
+            .limited |max| if used == max => { return items }
             .limited |_| => {}
             .unlimited => {}
         }
         match used == items.len {
-            true => { items = alloc.realloc(items, limits.min_int(limit, items.len * 2)) }
+            true => {
+                match items.len > 4611686018427387903 {
+                    true => { return Error.out_of_memory }
+                    false => {}
+                }
+                items = alloc.realloc(u8, items, limits.min_int(limit, items.len * 2)) catch |_| { return Error.out_of_memory }
+            }
             false => {}
         }
         read_end : u64 = limits.min_int(limit, items.len)
         count : u64 = try reader^.read(io, items[used..read_end])
         match count <= read_end - used {
             true => {}
-            false => { return Error.unexpected }
+            false => {
+                return Error.unexpected
+            }
         }
         match count == 0 {
-            true => { return items[0..used] }
+            true => { keep_going = false }
             false => {}
         }
         used = used + count
     }
-    return items[0..used]
+    return alloc.realloc(u8, items, used) catch |_| { return Error.out_of_memory }
 }
 
 pub copy :: proc(R: @conforms(protocols.Reader), W: @conforms(protocols.Writer), io: Io, reader: ^mut R, writer: ^mut W, scratch: []mut u8) Error!u64 {

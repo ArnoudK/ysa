@@ -1,3 +1,5 @@
+mem :: @import("../mem.ysa")
+
 buffer :: @import("../buffer.ysa")
 
 bytes :: @import("../bytes.ysa")
@@ -9,38 +11,41 @@ json :: @import("../json.ysa")
 log :: @import("../log.ysa")
 
 test "std buffer grows, mutates, clears, and formats integers" {
-    out : mut buffer.Buffer = buffer.init(@createAlloc(.c_alloc))
-    out.append_byte(97)
-    out.append_byte(98)
-    out.append_byte(99)
-    out.append_byte(100)
-    out.reserve(32)
+    backing :: mem.CBytesAllocator.{}
+    out : mut buffer.Buffer = buffer.init()
+    out.append_byte(backing.allocator(), 97) catch |_| { @assert(false, "allocation failed") return }
+    out.append_byte(backing.allocator(), 98) catch |_| { @assert(false, "allocation failed") return }
+    out.append_byte(backing.allocator(), 99) catch |_| { @assert(false, "allocation failed") return }
+    out.append_byte(backing.allocator(), 100) catch |_| { @assert(false, "allocation failed") return }
+    out.reserve(backing.allocator(), 32) catch |_| { @assert(false, "allocation failed") return }
     mutable_bytes :: out.bytes_mut()
     mutable_bytes[0] = 65
     @assert(bytes.equal(out.bytes(), "Abcd"))
     out.clear()
-    format.append_u64(^out, 0)
-    out.append_byte(32)
-    format.append_u64(^out, 9223372036854775807)
+    format.append_u64(^out, backing.allocator(), 0) catch |_| { @assert(false, "allocation failed") return }
+    out.append_byte(backing.allocator(), 32) catch |_| { @assert(false, "allocation failed") return }
+    format.append_u64(^out, backing.allocator(), 9223372036854775807) catch |_| { @assert(false, "allocation failed") return }
     @assert(bytes.equal(out.bytes(), "0 9223372036854775807"))
-    out.deinit()
+    out.deinit(backing.allocator())
 }
 
 test "std json escapes strings and writes primitives" {
-    out : mut buffer.Buffer = buffer.init(@createAlloc(.c_alloc))
-    json.append_null(^out)
-    out.append_byte(32)
-    json.append_bool(^out, true)
-    out.append_byte(32)
-    json.append_string(^out, "a\n\"\\")
+    backing :: mem.CBytesAllocator.{}
+    out : mut buffer.Buffer = buffer.init()
+    json.append_null(^out, backing.allocator()) catch |_| { @assert(false, "allocation failed") return }
+    out.append_byte(backing.allocator(), 32) catch |_| { @assert(false, "allocation failed") return }
+    json.append_bool(^out, backing.allocator(), true) catch |_| { @assert(false, "allocation failed") return }
+    out.append_byte(backing.allocator(), 32) catch |_| { @assert(false, "allocation failed") return }
+    json.append_string(^out, backing.allocator(), "a\n\"\\") catch |_| { @assert(false, "allocation failed") return }
     @assert(bytes.equal(out.bytes(), "null true \"a\\u000a\\\"\\\\\""))
-    out.deinit()
+    out.deinit(backing.allocator())
 }
 
 test "std log prefixes each level" {
-    out : mut buffer.Buffer = buffer.init(@createAlloc(.c_alloc))
-    log.append(^out, log.Level.debug{}, "debug")
-    log.append(^out, log.Level.failure{}, "failed")
+    backing :: mem.CBytesAllocator.{}
+    out : mut buffer.Buffer = buffer.init()
+    log.append(^out, backing.allocator(), log.Level.debug{}, "debug") catch |_| { @assert(false, "allocation failed") return }
+    log.append(^out, backing.allocator(), log.Level.failure{}, "failed") catch |_| { @assert(false, "allocation failed") return }
     @assert(bytes.equal(out.bytes(), "[D] debug\n[E] failed\n"))
-    out.deinit()
+    out.deinit(backing.allocator())
 }

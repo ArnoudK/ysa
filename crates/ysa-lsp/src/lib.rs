@@ -1557,10 +1557,7 @@ mod tests {
     #[test]
     fn std_vec_completion_preserves_the_element_type() {
         let source = r#"std :: @import("std")
-main :: proc() i32 {
-    raw :: @createAlloc(.c_alloc)
-    list : mut std.vec.Vec(i32) = std.vec.Vec(i32).init(raw)
-    list.append(42)
+inspect :: proc(list: std.vec.Vec(i32)) i32 {
     return list.at(0)
 }
 "#;
@@ -1572,7 +1569,7 @@ main :: proc() i32 {
                 "method": "textDocument/completion",
                 "params": {
                     "textDocument": { "uri": "file://src/main.ysa" },
-                    "position": { "line": 5, "character": 16 },
+                    "position": { "line": 2, "character": 16 },
                 },
             })
             .to_string(),

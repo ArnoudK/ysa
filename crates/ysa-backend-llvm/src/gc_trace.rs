@@ -1,10 +1,17 @@
-//! //! GC stack-map trace function generation and edge emission.
+//! Typed reference visitors shared by allocation metadata and GC tracing.
 
+use super::gc::reference_pair_pointer_index;
 use super::{
     AddressSpace, AnyType, AtomicOrdering, BackendError, BasicValue, Builder, FunctionValue,
     IntValue, ModuleLowerer, PointerValue, Type, gc_trace_key, llvm_index, mir_struct_shape,
     type_contains_gc_trace_edges,
 };
+
+#[derive(Clone, Copy)]
+pub(super) struct TraceVisitor<'ctx> {
+    context: PointerValue<'ctx>,
+    visit: PointerValue<'ctx>,
+}
 
 impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
     pub(super) fn ensure_gc_trace_function(
@@ -18,10 +25,10 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
 
         let usize_ty = self.pointer_sized_int_type()?;
         let ptr_ty = self.context.ptr_type(AddressSpace::default());
-        let fn_type = self
-            .context
-            .void_type()
-            .fn_type(&[ptr_ty.into(), usize_ty.into(), ptr_ty.into()], false);
+        let fn_type = self.context.void_type().fn_type(
+            &[ptr_ty.into(), usize_ty.into(), ptr_ty.into(), ptr_ty.into()],
+            false,
+        );
         let function = self
             .module
             .add_function(&format!("ysa_gc_trace_{key}"), fn_type, None);
@@ -40,6 +47,13 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
     ) -> Result<(), BackendError> {
         let builder = self.context.create_builder();
         let entry = self.context.append_basic_block(function, "entry");
+        if !type_contains_gc_trace_edges(element_ty, self.mir) {
+            builder.position_at_end(entry);
+            builder
+                .build_return(None)
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            return Ok(());
+        }
         let loop_check = self.context.append_basic_block(function, "loop.check");
         let loop_body = self.context.append_basic_block(function, "loop.body");
         let exit = self.context.append_basic_block(function, "exit");
@@ -57,6 +71,13 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             .get_nth_param(2)
             .ok_or_else(|| BackendError::InvalidMir("missing GC trace context param".to_string()))?
             .into_pointer_value();
+        let visitor = TraceVisitor {
+            context,
+            visit: function
+                .get_nth_param(3)
+                .ok_or_else(|| BackendError::InvalidMir("missing trace visitor param".into()))?
+                .into_pointer_value(),
+        };
         let index_ptr = builder
             .build_alloca(self.pointer_sized_int_type()?, "trace_index")
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
@@ -82,7 +103,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         builder.position_at_end(loop_body);
         let element_ptr =
             self.build_indexed_trace_element_ptr(&builder, base, element_ty, index)?;
-        self.emit_gc_trace_edges(&builder, element_ty, element_ptr, context)?;
+        self.emit_gc_trace_edges(&builder, element_ty, element_ptr, visitor)?;
         let next_index = builder
             .build_int_add(
                 index,
@@ -143,17 +164,17 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         builder: &Builder<'ctx>,
         ty: &Type,
         storage_ptr: PointerValue<'ctx>,
-        context_ptr: PointerValue<'ctx>,
+        visitor: TraceVisitor<'ctx>,
     ) -> Result<(), BackendError> {
         match ty {
-            Type::Pointer {
-                gc_managed: true, ..
-            } => self.emit_mark_edge_from_storage(builder, ty, storage_ptr, context_ptr),
-            Type::Slice {
-                gc_managed: true, ..
-            } => self.emit_mark_edge_from_gc_slice(builder, ty, storage_ptr, context_ptr),
+            Type::Pointer { .. } | Type::UnknownArray { .. } => {
+                self.emit_mark_edge_from_storage(builder, ty, storage_ptr, visitor)
+            }
+            Type::Slice { .. } | Type::String | Type::Proc { .. } | Type::DynamicProtocol(_) => {
+                self.emit_mark_edge_from_gc_slice(builder, ty, storage_ptr, visitor)
+            }
             Type::Aggregate(aggregate) => {
-                self.emit_aggregate_trace_edges(builder, aggregate, storage_ptr, context_ptr)
+                self.emit_aggregate_trace_edges(builder, aggregate, storage_ptr, visitor)
             }
             Type::Option(inner) => {
                 if !type_contains_gc_trace_edges(inner, self.mir) {
@@ -170,10 +191,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 let tag_ptr = builder
                     .build_struct_gep(option_ty, typed_ptr, 0, "trace_option_tag_ptr")
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;
-                let tag = builder
-                    .build_load(self.context.bool_type(), tag_ptr, "trace_option_tag")
-                    .map_err(|error| BackendError::Llvm(error.to_string()))?
-                    .into_int_value();
+                let tag = self.load_trace_tag(builder, tag_ptr, self.context.bool_type())?;
                 let current_block = builder.get_insert_block().ok_or_else(|| {
                     BackendError::InvalidMir("missing trace insert block".to_string())
                 })?;
@@ -193,42 +211,40 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 let payload_ptr = builder
                     .build_struct_gep(option_ty, typed_ptr, 1, "trace_option_payload_ptr")
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;
-                self.emit_gc_trace_edges(builder, inner, payload_ptr, context_ptr)?;
+                self.emit_gc_trace_edges(builder, inner, payload_ptr, visitor)?;
                 builder
                     .build_unconditional_branch(cont_block)
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;
                 builder.position_at_end(cont_block);
                 Ok(())
             }
-            Type::ErrorUnion { error, payload } => self.emit_error_union_trace_edges(
-                builder,
-                ty,
-                error,
-                payload,
-                storage_ptr,
-                context_ptr,
-            ),
+            Type::ErrorUnion { error, payload } => {
+                self.emit_error_union_trace_edges(builder, ty, error, payload, storage_ptr, visitor)
+            }
             Type::FixedArray { element, len } => {
                 if !type_contains_gc_trace_edges(element, self.mir) {
                     return Ok(());
                 }
-                let array_ty = self.lower_basic_type(ty)?.into_array_type();
-                let typed_ptr = builder
+                let trace = self.ensure_gc_trace_function(element)?;
+                let base = builder
                     .build_pointer_cast(
                         storage_ptr,
                         self.context.ptr_type(AddressSpace::default()),
-                        "trace_array_ptr",
+                        "trace_array_base",
                     )
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;
-                for index in 0..*len {
-                    let index = u32::try_from(index).map_err(|_| {
-                        BackendError::InvalidMir("fixed array trace index is too large".to_string())
-                    })?;
-                    let element_ptr = builder
-                        .build_struct_gep(array_ty, typed_ptr, index, "trace_array_element_ptr")
-                        .map_err(|error| BackendError::Llvm(error.to_string()))?;
-                    self.emit_gc_trace_edges(builder, element, element_ptr, context_ptr)?;
-                }
+                builder
+                    .build_call(
+                        trace,
+                        &[
+                            base.into(),
+                            self.pointer_sized_int_type()?.const_int(*len, false).into(),
+                            visitor.context.into(),
+                            visitor.visit.into(),
+                        ],
+                        "",
+                    )
+                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
                 Ok(())
             }
             _ => Ok(()),
@@ -240,7 +256,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         builder: &Builder<'ctx>,
         aggregate: &ysa_sema::AggregateType,
         storage_ptr: PointerValue<'ctx>,
-        context_ptr: PointerValue<'ctx>,
+        visitor: TraceVisitor<'ctx>,
     ) -> Result<(), BackendError> {
         let shape = mir_struct_shape(self.mir, aggregate).ok_or_else(|| {
             BackendError::InvalidMir(format!("missing MIR struct shape for `{}`", aggregate.name))
@@ -265,6 +281,9 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 "trace_struct_ptr",
             )
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        if shape.kind == ysa_mir::MirAggregateKind::Tag {
+            return self.emit_tag_trace_edges(builder, shape, struct_ty, typed_ptr, visitor);
+        }
         for (index, field_ty) in shape.field_types.iter().enumerate() {
             if !type_contains_gc_trace_edges(field_ty, self.mir) {
                 continue;
@@ -277,8 +296,60 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                     "trace_field_ptr",
                 )
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
-            self.emit_gc_trace_edges(builder, field_ty, field_ptr, context_ptr)?;
+            self.emit_gc_trace_edges(builder, field_ty, field_ptr, visitor)?;
         }
+        Ok(())
+    }
+
+    fn emit_tag_trace_edges(
+        &self,
+        builder: &Builder<'ctx>,
+        shape: &ysa_mir::MirStruct,
+        struct_ty: inkwell::types::StructType<'ctx>,
+        storage: PointerValue<'ctx>,
+        visitor: TraceVisitor<'ctx>,
+    ) -> Result<(), BackendError> {
+        let tag_ty = struct_ty
+            .get_field_type_at_index(0)
+            .ok_or_else(|| BackendError::InvalidMir("traced tag has no discriminant".into()))?;
+        let tag_ptr = builder
+            .build_struct_gep(struct_ty, storage, 0, "trace_tag_ptr")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let tag = self.load_trace_tag(builder, tag_ptr, tag_ty.into_int_type())?;
+        let entry = builder
+            .get_insert_block()
+            .ok_or_else(|| BackendError::InvalidMir("traced tag has no entry block".into()))?;
+        let function = entry
+            .get_parent()
+            .ok_or_else(|| BackendError::InvalidMir("traced tag has no parent function".into()))?;
+        let done = self.context.append_basic_block(function, "trace.tag.done");
+        let mut cases = Vec::new();
+        for (index, ty) in shape.field_types.iter().enumerate().skip(1) {
+            if !type_contains_gc_trace_edges(ty, self.mir) {
+                continue;
+            }
+            let payload = self
+                .context
+                .append_basic_block(function, "trace.tag.payload");
+            let field = llvm_index(index, "tag trace field index")?;
+            cases.push((
+                tag.get_type().const_int(u64::from(field - 1), false),
+                payload,
+            ));
+            builder.position_at_end(payload);
+            let pointer = builder
+                .build_struct_gep(struct_ty, storage, field, "trace_tag_payload")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            self.emit_gc_trace_edges(builder, ty, pointer, visitor)?;
+            builder
+                .build_unconditional_branch(done)
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        }
+        builder.position_at_end(entry);
+        builder
+            .build_switch(tag, done, &cases)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        builder.position_at_end(done);
         Ok(())
     }
 
@@ -289,7 +360,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         error: &Type,
         payload: &Type,
         storage_ptr: PointerValue<'ctx>,
-        context_ptr: PointerValue<'ctx>,
+        visitor: TraceVisitor<'ctx>,
     ) -> Result<(), BackendError> {
         let traces_error = type_contains_gc_trace_edges(error, self.mir);
         let traces_payload = type_contains_gc_trace_edges(payload, self.mir);
@@ -307,10 +378,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         let tag_ptr = builder
             .build_struct_gep(union_ty, typed_ptr, 0, "trace_error_union_tag_ptr")
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        let tag = builder
-            .build_load(self.context.bool_type(), tag_ptr, "trace_error_union_tag")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?
-            .into_int_value();
+        let tag = self.load_trace_tag(builder, tag_ptr, self.context.bool_type())?;
         let current_fn = builder
             .get_insert_block()
             .and_then(inkwell::basic_block::BasicBlock::get_parent)
@@ -332,7 +400,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             let err_ptr = builder
                 .build_struct_gep(union_ty, typed_ptr, 1, "trace_error_payload_ptr")
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
-            self.emit_gc_trace_edges(builder, error, err_ptr, context_ptr)?;
+            self.emit_gc_trace_edges(builder, error, err_ptr, visitor)?;
         }
         builder
             .build_unconditional_branch(cont_block)
@@ -342,7 +410,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             let ok_ptr = builder
                 .build_struct_gep(union_ty, typed_ptr, 2, "trace_ok_payload_ptr")
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
-            self.emit_gc_trace_edges(builder, payload, ok_ptr, context_ptr)?;
+            self.emit_gc_trace_edges(builder, payload, ok_ptr, visitor)?;
         }
         builder
             .build_unconditional_branch(cont_block)
@@ -356,15 +424,8 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         builder: &Builder<'ctx>,
         ty: &Type,
         storage_ptr: PointerValue<'ctx>,
-        context_ptr: PointerValue<'ctx>,
+        visitor: TraceVisitor<'ctx>,
     ) -> Result<(), BackendError> {
-        let mark_edge = self
-            .symbol_function_values
-            .get("ysa_gc_mark_edge")
-            .copied()
-            .ok_or_else(|| {
-                BackendError::InvalidMir("missing declared callee `ysa_gc_mark_edge`".to_string())
-            })?;
         let loaded_value = builder
             .build_load(self.lower_basic_type(ty)?, storage_ptr, "trace_edge")
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
@@ -375,20 +436,13 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
         let loaded = loaded_value.into_pointer_value();
         let raw_ptr = builder
-            .build_address_space_cast(
+            .build_pointer_cast(
                 loaded,
                 self.context.ptr_type(AddressSpace::default()),
                 "trace_edge_raw",
             )
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        let _ = builder
-            .build_call(
-                mark_edge,
-                &[context_ptr.into(), raw_ptr.into()],
-                "trace_mark_edge",
-            )
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        Ok(())
+        self.emit_trace_visit(builder, visitor, raw_ptr)
     }
 
     pub(super) fn emit_mark_edge_from_gc_slice(
@@ -396,15 +450,8 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         builder: &Builder<'ctx>,
         ty: &Type,
         storage_ptr: PointerValue<'ctx>,
-        context_ptr: PointerValue<'ctx>,
+        visitor: TraceVisitor<'ctx>,
     ) -> Result<(), BackendError> {
-        let mark_edge = self
-            .symbol_function_values
-            .get("ysa_gc_mark_edge")
-            .copied()
-            .ok_or_else(|| {
-                BackendError::InvalidMir("missing declared callee `ysa_gc_mark_edge`".to_string())
-            })?;
         let slice_ty = self.lower_basic_type(ty)?.into_struct_type();
         let typed_ptr = builder
             .build_pointer_cast(
@@ -413,16 +460,21 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 "trace_slice_ptr",
             )
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let pointer_index = reference_pair_pointer_index(ty).ok_or_else(|| {
+            BackendError::InvalidMir("reference pair has no pointer field".into())
+        })?;
         let ptr_field = builder
-            .build_struct_gep(slice_ty, typed_ptr, 1, "trace_slice_field_ptr")
+            .build_struct_gep(slice_ty, typed_ptr, pointer_index, "trace_slice_field_ptr")
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
         let gc_ptr_value = builder
             .build_load(
-                slice_ty.get_field_type_at_index(1).ok_or_else(|| {
-                    BackendError::InvalidMir(
-                        "GC slice pointer field is missing from lowered type".to_string(),
-                    )
-                })?,
+                slice_ty
+                    .get_field_type_at_index(pointer_index)
+                    .ok_or_else(|| {
+                        BackendError::InvalidMir(
+                            "GC slice pointer field is missing from lowered type".to_string(),
+                        )
+                    })?,
                 ptr_field,
                 "trace_slice_edge",
             )
@@ -436,17 +488,32 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
         let gc_ptr = gc_ptr_value.into_pointer_value();
         let raw_ptr = builder
-            .build_address_space_cast(
+            .build_pointer_cast(
                 gc_ptr,
                 self.context.ptr_type(AddressSpace::default()),
                 "trace_slice_edge_raw",
             )
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        let _ = builder
-            .build_call(
-                mark_edge,
-                &[context_ptr.into(), raw_ptr.into()],
-                "trace_mark_slice",
+        self.emit_trace_visit(builder, visitor, raw_ptr)
+    }
+
+    fn emit_trace_visit(
+        &self,
+        builder: &Builder<'ctx>,
+        visitor: TraceVisitor<'ctx>,
+        value: PointerValue<'ctx>,
+    ) -> Result<(), BackendError> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let signature = self
+            .context
+            .void_type()
+            .fn_type(&[ptr.into(), ptr.into()], false);
+        builder
+            .build_indirect_call(
+                signature,
+                visitor.visit,
+                &[visitor.context.into(), value.into()],
+                "trace_visit",
             )
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
         Ok(())

@@ -51,10 +51,11 @@ impl<'a> FunctionLowerer<'a, '_> {
     pub(super) fn lower_defer_statement(
         &mut self,
         block: &'a Block,
+        error_only: bool,
         current: BasicBlockId,
     ) -> BasicBlockId {
         if let Some(scope) = self.defer_scopes.last_mut() {
-            scope.push(block);
+            scope.push((block, error_only));
         }
         current
     }
@@ -90,7 +91,7 @@ impl<'a> FunctionLowerer<'a, '_> {
         local_ids: &mut LocalIds,
     ) -> Result<BasicBlockId, MirLowerError> {
         let target = self.resolve_loop_target(label, span)?;
-        current = self.lower_defers_from(current, local_ids, target.defer_depth)?;
+        current = self.lower_defers_from(current, local_ids, target.defer_depth, false)?;
         self.set_terminator(
             current,
             Terminator::Goto {
@@ -108,7 +109,7 @@ impl<'a> FunctionLowerer<'a, '_> {
         local_ids: &mut LocalIds,
     ) -> Result<BasicBlockId, MirLowerError> {
         let target = self.resolve_loop_target(label, span)?;
-        current = self.lower_defers_from(current, local_ids, target.defer_depth)?;
+        current = self.lower_defers_from(current, local_ids, target.defer_depth, false)?;
         self.set_terminator(
             current,
             Terminator::Goto {
@@ -144,7 +145,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 value,
             },
         );
-        current = self.lower_defers_from(current, local_ids, give_target.defer_depth)?;
+        current = self.lower_defers_from(current, local_ids, give_target.defer_depth, false)?;
         self.set_terminator(
             current,
             Terminator::Goto {
@@ -222,7 +223,50 @@ impl<'a> FunctionLowerer<'a, '_> {
                 }))
             })
             .transpose()?;
-        current = self.lower_defers_from(current, local_ids, 0)?;
+        self.lower_return_cleanup(span, value, current, local_ids)
+    }
+
+    fn lower_return_cleanup(
+        &mut self,
+        span: Option<Span>,
+        value: Option<Operand>,
+        mut current: BasicBlockId,
+        local_ids: &mut LocalIds,
+    ) -> Result<BasicBlockId, MirLowerError> {
+        if matches!(self.return_type, Type::ErrorUnion { .. })
+            && self
+                .defer_scopes
+                .iter()
+                .flatten()
+                .any(|(_, error_only)| *error_only)
+            && let Some(Operand::Copy(place)) = &value
+        {
+            let success = self.try_alloc_block(span)?;
+            let failure = self.try_alloc_block(span)?;
+            self.set_terminator(
+                current,
+                Terminator::Switch {
+                    source: source_info_or_default(span),
+                    discr: Operand::Copy(super::place_clone_with_projection(
+                        place,
+                        super::Projection::Field(0),
+                    )),
+                    arms: vec![(super::Constant::Bool(true), success)],
+                    otherwise: Some(failure),
+                },
+            );
+            let mut error_locals = local_ids.clone();
+            let error_exit = self.lower_defers_from(failure, &mut error_locals, 0, true)?;
+            self.set_terminator(
+                error_exit,
+                Terminator::Return {
+                    source: span.map(|span| SourceInfo { span }),
+                    value: value.clone(),
+                },
+            );
+            current = success;
+        }
+        current = self.lower_defers_from(current, local_ids, 0, false)?;
         self.set_terminator(
             current,
             Terminator::Return {
@@ -262,7 +306,12 @@ impl<'a> FunctionLowerer<'a, '_> {
         let Some(scope) = self.defer_scopes.last() else {
             return Ok(current);
         };
-        let defers = scope.iter().rev().copied().collect::<Vec<_>>();
+        let defers = scope
+            .iter()
+            .rev()
+            .filter(|(_, error_only)| !error_only)
+            .map(|(block, _)| *block)
+            .collect::<Vec<_>>();
         self.lower_defer_blocks(&defers, current, local_ids, give_target)
     }
 
@@ -271,13 +320,16 @@ impl<'a> FunctionLowerer<'a, '_> {
         current: BasicBlockId,
         local_ids: &mut LocalIds,
         start_depth: usize,
+        error_exit: bool,
     ) -> Result<BasicBlockId, MirLowerError> {
         let defers = self
             .defer_scopes
             .iter()
             .skip(start_depth)
             .rev()
-            .flat_map(|scope| scope.iter().rev().copied())
+            .flat_map(|scope| scope.iter().rev())
+            .filter(|(_, error_only)| error_exit || !error_only)
+            .map(|(block, _)| *block)
             .collect::<Vec<_>>();
         self.lower_defer_blocks(&defers, current, local_ids, None)
     }

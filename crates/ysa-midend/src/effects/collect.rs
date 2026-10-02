@@ -89,9 +89,9 @@ impl FunctionEffects {
             }
             Rvalue::Free { .. } => &[E::Deallocation],
             Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => &[E::Allocation, E::Collection],
-            Rvalue::Collect { .. } => &[E::Collection],
             Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => &[E::ReferenceWrite],
-            Rvalue::AtomicLoad { .. } | Rvalue::VolatileLoad { .. } => &[E::Synchronization],
+            Rvalue::AtomicLoad { .. } => &[E::Synchronization],
+            Rvalue::VolatileLoad { .. } => &[E::VolatileRead],
             Rvalue::AtomicStore { .. }
             | Rvalue::AtomicRmw { .. }
             | Rvalue::AtomicCompareExchange { .. }
@@ -144,8 +144,9 @@ impl FunctionEffects {
             | Rvalue::AddressOf { .. }
             | Rvalue::Cast { .. }
             | Rvalue::SliceIndex { .. }
+            | Rvalue::SliceFromPtr { .. }
             | Rvalue::SliceRange { .. }
-            | Rvalue::GcAllocator { .. }
+            | Rvalue::TypeTrace { .. }
             | Rvalue::Closure { .. }
             | Rvalue::ProtocolObject { .. } => &[],
         };

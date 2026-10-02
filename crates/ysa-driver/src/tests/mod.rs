@@ -13,4 +13,5 @@ pub(crate) mod std_file;
 pub(crate) mod std_future;
 pub(crate) mod std_io;
 pub(crate) mod std_sync;
+pub(crate) mod type_metadata;
 pub(crate) mod windows;

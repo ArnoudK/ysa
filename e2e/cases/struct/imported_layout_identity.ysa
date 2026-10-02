@@ -1,0 +1,8 @@
+helper :: @import("./layout_identity_helper.ysa")
+
+Record :: struct { marker: u8, value: u64 }
+
+pub main :: proc() u64 {
+    value :: Record.{ marker: 1, value: 10 }
+    return helper.measure(Record, value)
+}

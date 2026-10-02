@@ -45,10 +45,8 @@ pub(crate) fn module_uses_gc_runtime(module: &MirModule) -> bool {
                             value,
                             Rvalue::GcEnable { .. }
                                 | Rvalue::InitGc { .. }
-                                | Rvalue::GcAllocator { .. }
                                 | Rvalue::GcSpawn { .. }
                                 | Rvalue::GcJoin { .. }
-                                | Rvalue::Collect { .. }
                         )
                 })
             })
@@ -81,7 +79,7 @@ fn volatile_rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
 
 fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
     match value {
-        Rvalue::Assert { .. } => false,
+        Rvalue::Assert { .. } | Rvalue::TypeTrace { .. } => false,
         Rvalue::Use { ty, operand, .. } => {
             ty.uses_gc_managed_refs() || operand_uses_alloc_runtime(operand)
         }
@@ -111,9 +109,6 @@ fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
         | Rvalue::GcSpawn { .. }
         | Rvalue::GcJoin { .. }
         | Rvalue::Realloc { .. } => true,
-        Rvalue::GcAllocator { gc, .. } | Rvalue::Collect { gc, .. } => {
-            operand_uses_alloc_runtime(gc)
-        }
         Rvalue::Free {
             allocator_value,
             value,
@@ -127,6 +122,9 @@ fn rvalue_uses_alloc_runtime(value: &Rvalue) -> bool {
         }
         Rvalue::MemSet { dst, value, .. } => {
             typed_operands_use_alloc_runtime(&Type::Unit, [dst, value])
+        }
+        Rvalue::SliceFromPtr { ty, ptr, len, .. } => {
+            typed_operands_use_alloc_runtime(ty, [ptr, len])
         }
         Rvalue::SliceRange {
             ty,

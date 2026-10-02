@@ -1,3 +1,5 @@
+mem :: @import("../mem.ysa")
+
 binary :: @import("../binary.ysa")
 
 bytes :: @import("../bytes.ysa")
@@ -15,9 +17,11 @@ test "std.bytes compares and clones byte slices" {
     @assert(bytes.compare("abc", "abd") < 0)
     @assert(bytes.less("abc", "abd"))
     @assert(bytes.equal("abc", "abc"))
-    copy :: bytes.clone(@createAlloc(.c_alloc), "copied")
+    backing :: mem.CBytesAllocator.{}
+    alloc :: backing.allocator()
+    copy :: bytes.clone(alloc, "copied") catch |_| { @assert(false) return }
     @assert(bytes.equal(copy, "copied"))
-    @createAlloc(.c_alloc).free(copy)
+    alloc.free_bytes(copy, 1)
 }
 
 test "std.binary round trips little endian u32 values" {

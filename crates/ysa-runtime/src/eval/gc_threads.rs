@@ -9,7 +9,7 @@ pub(super) fn eval_gc_spawn(
     value: &Rvalue,
 ) -> Result<RuntimeValue, RuntimeError> {
     Err(RuntimeError::message(
-        "gc.spawn requires native execution",
+        "@gcSpawn requires native execution",
         source_path.map(str::to_owned),
         Some(value.source().span),
     ))
@@ -20,7 +20,7 @@ pub(super) fn eval_gc_join(
     value: &Rvalue,
 ) -> Result<RuntimeValue, RuntimeError> {
     Err(RuntimeError::message(
-        "gc.join requires native execution",
+        "@gcJoin requires native execution",
         source_path.map(str::to_owned),
         Some(value.source().span),
     ))
@@ -37,7 +37,7 @@ mod tests {
     use crate::run_main;
 
     #[test]
-    fn interpreter_reports_native_only_spawn_at_its_source() {
+    fn interpreter_reports_native_only_gc_creation_at_its_source() {
         let source = r"
             worker :: proc(arg: ^mut u8) ^mut u8 {
                 gc :: @createGC()
@@ -48,7 +48,7 @@ mod tests {
                 alloc :: @createAlloc(.c_alloc)
                 arg :: alloc.create(u8)
                 handle : mut u64 = 0
-                return gc.spawn(worker, arg, ^handle)
+                return @gcSpawn(gc, worker, arg, ^handle)
             }
         ";
         let analyzed = analyze(&parse(source).module);
@@ -64,39 +64,9 @@ mod tests {
             panic!("MIR runtime must reject native thread creation");
         };
         assert!(
-            error.render(None).contains("requires native execution"),
-            "{}",
-            error.render(None)
-        );
-        assert_eq!(error.source_path.as_deref(), Some("imported.ysa"));
-        assert!(error.span.is_some());
-    }
-
-    #[test]
-    fn interpreter_reports_native_only_join_at_its_source() {
-        let source = r"
-            main :: proc() i32 {
-                gc :: @createGC()
-                handle : u64 = 1
-                return gc.join(handle)
-            }
-        ";
-        let analyzed = analyze(&parse(source).module);
-        let mut mir = lower_to_mir(&analyzed.module).unwrap_or_else(|error| panic!("{error}"));
-        mir.source_path = Some("root.ysa".to_string());
-        let main = mir
-            .functions
-            .iter_mut()
-            .find(|function| function.name == "main")
-            .unwrap_or_else(|| panic!("test MIR must contain main"));
-        main.canonical_path.module = ModuleKey::SourcePath(Arc::from("imported.ysa"));
-        let Err(error) = run_main(&mir) else {
-            panic!("MIR runtime must reject native thread joining");
-        };
-        assert!(
             error
                 .render(None)
-                .contains("gc.join requires native execution"),
+                .contains("@createGC requires native execution"),
             "{}",
             error.render(None)
         );

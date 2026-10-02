@@ -1,9 +1,46 @@
 std :: @import("std")
 
+reject_allocation :: proc(context: ^mut u8, count: u64, layout: std.mem.Layout, out: ^mut []mut u8) bool {
+    calls :: @ptrCast(^mut u64, context)
+    calls^ = calls^ + 1
+    return false
+}
+
+reject_resize :: proc(context: ^mut u8, values: []mut u8, count: u64, layout: std.mem.Layout, out: ^mut []mut u8) bool {
+    @assert(false, "environment lookup must not resize")
+    return false
+}
+
+reject_release :: proc(context: ^mut u8, values: []mut u8, layout: std.mem.Layout) void {
+    @assert(false, "failed allocation has no storage to release")
+}
+
+check_allocation_failure :: proc(io_value: std.io.Io, name: string) void {
+    calls : mut u64 = 0
+    alloc :: std.mem.Allocator.{
+        context: @ptrCast(^mut u8, ^calls),
+        alloc_fn: reject_allocation,
+        realloc_fn: reject_resize,
+        free_fn: reject_release,
+    }
+    outcome :: std.env.get(io_value, alloc, name)
+    match outcome {
+        .err |err| => {
+            match err {
+                .out_of_memory => {}
+                _ => { @assert(false, "lookup must report allocation failure") }
+            }
+        }
+        .ok |_| => { @assert(false, "lookup unexpectedly succeeded") }
+    }
+    @assert(calls == 1)
+}
+
 EnvironmentWorkerState :: struct {
     ready : @atomic(bool),
     start : @atomic(bool),
     failed : @atomic(bool),
+    alloc : std.mem.Allocator,
 }
 
 is_concurrent_value :: proc(bytes: []u8) bool {
@@ -22,7 +59,7 @@ environment_worker :: proc(argument: ^mut u8) ^mut u8 {
     _ = gc
     state : ^mut EnvironmentWorkerState = @ptrCast(^mut EnvironmentWorkerState, argument)
     io_value :: std.io.sync()
-    alloc :: @createAlloc(.c_alloc)
+    alloc :: state^.alloc
     @atomicStore(^state^.ready, true, .release)
     waiting : bool = true
     while waiting {
@@ -55,15 +92,15 @@ environment_worker :: proc(argument: ^mut u8) ^mut u8 {
                     @atomicStore(^state^.failed, true, .release)
                 }
             }
-            alloc.free(bytes)
+            alloc.free_bytes(bytes, 1)
         }
     }
     return @null(^mut u8)
 }
 
-pub run :: proc() i32 {
+pub run :: proc(alloc: std.mem.Allocator) i32 {
     io_value :: std.io.sync()
-    alloc :: @createAlloc(.c_alloc)
+    state_alloc :: @createAlloc(.c_alloc)
     name :: "YSA_TYPED_ENVIRONMENT_TEST"
     inherited := std.env.get(io_value, alloc, "PATH") catch |_| {
     return 27
@@ -77,11 +114,11 @@ pub run :: proc() i32 {
                 true => {
                 }
                 false => {
-                    alloc.free(bytes)
+                    alloc.free_bytes(bytes, 1)
                     return 29
                 }
             }
-            alloc.free(bytes)
+            alloc.free_bytes(bytes, 1)
         }
     }
     std.env.unset(io_value, name) catch |_| {
@@ -94,13 +131,14 @@ pub run :: proc() i32 {
         .missing => {
         }
         .found |bytes| => {
-            alloc.free(bytes)
+            alloc.free_bytes(bytes, 1)
             return 3
         }
     }
     std.env.set(io_value, name, "first", false) catch |_| {
     return 4
 }
+    check_allocation_failure(io_value, name)
     std.env.set(io_value, name, "ignored", false) catch |_| {
     return 5
 }
@@ -116,11 +154,11 @@ pub run :: proc() i32 {
                 true => {
                 }
                 false => {
-                    alloc.free(bytes)
+                    alloc.free_bytes(bytes, 1)
                     return 8
                 }
             }
-            alloc.free(bytes)
+            alloc.free_bytes(bytes, 1)
         }
     }
     std.env.set(io_value, name, "replacement", true) catch |_| {
@@ -138,16 +176,17 @@ pub run :: proc() i32 {
                 true => {
                 }
                 false => {
-                    alloc.free(bytes)
+                    alloc.free_bytes(bytes, 1)
                     return 12
                 }
             }
-            alloc.free(bytes)
+            alloc.free_bytes(bytes, 1)
         }
     }
     std.env.set(io_value, name, "", true) catch |_| {
     return 13
 }
+    check_allocation_failure(io_value, name)
     empty := std.env.get(io_value, alloc, name) catch |_| {
     return 14
 }
@@ -160,11 +199,11 @@ pub run :: proc() i32 {
                 true => {
                 }
                 false => {
-                    alloc.free(bytes)
+                    alloc.free_bytes(bytes, 1)
                     return 16
                 }
             }
-            alloc.free(bytes)
+            alloc.free_bytes(bytes, 1)
         }
     }
     invalid_name : std.env.Error!void = std.env.set(io_value, "BAD=NAME", "value", true)
@@ -211,7 +250,7 @@ pub run :: proc() i32 {
         .ok |value| => {
             match value {
                 .found |bytes| => {
-                    alloc.free(bytes)
+                    alloc.free_bytes(bytes, 1)
                 }
                 .missing => {
                 }
@@ -222,19 +261,20 @@ pub run :: proc() i32 {
     std.env.unset(io_value, "YSA_TYPED_ENVIRONMENT_CONCURRENT") catch |_| {
     return 30
 }
-    state : mut ^mut EnvironmentWorkerState = alloc.create(EnvironmentWorkerState)
+    state : mut ^mut EnvironmentWorkerState = state_alloc.create(EnvironmentWorkerState)
     state^ = EnvironmentWorkerState.{
     ready: @atomicInit(bool, false),
     start: @atomicInit(bool, false),
     failed: @atomicInit(bool, false),
+    alloc: alloc,
 }
     gc :: @createGC()
     handle : mut u64 = 0
-    match gc.spawn(environment_worker, @ptrCast(^mut u8, state), ^handle) == 0 {
+    match @gcSpawn(gc, environment_worker, @ptrCast(^mut u8, state), ^handle) == 0 {
         true => {
         }
         false => {
-            alloc.free(state)
+            state_alloc.free(state)
             return 31
         }
     }
@@ -275,7 +315,7 @@ pub run :: proc() i32 {
                             @atomicStore(^state^.failed, true, .release)
                         }
                     }
-                    alloc.free(bytes)
+                    alloc.free_bytes(bytes, 1)
                 }
             }
         }
@@ -283,11 +323,11 @@ pub run :: proc() i32 {
     std.thread.join(io_value, std.thread.Handle.{
     id: handle,
 }) catch |_| {
-    alloc.free(state)
+    state_alloc.free(state)
     return 32
 }
     failed :: @atomicLoad(^state^.failed, .acquire)
-    alloc.free(state)
+    state_alloc.free(state)
     std.env.unset(io_value, "YSA_TYPED_ENVIRONMENT_CONCURRENT") catch |_| {
     return 33
 }
@@ -312,7 +352,7 @@ pub run :: proc() i32 {
             return 0
         }
         .found |bytes| => {
-            alloc.free(bytes)
+            alloc.free_bytes(bytes, 1)
             return 26
         }
     }

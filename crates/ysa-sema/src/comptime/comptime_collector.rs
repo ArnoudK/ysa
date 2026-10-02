@@ -1,7 +1,7 @@
 use ysa_syntax as syntax;
 
 use crate::typecheck::syntax_expr_span;
-use crate::{ContainerId, DeclHead, ParamMode};
+use crate::{ContainerId, DeclHead, ParamMode, Type};
 
 use super::{ComptimeCollectionCtx, RegistrationRequestCollector, lower_comptime_callee};
 
@@ -106,10 +106,11 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
         else {
             return;
         };
-        if proc_head
-            .params
-            .iter()
-            .any(|param| param.mode == ParamMode::Comptime)
+        if proc.comptime
+            || proc_head
+                .params
+                .iter()
+                .any(|param| param.mode == ParamMode::Comptime)
         {
             return;
         }
@@ -213,6 +214,7 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                 }
             }
             syntax::TypeSyntax::Builtin { .. }
+            | syntax::TypeSyntax::Resolved { .. }
             | syntax::TypeSyntax::Invalid { .. }
             | syntax::TypeSyntax::Named { .. }
             | syntax::TypeSyntax::Path { .. } => {}
@@ -253,7 +255,7 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
                         container_id,
                         &callee,
                     )
-                    .is_some()
+                    .is_some_and(|target| target.proc_head.return_type == Type::Type)
                 {
                     super::collect_comptime_call(
                         &callee,

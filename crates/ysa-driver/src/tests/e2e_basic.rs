@@ -80,14 +80,11 @@ fn builds_and_runs_an_explicit_environment_callable() {
 #[cfg(unix)]
 #[test]
 fn native_index_bounds_trap_before_reads_writes_and_addresses() {
-    use std::os::unix::process::ExitStatusExt;
-
     let target = native_e2e_target();
-    let signal = match target {
-        Target::LinuxX86_64 => 4,
-        Target::LinuxAarch64 => 5,
+    match target {
+        Target::LinuxX86_64 | Target::LinuxAarch64 => {}
         _ => return,
-    };
+    }
     let directory = unique_temp_dir("ysa-index-bounds").required();
     fs::create_dir_all(&directory).required();
     let path = directory.join("main.ysa");
@@ -124,10 +121,16 @@ fn native_index_bounds_trap_before_reads_writes_and_addresses() {
                 .output()
                 .required();
             assert_eq!(
-                output.status.signal(),
-                Some(signal),
+                output.status.code(),
+                Some(134),
                 "{index_type}: {access}: {output:?}"
             );
+            let report = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                report.contains(&format!("{}:1:", path.display())),
+                "{report}"
+            );
+            assert!(report.contains("index out of bounds"), "{report}");
         }
     }
     fs::remove_dir_all(directory).required();

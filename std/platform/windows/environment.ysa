@@ -1,3 +1,5 @@
+mem :: @import("../../mem.ysa")
+
 result :: @import("../result.ysa")
 
 pub Error :: result.Error
@@ -16,7 +18,7 @@ native_set :: @extern(.c, "ysa_windows_env_set", proc(name: [*]u8, length: u64, 
 native_unset :: @extern(.c, "ysa_windows_env_unset", proc(name: [*]u8, length: u64) i32)
 
 pub get :: proc(
-    alloc: Allocator,
+    alloc: mem.Allocator,
     name: string,
 ) Error!Value {
     bytes : mut [*]mut u8 = @null([*]mut u8)
@@ -30,13 +32,13 @@ pub get :: proc(
         }
     }
     try result.status(@intCast(i64, code))
-    storage :: alloc.alloc(u8, size)
+    defer { native_free(bytes, size) }
+    storage :: alloc.alloc(u8, size) catch |_| { return Error.out_of_memory }
     index : u64 = 0
     while index < size {
         storage[index] = bytes[index]
         index = index + 1
     }
-    native_free(bytes, size)
     return Value.found{storage}
 }
 

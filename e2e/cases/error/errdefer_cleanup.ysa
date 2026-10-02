@@ -1,0 +1,67 @@
+Failure :: error { failed }
+
+record :: proc(trace: ^mut i32, digit: i32) void {
+    trace^ = trace^ * 10 + digit
+}
+
+outcome :: proc(fail: bool) Failure!i32 {
+    match fail {
+        true => { return Failure.failed }
+        false => { return 42 }
+    }
+}
+
+exercise :: proc(trace: ^mut i32, mode: i32) Failure!i32 {
+    defer { record(trace, 1) }
+    errdefer { record(trace, 2) }
+    defer { record(trace, 3) }
+    match mode {
+        0 => { return 42 }
+        1 => { return Failure.failed }
+        2 => { return try outcome(true) }
+        3 => { return outcome(true) }
+        4 => { return outcome(true) catch |_| { give 42 } }
+        _ => { return outcome(false) }
+    }
+}
+
+normal_exits :: proc(trace: ^mut i32) void {
+    errdefer { record(trace, 9) }
+    count : i32 = 0
+    while count < 2 {
+        errdefer { record(trace, 8) }
+        defer { record(trace, 1) }
+        count = count + 1
+        match count == 1 {
+            true => { continue }
+            false => { break }
+        }
+    }
+}
+
+main :: proc() i32 {
+    mode : i32 = 0
+    while mode < 5 {
+        trace : mut i32 = 0
+        result :: exercise(^trace, mode) catch |_| { give -1 }
+        match mode % 4 == 0 {
+            true => {
+                @assert(result == 42)
+                @assert(trace == 31)
+            }
+            false => {
+                @assert(result == -1)
+                @assert(trace == 321)
+            }
+        }
+        mode = mode + 1
+    }
+    success_trace : mut i32 = 0
+    success :: exercise(^success_trace, 5) catch |_| { return 1 }
+    @assert(success == 42)
+    @assert(success_trace == 31)
+    normal_trace : mut i32 = 0
+    normal_exits(^normal_trace)
+    @assert(normal_trace == 11)
+    return 0
+}

@@ -1,8 +1,7 @@
 //! rvalue evaluation.
 use super::aggregate_shape;
 use super::allocation::{
-    RuntimeAllocRequest, eval_alloc, eval_collect, eval_free, eval_mem_copy, eval_mem_set,
-    eval_realloc,
+    RuntimeAllocRequest, eval_alloc, eval_free, eval_mem_copy, eval_mem_set, eval_realloc,
 };
 use super::atomic::eval_atomic_rvalue;
 use super::calls::eval_call_rvalue;
@@ -17,7 +16,7 @@ use crate::heap::RuntimeState;
 use crate::place::{address_of_place, coerce_runtime_value};
 use crate::types::{RuntimeError, RuntimeFrameId, RuntimeValue};
 use ysa_mir::{MirModule, Rvalue};
-use ysa_sema::{AllocatorKind, Type};
+use ysa_sema::Type;
 pub(super) fn eval_rvalue(
     module: &MirModule,
     function_source_path: Option<&str>,
@@ -27,6 +26,9 @@ pub(super) fn eval_rvalue(
     state: &mut RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
     match value {
+        Rvalue::TypeTrace { element_ty, .. } => Ok(RuntimeValue::Pointer(
+            crate::RuntimePointer::TypeTrace(std::sync::Arc::new(element_ty.clone())),
+        )),
         Rvalue::Assert {
             condition,
             info,
@@ -45,13 +47,12 @@ pub(super) fn eval_rvalue(
         | Rvalue::AddressOf { .. }
         | Rvalue::Cast { .. }
         | Rvalue::Not { .. } => eval_aggregate_rvalue(module, value, frame, expected_ty, state),
-        Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } | Rvalue::GcAllocator { .. } => {
-            eval_gc_rvalue(module, value, frame, state)
+        Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {
+            eval_gc_rvalue(module, function_source_path, value, frame, state)
         }
-        Rvalue::Alloc { .. }
-        | Rvalue::Collect { .. }
-        | Rvalue::Realloc { .. }
-        | Rvalue::Free { .. } => eval_allocation_rvalue(module, value, frame, expected_ty, state),
+        Rvalue::Alloc { .. } | Rvalue::Realloc { .. } | Rvalue::Free { .. } => {
+            eval_allocation_rvalue(module, value, frame, expected_ty, state)
+        }
         Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => {
             eval_memory_rvalue(module, value, frame, state)
         }
@@ -87,7 +88,7 @@ pub(super) fn eval_rvalue(
         Rvalue::ProtocolObject { .. } => eval_protocol_object(module, value, frame, state),
         Rvalue::GcSpawn { .. } => gc_threads::eval_gc_spawn(function_source_path, value),
         Rvalue::GcJoin { .. } => gc_threads::eval_gc_join(function_source_path, value),
-        Rvalue::SliceIndex { .. } | Rvalue::SliceRange { .. } => {
+        Rvalue::SliceIndex { .. } | Rvalue::SliceFromPtr { .. } | Rvalue::SliceRange { .. } => {
             eval_slice_rvalue(module, value, frame, expected_ty, state)
         }
     }
@@ -341,6 +342,7 @@ fn eval_union_literal(
 
 fn eval_gc_rvalue(
     module: &MirModule,
+    source_path: Option<&str>,
     value: &Rvalue,
     frame: RuntimeFrameId,
     state: &mut RuntimeState,
@@ -350,21 +352,11 @@ fn eval_gc_rvalue(
             state.set_frame_gc_enabled(frame, true)?;
             Ok(RuntimeValue::Unit)
         }
-        Rvalue::InitGc { .. } => {
-            state.set_frame_gc_enabled(frame, true)?;
-            Ok(RuntimeValue::Gc)
-        }
-        Rvalue::GcAllocator { gc, .. } => {
-            let gc = eval_operand(module, gc, frame, state)?;
-            match gc {
-                RuntimeValue::Gc => Ok(RuntimeValue::Allocator(AllocatorKind::Gc)),
-                _ => Err(RuntimeError::message(
-                    "runtime `GC.allocator()` requires a GC value",
-                    module.source_path.clone(),
-                    None,
-                )),
-            }
-        }
+        Rvalue::InitGc { .. } => Err(RuntimeError::message(
+            "@createGC requires native execution",
+            source_path.map(str::to_owned),
+            Some(value.source().span),
+        )),
         _ => Err(invalid_rvalue_category(module, value, "GC")),
     }
 }
@@ -398,10 +390,6 @@ fn eval_allocation_rvalue(
                 },
                 state,
             )
-        }
-        Rvalue::Collect { source, gc } => {
-            let gc = eval_operand(module, gc, frame, state)?;
-            eval_collect(module, source.span, &gc, state)
         }
         Rvalue::Realloc {
             source,

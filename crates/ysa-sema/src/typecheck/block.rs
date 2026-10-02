@@ -44,7 +44,9 @@ impl Analyzer {
                 syntax::StmtSyntax::Asm(asm) => {
                     statements.push(self.analyze_asm_statement(asm, ctx, env));
                 }
-                syntax::StmtSyntax::Defer { block, .. } => {
+                syntax::StmtSyntax::Defer {
+                    block, error_only, ..
+                } => {
                     env.push_scope();
                     let defer_ctx = BodyAnalysisCtx {
                         in_defer: true,
@@ -52,7 +54,10 @@ impl Analyzer {
                     };
                     let block = self.analyze_block(block, &defer_ctx, env);
                     env.pop_scope();
-                    statements.push(Stmt::Defer(block));
+                    statements.push(Stmt::Defer {
+                        block,
+                        error_only: *error_only,
+                    });
                 }
                 syntax::StmtSyntax::Break { label, span } => {
                     if ctx.in_defer {

@@ -1,5 +1,7 @@
+std :: @import("std")
 shared :: @import("./sync_gc_condition_shared.ysa")
 
 pub main :: proc() i32 {
-    return shared.run()
+    backing :: std.platform.linux.memory.MmapBytesAllocator.{}
+    return shared.run(backing.allocator())
 }

@@ -1524,23 +1524,25 @@ fn gc_collect_keeps_a_root_live_only_in_its_caller() {
     let source_path = temp_dir.join("main.ysa");
     fs::write(
         &source_path,
-        r"
-                force_collect :: proc(gc: GC) void {
+        r#"
+                builtin :: @import("builtin")
+
+                force_collect :: proc(gc: builtin.Gc) void {
                     _ = gc.collect()
                 }
 
-                middle :: proc(gc: GC) void {
+                middle :: proc(gc: builtin.Gc) void {
                     force_collect(gc)
                 }
 
                 main :: proc() i32 {
                     gc :: @createGC()
-                    value :: gc.allocator().create(i32)
-                    value^ = 42
+                    value :: gc.allocator().alloc(i32, 1) catch |_| { return 1 }
+                    value[0] = 42
                     middle(gc)
-                    return value^
+                    return value[0]
                 }
-            ",
+            "#,
     )
     .required();
 
@@ -1688,7 +1690,7 @@ fn builds_and_runs_imported_std_io_helper_cancellation() {
                     return 9
                 }
 
-                check_read_all_alloc :: proc(io_value: std.io.Io, reader: ^mut std.io.buffers.BufferReader, alloc: Allocator) u8 {
+                check_read_all_alloc :: proc(io_value: std.io.Io, reader: ^mut std.io.buffers.BufferReader, alloc: std.mem.Allocator) u8 {
                     _ = std.io.transfers.read_all_alloc(std.io.buffers.BufferReader, io_value, reader, alloc, std.io.Limit.limited{3}) catch |err| {
                         match err {
                             .canceled => {
@@ -1749,10 +1751,11 @@ fn builds_and_runs_imported_std_io_helper_cancellation() {
                     data :: alloc.alloc(u8, 3)
                     out :: alloc.alloc(u8, 3)
                     scratch :: alloc.alloc(u8, 3)
+                    backing :: std.mem.CBytesAllocator.{}
                     io_value : std.io.Io = std.io.Io.{
                         mode: std.io.Mode.sync{},
                         canceled: true,
-                        alloc: alloc,
+                        alloc: backing.allocator(),
                         cancel_state: None,
                     }
                     reader : mut std.io.buffers.BufferReader = std.io.buffer_reader(data)
@@ -1771,7 +1774,7 @@ fn builds_and_runs_imported_std_io_helper_cancellation() {
                             return write_result
                         }
                     }
-                    read_all_result :: check_read_all_alloc(io_value, ^reader, alloc)
+                    read_all_result :: check_read_all_alloc(io_value, ^reader, backing.allocator())
                     match read_all_result == 0 {
                         true => {}
                         false => {
@@ -1851,7 +1854,7 @@ fn builds_and_runs_imported_std_file_stat_flags_and_errors() {
                     canceled_io : std.io.Io = std.io.Io.{{
                         mode: std.io.Mode.sync{{}},
                         canceled: true,
-                        alloc: alloc,
+                        alloc: io_value.alloc,
                         cancel_state: None,
                     }}
                     dir : mut std.file.Dir = std.file.cwd()
@@ -2155,6 +2158,15 @@ fn builds_and_runs_kernel_direct_allocation() {
                 format :: std.format
 
                 main :: proc() u8 {
+                    mmap_alloc :: std.platform.linux.memory.MmapBytesAllocator.{}
+                    mapped : mut []mut u8 = mmap_alloc.alloc(0, 1) catch |_| { return 1 }
+                    mapped = mmap_alloc.realloc(mapped, 3, 1) catch |_| { return 1 }
+                    @assert(mapped[0] == 0)
+                    mapped[1] = 17
+                    mapped = mmap_alloc.realloc(mapped, 5, 1) catch |_| { return 1 }
+                    @assert(mapped[1] == 17)
+                    @assert(mapped[4] == 0)
+                    mmap_alloc.free(mapped, 1)
                     alloc :: @createAlloc(.c_alloc)
                     scratch := alloc.alloc(u8, 8192)
                     scratch[0] = 91
@@ -2163,11 +2175,11 @@ fn builds_and_runs_kernel_direct_allocation() {
                         true => {}
                         false => { return 4 }
                     }
-                    out : mut std.buffer.Buffer = std.buffer.init(alloc)
-                    values : mut std.vec.Vec(u64) = std.vec.Vec(u64).init(alloc)
+                    out : mut std.buffer.Buffer = std.buffer.init()
+                    values : mut std.vec.Vec(u64) = std.vec.Vec(u64).init()
                     index : u64 = 0
                     while index < 100 {
-                        values.append(index)
+                        values.append(mmap_alloc.allocator(), index) catch |_| { return 1 }
                         index = index + 1
                     }
                     total : u64 = 0
@@ -2179,15 +2191,15 @@ fn builds_and_runs_kernel_direct_allocation() {
                         }
                         inner = inner + 1
                     }
-                    format.append_u64(^out, total)
-                    out.append_byte(10)
+                    format.append_u64(^out, mmap_alloc.allocator(), total) catch |_| { return 1 }
+                    out.append_byte(mmap_alloc.allocator(), 10) catch |_| { return 1 }
                     io_value :: std.io.sync()
                     target : mut std.file.File = std.file.process().stdout
                     written : u64 = target.write(io_value, out.bytes()) catch {
                         return 1
                     }
-                    values.deinit()
-                    out.deinit()
+                    values.deinit(mmap_alloc.allocator())
+                    out.deinit(mmap_alloc.allocator())
                     match written == 5 {
                         true => { return 7 }
                         false => { return 2 }
@@ -2240,7 +2252,8 @@ fn builds_and_runs_kernel_direct_threaded_io() {
                         false => { return 4 }
                     }
                     alloc :: @createAlloc(.c_alloc)
-                    io_value :: std.io.threaded(alloc)
+                    backing :: std.platform.linux.memory.MmapBytesAllocator.{}
+                    io_value :: std.io.threaded(backing.allocator())
                     future : mut std.io.Future(u8) = std.io.concurrent_value(io_value, u8, produce) catch |err| {
                         return 1
                     }
@@ -2284,8 +2297,8 @@ fn builds_and_runs_kernel_direct_exact_gc() {
                 @withGC()
                 gc :: @createGC()
                 alloc :: gc.allocator()
-                first := alloc.create(i32)
-                second :: alloc.create(i32)
+                first := alloc.alloc(i32, 1) catch |_| { return 0 }
+                second :: alloc.alloc(i32, 1) catch |_| { return 0 }
                 first = second
                 return gc.collect()
             }
@@ -2294,14 +2307,14 @@ fn builds_and_runs_kernel_direct_exact_gc() {
                 @withGC()
                 gc :: @createGC()
                 alloc :: gc.allocator()
-                keep :: alloc.create(i32)
-                keep^ = 39
-                values := alloc.alloc(i32, 2)
+                keep :: alloc.alloc(i32, 1) catch |_| { return 1 }
+                keep[0] = 39
+                values := alloc.alloc(i32, 2) catch |_| { return 1 }
                 values[0] = 3
-                values = alloc.realloc(values, 4)
+                values = alloc.realloc(i32, values, 4) catch |_| { return 1 }
                 collected : u64 = collect_inner()
                 match collected {
-                    3 => { return keep^ + values[0] }
+                    3 => { return keep[0] + values[0] }
                     _ => { return 91 }
                 }
             }
@@ -2354,9 +2367,10 @@ fn builds_and_runs_kernel_direct_tcp_echo() {
                     accepted : mut net.TcpStream = listener.accept(io_value) catch {
                         return 4
                     }
-                    payload : mut std.buffer.Buffer = std.buffer.init(alloc)
-                    payload.append_byte(104)
-                    payload.append_byte(105)
+                    backing :: std.platform.linux.memory.MmapBytesAllocator.{}
+                    payload : mut std.buffer.Buffer = std.buffer.init()
+                    payload.append_byte(backing.allocator(), 104) catch |_| { return 1 }
+                    payload.append_byte(backing.allocator(), 105) catch |_| { return 1 }
                     sent : u64 = stream_client.write(io_value, payload.bytes()) catch {
                         return 5
                     }
@@ -2415,7 +2429,7 @@ fn builds_and_runs_kernel_direct_process_spawn() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
+                    alloc :: std.platform.linux.memory.default_allocator()
                     io_value :: std.io.sync()
                     exited : std.process.Exit = std.process.run_shell(io_value, alloc, "exit 42") catch {
                         return 1
@@ -2468,7 +2482,7 @@ fn kernel_direct_environment_lookup_and_spawn_inherit_envp() {
                 std :: @import("std")
 
                 main :: proc(arguments: []string) u8 {
-                    alloc :: @createAlloc(.c_alloc)
+                    alloc :: std.platform.linux.memory.default_allocator()
                     io_value :: std.io.sync()
                     loaded :: std.env.get(io_value, alloc, "YSA_KERNEL_ENV_TEST") catch {
                         return 1
@@ -2477,9 +2491,9 @@ fn kernel_direct_environment_lookup_and_spawn_inherit_envp() {
                         .found |bytes| => {
                             match bytes.len == 7 {
                                 true => {}
-                                false => { alloc.free(bytes) return 2 }
+                                false => { alloc.free_bytes(bytes, 1) return 2 }
                             }
-                            alloc.free(bytes)
+                            alloc.free_bytes(bytes, 1)
                         }
                         .missing => { return 3 }
                     }
@@ -2493,9 +2507,9 @@ fn kernel_direct_environment_lookup_and_spawn_inherit_envp() {
                         .found |bytes| => {
                             match bytes.len == 7 {
                                 true => {}
-                                false => { alloc.free(bytes) return 6 }
+                                false => { alloc.free_bytes(bytes, 1) return 6 }
                             }
-                            alloc.free(bytes)
+                            alloc.free_bytes(bytes, 1)
                         }
                         .missing => { return 8 }
                     }
@@ -2527,7 +2541,7 @@ fn kernel_direct_environment_lookup_and_spawn_inherit_envp() {
                     }
                     match removed {
                         .found |bytes| => {
-                            alloc.free(bytes)
+                            alloc.free_bytes(bytes, 1)
                             return 15
                         }
                         .missing => {}
@@ -2633,16 +2647,17 @@ fn builds_and_runs_kernel_direct_main_with_arguments() {
 
                 main :: proc(arguments: []string) u8 {
                     alloc :: @createAlloc(.c_alloc)
-                    out : mut std.buffer.Buffer = std.buffer.init(alloc)
-                    format.append_u64(^out, @intCast(u64, arguments.len))
-                    out.append_byte(58)
+                    backing :: std.platform.linux.memory.MmapBytesAllocator.{}
+                    out : mut std.buffer.Buffer = std.buffer.init()
+                    format.append_u64(^out, backing.allocator(), @intCast(u64, arguments.len)) catch |_| { return 1 }
+                    out.append_byte(backing.allocator(), 58) catch |_| { return 1 }
                     index : u64 = 0
                     while index < arguments.len {
-                        format.append_u64(^out, @intCast(u64, arguments[index].len))
-                        out.append_byte(32)
+                        format.append_u64(^out, backing.allocator(), @intCast(u64, arguments[index].len)) catch |_| { return 1 }
+                        out.append_byte(backing.allocator(), 32) catch |_| { return 1 }
                         index = index + 1
                     }
-                    out.append_byte(10)
+                    out.append_byte(backing.allocator(), 10) catch |_| { return 1 }
                     target : mut std.file.File = std.file.process().stdout
                     io_value :: std.io.sync()
                     written : u64 = target.write(io_value, out.bytes()) catch {

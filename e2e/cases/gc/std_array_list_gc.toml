@@ -1,1 +1,3 @@
 status = 22
+interpreter = false
+interpreter_reason = "GC allocator callbacks and typed roots run in native code"

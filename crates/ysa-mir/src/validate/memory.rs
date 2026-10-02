@@ -23,6 +23,9 @@ pub(crate) fn validate_memory_rvalue(
             validate_slice_element(module, function, block, slice, element_ty, span)?;
             validate_integer_operand(module, function, block, index, "slice index", span)
         }
+        Rvalue::SliceFromPtr { ty, ptr, len, .. } => {
+            validate_slice_from_ptr(module, function, block, ty, ptr, len, span)
+        }
         Rvalue::SliceRange {
             ty,
             slice,
@@ -78,10 +81,6 @@ pub(crate) fn validate_memory_rvalue(
                 ));
             };
             validate_operand_has_type(module, function, block, value, &element, span)
-        }
-        Rvalue::GcAllocator { gc, .. } | Rvalue::Collect { gc, .. } => {
-            validate_operand(module, function, block, gc, span)?;
-            validate_operand_has_type(module, function, block, gc, &Type::Gc, span)
         }
         Rvalue::Alloc { .. } | Rvalue::Realloc { .. } | Rvalue::Free { .. } => {
             validate_allocation_rvalue(module, function, block, value, span)
@@ -399,4 +398,53 @@ pub(crate) fn validate_address_of(
             pointee.display()
         ),
     ))
+}
+
+fn validate_slice_from_ptr(
+    module: &MirModule,
+    function: &MirFunction,
+    block: BasicBlockId,
+    ty: &Type,
+    ptr: &Operand,
+    len: &Operand,
+    span: Option<Span>,
+) -> Result<(), MirValidationError> {
+    validate_operands(module, function, block, &[ptr, len], span)?;
+    let pointer_ty = module
+        .operand_type(function, ptr)
+        .map_err(|error| block_error(module, function, block, span, error.message))?;
+    let valid = match (&pointer_ty, ty) {
+        (
+            Type::UnknownArray {
+                element: pointer_element,
+                zero_terminated: false,
+                mutable: pointer_mutable,
+                gc_managed: pointer_gc,
+                allocator: pointer_allocator,
+            },
+            Type::Slice {
+                element: slice_element,
+                zero_terminated: false,
+                mutable: slice_mutable,
+                gc_managed: slice_gc,
+                allocator: slice_allocator,
+            },
+        ) => {
+            pointer_element == slice_element
+                && pointer_mutable == slice_mutable
+                && pointer_gc == slice_gc
+                && pointer_allocator == slice_allocator
+        }
+        _ => false,
+    };
+    if !valid {
+        return Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            "pointer-to-slice result does not match its pointer type",
+        ));
+    }
+    validate_integer_operand(module, function, block, len, "slice length", span)
 }

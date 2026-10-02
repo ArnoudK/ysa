@@ -1,3 +1,4 @@
+mem :: @import("./mem.ysa")
 pub byte_buffer :: @import("./buffer.ysa")
 
 builtin :: @import("builtin")
@@ -330,9 +331,10 @@ pub join_needs_separator :: proc(
 
 pub append_join :: proc(
     out: ^mut byte_buffer.Buffer,
+    alloc: mem.Allocator,
     left: []u8,
     right: []u8,
-) void {
+) mem.Error!void {
     match root_relative(right) {
         true => {
             prefix : u64 = root_length(left)
@@ -356,8 +358,8 @@ pub append_join :: proc(
                     }
                 }
             }
-            out^.append(left[0..prefix])
-            out^.append(right)
+            try out^.append(alloc, left[0..prefix])
+            try out^.append(alloc, right)
             return
         }
         false => {
@@ -365,21 +367,21 @@ pub append_join :: proc(
     }
     match is_absolute(right) {
         true => {
-            out^.append(right)
+            try out^.append(alloc, right)
             return
         }
         false => {
         }
     }
-    out^.append(left)
+    try out^.append(alloc, left)
     match join_needs_separator(left, right) {
         true => {
-            out^.append_byte(47)
+            try out^.append_byte(alloc, 47)
         }
         false => {
         }
     }
-    out^.append(right)
+    try out^.append(alloc, right)
     return
 }
 

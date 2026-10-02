@@ -21,51 +21,58 @@ sum_range :: proc(raw: ^mut u8) ^mut u8 {
     return raw
 }
 
-pub run :: proc(io: std.io.Io, alloc: Allocator) i32 {
-    values :: alloc.alloc(u64, 100)
+pub run :: proc(io: std.io.Io, alloc: std.mem.Allocator) i32 {
+    values :: alloc.alloc(u64, 100) catch |_| { return 1 }
     index : u64 = 0
     while index < values.len {
         values[index] = index + 1
         index = index + 1
     }
 
-    work :: alloc.alloc(Work, 2)
+    work :: alloc.alloc(Work, 2) catch |_| {
+        alloc.free(u64, values)
+        return 1
+    }
     work[0] = Work.{values: values, start: 0, end: 50, sum: 0}
     work[1] = Work.{values: values, start: 50, end: 100, sum: 0}
-    handles :: alloc.alloc(u64, 2)
+    handles :: alloc.alloc(u64, 2) catch |_| {
+        alloc.free(Work, work)
+        alloc.free(u64, values)
+        return 1
+    }
     gc :: @createGC()
-    first_status :: gc.spawn(sum_range, @ptrCast(^mut u8, ^work[0]), ^handles[0])
+    first_status :: @gcSpawn(gc, sum_range, @ptrCast(^mut u8, ^work[0]), ^handles[0])
     match first_status == 0 {
         true => {}
         false => {
-            alloc.free(handles)
-            alloc.free(work)
-            alloc.free(values)
+            alloc.free(u64, handles)
+            alloc.free(Work, work)
+            alloc.free(u64, values)
             return 1
         }
     }
-    second_status :: gc.spawn(sum_range, @ptrCast(^mut u8, ^work[1]), ^handles[1])
+    second_status :: @gcSpawn(gc, sum_range, @ptrCast(^mut u8, ^work[1]), ^handles[1])
     match second_status == 0 {
         true => {}
         false => {
             std.thread.join(io, std.thread.Handle.{id: handles[0]}) catch |err| {
-                alloc.free(handles)
-                alloc.free(work)
-                alloc.free(values)
+                alloc.free(u64, handles)
+                alloc.free(Work, work)
+                alloc.free(u64, values)
                 return 3
             }
-            alloc.free(handles)
-            alloc.free(work)
-            alloc.free(values)
+            alloc.free(u64, handles)
+            alloc.free(Work, work)
+            alloc.free(u64, values)
             return 2
         }
     }
     std.thread.join(io, std.thread.Handle.{id: handles[0]}) catch |err| { return 3 }
     std.thread.join(io, std.thread.Handle.{id: handles[1]}) catch |err| { return 4 }
     total :: work[0].sum + work[1].sum
-    alloc.free(handles)
-    alloc.free(work)
-    alloc.free(values)
+    alloc.free(u64, handles)
+    alloc.free(Work, work)
+    alloc.free(u64, values)
     match total == 5050 {
         true => {
             return 42

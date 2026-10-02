@@ -1,33 +1,59 @@
-pub Buffer :: struct {
-    len : u64,
-    storage : []mut u8,
-    alloc : Allocator,
+mem :: @import("./mem.ysa")
 
-    pub append :: proc(self: ^mut Buffer, input: []u8) void {
+pub Buffer :: struct {
+    len: u64,
+    storage: []mut u8,
+
+    pub append :: proc(self: ^mut Buffer, alloc: mem.Allocator, input: []u8) mem.Error!void {
+        match input.len > 9223372036854775807 - self^.len {
+            true => { return mem.Error.size_overflow }
+            false => {}
+        }
         required :: self^.len + input.len
-        self^.reserve(required)
+        try self^.reserve(alloc, required)
         @memCopyN(self^.storage[self^.len..], input, input.len)
         self^.len = required
+        return
     }
 
-    pub append_byte :: proc(self: ^mut Buffer, byte: u8) void {
+    pub append_byte :: proc(self: ^mut Buffer, alloc: mem.Allocator, byte: u8) mem.Error!void {
+        match self^.len == 9223372036854775807 {
+            true => { return mem.Error.size_overflow }
+            false => {}
+        }
         required :: self^.len + 1
-        self^.reserve(required)
+        try self^.reserve(alloc, required)
         self^.storage[self^.len] = byte
         self^.len = required
+        return
     }
 
-    pub reserve :: proc(self: ^mut Buffer, required: u64) void {
+    pub reserve :: proc(self: ^mut Buffer, alloc: mem.Allocator, required: u64) mem.Error!void {
+        match required > 9223372036854775807 {
+            true => { return mem.Error.size_overflow }
+            false => {}
+        }
         match required > self^.storage.len {
             true => {
-                capacity : u64 = self^.storage.len * 2 + 1
-                while capacity < required {
-                    capacity = capacity * 2 + 1
+                capacity : u64 = required
+                match self^.storage.len <= 4611686018427387903 {
+                    true => {
+                        doubled :: self^.storage.len * 2 + 1
+                        match doubled > capacity {
+                            true => { capacity = doubled }
+                            false => {}
+                        }
+                    }
+                    false => {}
                 }
-                self^.storage = self^.alloc.realloc(self^.storage, capacity)
+                match self^.storage.len == 0 {
+                    true => { self^.storage = try alloc.alloc(u8, capacity) }
+                    false => { self^.storage = try alloc.realloc(u8, self^.storage, capacity) }
+                }
             }
             false => {}
         }
+        return
     }
 
     pub bytes :: proc(self: Buffer) []u8 {
@@ -42,16 +68,15 @@ pub Buffer :: struct {
         self^.len = 0
     }
 
-    pub deinit :: proc(self: ^mut Buffer) void {
-        self^.alloc.free(self^.storage)
-        self^.len = 0
+    pub deinit :: proc(self: ^mut Buffer, alloc: mem.Allocator) void {
+        match self^.storage.len > 0 {
+            true => { alloc.free(u8, self^.storage) }
+            false => {}
+        }
+        self^ = init()
     }
 }
 
-pub init :: proc(alloc: Allocator) Buffer {
-    return Buffer.{
-        len: 0,
-        storage: alloc.alloc(u8, 1),
-        alloc: alloc,
-    }
+pub init :: proc() Buffer {
+    return Buffer.{ len: 0, storage: @sliceFromPtr(@null([*]mut u8), 0) }
 }

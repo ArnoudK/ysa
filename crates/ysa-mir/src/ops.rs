@@ -167,6 +167,15 @@ pub enum AtomicRmwOp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// MIR alternatives for `Rvalue`.
 pub enum Rvalue {
+    /// Address of a generated visitor for the typed reference fields in storage.
+    TypeTrace {
+        /// Source location of the type metadata request.
+        source: SourceInfo,
+        /// Raw, immutable entry-point pointer type.
+        ty: Type,
+        /// Element layout described by the visitor.
+        element_ty: Type,
+    },
     /// Checks a condition using snapshots taken during its evaluation.
     Assert {
         /// Assertion call location.
@@ -357,6 +366,17 @@ pub enum Rvalue {
         /// The `index` operand.
         index: Operand,
     },
+    /// Creates a bounded view of pointer-backed storage.
+    SliceFromPtr {
+        /// Original source location.
+        source: SourceInfo,
+        /// Result slice type.
+        ty: Type,
+        /// Pointer to the first element.
+        ptr: Operand,
+        /// Number of elements.
+        len: Operand,
+    },
     /// The `SliceRange` alternative.
     SliceRange {
         /// The `source` operand.
@@ -399,13 +419,8 @@ pub enum Rvalue {
     InitGc {
         /// The `source` operand.
         source: SourceInfo,
-    },
-    /// The `GcAllocator` alternative.
-    GcAllocator {
-        /// The `source` operand.
-        source: SourceInfo,
-        /// The `gc` operand.
-        gc: Operand,
+        /// The ordinary built-in GC struct type.
+        ty: Type,
     },
     /// Starts a native thread whose entry is registered with the owning GC runtime.
     GcSpawn {
@@ -441,13 +456,6 @@ pub enum Rvalue {
         element_ty: Type,
         /// The `count` operand.
         count: Operand,
-    },
-    /// The `Collect` alternative.
-    Collect {
-        /// The `source` operand.
-        source: SourceInfo,
-        /// The `gc` operand.
-        gc: Operand,
     },
     /// The `Realloc` alternative.
     Realloc {
@@ -547,7 +555,8 @@ impl Rvalue {
     #[must_use]
     pub fn source(&self) -> &SourceInfo {
         match self {
-            Self::Assert { source, .. }
+            Self::TypeTrace { source, .. }
+            | Self::Assert { source, .. }
             | Self::Use { source, .. }
             | Self::AtomicInit { source, .. }
             | Self::AtomicLoad { source, .. }
@@ -564,16 +573,15 @@ impl Rvalue {
             | Self::AddressOf { source, .. }
             | Self::Cast { source, .. }
             | Self::SliceIndex { source, .. }
+            | Self::SliceFromPtr { source, .. }
             | Self::SliceRange { source, .. }
             | Self::MemCopy { source, .. }
             | Self::MemSet { source, .. }
             | Self::GcEnable { source }
-            | Self::InitGc { source }
-            | Self::GcAllocator { source, .. }
+            | Self::InitGc { source, .. }
             | Self::GcSpawn { source, .. }
             | Self::GcJoin { source, .. }
             | Self::Alloc { source, .. }
-            | Self::Collect { source, .. }
             | Self::Realloc { source, .. }
             | Self::Free { source, .. }
             | Self::Call { source, .. }
@@ -588,7 +596,8 @@ impl Rvalue {
     #[must_use]
     pub fn result_type(&self) -> Type {
         match self {
-            Self::Use { ty, .. }
+            Self::TypeTrace { ty, .. }
+            | Self::Use { ty, .. }
             | Self::AtomicInit { ty, .. }
             | Self::AtomicLoad { ty, .. }
             | Self::VolatileLoad { ty, .. }
@@ -599,6 +608,7 @@ impl Rvalue {
             | Self::Variant { ty, .. }
             | Self::AddressOf { ty, .. }
             | Self::Cast { ty, .. }
+            | Self::SliceFromPtr { ty, .. }
             | Self::SliceRange { ty, .. }
             | Self::Alloc { ty, .. }
             | Self::Realloc { ty, .. }
@@ -606,7 +616,8 @@ impl Rvalue {
             | Self::CallPtr { ty, .. }
             | Self::Closure { ty, .. }
             | Self::ProtocolObject { ty, .. }
-            | Self::ProtocolCall { ty, .. } => ty.clone(),
+            | Self::ProtocolCall { ty, .. }
+            | Self::InitGc { ty, .. } => ty.clone(),
             Self::Compare { .. } | Self::Not { .. } => Type::Bool,
             Self::SliceIndex { element_ty, .. } => element_ty.clone(),
             Self::Assert { .. }
@@ -616,9 +627,6 @@ impl Rvalue {
             | Self::AtomicStore { .. }
             | Self::GcEnable { .. }
             | Self::Free { .. } => Type::Unit,
-            Self::InitGc { .. } => Type::Gc,
-            Self::GcAllocator { .. } => Type::Allocator,
-            Self::Collect { .. } => Type::U64,
             Self::GcSpawn { .. } | Self::GcJoin { .. } => Type::I32,
         }
     }

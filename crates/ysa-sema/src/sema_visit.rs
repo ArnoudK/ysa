@@ -63,7 +63,7 @@ where
             visitor.visit_expr(&statement.condition);
             visitor.visit_block(&statement.body);
         }
-        Stmt::Defer(block) => visitor.visit_block(block),
+        Stmt::Defer { block, .. } => visitor.visit_block(block),
         Stmt::Return { value, .. } => {
             if let Some(value) = value {
                 visitor.visit_expr(value);
@@ -211,7 +211,7 @@ where
             folder.fold_expr(&mut statement.condition);
             folder.fold_block(&mut statement.body);
         }
-        Stmt::Defer(block) => folder.fold_block(block),
+        Stmt::Defer { block, .. } => folder.fold_block(block),
         Stmt::Give { value, .. } | Stmt::Discard(value) | Stmt::Expr(value) => {
             folder.fold_expr(value);
         }

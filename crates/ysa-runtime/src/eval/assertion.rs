@@ -171,6 +171,7 @@ fn format_value(
         }
         RuntimeValue::Struct(values) => format_aggregate(out, module, ty, values, depth),
         RuntimeValue::Pointer(pointer) => match pointer {
+            RuntimePointer::TypeTrace(_) => out.push_str("<type visitor>"),
             RuntimePointer::Dangling => out.push_str("<dangling pointer>"),
             RuntimePointer::String { byte_index, .. } => {
                 let _ = write!(out, "<string pointer, byte {byte_index}>");

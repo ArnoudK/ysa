@@ -13,3 +13,5 @@ pub dns :: @import("./linux/dns.ysa")
 pub signal :: @import("./linux/signal.ysa")
 
 pub terminal :: @import("./linux/terminal.ysa")
+
+pub memory :: @import("./linux/memory.ysa")

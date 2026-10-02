@@ -39,7 +39,23 @@ const THREAD_FLAGS: usize = 0x0000_0100
     | 0x0100_0000
     | 0x0020_0000;
 
-type TraceFn = unsafe extern "C" fn(*mut c_void, usize, *mut c_void);
+// The visitor is supplied by the collector; generated type metadata has no runtime symbols.
+type TraceVisitFn = extern "C" fn(*mut c_void, *mut c_void);
+type TraceFn = unsafe extern "C" fn(*mut c_void, usize, *mut c_void, TraceVisitFn);
+
+#[repr(C)]
+struct RootSlot {
+    base: *mut c_void,
+    trace: Option<TraceFn>,
+    active: usize,
+}
+
+#[repr(C)]
+pub struct RootFrame {
+    previous: *mut RootFrame,
+    slots: *const RootSlot,
+    count: usize,
+}
 
 #[repr(C)]
 struct Runtime {
@@ -72,6 +88,7 @@ struct ThreadLocal {
     runtime: *mut Runtime,
     previous_thread_pointer: usize,
     collecting: AtomicU32,
+    root_frame: *mut RootFrame,
     record: ThreadRecord,
 }
 
@@ -140,55 +157,10 @@ struct MarkContext {
     runtime: *mut Runtime,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-enum LocationKind {
-    Register = 1,
-    Direct = 2,
-    Indirect = 3,
-    Constant = 4,
-    ConstIndex = 5,
-}
-
-#[derive(Clone, Copy)]
-struct Location {
-    kind: LocationKind,
-    size: u16,
-    register: u16,
-    value: i32,
-}
-
-struct StackMaps {
-    bytes: &'static [u8],
-}
-
-struct StackMapSection {
-    function_count: usize,
-    constant_count: usize,
-    record_count: usize,
-    functions_offset: usize,
-    constants_offset: usize,
-    records_offset: usize,
-    end: usize,
-}
-
-struct RecordMatch {
-    record_offset: usize,
-    #[cfg(target_arch = "x86_64")]
-    stack_size: usize,
-    constant_count: usize,
-    constants_offset: usize,
-}
-
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     fail()
-}
-
-unsafe extern "C" {
-    static __ysa_stackmaps_start: u8;
-    static __ysa_stackmaps_end: u8;
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -448,6 +420,7 @@ pub extern "C" fn ysa_gc_register_current_thread(runtime: *mut c_void) {
             runtime: runtime.as_ptr(),
             previous_thread_pointer: previous,
             collecting: AtomicU32::new(0),
+            root_frame: ptr::null_mut(),
             record: ThreadRecord {
                 next: ptr::null_mut(),
                 state: AtomicU32::new(THREAD_RUNNING),
@@ -472,11 +445,63 @@ pub extern "C" fn ysa_gc_unregister_current_thread(runtime: *mut c_void) {
         if (*tls).runtime.cast::<c_void>() != runtime {
             fail();
         }
+        if !(*tls).root_frame.is_null() {
+            fail();
+        }
         remove_thread((*tls).runtime, ptr::addr_of_mut!((*tls).record));
         release_root_snapshot(ptr::addr_of_mut!((*tls).record));
         let previous = (*tls).previous_thread_pointer;
         set_thread_pointer(previous);
         unmap(tls.cast(), PAGE_SIZE);
+    }
+}
+
+#[unsafe(no_mangle)]
+#[allow(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "the generated C ABI owns this live stack frame"
+)]
+pub extern "C" fn ysa_gc_root_push(frame: *mut RootFrame) {
+    let tls = current_tls();
+    if frame.is_null() {
+        fail();
+    }
+    if tls.is_null() {
+        // Native workers without a collector registration cannot own GC roots.
+        // SAFETY: generated code passes a live stack frame to the runtime hook.
+        unsafe { (*frame).previous = frame };
+        return;
+    }
+    // SAFETY: generated code owns this stack frame until the matching pop.
+    unsafe {
+        (*frame).previous = (*tls).root_frame;
+        (*tls).root_frame = frame;
+    }
+}
+
+#[unsafe(no_mangle)]
+#[allow(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "the generated C ABI owns this live stack frame"
+)]
+pub extern "C" fn ysa_gc_root_pop(frame: *mut RootFrame) {
+    let tls = current_tls();
+    if frame.is_null() {
+        fail();
+    }
+    // SAFETY: generated code passes the same live frame to both hooks.
+    if unsafe { (*frame).previous == frame } {
+        return;
+    }
+    if tls.is_null() {
+        fail();
+    }
+    // SAFETY: the top frame is live until this call returns.
+    unsafe {
+        if (*tls).root_frame != frame {
+            fail();
+        }
+        (*tls).root_frame = (*frame).previous;
     }
 }
 
@@ -550,6 +575,36 @@ pub extern "C" fn ysa_gc_realloc_raw(
     trace: Option<TraceFn>,
     element_count: usize,
 ) -> *mut c_void {
+    let Some(runtime_ref) = valid_runtime(runtime) else {
+        return ptr::null_mut();
+    };
+    if old.is_null() {
+        if old_size != 0 {
+            fail();
+        }
+    } else {
+        lock(unsafe { &runtime_ref.as_ref().allocation_lock });
+        // SAFETY: the allocation list is stable under allocation_lock. The current managed
+        // thread cannot be swept while this native call is in progress.
+        let old_is_live = unsafe {
+            let mut cursor = (*runtime_ref.as_ptr()).allocations;
+            let mut found = false;
+            while let Some(allocation) = NonNull::new(cursor) {
+                if (*allocation.as_ptr()).payload.cast::<c_void>() == old
+                    && old_size <= (*allocation.as_ptr()).size
+                {
+                    found = true;
+                    break;
+                }
+                cursor = (*allocation.as_ptr()).next;
+            }
+            found
+        };
+        unlock(unsafe { &runtime_ref.as_ref().allocation_lock });
+        if !old_is_live {
+            fail();
+        }
+    }
     let new = ysa_gc_alloc_raw(runtime, new_size, align, trace, element_count);
     if new.is_null() || old.is_null() {
         return new;
@@ -673,7 +728,7 @@ extern "C" fn ysa_gc_safepoint_poll_impl(context: *const SafepointContext) {
     // SAFETY: the assembly shim owns context for this call and the current thread owns tls.
     unsafe {
         (*(*tls).record.context.get()).clone_from(&*context);
-        snapshot_stack_roots(ptr::addr_of_mut!((*tls).record), &stack_maps(), &*context);
+        snapshot_typed_roots(tls);
         (*tls).record.context_valid.store(1, Ordering::Release);
         if (*tls)
             .runtime
@@ -710,7 +765,7 @@ extern "C" fn ysa_gc_collect_impl(context: *const SafepointContext) -> usize {
     // SAFETY: the current thread owns its record and context is live for this call.
     unsafe {
         (*(*tls).record.context.get()).clone_from(&context);
-        snapshot_stack_roots(ptr::addr_of_mut!((*tls).record), &stack_maps(), &context);
+        snapshot_typed_roots(tls);
         (*tls).record.context_valid.store(1, Ordering::Release);
         (*tls).record.state.store(THREAD_PARKED, Ordering::Release);
         futex_wake(ptr::addr_of!((*tls).record.state), usize::MAX);
@@ -740,7 +795,7 @@ extern "C" fn ysa_gc_collect_impl(context: *const SafepointContext) -> usize {
     unsafe {
         (*tls).collecting.store(1, Ordering::Release);
         (*tls).record.state.store(THREAD_RUNNING, Ordering::Release);
-        snapshot_stack_roots(collector_record, &stack_maps(), &context);
+        snapshot_typed_roots(tls);
         (*tls).record.context_valid.store(1, Ordering::Release);
     }
     wait_for_other_threads(runtime.as_ptr(), collector_record);
@@ -797,103 +852,47 @@ fn mark_thread_roots(runtime: *mut Runtime) {
     unlock(unsafe { &(*runtime).thread_lock });
 }
 
-fn snapshot_stack_roots(thread: *mut ThreadRecord, maps: &StackMaps, context: &SafepointContext) {
-    if thread.is_null() {
-        fail();
-    }
-    // SAFETY: only the owning stopped thread updates its snapshot.
-    let snapshot = unsafe { &mut *(*thread).roots.get() };
-    snapshot.len = 0;
-    let mut append = |root| push_root(snapshot, root);
-    let Some(immediate_record) = maps.find_record(context.return_address) else {
-        fail();
-    };
-    resolve_record(
-        maps,
-        &immediate_record,
-        |register| context_register(context, register),
-        &mut append,
-    );
-    let mut frame = context_frame_pointer(context);
-    let mut depth = 0usize;
-    while frame != 0 && depth < 4096 {
-        // SAFETY: generated GC functions force frame pointers. A corrupt or non-monotonic chain
-        // is rejected before following another pointer.
-        let (parent, return_address) = unsafe {
-            let words = frame as *const usize;
-            (words.read(), words.add(1).read())
-        };
-        if return_address == 0 || parent <= frame {
-            break;
-        }
-        if let Some(record) = maps.find_record(return_address) {
-            #[cfg(target_arch = "aarch64")]
-            let caller_sp = frame
-                .checked_add(size_of::<usize>() * 2)
-                .unwrap_or_else(|| fail());
-            resolve_record(
-                maps,
-                &record,
-                |register| {
-                    #[cfg(target_arch = "x86_64")]
-                    {
-                        ancestor_register(register, parent, record.stack_size)
-                    }
-                    #[cfg(target_arch = "aarch64")]
-                    {
-                        ancestor_register(register, parent, caller_sp)
-                    }
-                },
-                &mut append,
-            );
-        } else {
-            break;
-        }
-        frame = parent;
-        depth += 1;
+extern "C" fn append_typed_root(context: *mut c_void, value: *mut c_void) {
+    if !value.is_null() {
+        // SAFETY: snapshot_typed_roots supplies its live snapshot as callback context.
+        let snapshot = unsafe { &mut *context.cast::<RootSnapshot>() };
+        push_root(snapshot, value.addr());
     }
 }
 
-fn resolve_record(
-    maps: &StackMaps,
-    record: &RecordMatch,
-    mut register_value: impl FnMut(u16) -> Option<usize>,
-    visit: &mut impl FnMut(usize),
-) {
-    let offset = record.record_offset;
-    let location_count = maps.u16(offset + 14) as usize;
-    if location_count < 3 {
+fn snapshot_typed_roots(tls: *mut ThreadLocal) {
+    if tls.is_null() {
         fail();
     }
-    let locations = offset + 16;
-    let deopt = maps.location(locations + 24);
-    let Some(deopt_count) = maps.constant_value(record, deopt) else {
-        fail();
-    };
-    let Some(relocation_start) = 3usize.checked_add(deopt_count) else {
-        fail();
-    };
-    if relocation_start > location_count || !(location_count - relocation_start).is_multiple_of(2) {
-        fail();
-    }
-    let mut index = relocation_start;
-    while index < location_count {
-        let base = maps.location(locations + index * 12);
-        let derived = maps.location(locations + (index + 1) * 12);
-        if base.size as usize != size_of::<usize>() || derived.size as usize != size_of::<usize>() {
-            fail();
+    // SAFETY: only the owning stopped thread reads these stack-owned frames and updates its
+    // snapshot. Generated code maintains the frame chain and slot lifetimes.
+    unsafe {
+        let snapshot = &mut *(*tls).record.roots.get();
+        snapshot.len = 0;
+        let mut frame = (*tls).root_frame;
+        let mut depth = 0usize;
+        while let Some(current) = NonNull::new(frame) {
+            if depth >= 4096
+                || ((*current.as_ptr()).count != 0 && (*current.as_ptr()).slots.is_null())
+            {
+                fail();
+            }
+            for index in 0..(*current.as_ptr()).count {
+                let slot = &*(*current.as_ptr()).slots.add(index);
+                if slot.active != 0
+                    && let Some(trace) = slot.trace
+                {
+                    trace(
+                        slot.base,
+                        1,
+                        ptr::from_mut(snapshot).cast(),
+                        append_typed_root,
+                    );
+                }
+            }
+            frame = (*current.as_ptr()).previous;
+            depth += 1;
         }
-        let root = maps
-            .resolve_location(record, base, &mut register_value)
-            .filter(|value| *value != 0)
-            .or_else(|| {
-                maps.resolve_location(record, derived, &mut register_value)
-                    .filter(|value| *value != 0)
-            });
-        if let Some(root) = root {
-            visit(root);
-        }
-        index += 2;
     }
 }
 
@@ -911,9 +910,10 @@ fn trace_marked(runtime: *mut Runtime) {
                     if let Some(trace) = (*entry).trace {
                         let mut context = MarkContext { runtime };
                         trace(
-                            ptr::from_mut(&mut context).cast(),
-                            (*entry).element_count,
                             (*entry).payload.cast(),
+                            (*entry).element_count,
+                            ptr::from_mut(&mut context).cast(),
+                            ysa_gc_mark_edge,
                         );
                     }
                 }
@@ -968,197 +968,6 @@ fn mark_address(runtime: *mut Runtime, address: usize) {
     }
 }
 
-impl StackMaps {
-    fn parse(bytes: &'static [u8]) -> Option<Self> {
-        let maps = Self { bytes };
-        let mut offset = 0usize;
-        let mut found = false;
-        while offset < bytes.len() {
-            let section = maps.section(offset)?;
-            if section.end <= offset {
-                return None;
-            }
-            found = true;
-            offset = section.end;
-        }
-        found.then_some(maps)
-    }
-
-    fn section(&self, offset: usize) -> Option<StackMapSection> {
-        if self.bytes.get(offset)? != &3
-            || self.bytes.get(offset + 1)? != &0
-            || read_u16(self.bytes, offset + 2)? != 0
-        {
-            return None;
-        }
-        let function_count = read_u32(self.bytes, offset + 4)? as usize;
-        let constant_count = read_u32(self.bytes, offset + 8)? as usize;
-        let record_count = read_u32(self.bytes, offset + 12)? as usize;
-        let functions_offset = offset.checked_add(16)?;
-        let constants_offset = functions_offset.checked_add(function_count.checked_mul(24)?)?;
-        let records_offset = constants_offset.checked_add(constant_count.checked_mul(8)?)?;
-        if records_offset > self.bytes.len() {
-            return None;
-        }
-        let mut end = records_offset;
-        for _ in 0..record_count {
-            end = self.next_record(end)?;
-        }
-        Some(StackMapSection {
-            function_count,
-            constant_count,
-            record_count,
-            functions_offset,
-            constants_offset,
-            records_offset,
-            end,
-        })
-    }
-
-    fn find_record(&self, pc: usize) -> Option<RecordMatch> {
-        let mut section_offset = 0usize;
-        while section_offset < self.bytes.len() {
-            let section = self.section(section_offset)?;
-            let mut record_offset = section.records_offset;
-            let mut seen_records = 0usize;
-            for function_index in 0..section.function_count {
-                let function = section.functions_offset + function_index * 24;
-                let address = usize::try_from(self.u64(function)).ok()?;
-                #[cfg(target_arch = "x86_64")]
-                let stack_size = usize::try_from(self.u64(function + 8)).ok()?;
-                let count = usize::try_from(self.u64(function + 16)).ok()?;
-                for _ in 0..count {
-                    if seen_records >= section.record_count {
-                        return None;
-                    }
-                    let instruction_offset = self.u32(record_offset + 8) as usize;
-                    if address.checked_add(instruction_offset) == Some(pc) {
-                        return Some(RecordMatch {
-                            record_offset,
-                            #[cfg(target_arch = "x86_64")]
-                            stack_size,
-                            constant_count: section.constant_count,
-                            constants_offset: section.constants_offset,
-                        });
-                    }
-                    record_offset = self.next_record(record_offset)?;
-                    seen_records += 1;
-                }
-            }
-            if seen_records != section.record_count {
-                return None;
-            }
-            section_offset = section.end;
-        }
-        None
-    }
-
-    fn next_record(&self, offset: usize) -> Option<usize> {
-        let locations = self.u16(offset.checked_add(14)?) as usize;
-        let after_locations = offset
-            .checked_add(16)?
-            .checked_add(locations.checked_mul(12)?)?;
-        let live_out_header = align_up(after_locations, 8)?;
-        let live_out_count = self.u16(live_out_header + 2) as usize;
-        let after_live_outs = live_out_header
-            .checked_add(4)?
-            .checked_add(live_out_count.checked_mul(4)?)?;
-        align_up(after_live_outs, 8).filter(|end| *end <= self.bytes.len())
-    }
-
-    fn location(&self, offset: usize) -> Location {
-        let kind = match self.byte(offset) {
-            1 => LocationKind::Register,
-            2 => LocationKind::Direct,
-            3 => LocationKind::Indirect,
-            4 => LocationKind::Constant,
-            5 => LocationKind::ConstIndex,
-            _ => fail(),
-        };
-        Location {
-            kind,
-            size: self.u16(offset + 2),
-            register: self.u16(offset + 4),
-            value: self.i32(offset + 8),
-        }
-    }
-
-    fn constant_value(&self, record: &RecordMatch, location: Location) -> Option<usize> {
-        match location.kind {
-            LocationKind::Constant => usize::try_from(location.value).ok(),
-            LocationKind::ConstIndex => usize::try_from(location.value)
-                .ok()
-                .filter(|index| *index < record.constant_count)
-                .and_then(|index| {
-                    usize::try_from(self.u64(record.constants_offset + index * 8)).ok()
-                }),
-            _ => None,
-        }
-    }
-
-    fn resolve_location(
-        &self,
-        record: &RecordMatch,
-        location: Location,
-        register_value: &mut impl FnMut(u16) -> Option<usize>,
-    ) -> Option<usize> {
-        match location.kind {
-            LocationKind::Register => register_value(location.register),
-            LocationKind::Direct => register_value(location.register)
-                .map(|base| base.wrapping_add_signed(location.value as isize)),
-            LocationKind::Indirect => {
-                let base = register_value(location.register)?;
-                let address = base.wrapping_add_signed(location.value as isize);
-                // SAFETY: the stack map describes a live pointer-sized slot in the captured frame.
-                Some(unsafe { (address as *const usize).read() })
-            }
-            LocationKind::Constant | LocationKind::ConstIndex => {
-                self.constant_value(record, location)
-            }
-        }
-    }
-
-    fn byte(&self, offset: usize) -> u8 {
-        self.bytes.get(offset).copied().unwrap_or_else(|| fail())
-    }
-
-    fn u16(&self, offset: usize) -> u16 {
-        read_u16(self.bytes, offset).unwrap_or_else(|| fail())
-    }
-
-    fn u32(&self, offset: usize) -> u32 {
-        read_u32(self.bytes, offset).unwrap_or_else(|| fail())
-    }
-
-    fn i32(&self, offset: usize) -> i32 {
-        i32::from_le_bytes(self.bytes_at::<4>(offset))
-    }
-
-    fn u64(&self, offset: usize) -> u64 {
-        u64::from_le_bytes(self.bytes_at::<8>(offset))
-    }
-
-    fn bytes_at<const N: usize>(&self, offset: usize) -> [u8; N] {
-        self.bytes
-            .get(offset..offset.saturating_add(N))
-            .and_then(|bytes| bytes.try_into().ok())
-            .unwrap_or_else(|| fail())
-    }
-}
-
-fn stack_maps() -> StackMaps {
-    // SAFETY: the linker script defines these symbols around a retained read-only section.
-    let bytes = unsafe {
-        let start = ptr::addr_of!(__ysa_stackmaps_start).addr();
-        let end = ptr::addr_of!(__ysa_stackmaps_end).addr();
-        if end < start {
-            fail();
-        }
-        core::slice::from_raw_parts(start as *const u8, end - start)
-    };
-    StackMaps::parse(bytes).unwrap_or_else(|| fail())
-}
-
 fn valid_runtime(runtime: *mut c_void) -> Option<NonNull<Runtime>> {
     let runtime = NonNull::new(runtime.cast::<Runtime>())?;
     // SAFETY: runtime handles originate from mmap and remain mapped until entry cleanup.
@@ -1166,27 +975,12 @@ fn valid_runtime(runtime: *mut c_void) -> Option<NonNull<Runtime>> {
 }
 
 fn normalize_alignment(align: usize) -> Option<usize> {
-    if align == 0 {
-        return Some(1);
-    }
     align.is_power_of_two().then_some(align)
 }
 
 fn align_up(value: usize, align: usize) -> Option<usize> {
     debug_assert!(align.is_power_of_two());
     value.checked_add(align - 1).map(|sum| sum & !(align - 1))
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(
-        bytes.get(offset..offset + 2)?.try_into().ok()?,
-    ))
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        bytes.get(offset..offset + 4)?.try_into().ok()?,
-    ))
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1205,74 +999,6 @@ fn context_runtime(context: &SafepointContext) -> *mut Runtime {
 #[cfg(target_arch = "aarch64")]
 fn context_runtime(context: &SafepointContext) -> *mut Runtime {
     context.registers[0] as *mut Runtime
-}
-
-#[cfg(target_arch = "x86_64")]
-fn context_frame_pointer(context: &SafepointContext) -> usize {
-    context.rbp
-}
-
-#[cfg(target_arch = "aarch64")]
-fn context_frame_pointer(context: &SafepointContext) -> usize {
-    context.registers[29]
-}
-
-#[cfg(target_arch = "x86_64")]
-fn context_register(context: &SafepointContext, register: u16) -> Option<usize> {
-    Some(match register {
-        0 => context.rax,
-        1 => context.rdx,
-        2 => context.rcx,
-        3 => context.rbx,
-        4 => context.rsi,
-        5 => context.rdi,
-        6 => context.rbp,
-        7 => context.rsp,
-        8 => context.r8,
-        9 => context.r9,
-        10 => context.r10,
-        11 => context.r11,
-        12 => context.r12,
-        13 => context.r13,
-        14 => context.r14,
-        15 => context.r15,
-        16 => context.return_address,
-        _ => return None,
-    })
-}
-
-#[cfg(target_arch = "aarch64")]
-fn context_register(context: &SafepointContext, register: u16) -> Option<usize> {
-    match register {
-        0..=30 => context.registers.get(register as usize).copied(),
-        31 => Some(context.sp),
-        _ => None,
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-fn ancestor_stack_pointer(frame: usize, stack_size: usize) -> usize {
-    frame
-        .checked_sub(stack_size.saturating_sub(size_of::<usize>()))
-        .unwrap_or_else(|| fail())
-}
-
-#[cfg(target_arch = "x86_64")]
-fn ancestor_register(register: u16, frame: usize, stack_size: usize) -> Option<usize> {
-    match register {
-        6 => Some(frame),
-        7 => Some(ancestor_stack_pointer(frame, stack_size)),
-        _ => None,
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-fn ancestor_register(register: u16, frame: usize, stack_pointer: usize) -> Option<usize> {
-    match register {
-        29 => Some(frame),
-        31 => Some(stack_pointer),
-        _ => None,
-    }
 }
 
 fn current_tls() -> *mut ThreadLocal {
@@ -1627,6 +1353,7 @@ fn spawn_thread(
                 runtime,
                 previous_thread_pointer: 0,
                 collecting: AtomicU32::new(0),
+                root_frame: ptr::null_mut(),
                 record: ThreadRecord {
                     next: ptr::null_mut(),
                     state: AtomicU32::new(THREAD_EXITED),

@@ -23,5 +23,5 @@ pub equal :: proc(left: ThreadHandle, right: ThreadHandle) bool {
 
 pub join :: proc(handle: ThreadHandle) i32 {
     gc :: @createGC()
-    return gc.join(handle.id)
+    return @gcJoin(gc, handle.id)
 }

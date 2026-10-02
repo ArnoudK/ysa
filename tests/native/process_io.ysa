@@ -2,7 +2,7 @@ std :: @import("std")
 
 child :: proc(
     io: std.io.Io,
-    alloc: Allocator,
+    alloc: RawAllocator,
 ) u8 {
     streams : mut std.file.Process = std.file.process()
     buffer :: alloc.alloc(u8, 4096)
@@ -64,7 +64,9 @@ main :: proc(args: []string) u8 {
     command.stdin = Some(input.reader.handle)
     command.stdout = Some(output.writer.handle)
     command.stderr = Some(errors.writer.handle)
-    process : mut std.process.Child = command.spawn(io, alloc) catch |_| {
+    backing :: std.mem.CBytesAllocator.{}
+    process_alloc :: backing.allocator()
+    process : mut std.process.Child = command.spawn(io, process_alloc) catch |_| {
     return 4
 }
     pending :: process.try_wait(io) catch |_| { return 36 }
@@ -163,7 +165,7 @@ main :: proc(args: []string) u8 {
     return 22
 }
     missing :: std.process.command("ysa-missing-process-io-test", no_args)
-    missing_result : std.process.Error!std.process.Child = missing.spawn(io, alloc)
+    missing_result : std.process.Error!std.process.Child = missing.spawn(io, process_alloc)
     match missing_result {
         .err |err| => {
             match err {
@@ -179,7 +181,7 @@ main :: proc(args: []string) u8 {
         }
     }
     command.stdin = Some(input.reader.handle)
-    bad_result : std.process.Error!std.process.Child = command.spawn(io, alloc)
+    bad_result : std.process.Error!std.process.Child = command.spawn(io, process_alloc)
     match bad_result {
         .err |_| => {
         }
@@ -214,7 +216,7 @@ main :: proc(args: []string) u8 {
     blocked : mut std.file.Pipe = std.file.pipe(io) catch |_| { return 38 }
     kill_command : mut std.process.Command = std.process.command(args[0], no_args)
     kill_command.stdin = Some(blocked.reader.handle)
-    killed : mut std.process.Child = kill_command.spawn(io, alloc) catch |_| { return 39 }
+    killed : mut std.process.Child = kill_command.spawn(io, process_alloc) catch |_| { return 39 }
     blocked.reader.close(io) catch |_| { return 40 }
     killed.terminate(io) catch |_| { return 41 }
     done : bool = false

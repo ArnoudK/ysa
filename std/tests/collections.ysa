@@ -1,3 +1,5 @@
+mem :: @import("../mem.ysa")
+
 hash_map :: @import("../hash_map.ysa")
 
 hash_set :: @import("../hash_set.ysa")
@@ -9,6 +11,47 @@ iter :: @import("../iter.ysa")
 search :: @import("../search.ysa")
 
 sort :: @import("../sort.ysa")
+
+CountingAllocator :: struct {
+    backing: mem.CBytesAllocator,
+    allocations: ^mut u64,
+
+    alloc :: proc(self: CountingAllocator, count: u64, alignment: u64) mem.Error![]mut u8 {
+        self.allocations^ = self.allocations^ + 1
+        return self.backing.alloc(count, alignment)
+    }
+
+    realloc :: proc(self: CountingAllocator, values: []mut u8, count: u64, alignment: u64) mem.Error![]mut u8 {
+        return self.backing.realloc(values, count, alignment)
+    }
+
+    free :: proc(self: CountingAllocator, values: []mut u8, alignment: u64) void {
+        self.backing.free(values, alignment)
+    }
+
+    allocator :: proc(self: ^mut CountingAllocator) mem.Allocator {
+        return mem.Allocator.{ context: @ptrCast(^mut u8, self), alloc_fn: counting_alloc, realloc_fn: counting_realloc, free_fn: counting_free }
+    }
+}
+
+counting_alloc :: proc(context: ^mut u8, count: u64, layout: mem.Layout, out: ^mut []mut u8) bool {
+    owner : ^mut CountingAllocator = @ptrCast(^mut CountingAllocator, context)
+    result :: owner^.alloc(count * layout.size, layout.alignment) catch |_| { return false }
+    out^ = result
+    return true
+}
+
+counting_realloc :: proc(context: ^mut u8, values: []mut u8, count: u64, layout: mem.Layout, out: ^mut []mut u8) bool {
+    owner : ^mut CountingAllocator = @ptrCast(^mut CountingAllocator, context)
+    result :: owner^.realloc(values, count * layout.size, layout.alignment) catch |_| { return false }
+    out^ = result
+    return true
+}
+
+counting_free :: proc(context: ^mut u8, values: []mut u8, layout: mem.Layout) void {
+    owner : ^mut CountingAllocator = @ptrCast(^mut CountingAllocator, context)
+    owner^.free(values, layout.alignment)
+}
 
 hash_u64 :: proc(value: u64) u64 {
     return value
@@ -30,20 +73,24 @@ less_u64 :: proc(
 
 test "std hash collections update, deduplicate, collide, and grow" {
     alloc :: @createAlloc(.c_alloc)
-    map : mut hash_map.Map(u64, u64) = hash_map.Map(u64, u64).init(alloc, hash_u64, equal_u64)
-    set : mut hash_set.Set(u64) = hash_set.Set(u64).init(alloc, hash_u64, equal_u64)
+    allocations : mut u64 = 0
+    byte_alloc : mut CountingAllocator = CountingAllocator.{ backing: mem.CBytesAllocator.{}, allocations: ^allocations }
+    map : mut hash_map.Map(u64, u64) = hash_map.Map(u64, u64).init(hash_u64, equal_u64)
+    set : mut hash_set.Set(u64) = hash_set.Set(u64).init(hash_u64, equal_u64)
     index : u64 = 0
     while index < 20 {
-        map.put(index * 8, index)
-        set.insert(index * 8)
+        map.put(byte_alloc.allocator(), index * 8, index) catch |_| { @assert(false, "allocation failed") return }
+        set.insert(byte_alloc.allocator(), index * 8) catch |_| { @assert(false, "allocation failed") return }
         index = index + 1
     }
-    map.put(16, 99)
-    set.insert(16)
+    map.put(byte_alloc.allocator(), 16, 99) catch |_| { @assert(false, "allocation failed") return }
+    set.insert(byte_alloc.allocator(), 16) catch |_| { @assert(false, "allocation failed") return }
     @assert(map.len == 20)
     @assert(set.len == 20)
-    @assert(map.contains(16))
-    @assert(set.contains(152))
+    map_has_sixteen :: map.contains(16)
+    set_has_152 :: set.contains(152)
+    @assert(map_has_sixteen)
+    @assert(set_has_152)
     match map.get(16) {
         Some(value) => {
             @assert(value == 99)
@@ -52,8 +99,9 @@ test "std hash collections update, deduplicate, collide, and grow" {
             @assert(false)
         }
     }
-    map.deinit()
-    set.deinit()
+    @assert(allocations > 4)
+    map.deinit(byte_alloc.allocator())
+    set.deinit(byte_alloc.allocator())
 }
 
 test "std iter, search, sort, and hash table handle boundaries" {
@@ -67,7 +115,8 @@ test "std iter, search, sort, and hash table handle boundaries" {
     sort.insertion(u64, values, less_u64)
     @assert(values[0] == 1)
     @assert(values[4] == 5)
-    @assert(sort.lower_bound(u64, values, 3, less_u64) == 2)
+    lower_bound :: sort.lower_bound(u64, values, 3, less_u64)
+    @assert(lower_bound == 2)
     match search.find(u64, values, 5, equal_u64) {
         Some(index) => {
             @assert(index == 4)

@@ -1,13 +1,16 @@
+mem :: @import("../mem.ysa")
 pub buffer :: @import("../buffer.ysa")
 
 pub Error :: error {
     invalid_scalar,
+    out_of_memory,
+    size_overflow,
 }
 
 pub Builder :: struct {
     storage : buffer.Buffer,
 
-    pub append_scalar :: proc(self: ^mut Builder, scalar: u32) Error!void {
+    pub append_scalar :: proc(self: ^mut Builder, alloc: mem.Allocator, scalar: u32) Error!void {
         match scalar > 1114111 {
             true => { return Error.invalid_scalar }
             false => {}
@@ -21,39 +24,59 @@ pub Builder :: struct {
                 }
             }
         }
+        width : u64 = 4
+        match scalar < 128 {
+            true => { width = 1 }
+            false => {
+                match scalar < 2048 {
+                    true => { width = 2 }
+                    false => {
+                        match scalar < 65536 {
+                            true => { width = 3 }
+                            false => {}
+                        }
+                    }
+                }
+            }
+        }
+        match self^.storage.len > 9223372036854775807 - width {
+            true => { return Error.size_overflow }
+            false => {}
+        }
+        self^.storage.reserve(alloc, self^.storage.len + width) catch |err| { return allocation_error(err) }
         match scalar < 128 {
             true => {
-                self^.storage.append_byte(@intCast(u8, scalar))
+                self^.storage.append_byte(alloc, @intCast(u8, scalar)) catch |err| { return allocation_error(err) }
                 return
             }
             false => {}
         }
         match scalar < 2048 {
             true => {
-                self^.storage.append_byte(@intCast(u8, scalar / 64) + 192)
-                self^.storage.append_byte(@intCast(u8, scalar % 64) + 128)
+                self^.storage.append_byte(alloc, @intCast(u8, scalar / 64) + 192) catch |err| { return allocation_error(err) }
+                self^.storage.append_byte(alloc, @intCast(u8, scalar % 64) + 128) catch |err| { return allocation_error(err) }
                 return
             }
             false => {}
         }
         match scalar < 65536 {
             true => {
-                self^.storage.append_byte(@intCast(u8, scalar / 4096) + 224)
-                self^.storage.append_byte(@intCast(u8, scalar / 64 % 64) + 128)
-                self^.storage.append_byte(@intCast(u8, scalar % 64) + 128)
+                self^.storage.append_byte(alloc, @intCast(u8, scalar / 4096) + 224) catch |err| { return allocation_error(err) }
+                self^.storage.append_byte(alloc, @intCast(u8, scalar / 64 % 64) + 128) catch |err| { return allocation_error(err) }
+                self^.storage.append_byte(alloc, @intCast(u8, scalar % 64) + 128) catch |err| { return allocation_error(err) }
                 return
             }
             false => {}
         }
-        self^.storage.append_byte(@intCast(u8, scalar / 262144) + 240)
-        self^.storage.append_byte(@intCast(u8, scalar / 4096 % 64) + 128)
-        self^.storage.append_byte(@intCast(u8, scalar / 64 % 64) + 128)
-        self^.storage.append_byte(@intCast(u8, scalar % 64) + 128)
+        self^.storage.append_byte(alloc, @intCast(u8, scalar / 262144) + 240) catch |err| { return allocation_error(err) }
+        self^.storage.append_byte(alloc, @intCast(u8, scalar / 4096 % 64) + 128) catch |err| { return allocation_error(err) }
+        self^.storage.append_byte(alloc, @intCast(u8, scalar / 64 % 64) + 128) catch |err| { return allocation_error(err) }
+        self^.storage.append_byte(alloc, @intCast(u8, scalar % 64) + 128) catch |err| { return allocation_error(err) }
         return
     }
 
-    pub append_validated_bytes :: proc(self: ^mut Builder, input: []u8) void {
-        self^.storage.append(input)
+    pub append_validated_bytes :: proc(self: ^mut Builder, alloc: mem.Allocator, input: []u8) mem.Error!void {
+        return self^.storage.append(alloc, input)
     }
 
     pub bytes :: proc(self: Builder) []u8 {
@@ -64,11 +87,18 @@ pub Builder :: struct {
         self^.storage.clear()
     }
 
-    pub deinit :: proc(self: ^mut Builder) void {
-        self^.storage.deinit()
+    pub deinit :: proc(self: ^mut Builder, alloc: mem.Allocator) void {
+        self^.storage.deinit(alloc)
     }
 }
 
-pub init :: proc(alloc: Allocator) Builder {
-    return Builder.{ storage: buffer.init(alloc) }
+pub init :: proc() Builder {
+    return Builder.{ storage: buffer.init() }
+}
+
+allocation_error :: proc(err: mem.Error) Error {
+    match err {
+        .out_of_memory => { return Error.out_of_memory }
+        .size_overflow => { return Error.size_overflow }
+    }
 }

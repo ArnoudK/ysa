@@ -74,11 +74,7 @@ pub(crate) fn evaluate_layout_builtin(
     ctx: &ExprAnalysisCtx<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
-    let builtin = if *kind == BuiltinKind::SizeOf {
-        "sizeOf"
-    } else {
-        "alignOf"
-    };
+    let builtin = kind.name();
     if args.len() != 1 {
         let display = format!("@{builtin}");
         diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
@@ -109,6 +105,19 @@ pub(crate) fn evaluate_layout_builtin(
         ));
         return (Type::Unknown, None, None);
     };
+    if *kind == BuiltinKind::TypeTrace {
+        return (
+            Type::UnknownArray {
+                element: Arc::new(Type::U8),
+                zero_terminated: false,
+                mutable: false,
+                gc_managed: false,
+                allocator: None,
+            },
+            None,
+            None,
+        );
+    }
     let value = if *kind == BuiltinKind::SizeOf {
         layout.size
     } else {

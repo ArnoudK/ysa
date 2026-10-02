@@ -302,3 +302,12 @@ fn nested_expression_blocks_keep_their_enclosing_indentation() {
     assert!(formatted.contains("    return struct {\n        value : i32,\n        read :: proc() i32 {\n            return 0\n        }\n    }"), "{formatted}");
     assert_eq!(format_source(&formatted).required(), formatted);
 }
+
+#[test]
+fn preserves_cleanup_modes() {
+    let source = "main::proc(){defer{cleanup()} errdefer{rollback()}}";
+    let formatted = format_source(source).required();
+    assert!(formatted.contains("    defer {\n        cleanup()\n    }"));
+    assert!(formatted.contains("    errdefer {\n        rollback()\n    }"));
+    assert_eq!(format_source(&formatted).required(), formatted);
+}

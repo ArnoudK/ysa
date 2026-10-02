@@ -333,7 +333,7 @@ fn line_column(source: &SourceFile, offset: usize) -> LineColumn {
 pub(crate) fn display_type(ty: &Type) -> String {
     match ty {
         Type::Type => "type".to_string(),
-        Type::Allocator => "Allocator".to_string(),
+        Type::Allocator => "RawAllocator".to_string(),
         Type::Gc => "GC".to_string(),
         Type::Abi => "Abi".to_string(),
         Type::Link => "Link".to_string(),

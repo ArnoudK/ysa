@@ -144,7 +144,7 @@ impl<'a> SafetyAnalyzer<'a> {
                 self.check_expr(value);
             }
             Stmt::Expr(expr) | Stmt::Discard(expr) => self.check_expr(expr),
-            Stmt::Defer(block) => self.check_block(block),
+            Stmt::Defer { block, .. } => self.check_block(block),
             Stmt::Match { value, arms, .. } => {
                 self.check_expr(value);
                 let before_match = self.invalidated.clone();

@@ -1,0 +1,12 @@
+mem :: @import("../../mem.ysa")
+memory :: @import("./memory.ysa")
+builtin :: @import("builtin")
+
+allocator_for_runtime :: comptime proc() type {
+    match builtin.runtime {
+        .hosted => { return mem }
+        .kernel => { return memory }
+    }
+}
+
+pub backend :: allocator_for_runtime()

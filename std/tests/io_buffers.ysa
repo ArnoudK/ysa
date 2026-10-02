@@ -1,9 +1,10 @@
+mem :: @import("../mem.ysa")
 io :: @import("../io.ysa")
 
 test "std.io buffer reader and writer transfer bytes" {
-    alloc :: @createAlloc(.c_alloc)
-    source :: alloc.alloc(u8, 3)
-    destination :: alloc.alloc(u8, 3)
+    alloc :: mem.CBytesAllocator.{}
+    source :: alloc.alloc(3, 1) catch |_| { @assert(false) return }
+    destination :: alloc.alloc(3, 1) catch |_| { @assert(false) return }
     source[0] = 4
     source[1] = 5
     source[2] = 6
@@ -22,8 +23,17 @@ test "std.io buffer reader and writer transfer bytes" {
     }
     @assert(written == 3)
     @assert(destination[2] == 6)
-    alloc.free(destination)
-    alloc.free(source)
+    reader_all : mut io.buffers.BufferReader = io.buffer_reader(source)
+    all :: io.transfers.read_all_alloc(io.buffers.BufferReader, io_value, ^reader_all, alloc.allocator(), io.limits.unlimited()) catch |_| {
+        @assert(false)
+        return
+    }
+    @assert(all.len == 3)
+    @assert(all[0] == 4)
+    @assert(all[2] == 6)
+    alloc.free(all, 1)
+    alloc.free(destination, 1)
+    alloc.free(source, 1)
 }
 
 test "std.io groups start empty and synchronous IO is active" {

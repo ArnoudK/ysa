@@ -1,7 +1,7 @@
 //! Structural validation for GC-owned thread creation MIR.
 
 use ysa_diagnostics::Span;
-use ysa_sema::Type;
+use ysa_sema::{ModuleKey, Type, builtin_module_path};
 
 use crate::{BasicBlockId, MirFunction, MirModule, Rvalue};
 
@@ -31,7 +31,7 @@ pub(super) fn validate_gc_spawn(
         ));
     };
     validate_operand(module, function, block, gc, span)?;
-    validate_operand_has_type(module, function, block, gc, &Type::Gc, span)?;
+    validate_gc_operand(module, function, block, gc, span)?;
     validate_raw_mut_pointer(module, function, block, arg, &Type::U8, span)?;
     validate_raw_mut_pointer(module, function, block, out, &Type::U64, span)?;
 
@@ -94,7 +94,7 @@ pub(super) fn validate_gc_join(
         ));
     };
     validate_operand(module, function, block, gc, span)?;
-    validate_operand_has_type(module, function, block, gc, &Type::Gc, span)?;
+    validate_gc_operand(module, function, block, gc, span)?;
     validate_operand(module, function, block, handle, span)?;
     validate_operand_has_type(module, function, block, handle, &Type::U64, span)
 }
@@ -128,6 +128,38 @@ fn validate_raw_mut_pointer(
     }
 }
 
+fn validate_gc_operand(
+    module: &MirModule,
+    function: &MirFunction,
+    block: BasicBlockId,
+    operand: &crate::Operand,
+    span: Option<Span>,
+) -> Result<(), MirValidationError> {
+    let actual = module
+        .operand_type(function, operand)
+        .map_err(|error| block_error(module, function, block, span, error.message))?;
+    if matches!(
+        actual,
+        Type::Aggregate(ref aggregate)
+            if aggregate.name.as_ref() == "Gc"
+                && aggregate.module_key.as_ref()
+                    == Some(&ModuleKey::SourcePath(builtin_module_path().into()))
+    ) {
+        Ok(())
+    } else {
+        Err(block_error(
+            module,
+            function,
+            block,
+            span,
+            format!(
+                "GC thread operand must be built-in `Gc`, found `{}`",
+                actual.display()
+            ),
+        ))
+    }
+}
+
 fn raw_mut_pointer_type(ty: &Type, expected_pointee: &Type) -> bool {
     matches!(
         ty,
@@ -155,7 +187,7 @@ mod tests {
         main :: proc() i32 {
             gc :: @createGC()
             handle : mut u64 = 0
-            return gc.spawn(worker, @null(^mut u8), ^handle)
+            return @gcSpawn(gc, worker, @null(^mut u8), ^handle)
         }
     ";
 
@@ -213,7 +245,7 @@ mod tests {
                     main :: proc() i32 {
                         gc :: @createGC()
                         handle : u64 = 1
-                        return gc.join(handle)
+                        return @gcJoin(gc, handle)
                     }
                 ",
             )

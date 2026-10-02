@@ -1,3 +1,4 @@
+mem :: @import("../mem.ysa")
 current :: @import("./current.ysa")
 backend :: current.sync
 
@@ -6,11 +7,11 @@ pub Error :: backend.Error
 pub Mutex :: backend.Mutex
 pub Condition :: backend.Condition
 
-pub mutex_create :: proc(alloc: Allocator) ^mut Mutex {
+pub mutex_create :: proc(alloc: mem.Allocator) Error!^mut Mutex {
     return backend.mutex_create(alloc)
 }
 
-pub mutex_destroy :: proc(alloc: Allocator, mutex: ^mut Mutex) Error!void {
+pub mutex_destroy :: proc(alloc: mem.Allocator, mutex: ^mut Mutex) Error!void {
     return backend.mutex_destroy(alloc, mutex)
 }
 
@@ -22,11 +23,11 @@ pub mutex_unlock :: proc(mutex: ^mut Mutex) Error!void {
     return backend.mutex_unlock(mutex)
 }
 
-pub condition_create :: proc(alloc: Allocator) ^mut Condition {
+pub condition_create :: proc(alloc: mem.Allocator) Error!^mut Condition {
     return backend.condition_create(alloc)
 }
 
-pub condition_destroy :: proc(alloc: Allocator, condition: ^mut Condition) void {
+pub condition_destroy :: proc(alloc: mem.Allocator, condition: ^mut Condition) void {
     backend.condition_destroy(alloc, condition)
 }
 

@@ -212,17 +212,17 @@ fn builds_and_runs_imported_std_path_helpers() {
                                 true => {}
                                 false => { return 8 }
                             }
-                            alloc :: @createAlloc(.c_alloc)
-                            joined : mut std.buffer.Buffer = std.buffer.init(alloc)
-                            std.path.append_join(^joined, "/tmp", "file.txt")
+                            backing :: std.mem.CBytesAllocator.{}
+                            joined : mut std.buffer.Buffer = std.buffer.init()
+                            std.path.append_join(^joined, backing.allocator(), "/tmp", "file.txt") catch |_| { return 1 }
                             match joined.len == 13 {
                                 true => {}
                                 false => {
-                                    joined.deinit()
+                                    joined.deinit(backing.allocator())
                                     return 9
                                 }
                             }
-                            joined.deinit()
+                            joined.deinit(backing.allocator())
                             return @intCast(u8, pbase.len + dir.len + ext.len + 28)
                         }
                         None => {

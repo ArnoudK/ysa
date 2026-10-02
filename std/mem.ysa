@@ -1,1 +1,153 @@
-pub c_allocator :: @createAlloc(.c_alloc)
+builtin :: @import("builtin")
+
+pub Error :: builtin.AllocationError
+pub Allocator :: builtin.Allocator
+pub Layout :: builtin.Layout
+pub type_layout :: builtin.type_layout
+
+c_calloc :: @extern(.c, "calloc", proc(count: u64, size: u64) [*]mut u8)
+c_realloc :: @extern(.c, "realloc", proc(ptr: [*]mut u8, size: u64) [*]mut u8)
+c_free :: @extern(.c, "free", proc(ptr: [*]mut u8) void)
+
+check_c_alignment :: proc(alignment: u64) void {
+    @assert(alignment > 0)
+    @assert(alignment <= 16)
+    previous : u64 = alignment - 1
+    @assert(alignment bAnd previous == 0)
+}
+
+pub CBytesAllocator :: struct {
+    pub allocator :: proc(self: CBytesAllocator) Allocator {
+        _ = self
+        return Allocator.{ context: @null(^mut u8), alloc_fn: c_bytes_alloc, realloc_fn: c_bytes_realloc, free_fn: c_bytes_free }
+    }
+
+    pub alloc :: proc(self: CBytesAllocator, count: u64, alignment: u64) Error![]mut u8 {
+        check_c_alignment(alignment)
+        physical_count : u64 = count
+        match count == 0 {
+            true => { physical_count = 1 }
+            false => {}
+        }
+        ptr :: c_calloc(physical_count, 1)
+        match ptr == @null([*]mut u8) {
+            true => { return Error.out_of_memory }
+            false => {}
+        }
+        storage :: @sliceFromPtr(ptr, physical_count)
+        return storage[0..count]
+    }
+
+    pub realloc :: proc(self: CBytesAllocator, values: []mut u8, count: u64, alignment: u64) Error![]mut u8 {
+        check_c_alignment(alignment)
+        physical_count : u64 = count
+        match count == 0 {
+            true => { physical_count = 1 }
+            false => {}
+        }
+        old_len : u64 = values.len
+        ptr :: c_realloc(values.ptr, physical_count)
+        match ptr == @null([*]mut u8) {
+            true => { return Error.out_of_memory }
+            false => {}
+        }
+        storage :: @sliceFromPtr(ptr, physical_count)
+        result :: storage[0..count]
+        match count > old_len {
+            true => { @memSet(result[old_len..count], 0) }
+            false => {}
+        }
+        return result
+    }
+
+    pub free :: proc(self: CBytesAllocator, values: []mut u8, alignment: u64) void {
+        check_c_alignment(alignment)
+        c_free(values.ptr)
+    }
+}
+
+pub default_allocator :: proc() Allocator {
+    backing :: CBytesAllocator.{}
+    return backing.allocator()
+}
+
+c_bytes_alloc :: proc(context: ^mut u8, count: u64, layout: Layout, out: ^mut []mut u8) bool {
+    _ = context
+    backing :: CBytesAllocator.{}
+    result :: backing.alloc(count * layout.size, layout.alignment) catch |_| { return false }
+    out^ = result
+    return true
+}
+
+c_bytes_realloc :: proc(context: ^mut u8, values: []mut u8, count: u64, layout: Layout, out: ^mut []mut u8) bool {
+    _ = context
+    backing :: CBytesAllocator.{}
+    result :: backing.realloc(values, count * layout.size, layout.alignment) catch |_| { return false }
+    out^ = result
+    return true
+}
+
+c_bytes_free :: proc(context: ^mut u8, values: []mut u8, layout: Layout) void {
+    _ = context
+    backing :: CBytesAllocator.{}
+    backing.free(values, layout.alignment)
+}
+
+pub InitPhase :: struct {
+    sealed: @atomic(bool),
+
+    pub seal :: proc(self: ^mut InitPhase) void {
+        @atomicStore(^self^.sealed, true, .release)
+    }
+
+    pub is_sealed :: proc(self: ^mut InitPhase) bool {
+        return @atomicLoad(^self^.sealed, .acquire)
+    }
+}
+
+pub init_phase :: proc() InitPhase {
+    return InitPhase.{ sealed: @atomicInit(bool, false) }
+}
+
+pub InitAllocator :: struct {
+    backing: Allocator,
+    phase: ^mut InitPhase,
+
+    pub allocator :: proc(self: ^mut InitAllocator) Allocator {
+        return Allocator.{ context: @ptrCast(^mut u8, self), alloc_fn: init_bytes_alloc, realloc_fn: init_bytes_realloc, free_fn: init_bytes_free }
+    }
+
+    pub seal :: proc(self: ^mut InitAllocator) void {
+        self^.phase^.seal()
+    }
+
+    pub is_sealed :: proc(self: InitAllocator) bool {
+        return self.phase^.is_sealed()
+    }
+}
+
+init_bytes_alloc :: proc(context: ^mut u8, count: u64, layout: Layout, out: ^mut []mut u8) bool {
+    owner : ^mut InitAllocator = @ptrCast(^mut InitAllocator, context)
+    @assert(not owner^.phase^.is_sealed(), "allocation after initialization")
+    result :: owner^.backing.alloc_layout(count, layout) catch |_| { return false }
+    out^ = result
+    return true
+}
+
+init_bytes_realloc :: proc(context: ^mut u8, values: []mut u8, count: u64, layout: Layout, out: ^mut []mut u8) bool {
+    owner : ^mut InitAllocator = @ptrCast(^mut InitAllocator, context)
+    @assert(not owner^.phase^.is_sealed(), "reallocation after initialization")
+    result :: owner^.backing.realloc_layout(values, count, layout) catch |_| { return false }
+    out^ = result
+    return true
+}
+
+init_bytes_free :: proc(context: ^mut u8, values: []mut u8, layout: Layout) void {
+    owner : ^mut InitAllocator = @ptrCast(^mut InitAllocator, context)
+    @assert(not owner^.phase^.is_sealed(), "free after initialization")
+    owner^.backing.free_layout(values, layout)
+}
+
+pub init_allocator :: proc(backing: Allocator, phase: ^mut InitPhase) InitAllocator {
+    return InitAllocator.{ backing: backing, phase: phase }
+}

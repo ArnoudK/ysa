@@ -1,0 +1,6 @@
+status = 7
+stdout = ""
+stderr = ""
+nolibc = true
+interpreter = false
+interpreter_reason = "GC allocator callbacks call the native collector runtime"

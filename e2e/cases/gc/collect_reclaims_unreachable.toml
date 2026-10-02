@@ -1,3 +1,5 @@
 status = 2
 stdout = ""
 stderr = ""
+interpreter = false
+interpreter_reason = "GC allocator callbacks and typed roots run in native code"

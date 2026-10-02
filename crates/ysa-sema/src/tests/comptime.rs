@@ -472,6 +472,51 @@ fn comptime_assertion_reports_captured_condition_and_location() {
     }
 }
 
+#[test]
+fn comptime_assertion_rejects_generated_declarations_without_registering_them() {
+    let source = "Generated :: comptime proc() type { return struct { value: i32 } }\nProbe :: comptime proc() bool { generated :: Generated() return true }\nCheck :: comptime proc() type { @assert(Probe()) return struct { value: i32 } }\nHolder :: struct { item: Check() }";
+    let result = assertion_requests(source);
+    let diagnostic = result
+        .diagnostics
+        .iter()
+        .find(|diagnostic| {
+            diagnostic
+                .message
+                .contains("condition generates a declaration")
+        })
+        .required();
+    assert_eq!(
+        diagnostic.source_path.as_deref(),
+        Some("assert-comptime.ysa")
+    );
+    let span = diagnostic.span.required();
+    assert_eq!(&source[span.start..span.end], "Probe()");
+    assert!(result.requests.is_empty(), "{:?}", result.requests);
+
+    let allowed = "Generated :: comptime proc() type { return struct { value: i32 } }\nCheck :: comptime proc() type { generated :: Generated() @assert(true) return generated }\nHolder :: struct { item: Check() }";
+    let result = assertion_requests(allowed);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    assert!(!result.requests.is_empty());
+}
+
+#[test]
+fn comptime_value_calls_are_not_collected_as_type_generators() {
+    let source = "predicate :: comptime proc() bool { return true }\nmain :: proc() i32 { @assert(predicate()) return 0 }";
+    let result = assertion_requests(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    assert!(result.requests.is_empty());
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("assert-comptime.ysa".into()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
 fn assertion_requests(source: &str) -> RequestCollectionResult {
     let parsed = parse(source);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);

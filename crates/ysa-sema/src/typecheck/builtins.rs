@@ -18,14 +18,6 @@ pub(crate) use misc::*;
 use syntax::BuiltinKind;
 pub(crate) use volatile::*;
 
-fn evaluate_gc_collect(
-    span: Span,
-    args: &[Expr],
-    diagnostics: &mut Vec<Diagnostic>,
-) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
-    evaluate_gc_receiver_builtin("gc.collect", Type::U64, None, span, args, diagnostics)
-}
-
 #[expect(
     clippy::too_many_lines,
     reason = "builtin dispatch remains exhaustive in one place"
@@ -41,18 +33,27 @@ pub(crate) fn evaluate_builtin_call(
             evaluate_no_arg_builtin("@withGC", Type::Unit, callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::CreateGc) => {
-            evaluate_no_arg_builtin("@createGC", Type::Gc, callee.span, args, diagnostics)
+            let gc_type = ctx
+                .module_registry
+                .get_by_module_key(&crate::ModuleKey::SourcePath(
+                    crate::builtin_module_path().into(),
+                ))
+                .and_then(|module| module.structs.aggregate_type("Gc"))
+                .map(Type::Aggregate);
+            let Some(gc_type) = gc_type else {
+                diagnostics.push(Diagnostic::compile_error(
+                    "built-in GC struct is unavailable",
+                    Some(callee.span),
+                ));
+                return (Type::Unknown, None, None);
+            };
+            evaluate_no_arg_builtin("@createGC", gc_type, callee.span, args, diagnostics)
         }
-        ExprKind::Builtin(BuiltinKind::GcAllocator) => evaluate_gc_receiver_builtin(
-            "gc.allocator",
-            Type::Allocator,
-            Some(Value::Allocator(AllocatorKind::Gc)),
-            callee.span,
-            args,
-            diagnostics,
-        ),
         ExprKind::Builtin(BuiltinKind::CreateAlloc) => {
             evaluate_create_alloc_builtin(callee.span, args, diagnostics)
+        }
+        ExprKind::Builtin(BuiltinKind::SliceFromPtr) => {
+            evaluate_slice_from_ptr_builtin(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::Null) => {
             evaluate_null_builtin(callee.span, args, diagnostics)
@@ -78,9 +79,6 @@ pub(crate) fn evaluate_builtin_call(
         ExprKind::Builtin(BuiltinKind::AllocatorAlloc) => {
             evaluate_allocator_alloc(callee.span, args, diagnostics)
         }
-        ExprKind::Builtin(BuiltinKind::GcCollect) => {
-            evaluate_gc_collect(callee.span, args, diagnostics)
-        }
         ExprKind::Builtin(BuiltinKind::GcSpawn) => {
             super::gc_threads::evaluate_gc_spawn(callee.span, args, diagnostics)
         }
@@ -104,9 +102,9 @@ pub(crate) fn evaluate_builtin_call(
         ExprKind::Builtin(BuiltinKind::OffsetOf) => {
             evaluate_offset_of_builtin(callee.span, args, ctx, diagnostics)
         }
-        ExprKind::Builtin(kind @ (BuiltinKind::SizeOf | BuiltinKind::AlignOf)) => {
-            evaluate_layout_builtin(kind, callee.span, args, ctx, diagnostics)
-        }
+        ExprKind::Builtin(
+            kind @ (BuiltinKind::SizeOf | BuiltinKind::AlignOf | BuiltinKind::TypeTrace),
+        ) => evaluate_layout_builtin(kind, callee.span, args, ctx, diagnostics),
         ExprKind::Builtin(
             kind @ (BuiltinKind::SystemLibrary
             | BuiltinKind::JsModule
@@ -156,33 +154,6 @@ fn evaluate_no_arg_builtin(
         return (Type::Unknown, None, None);
     }
     (result, None, None)
-}
-
-fn evaluate_gc_receiver_builtin(
-    name: &str,
-    result: Type,
-    value: Option<Value>,
-    callee_span: Span,
-    args: &[Expr],
-    diagnostics: &mut Vec<Diagnostic>,
-) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
-    if args.len() != 1 {
-        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
-            name,
-            "no arguments",
-            Some(callee_span),
-        ));
-        return (Type::Unknown, None, None);
-    }
-    if args[0].ty != Type::Gc {
-        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
-            name,
-            "a `GC` receiver",
-            Some(args[0].span),
-        ));
-        return (Type::Unknown, None, None);
-    }
-    (result, value, None)
 }
 
 fn evaluate_create_alloc_builtin(
@@ -313,10 +284,6 @@ pub(crate) fn builtin_method_name_for_receiver(
         (Type::Allocator, "alloc") => Some(syntax::BuiltinKind::AllocatorAlloc),
         (Type::Allocator, "realloc") => Some(syntax::BuiltinKind::AllocatorRealloc),
         (Type::Allocator, "free") => Some(syntax::BuiltinKind::AllocatorFree),
-        (Type::Gc, "allocator") => Some(syntax::BuiltinKind::GcAllocator),
-        (Type::Gc, "collect") => Some(syntax::BuiltinKind::GcCollect),
-        (Type::Gc, "spawn") => Some(syntax::BuiltinKind::GcSpawn),
-        (Type::Gc, "join") => Some(syntax::BuiltinKind::GcJoin),
         _ => None,
     }
 }
@@ -364,4 +331,55 @@ pub(crate) fn gc_allocatable_type(ty: &Type) -> bool {
 
 pub(crate) fn integer_argument_valid(expr: &Expr) -> bool {
     super::types::is_integer_like(&expr.ty) || expr.ty == Type::Unknown
+}
+
+fn evaluate_slice_from_ptr_builtin(
+    span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    if args.len() != 2 {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@sliceFromPtr",
+            "2 arguments",
+            Some(span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    let Type::UnknownArray {
+        element,
+        zero_terminated: false,
+        mutable,
+        gc_managed,
+        allocator,
+    } = &args[0].ty
+    else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@sliceFromPtr",
+            "a non-terminated [*] pointer as its first argument",
+            Some(args[0].span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    if !matches!(args[1].ty, Type::U64 | Type::ConstInt)
+        || matches!(args[1].const_value, Some(Value::Int(value)) if value < 0)
+    {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@sliceFromPtr",
+            "a non-negative u64 length as its second argument",
+            Some(args[1].span),
+        ));
+        return (Type::Unknown, None, None);
+    }
+    (
+        Type::Slice {
+            element: Arc::clone(element),
+            zero_terminated: false,
+            mutable: *mutable,
+            gc_managed: *gc_managed,
+            allocator: *allocator,
+        },
+        None,
+        None,
+    )
 }

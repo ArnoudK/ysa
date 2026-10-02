@@ -299,7 +299,7 @@ pub(super) fn builtin_named_comptime_value(name: &str) -> Option<ComptimeValue> 
     }
     Some(ComptimeValue::Type(match name {
         "type" => Type::Type,
-        "Allocator" => Type::Allocator,
+        "RawAllocator" => Type::Allocator,
         "GC" => Type::Gc,
         "Abi" => Type::Abi,
         "Link" => Type::Link,

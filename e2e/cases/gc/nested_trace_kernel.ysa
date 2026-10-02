@@ -1,0 +1,3 @@
+shared :: @import("./nested_trace_shared.ysa")
+
+pub main :: proc() i32 { return shared.run() }

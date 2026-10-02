@@ -4,8 +4,7 @@ use ysa_syntax as syntax;
 use crate::model::decl::ProcHead;
 use crate::{AllocatorKind, Type};
 
-pub(super) fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSyntax> {
-    let span = Span::new(0, 0);
+pub(super) fn type_syntax_from_semantic_type(ty: &Type, span: Span) -> Option<syntax::TypeSyntax> {
     if let Some(kind) = builtin_type_kind(ty) {
         return Some(syntax::TypeSyntax::Builtin { kind, span });
     }
@@ -22,7 +21,7 @@ pub(super) fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSy
             allocator: allocator_type_syntax(*allocator, span),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
-            element: Box::new(type_syntax_from_semantic_type(element)?),
+            element: Box::new(type_syntax_from_semantic_type(element, span)?),
         }),
         Type::UnknownArray {
             element,
@@ -35,21 +34,21 @@ pub(super) fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSy
             allocator: allocator_type_syntax(*allocator, span),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
-            element: Box::new(type_syntax_from_semantic_type(element)?),
+            element: Box::new(type_syntax_from_semantic_type(element, span)?),
         }),
         Type::FixedArray { element, len } => Some(syntax::TypeSyntax::FixedArray {
             span,
             len: *len,
-            element: Box::new(type_syntax_from_semantic_type(element)?),
+            element: Box::new(type_syntax_from_semantic_type(element, span)?),
         }),
         Type::Option(inner) => Some(syntax::TypeSyntax::Option {
             span,
-            inner: Box::new(type_syntax_from_semantic_type(inner)?),
+            inner: Box::new(type_syntax_from_semantic_type(inner, span)?),
         }),
         Type::ErrorUnion { error, payload } => Some(syntax::TypeSyntax::ErrorUnion {
             span,
-            error: Box::new(type_syntax_from_semantic_type(error)?),
-            payload: Box::new(type_syntax_from_semantic_type(payload)?),
+            error: Box::new(type_syntax_from_semantic_type(error, span)?),
+            payload: Box::new(type_syntax_from_semantic_type(payload, span)?),
         }),
         Type::Pointer {
             pointee,
@@ -60,7 +59,7 @@ pub(super) fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSy
             span,
             allocator: allocator_type_syntax(*allocator, span),
             mutable: allocator.is_some() || *mutable,
-            pointee: Box::new(type_syntax_from_semantic_type(pointee)?),
+            pointee: Box::new(type_syntax_from_semantic_type(pointee, span)?),
         }),
         Type::Proc {
             params,
@@ -73,7 +72,7 @@ pub(super) fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSy
                     mutable: false,
                     name: param.name.clone(),
                     name_span: span,
-                    ty: type_syntax_from_semantic_type(&param.ty).unwrap_or(
+                    ty: type_syntax_from_semantic_type(&param.ty, span).unwrap_or(
                         syntax::TypeSyntax::Named {
                             name: "_".to_string(),
                             span,
@@ -82,8 +81,21 @@ pub(super) fn type_syntax_from_semantic_type(ty: &Type) -> Option<syntax::TypeSy
                 })
                 .collect(),
             params_trailing_comma: false,
-            return_type: Some(Box::new(type_syntax_from_semantic_type(return_type)?)),
+            return_type: Some(Box::new(type_syntax_from_semantic_type(return_type, span)?)),
         }),
+        Type::Aggregate(aggregate)
+            if aggregate.is_resolved() || aggregate.generated_identity.is_some() =>
+        {
+            Some(syntax::TypeSyntax::Resolved {
+                binding: Box::new(syntax::ResolvedTypeSyntax {
+                    decl_id: aggregate.decl_id.0,
+                    module_key: aggregate.module_key.clone(),
+                    generated_identity: aggregate.generated_identity.clone(),
+                    name: std::sync::Arc::clone(&aggregate.name),
+                }),
+                span,
+            })
+        }
         Type::Aggregate(aggregate) => Some(type_syntax_from_aggregate_name(&aggregate.name, span)),
         _ => None,
     }
@@ -242,11 +254,11 @@ pub(super) fn proc_syntax_from_head(
     let span = Span::new(0, 0);
     let mut proc = proc.clone();
     for (param, head_param) in proc.params.iter_mut().zip(&head.params) {
-        if let Some(ty) = type_syntax_from_semantic_type(&head_param.binding.ty) {
+        if let Some(ty) = type_syntax_from_semantic_type(&head_param.binding.ty, param.name_span) {
             param.ty = ty;
         }
     }
-    proc.return_type = match type_syntax_from_semantic_type(&head.return_type) {
+    proc.return_type = match type_syntax_from_semantic_type(&head.return_type, proc.name_span) {
         Some(ty) => Some(ty),
         None if head.return_type == Type::Unit => Some(syntax::TypeSyntax::Named {
             name: "void".to_string(),

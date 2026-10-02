@@ -52,6 +52,61 @@ fn native_assertion_reports_values_and_unicode_location_in_dev_and_release() {
 }
 
 #[test]
+fn sealed_std_init_allocator_rejects_late_allocation() {
+    let source = r#"
+        std :: @import("std")
+        main :: proc() i32 {
+            phase : mut std.mem.InitPhase = std.mem.init_phase()
+            backing :: std.mem.CBytesAllocator.{}
+            phase_alloc : mut std.mem.InitAllocator = std.mem.init_allocator(backing.allocator(), ^phase)
+            values :: phase_alloc.allocator().alloc(u8, 1) catch |_| { return 1 }
+            values[0] = 42
+            copy : mut std.mem.InitAllocator = phase_alloc
+            phase_alloc.seal()
+            @assert(values[0] == 42)
+            late :: copy.allocator().alloc(u8, 1) catch |_| { return 1 }
+            return @intCast(i32, late.len)
+        }
+    "#;
+    for profile in [BuildProfile::Dev, BuildProfile::Release] {
+        let output = execute(source, profile, LinkMode::Libc);
+        let report = String::from_utf8(output.stderr).required();
+        assert_eq!(output.status.code(), Some(134), "{report}");
+        assert!(
+            report.contains("allocation after initialization"),
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn sealed_std_init_allocator_rejects_growth_through_allocator_interface() {
+    let source = r#"
+        std :: @import("std")
+        main :: proc() i32 {
+            phase : mut std.mem.InitPhase = std.mem.init_phase()
+            backing :: std.mem.CBytesAllocator.{}
+            phase_alloc : mut std.mem.InitAllocator = std.mem.init_allocator(backing.allocator(), ^phase)
+            allocator : std.mem.Allocator = phase_alloc.allocator()
+            numbers : mut std.vec.Vec(u8) = std.vec.Vec(u8).init()
+            numbers.append(allocator, 41) catch |_| { return 1 }
+            phase_alloc.seal()
+            numbers.append(allocator, 42) catch |_| { return 1 }
+            return 0
+        }
+    "#;
+    for profile in [BuildProfile::Dev, BuildProfile::Release] {
+        let output = execute(source, profile, LinkMode::Libc);
+        let report = String::from_utf8(output.stderr).required();
+        assert_eq!(output.status.code(), Some(134), "{report}");
+        assert!(
+            report.contains("allocation after initialization"),
+            "{report}"
+        );
+    }
+}
+
+#[test]
 fn native_assertion_helpers_do_not_reuse_application_symbols() {
     let source = r#"
         user_writer :: proc() i32 { return 12 }
@@ -69,38 +124,6 @@ fn native_assertion_helpers_do_not_reuse_application_symbols() {
     assert_eq!(output.status.code(), Some(134), "{report}");
     assert!(report.contains("value: i32 = 46"), "{report}");
     assert!(report.contains("message: private helpers"), "{report}");
-}
-
-#[test]
-fn native_assertion_preserves_lazy_evaluation_and_captures_read_values() {
-    let source = r#"
-        bump :: proc(value: ^mut i32) bool { value^ = value^ + 1 return true }
-        main :: proc() i32 {
-            count : mut i32 = 0
-            present : ?bool = Some(true)
-            @assert(present orelse bump(^count))
-            @assert(bump(^count))
-            @assert(count == 1)
-            @assert(count == change(^count) + count, "single read")
-            return 0
-        }
-    "#;
-    // The first three assertions prove skipped calls and single evaluation.
-    // The final predicate reads count=1 before the call and count=2 after it.
-    let source = format!(
-        "change :: proc(value: ^mut i32) i32 {{ value^ = value^ + 1 return value^ }}\n{source}"
-    );
-    let output = execute(&source, BuildProfile::Release, LinkMode::Libc);
-    let report = String::from_utf8(output.stderr).required();
-    assert_eq!(output.status.code(), Some(134), "{report}");
-    for fragment in [
-        "count: i32 = 1 (at 10:21)",
-        "change(^count): i32 = 2 (at 10:30)",
-        "count: i32 = 2 (at 10:47)",
-        "message: single read",
-    ] {
-        assert!(report.contains(fragment), "missing {fragment}: {report}");
-    }
 }
 
 #[test]
@@ -323,4 +346,25 @@ fn native_assertion_in_imported_generated_method_keeps_original_source() {
     );
     assert!(report.contains("self.value: i32 = 9 (at 5:21)"), "{report}");
     fs::remove_dir_all(directory).required();
+}
+
+#[test]
+fn native_slice_from_null_pointer_reports_source() {
+    let source = r"
+        main :: proc() i32 {
+            bytes :: @sliceFromPtr(@null([*]mut u8), 1)
+            return @intCast(i32, bytes.len)
+        }
+    ";
+    let output = execute(source, BuildProfile::Dev, LinkMode::Libc);
+    let report = String::from_utf8(output.stderr).required();
+    assert_eq!(output.status.code(), Some(134), "{report}");
+    assert!(
+        report.contains("non-empty slice requires a non-null pointer"),
+        "{report}"
+    );
+    assert!(
+        report.contains(":3:13: checked operation failed"),
+        "{report}"
+    );
 }

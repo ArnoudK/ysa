@@ -324,6 +324,8 @@ pub enum StmtSyntax {
     Asm(AsmStatementSyntax),
     /// Represents defer syntax.
     Defer {
+        /// Whether cleanup runs only when an error leaves the scope.
+        error_only: bool,
         /// The `block` component of this syntax form.
         block: BlockSyntax,
         /// The `span` component of this syntax form.
@@ -743,10 +745,6 @@ pub enum BuiltinKind {
     WithGc,
     /// Represents create gc syntax.
     CreateGc,
-    /// Represents gc allocator syntax.
-    GcAllocator,
-    /// Represents gc collect syntax.
-    GcCollect,
     /// Spawns a native thread registered with this garbage collector.
     GcSpawn,
     /// Joins a native thread owned by this garbage collector.
@@ -765,6 +763,8 @@ pub enum BuiltinKind {
     Truncate,
     /// Represents ptr cast syntax.
     PtrCast,
+    /// Forms a slice from an externally valid pointer and length.
+    SliceFromPtr,
     /// Represents mem copy syntax.
     MemCopy,
     /// Represents mem copy n syntax.
@@ -791,6 +791,8 @@ pub enum BuiltinKind {
     Closure,
     /// Returns the byte size of a fully laid-out type at compile time.
     SizeOf,
+    /// Produces the native entry point for a type's reference visitor.
+    TypeTrace,
     /// Declares module-level assembly appended to the object file.
     GlobalAsm,
     /// Declares a typed inline-assembly statement.
@@ -858,10 +860,8 @@ impl BuiltinKind {
         match name {
             "withGC" => Self::WithGc,
             "createGC" => Self::CreateGc,
-            "$gc.allocator" => Self::GcAllocator,
-            "$gc.collect" => Self::GcCollect,
-            "$gc.spawn" => Self::GcSpawn,
-            "$gc.join" => Self::GcJoin,
+            "gcSpawn" => Self::GcSpawn,
+            "gcJoin" => Self::GcJoin,
             "createAlloc" => Self::CreateAlloc,
             "null" => Self::Null,
             "compileError" => Self::CompileError,
@@ -869,6 +869,7 @@ impl BuiltinKind {
             "intCast" => Self::IntCast,
             "truncate" => Self::Truncate,
             "ptrCast" => Self::PtrCast,
+            "sliceFromPtr" => Self::SliceFromPtr,
             "memCopy" => Self::MemCopy,
             "memCopyN" => Self::MemCopyN,
             "memSet" => Self::MemSet,
@@ -882,6 +883,7 @@ impl BuiltinKind {
             "export" => Self::Export,
             "closure" => Self::Closure,
             "sizeOf" => Self::SizeOf,
+            "typeTrace" => Self::TypeTrace,
             "globalAsm" => Self::GlobalAsm,
             "asm" => Self::Asm,
             "alignOf" => Self::AlignOf,
@@ -920,10 +922,8 @@ impl BuiltinKind {
         match self {
             Self::WithGc => "withGC",
             Self::CreateGc => "createGC",
-            Self::GcAllocator => "$gc.allocator",
-            Self::GcCollect => "$gc.collect",
-            Self::GcSpawn => "$gc.spawn",
-            Self::GcJoin => "$gc.join",
+            Self::GcSpawn => "gcSpawn",
+            Self::GcJoin => "gcJoin",
             Self::CreateAlloc => "createAlloc",
             Self::Null => "null",
             Self::CompileError => "compileError",
@@ -931,6 +931,7 @@ impl BuiltinKind {
             Self::IntCast => "intCast",
             Self::Truncate => "truncate",
             Self::PtrCast => "ptrCast",
+            Self::SliceFromPtr => "sliceFromPtr",
             Self::MemCopy => "memCopy",
             Self::MemCopyN => "memCopyN",
             Self::MemSet => "memSet",
@@ -944,6 +945,7 @@ impl BuiltinKind {
             Self::Export => "export",
             Self::Closure => "closure",
             Self::SizeOf => "sizeOf",
+            Self::TypeTrace => "typeTrace",
             Self::GlobalAsm => "globalAsm",
             Self::Asm => "asm",
             Self::AlignOf => "alignOf",
@@ -1030,7 +1032,7 @@ impl BuiltinTypeSyntax {
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "type" => Self::Type,
-            "Allocator" => Self::Allocator,
+            "RawAllocator" => Self::Allocator,
             "GC" => Self::Gc,
             "Abi" => Self::Abi,
             "Link" => Self::Link,
@@ -1059,7 +1061,7 @@ impl BuiltinTypeSyntax {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Type => "type",
-            Self::Allocator => "Allocator",
+            Self::Allocator => "RawAllocator",
             Self::Gc => "GC",
             Self::Abi => "Abi",
             Self::Link => "Link",
@@ -1086,6 +1088,13 @@ impl BuiltinTypeSyntax {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// type syntax syntax alternatives.
 pub enum TypeSyntax {
+    /// A nominal type already resolved during specialization. Never produced by parsing.
+    Resolved {
+        /// Identity and display name retained from semantic analysis.
+        binding: Box<ResolvedTypeSyntax>,
+        /// Location of the substituted type use in the generic definition.
+        span: Span,
+    },
     /// Represents invalid syntax.
     Invalid {
         /// The `span` component of this syntax form.
@@ -1205,6 +1214,19 @@ pub enum TypeSyntax {
         /// The `return_type` component of this syntax form.
         return_type: Option<Box<TypeSyntax>>,
     },
+}
+
+/// A resolved nominal type carried through generated syntax without name lookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedTypeSyntax {
+    /// Declaration index in the defining module.
+    pub decl_id: u32,
+    /// Defining module, when the type is not identified by an instantiation.
+    pub module_key: Option<crate::ModuleKey>,
+    /// Stable identity of a compile-time generated type.
+    pub generated_identity: Option<crate::CanonicalPath>,
+    /// Human-readable name, used only for display.
+    pub name: std::sync::Arc<str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

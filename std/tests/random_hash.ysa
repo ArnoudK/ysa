@@ -11,7 +11,9 @@ test "std.hash has stable known vectors" {
 test "std.random is deterministic and respects bounds" {
     first : mut random.Random = random.seeded(42)
     second : mut random.Random = random.seeded(42)
-    @assert(first.next_u64() == second.next_u64())
+    first_value :: first.next_u64()
+    second_value :: second.next_u64()
+    @assert(first_value == second_value)
     match first.below(10) {
         Some(value) => {
             @assert(value < 10)

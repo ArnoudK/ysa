@@ -1,9 +1,10 @@
 pub std :: @import("std")
 
 pub main :: proc() i32 {
-    list : mut std.vec.Vec(i32) = std.vec.Vec(i32).init(std.mem.c_allocator)
-    list.append(20)
-    list.append(22)
+    backing :: std.mem.CBytesAllocator.{}
+    list : mut std.vec.Vec(i32) = std.vec.Vec(i32).init()
+    list.append(backing.allocator(), 20) catch |_| { return 1 }
+    list.append(backing.allocator(), 22) catch |_| { return 1 }
     value :: list.at(1)
     return value
 }

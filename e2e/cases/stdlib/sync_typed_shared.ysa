@@ -17,20 +17,22 @@ worker :: proc(raw: [*]mut u8) [*]mut u8 {
     return raw
 }
 
-pub run :: proc() i32 {
+pub run :: proc(alloc: std.mem.Allocator) i32 {
     iteration : mut u64 = 0
     while iteration < 5 {
-        lifecycle() catch |_| { return 1 }
+        lifecycle(alloc) catch |_| { return 1 }
         iteration = iteration + 1
     }
     return 0
 }
 
-lifecycle :: proc() std.sync.Error!void {
-    alloc :: @createAlloc(.c_alloc)
+lifecycle :: proc(alloc: std.mem.Allocator) std.sync.Error!void {
     io_value :: std.io.sync()
-    mutex :: std.sync.mutex_create(alloc)
-    condition :: std.sync.condition_create(alloc)
+    mutex :: try std.sync.mutex_create(alloc)
+    condition :: std.sync.condition_create(alloc) catch |err| {
+        try std.sync.mutex_destroy(alloc, mutex)
+        return err
+    }
     try invalid(std.sync.mutex_unlock(io_value, mutex))
     try invalid(std.sync.condition_wait(io_value, condition, mutex))
     canceled : mut std.io.Io = io_value

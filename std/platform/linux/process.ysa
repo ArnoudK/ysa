@@ -1,3 +1,4 @@
+mem :: @import("../../mem.ysa")
 pub Stdio :: @import("../process_io.ysa").Stdio
 
 
@@ -65,7 +66,7 @@ pub getppid :: proc() Error!ParentId {
 pub spawn :: proc(
     executable: string,
     arguments: []string,
-    alloc: Allocator,
+    alloc: mem.Allocator,
     stdio: Stdio,
 ) Error!ProcessId {
     match contains_nul(executable) {
@@ -110,24 +111,11 @@ pub spawn :: proc(
         }
         index = index + 1
     }
-    storage : mut []mut u8 = alloc.alloc(u8, byte_count)
-    storage_pointer : ^u8 = @ptrCast(^u8, storage.ptr)
-    match sys.pointer_to_int(storage_pointer) == 0 {
-        true => {
-            return Error.out_of_memory
-        }
-        false => {
-        }
-    }
-    pointers : mut []mut ArgumentPointer = alloc.alloc(ArgumentPointer, arguments.len + 2)
-    pointers_pointer : ^u8 = @ptrCast(^u8, pointers.ptr)
-    match sys.pointer_to_int(pointers_pointer) == 0 {
-        true => {
-            alloc.free(storage)
-            return Error.out_of_memory
-        }
-        false => {
-        }
+    storage :: alloc.alloc(u8, byte_count) catch |_| { return Error.out_of_memory }
+    pointer_count :: arguments.len + 2
+    pointers :: alloc.alloc(ArgumentPointer, pointer_count) catch |_| {
+        alloc.free(u8, storage)
+        return Error.out_of_memory
     }
     offset : u64 = 0
     pointers[0] = ArgumentPointer.{
@@ -163,12 +151,12 @@ pub spawn :: proc(
     shared_path : ^u8 = @ptrCast(^u8, pointers[0].value)
     argument_bytes : ^mut u8 = @ptrCast(^mut u8, pointers.ptr)
     child := environment.fork_execve(shared_path, argument_bytes, stdio) catch |err| {
-    alloc.free(storage)
-    alloc.free(pointers)
+    alloc.free(u8, storage)
+    alloc.free(ArgumentPointer, pointers)
     return err
 }
-    alloc.free(storage)
-    alloc.free(pointers)
+    alloc.free(u8, storage)
+    alloc.free(ArgumentPointer, pointers)
     return ProcessId.{
     value: child,
 }

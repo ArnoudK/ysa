@@ -1,3 +1,5 @@
+mem :: @import("../mem.ysa")
+
 buffer :: @import("../buffer.ysa")
 
 bytes :: @import("../bytes.ysa")
@@ -23,11 +25,12 @@ test "std.path splits and classifies paths" {
 }
 
 test "std.path joins relative and absolute paths" {
-    out : mut buffer.Buffer = buffer.init(@createAlloc(.c_alloc))
-    path.append_join(^out, "/tmp", "child")
+    backing :: mem.CBytesAllocator.{}
+    out : mut buffer.Buffer = buffer.init()
+    path.append_join(^out, backing.allocator(), "/tmp", "child") catch |_| { @assert(false, "allocation failed") return }
     @assert(bytes.equal(out.bytes(), "/tmp/child"))
     out.clear()
-    path.append_join(^out, "/tmp", "/absolute")
+    path.append_join(^out, backing.allocator(), "/tmp", "/absolute") catch |_| { @assert(false, "allocation failed") return }
     @assert(bytes.equal(out.bytes(), "/absolute"))
-    out.deinit()
+    out.deinit(backing.allocator())
 }

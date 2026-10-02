@@ -20,7 +20,7 @@ finish :: proc(
     queue: ^mut ring.Ring,
     null_fd: i32,
     zero_fd: i32,
-    alloc: Allocator,
+    alloc: RawAllocator,
     message: []mut u8,
     output: []mut u8,
     code: i32,

@@ -36,6 +36,55 @@ pub(super) fn eval_slice_rvalue(
                 state,
             )
         }
+        Rvalue::SliceFromPtr {
+            source, ptr, len, ..
+        } => {
+            let ptr = eval_operand(module, ptr, frame, state)?;
+            let len = eval_operand(module, len, frame, state)?;
+            let len = runtime_usize(
+                module,
+                source.span,
+                &len,
+                "runtime slice construction requires an integer length",
+                "runtime slice length must be non-negative",
+            )?;
+            match ptr {
+                RuntimeValue::Null if len == 0 => Ok(RuntimeValue::Slice(RuntimeSlice {
+                    allocation: None,
+                    offset: 0,
+                    len: 0,
+                })),
+                RuntimeValue::Pointer(RuntimePointer::Heap {
+                    allocation,
+                    element_index,
+                    projections,
+                }) => {
+                    if !projections.is_empty()
+                        || state.heap.allocation(allocation).is_none_or(|storage| {
+                            element_index
+                                .checked_add(len)
+                                .is_none_or(|end| end > storage.elements.len())
+                        })
+                    {
+                        return Err(RuntimeError::message(
+                            "runtime slice length exceeds its allocation",
+                            module.source_path.clone(),
+                            Some(source.span),
+                        ));
+                    }
+                    Ok(RuntimeValue::Slice(RuntimeSlice {
+                        allocation: Some(allocation),
+                        offset: element_index,
+                        len,
+                    }))
+                }
+                _ => Err(RuntimeError::message(
+                    "runtime slice construction requires a flat heap pointer, or null with zero length",
+                    module.source_path.clone(),
+                    Some(source.span),
+                )),
+            }
+        }
         Rvalue::SliceRange {
             source,
             slice,
@@ -147,6 +196,9 @@ pub(super) fn eval_compare(
     rhs: RuntimeValue,
 ) -> Result<RuntimeValue, RuntimeError> {
     let result = match (ty, lhs, rhs) {
+        (Type::Pointer { .. } | Type::UnknownArray { .. }, left, right) if op == CompareOp::Eq => {
+            left == right
+        }
         (Type::Bool, RuntimeValue::Bool(lhs), RuntimeValue::Bool(rhs)) => match op {
             CompareOp::Eq => lhs == rhs,
             other => {

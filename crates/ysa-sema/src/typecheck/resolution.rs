@@ -208,15 +208,32 @@ pub(crate) fn resolve_direct_call(
         ..
     } = *ctx;
     if let Some(Value::ExternProc { ty, .. }) = callee.const_value.as_ref() {
-        return Some(resolve_extern_proc_call(ty, callee.span, args, diagnostics));
+        return Some(resolve_proc_value_call(
+            ty,
+            callee.span,
+            args,
+            ysa_diagnostics::CallableKind::ExternProc,
+            diagnostics,
+        ));
     }
-    let (proc, source_module_id) = find_called_proc_head(
+    let (proc, source_module_id) = find_called_proc_definition(
         callee,
         heads,
         module_registry,
         current_module,
         current_module_id,
     )?;
+    if let Some(ty) = specialized_proc_value_type(callee, proc) {
+        let mut call = resolve_proc_value_call(
+            ty,
+            callee.span,
+            args,
+            ysa_diagnostics::CallableKind::Proc,
+            diagnostics,
+        );
+        call.resolved_to.clone_from(&callee.resolved_to);
+        return Some(call);
+    }
     if let Some(proc_ref) = resolve_generic_proc_ref_call(proc, callee, args, source_module_id) {
         return Some(proc_ref);
     }
@@ -328,10 +345,11 @@ fn resolve_runtime_generic_call(
     }
 }
 
-fn resolve_extern_proc_call(
+fn resolve_proc_value_call(
     ty: &Type,
     callee_span: Span,
     args: &[Expr],
+    callable: ysa_diagnostics::CallableKind,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> ResolvedCall {
     let Type::Proc {
@@ -340,7 +358,7 @@ fn resolve_extern_proc_call(
     } = ty
     else {
         diagnostics.push(Diagnostic::compile_error(
-            "compiler resolved an extern procedure without a procedure type",
+            "compiler resolved a procedure value without a procedure type",
             Some(callee_span),
         ));
         return ResolvedCall {
@@ -366,7 +384,7 @@ fn resolve_extern_proc_call(
         }
     } else {
         diagnostics.push(Diagnostic::call_argument_count_mismatch(
-            ysa_diagnostics::CallableKind::ExternProc,
+            callable,
             None,
             params.len(),
             args.len(),
@@ -686,6 +704,27 @@ pub(crate) fn find_called_proc_head<'a>(
     current_module: &ModuleKey,
     current_module_id: ModuleId,
 ) -> Option<(&'a ProcHead, ModuleId)> {
+    let definition = find_called_proc_definition(
+        callee,
+        heads,
+        module_registry,
+        current_module,
+        current_module_id,
+    )?;
+    // A specialization carries its runtime signature. Its declaration ID still
+    // names the generic source procedure, whose type parameters are no longer arguments.
+    specialized_proc_value_type(callee, definition.0)
+        .is_none()
+        .then_some(definition)
+}
+
+fn find_called_proc_definition<'a>(
+    callee: &Expr,
+    heads: &'a [DeclHead],
+    module_registry: &'a ModuleRegistry,
+    current_module: &ModuleKey,
+    current_module_id: ModuleId,
+) -> Option<(&'a ProcHead, ModuleId)> {
     if let Some(resolved) = callee.resolved_to.as_ref()
         && let Some(path) = resolved.canonical_path.as_ref()
     {
@@ -711,6 +750,31 @@ pub(crate) fn find_called_proc_head<'a>(
         }),
         _ => None,
     }
+}
+
+fn specialized_proc_value_type<'a>(callee: &'a Expr, definition: &ProcHead) -> Option<&'a Type> {
+    if definition.comptime
+        || !definition
+            .params
+            .iter()
+            .any(|param| param.mode == ParamMode::Comptime)
+    {
+        return None;
+    }
+    let Some(Value::ProcRef {
+        canonical_path, ty, ..
+    }) = callee.const_value.as_ref()
+    else {
+        return None;
+    };
+    let Type::Proc { params, .. } = ty else {
+        return None;
+    };
+    (canonical_path.instantiation.is_some()
+        && !params
+            .iter()
+            .any(|param| super::types::is_compile_time_only_type(&param.ty)))
+    .then_some(ty)
 }
 
 pub(crate) fn find_method_proc_head(

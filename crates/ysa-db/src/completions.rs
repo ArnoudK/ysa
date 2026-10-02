@@ -21,6 +21,7 @@ pub(crate) fn builtin_completions(prefix: &str) -> Vec<CompletionItem> {
         "systemLibrary",
         "target",
         "truncate",
+        "typeTrace",
         "withGC",
     ]
     .into_iter()

@@ -12,7 +12,8 @@ pub(super) fn local_id_for_name(local_ids: &LocalIds, name: &str) -> Result<Loca
 
 pub(super) fn value_source_span(value: &Rvalue) -> Span {
     match value {
-        Rvalue::Assert { source, .. }
+        Rvalue::TypeTrace { source, .. }
+        | Rvalue::Assert { source, .. }
         | Rvalue::Use { source, .. }
         | Rvalue::AtomicInit { source, .. }
         | Rvalue::AtomicLoad { source, .. }
@@ -29,15 +30,14 @@ pub(super) fn value_source_span(value: &Rvalue) -> Span {
         | Rvalue::Cast { source, .. }
         | Rvalue::Not { source, .. }
         | Rvalue::GcEnable { source }
-        | Rvalue::InitGc { source }
-        | Rvalue::GcAllocator { source, .. }
+        | Rvalue::InitGc { source, .. }
         | Rvalue::GcSpawn { source, .. }
         | Rvalue::GcJoin { source, .. }
         | Rvalue::Alloc { source, .. }
-        | Rvalue::Collect { source, .. }
         | Rvalue::Realloc { source, .. }
         | Rvalue::Free { source, .. }
         | Rvalue::SliceIndex { source, .. }
+        | Rvalue::SliceFromPtr { source, .. }
         | Rvalue::SliceRange { source, .. }
         | Rvalue::MemCopy { source, .. }
         | Rvalue::MemSet { source, .. }

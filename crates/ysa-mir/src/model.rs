@@ -498,6 +498,10 @@ impl MirStats {
                 self.count_operand(slice);
                 self.count_operand(index);
             }
+            Rvalue::SliceFromPtr { ptr, len, .. } => {
+                self.count_operand(ptr);
+                self.count_operand(len);
+            }
             Rvalue::SliceRange {
                 slice, start, end, ..
             } => {
@@ -508,10 +512,7 @@ impl MirStats {
                 }
             }
             Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => self.count_memory_rvalue(value),
-            Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
-            Rvalue::GcAllocator { gc, .. } | Rvalue::Collect { gc, .. } => {
-                self.count_operand(gc);
-            }
+            Rvalue::TypeTrace { .. } | Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
             Rvalue::GcSpawn { gc, arg, out, .. } => {
                 self.count_operand(gc);
                 self.count_operand(arg);

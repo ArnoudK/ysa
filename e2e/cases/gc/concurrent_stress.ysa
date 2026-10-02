@@ -1,7 +1,7 @@
 pub main :: proc() i32 {
     @withGC()
     gc :: @createGC()
-    roots :: gc.allocator().alloc(i64, 1024)
+    roots :: gc.allocator().alloc(i64, 1024) catch |_| { return 1 }
 
     index : u64 = 0
     while index < roots.len {
@@ -11,7 +11,7 @@ pub main :: proc() i32 {
 
     index = 0
     while index < 512 {
-        scratch :: gc.allocator().alloc(i64, 2048)
+        scratch :: gc.allocator().alloc(i64, 2048) catch |_| { return 2 }
         scratch[0] = @intCast(i64, index)
         index = index + 1
     }

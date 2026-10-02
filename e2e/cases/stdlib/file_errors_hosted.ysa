@@ -101,7 +101,7 @@ main :: proc() i32 {
     directory_file.close(io) catch |_| {
     return 15
 }
-    threaded :: std.io.threaded(alloc)
+    threaded :: std.io.threaded(std.mem.default_allocator())
     future : mut std.io.Future(u8) = std.io.concurrent_value(threaded, u8, missing) catch |_| {
     return 16
 }

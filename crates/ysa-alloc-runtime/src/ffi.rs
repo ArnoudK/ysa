@@ -12,12 +12,13 @@ use std::{
 };
 
 use super::{
-    AllocationRecord, CollectorMarkState, GcRuntime, RegisteredThread, SafepointContext,
-    ThreadRecord, TraceFn, active_safepoint_epoch, calloc, capture_current_stack_roots,
-    collect_concurrently, current_thread, current_thread_id, current_thread_runtime, free,
-    mark_edge, maybe_trigger_background_collection, runtime_from_handle, set_current_thread,
-    shade_active_edge, stack_maps, start_background_worker, stop_background_worker,
-    with_allocations, with_allocations_mut, with_threads_mut,
+    AllocationRecord, CollectorMarkState, GcRuntime, ROOT_FRAME, RegisteredThread, RootFrame,
+    SafepointContext, ThreadRecord, TraceFn, active_safepoint_epoch, calloc,
+    capture_registered_roots, collect_concurrently, current_thread, current_thread_id,
+    current_thread_runtime, free, mark_edge, maybe_trigger_background_collection,
+    runtime_from_handle, set_current_thread, shade_active_edge, start_background_worker,
+    stop_background_worker, with_allocations, with_allocations_mut, with_live_ranges,
+    with_threads_mut,
 };
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -28,7 +29,6 @@ use super::current_safepoint_epoch;
 #[must_use]
 pub extern "C" fn ysa_gc_runtime_create() -> *mut c_void {
     let runtime = Arc::new(GcRuntime::default());
-    let _ = stack_maps(runtime.as_ref());
     start_background_worker(&runtime);
     Arc::into_raw(runtime).cast_mut().cast()
 }
@@ -97,6 +97,12 @@ pub extern "C" fn ysa_gc_unregister_current_thread(runtime: *mut c_void) {
     ) {
         panic!("ysa GC runtime thread unregister used the wrong allocator handle");
     }
+    ROOT_FRAME.with(|top| {
+        assert!(
+            top.get().is_null(),
+            "GC thread unregistered with active root frames"
+        );
+    });
 
     let mut thread_record = None;
     with_threads_mut(runtime, |threads| {
@@ -119,6 +125,58 @@ pub extern "C" fn ysa_gc_unregister_current_thread(runtime: *mut c_void) {
     }
 
     set_current_thread(None);
+}
+
+#[unsafe(no_mangle)]
+/// Links a compiler-generated root frame to the registered thread.
+///
+/// # Panics
+///
+/// Panics when the generated frame pointer is null.
+#[allow(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "the generated C ABI owns this live stack frame"
+)]
+pub extern "C" fn ysa_gc_root_push(frame: *mut RootFrame) {
+    // SAFETY: codegen passes a live stack frame and pops it before returning.
+    let frame =
+        unsafe { frame.as_mut() }.unwrap_or_else(|| panic!("GC root push received a null frame"));
+    if current_thread().is_none() {
+        // Native workers without a collector registration cannot own GC roots.
+        frame.previous = frame;
+        return;
+    }
+    ROOT_FRAME.with(|top| {
+        frame.previous = top.replace(frame);
+    });
+}
+
+#[unsafe(no_mangle)]
+/// Unlinks the most recently pushed compiler-generated root frame.
+///
+/// # Panics
+///
+/// Panics when frames are popped in the wrong order.
+#[allow(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "the generated C ABI owns this live stack frame"
+)]
+pub extern "C" fn ysa_gc_root_pop(frame: *mut RootFrame) {
+    // SAFETY: codegen passes the same live frame that it passed to root_push.
+    let frame_ref =
+        unsafe { frame.as_ref() }.unwrap_or_else(|| panic!("GC root pop received a null frame"));
+    if frame_ref.previous == frame {
+        return;
+    }
+    ROOT_FRAME.with(|top| {
+        assert!(
+            top.get() == frame,
+            "GC root frames must be popped in call order"
+        );
+        // SAFETY: the top frame is live until this call returns.
+        let frame = unsafe { &*frame };
+        top.set(frame.previous);
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -146,7 +204,19 @@ pub extern "C" fn ysa_gc_alloc_raw(
 ) -> *mut c_void {
     let runtime = runtime_from_handle(runtime);
     poll_for_requested_collection(runtime);
-    let align = align.max(1).next_power_of_two();
+    allocate_gc_raw(runtime, size, align, trace, element_count)
+}
+
+fn allocate_gc_raw(
+    runtime: &GcRuntime,
+    size: usize,
+    align: usize,
+    trace: Option<TraceFn>,
+    element_count: usize,
+) -> *mut c_void {
+    if !align.is_power_of_two() {
+        return std::ptr::null_mut();
+    }
     let Ok(layout) = Layout::from_size_align(size.max(1), align) else {
         return std::ptr::null_mut();
     };
@@ -169,6 +239,13 @@ pub extern "C" fn ysa_gc_alloc_raw(
                 element_count,
             },
         );
+        with_live_ranges(runtime, |ranges| {
+            let previous = ranges.insert(raw as usize, layout.size());
+            assert!(
+                previous.is_none(),
+                "GC allocation address was already tracked"
+            );
+        });
     });
     raw.cast()
 }
@@ -178,8 +255,8 @@ fn poll_for_requested_collection(runtime: &GcRuntime) {
         return;
     }
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    // SAFETY: the generated caller marks this allocation call as an LLVM statepoint. The assembly
-    // shim preserves the machine context while the runtime unwinds to that exact stack-map record.
+    // SAFETY: the assembly shim preserves the calling convention while the typed root frame
+    // is captured by the collector poll.
     unsafe {
         ysa_gc_safepoint_poll();
     }
@@ -208,7 +285,29 @@ pub extern "C" fn ysa_gc_realloc_raw(
     trace: Option<TraceFn>,
     element_count: usize,
 ) -> *mut c_void {
-    let new_ptr = ysa_gc_alloc_raw(runtime, new_size, align, trace, element_count);
+    let runtime = runtime_from_handle(runtime);
+    assert!(
+        !old_ptr.is_null() || old_size == 0,
+        "GC reallocation cannot copy a nonzero size from a null pointer"
+    );
+    if !old_ptr.is_null() {
+        // Reallocation is infrequent; a direct scan avoids maintaining a second allocation index.
+        let old_is_live = with_allocations(runtime, |allocations| {
+            allocations.values().any(|allocation| {
+                allocation.base == old_ptr as usize && old_size <= allocation.size
+            })
+        });
+        assert!(
+            old_is_live,
+            "GC reallocation requires a live allocation base and an old size within its bounds"
+        );
+        // A concurrent mark can run while this native call holds the old pointer. Keep the old
+        // block marked until the copy finishes, even when the YSA caller does not use it again.
+        shade_active_edge(runtime, old_ptr as usize);
+    }
+    // Do not poll between reading the old pointer and copying from it. A collector waiting for
+    // this thread cannot sweep that block until this call returns to managed code.
+    let new_ptr = allocate_gc_raw(runtime, new_size, align, trace, element_count);
     if new_ptr.is_null() {
         return std::ptr::null_mut();
     }
@@ -289,17 +388,33 @@ pub extern "C" fn ysa_gc_mark_edge(context: *mut c_void, ptr: *mut c_void) {
 }
 
 #[unsafe(no_mangle)]
-/// Shades a newly stored referent during an active concurrent mark cycle.
-///
-/// # Panics
-///
-/// Panics when generated managed code executes the barrier on an unregistered thread.
-pub extern "C" fn ysa_gc_write_barrier(_ptr: *mut c_void, value: *mut c_void) {
+/// Shades a newly stored referent in GC-owned storage during an active mark cycle.
+pub extern "C" fn ysa_gc_write_barrier(ptr: *mut c_void, value: *mut c_void) {
     let Some(thread) = current_thread() else {
-        panic!("ysa GC write barrier executed on an unregistered thread");
+        // The thread has no collector and therefore cannot own GC roots.
+        return;
     };
     let runtime = runtime_from_handle(thread.runtime);
-    shade_active_edge(runtime, value as usize);
+    let active = {
+        let guard = match runtime.active_mark.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.clone()
+    };
+    let Some(active) = active else {
+        return;
+    };
+    let slot = ptr as usize;
+    let owned = with_live_ranges(runtime, |ranges| {
+        ranges
+            .range(..=slot)
+            .next_back()
+            .is_some_and(|(&base, &size)| slot - base < size)
+    });
+    if owned {
+        mark_edge(&active, value as usize);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -460,9 +575,7 @@ pub(super) extern "C" fn ysa_gc_collect_impl(context: *const SafepointContext) -
         .copied()
         .unwrap_or_else(|| panic!("ysa GC runtime collect received a null safepoint context"));
 
-    let roots = stack_maps(runtime)
-        .map(|stack_maps| capture_current_stack_roots(stack_maps, &context))
-        .unwrap_or_default();
+    let roots = capture_registered_roots();
     with_threads_mut(runtime, |threads| {
         let record = threads
             .get_mut(&thread_id)
@@ -485,9 +598,7 @@ pub(super) extern "C" fn ysa_gc_safepoint_poll_impl(context: *const SafepointCon
     let context = unsafe { context.as_ref() }
         .copied()
         .unwrap_or_else(|| panic!("ysa GC poll received a null safepoint context"));
-    let roots = stack_maps(runtime)
-        .map(|stack_maps| capture_current_stack_roots(stack_maps, &context))
-        .unwrap_or_default();
+    let roots = capture_registered_roots();
 
     let mut state = match runtime.safepoint.lock() {
         Ok(guard) => guard,
@@ -578,26 +689,4 @@ pub extern "C" fn ysa_gc_registered_pointer_xor(runtime: *mut c_void) -> usize {
             .values()
             .fold(0usize, |acc, allocation| acc ^ allocation.base)
     })
-}
-
-#[unsafe(no_mangle)]
-/// Returns the number of loaded LLVM stack-map records.
-///
-/// # Panics
-///
-/// Panics when `runtime` is invalid or executable stack-map discovery fails.
-#[must_use]
-pub extern "C" fn ysa_gc_stackmap_record_count(runtime: *mut c_void) -> usize {
-    stack_maps(runtime_from_handle(runtime)).map_or(0, |section| section.records.len())
-}
-
-#[unsafe(no_mangle)]
-/// Returns the number of functions described by loaded LLVM stack maps.
-///
-/// # Panics
-///
-/// Panics when `runtime` is invalid or executable stack-map discovery fails.
-#[must_use]
-pub extern "C" fn ysa_gc_stackmap_function_count(runtime: *mut c_void) -> usize {
-    stack_maps(runtime_from_handle(runtime)).map_or(0, |section| section.functions.len())
 }

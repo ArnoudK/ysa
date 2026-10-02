@@ -243,8 +243,15 @@ fn lower_comptime_call(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "type syntax is lowered exhaustively in one place"
+)]
 pub(super) fn lower_comptime_type(ty: &syntax::TypeSyntax) -> Option<ComptimeTypeIr> {
     match ty {
+        syntax::TypeSyntax::Resolved { binding, .. } => Some(ComptimeTypeIr::Resolved(
+            crate::Type::Aggregate(binding.as_ref().into()),
+        )),
         syntax::TypeSyntax::Invalid { .. } => None,
         syntax::TypeSyntax::Builtin { kind, .. } => {
             Some(ComptimeTypeIr::Named(kind.name().to_string()))

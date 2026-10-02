@@ -24,7 +24,7 @@ self_join_worker :: proc(arg: ^mut u8) ^mut u8 {
             false => {}
         }
     }
-    @atomicStore(^state^.status, gc.join(state^.handle), .release)
+    @atomicStore(^state^.status, @gcJoin(gc, state^.handle), .release)
     return @null(^mut u8)
 }
 
@@ -33,35 +33,35 @@ pub main :: proc() i32 {
     io :: std.io.sync()
     value : mut i32 = 41
     handle_id : mut u64 = 0
-    spawn_status :: gc.spawn(worker, @ptrCast(^mut u8, ^value), ^handle_id)
+    spawn_status :: @gcSpawn(gc, worker, @ptrCast(^mut u8, ^value), ^handle_id)
     match spawn_status {
         0 => {}
         _ => {
             return 1
         }
     }
-    match gc.join(handle_id + 8) == 22 {
+    match @gcJoin(gc, handle_id + 8) == 22 {
         true => {}
         false => { return 2 }
     }
     std.thread.join(io, std.thread.Handle.{id: handle_id}) catch |err| {
         return 3
     }
-    match gc.join(handle_id) == 22 {
+    match @gcJoin(gc, handle_id) == 22 {
         true => {}
         false => { return 4 }
     }
     second_value : mut i32 = 0
     second_handle : mut u64 = 0
-    match gc.spawn(worker, @ptrCast(^mut u8, ^second_value), ^second_handle) == 0 {
+    match @gcSpawn(gc, worker, @ptrCast(^mut u8, ^second_value), ^second_handle) == 0 {
         true => {}
         false => { return 5 }
     }
-    match gc.join(handle_id) == 22 {
+    match @gcJoin(gc, handle_id) == 22 {
         true => {}
         false => { return 6 }
     }
-    match gc.join(second_handle) == 0 {
+    match @gcJoin(gc, second_handle) == 0 {
         true => {}
         false => { return 7 }
     }
@@ -70,7 +70,7 @@ pub main :: proc() i32 {
         ready: @atomicInit(bool, false),
         status: @atomicInit(i32, 0),
     }
-    match gc.spawn(self_join_worker, @ptrCast(^mut u8, ^self_state), ^self_state.handle) == 0 {
+    match @gcSpawn(gc, self_join_worker, @ptrCast(^mut u8, ^self_state), ^self_state.handle) == 0 {
         true => {}
         false => { return 8 }
     }
@@ -82,7 +82,7 @@ pub main :: proc() i32 {
             false => { waiting_for_self_join = false }
         }
     }
-    match gc.join(self_state.handle) == 0 {
+    match @gcJoin(gc, self_state.handle) == 0 {
         true => {}
         false => { return 9 }
     }

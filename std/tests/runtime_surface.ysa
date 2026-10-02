@@ -20,9 +20,12 @@ test "std root exports the runtime surface" {
     @assert(net.loopback_ipv4 == 2130706433)
     @assert(signal.interrupt == 2)
     @assert(signal.terminate == 15)
-    @assert(thread.equal(thread.self(), thread.self()))
-    allocation :: mem.c_allocator.alloc(u8, 1)
-    mem.c_allocator.free(allocation)
+    current_thread :: thread.self()
+    same_thread :: thread.equal(current_thread, current_thread)
+    @assert(same_thread)
+    alloc :: mem.default_allocator()
+    allocation :: alloc.alloc(u8, 1) catch |_| { @assert(false) return }
+    alloc.free(u8, allocation)
     status :: process.Exit.{
         raw_status: 10752,
     }

@@ -1,3 +1,5 @@
+mem :: @import("../mem.ysa")
+
 bytes :: @import("../bytes.ysa")
 
 text :: @import("../text.ysa")
@@ -42,12 +44,13 @@ test "std.text validates and iterates UTF-8 scalars" {
 
 test "std.text builder encodes scalars and rejects invalid UTF-8" {
     alloc :: @createAlloc(.c_alloc)
-    builder : mut text.builders.Builder = text.builder(alloc)
-    builder.append_scalar(65) catch |_| {
+    backing :: mem.CBytesAllocator.{}
+    builder : mut text.builders.Builder = text.builder()
+    builder.append_scalar(backing.allocator(), 65) catch |_| {
         @assert(false)
         return
     }
-    builder.append_scalar(8364) catch |_| {
+    builder.append_scalar(backing.allocator(), 8364) catch |_| {
         @assert(false)
         return
     }
@@ -59,5 +62,5 @@ test "std.text builder encodes scalars and rejects invalid UTF-8" {
     alloc.free(invalid)
     builder.clear()
     @assert(builder.bytes().len == 0)
-    builder.deinit()
+    builder.deinit(backing.allocator())
 }

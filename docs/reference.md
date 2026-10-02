@@ -66,10 +66,10 @@ Generic definitions receive the check before specialization. No build setting ca
 Module and container declarations are visible throughout their scope, including before their source position.
 Procedure parameters, local bindings, loop captures, match patterns, and catch captures all participate.
 Parameter names in procedure types and protocol signatures also participate.
-Declarations cannot reuse primitive type names, such as `u8`, `usize`, `bool`, or `Allocator`.
+Declarations cannot reuse primitive type names, such as `u8`, `usize`, `bool`, or `RawAllocator`.
 A local initializer uses the surrounding scope before its new binding becomes visible.
 
-Each procedure, test, loop body, match arm, `defer` body, and `catch` body has a separate scope.
+Each procedure, test, loop body, match arm, `defer` or `errdefer` body, and `catch` body has a separate scope.
 Names can repeat in sibling scopes. Instance fields and tag variants require qualified access and do not introduce unqualified names.
 Loop labels use a separate namespace but cannot hide another enclosing loop label.
 Procedure, test, and `catch` boundaries start a new label scope.
@@ -191,17 +191,32 @@ after its keyword (`while :outer cond { ... }`, `for :rows 0..<n |i| { ... }`);
 that label. A labeled `break` or `continue` whose name matches no enclosing
 loop is a located error.
 
-`defer` registers a block in the current lexical block. Deferred blocks execute
-in last-in-first-out order whenever that block exits, including `return` and
-error propagation. A return value is evaluated and retained before cleanup
-runs. Control transfer out of a deferred block (`return`, `try`, `break`,
-`continue`, or `give`) is invalid.
+`defer { ... }` registers cleanup for the current lexical block. It executes
+when that block exits through fallthrough, `return`, `break`, `continue`, `give`,
+or error propagation. `errdefer { ... }` registers cleanup only for an error
+return that leaves the block, whether returned directly or propagated by `try`.
+An error handled by `catch` does not itself trigger `errdefer`.
+
+Both cleanup forms share reverse registration order. Only reached registrations
+participate. An `errdefer` ends when its scope exits successfully; a later error
+outside that scope does not run it. Return values are evaluated and retained
+before cleanup runs. A later `try` does not require changing a `defer`.
+Control-transfer statements (`return`, `try`, `break`, `continue`, and `give`)
+are rejected inside either cleanup block. Assertions and panic exits do not run cleanup.
+Native code and the MIR interpreter support both forms. The compile-time
+interpreter does not yet support cleanup statements.
 
 ## Assertions
 
 Use `@assert(condition)` or `@assert(condition, "message")` to check an invariant.
 The condition must be `bool`. The optional message must be a compile-time string.
 The result type is `void`. Assertions remain active in release builds.
+Runtime assertion conditions may call procedures only when their reachable
+code has no observable writes, allocation, volatile reads, I/O, or unknown
+effects. Read-only atomic loads are permitted. Compute an effectful result
+before the assertion, then assert on that result. The compile-time interpreter
+has no external I/O or shared mutable YSA values. It rejects and rolls back
+generated declarations created while evaluating the condition.
 
 ```ysa
 check :: proc(index: u64, count: u64) void {
@@ -238,6 +253,11 @@ status 134 and skips YSA `defer` blocks. Output is best effort.
 An output error does not resume the program. Operating-system signals can
 interrupt reporting before the exit request.
 
+Native checked bounds, arithmetic, cast, and allocator-kind failures report their reason,
+procedure, and the containing statement's source path, line, and column through the same output path.
+They terminate with status 134. A generated procedure without retained source
+prints `<source unavailable>`.
+
 The interpreter stops with a runtime error. Compile-time evaluation produces
 a located compiler diagnostic with captured names and values.
 Compile-time reports preserve the original condition and call argument text.
@@ -253,11 +273,11 @@ Both show the assertion location and caller locations with source paths, lines,
 and Unicode character columns. Imported and generated procedures retain their
 original source locations. Reports use the source snapshot from compilation.
 
-Conditions permit ordinary procedure calls and their effects.
-Effect checks for predicates remain planned in the
-[TigerStyle roadmap](roadmap-tigerstyle.md). TigerStyle predicates must avoid
-observable effects. Applications must keep referenced string storage valid
-until the condition and any failure report finish.
+Runtime conditions permit ordinary calls only when their reachable effects
+meet the rule above. Compile-time conditions can call procedures that change
+only their own local values. See the [TigerStyle roadmap](roadmap-tigerstyle.md).
+Applications must keep referenced string storage valid until the condition
+and any failure report finish.
 
 ## Options and errors
 
@@ -336,11 +356,97 @@ storage. Reassignment, `free`, and `realloc` require access compatible with all
 live aliases. `free` invalidates the allocation; `realloc` invalidates every
 reference to the old allocation and returns the only valid replacement view.
 
+## Pointer-backed slices
+
+`@sliceFromPtr(pointer, length)` creates a slice view. `pointer` must have a
+non-terminated `[*]T` type, and `length` must be a non-negative `u64`. The
+result preserves the pointer's element type, mutability, and allocation kind.
+The operation does not allocate or copy elements. A non-empty slice with a
+null pointer traps with a source location.
+
+The caller must ensure that the pointer refers to at least `length` initialized,
+properly aligned elements for the slice's lifetime. The MIR interpreter checks
+known heap allocation bounds. Native code cannot determine the bounds of a
+pointer returned by foreign code; violating the foreign pointer's contract is
+an FFI error.
+
 ## Allocation and collection
 
 Allocation is always explicit through an allocator value or allocator-specific
 builtin. Ordinary expressions, conversions, calls, protocol dispatch, and I/O
 do not allocate implicitly.
+
+`std.mem.Allocator` re-exports the ordinary `Allocator` struct from `builtin`.
+It contains a context pointer and
+three callbacks. `alloc(T, count)` returns `std.mem.Error![]mut T` and zeroes
+new storage. `realloc(T, values, count)` returns the same error union, preserves
+the old prefix, and zeroes new elements. If it fails, the old allocation remains
+valid. `free(T, values)` releases the allocation. The allocator computes the
+size and alignment of `T`; the caller does not supply byte counts.
+Typed operations support aggregates declared in another module, including
+generated types. Specialization preserves their resolved identity for layout queries.
+`Error.out_of_memory` reports backing allocation failure, and
+`Error.size_overflow` reports an invalid element count.
+
+Allocation callbacks receive an element count and a `std.mem.Layout` value.
+The layout contains `size`, `alignment`, and an opaque `trace` entry point.
+The returned byte slice must contain exactly `count * layout.size` bytes.
+The allocator checks count overflow before calling the callback.
+Use `std.mem.type_layout(T)()` to obtain a layout through an ordinary generic procedure.
+The second call invokes the specialized procedure with no runtime arguments.
+Forwarding allocators use `alloc_layout`, `realloc_layout`, and `free_layout`
+to preserve this metadata. Terminal byte allocators use the size and alignment.
+
+Byte-oriented implementation code can use `alloc_bytes` and `realloc_bytes`,
+which also return an error union, and `free_bytes`. The explicitly named
+`alloc_bytes_or_panic` and `realloc_bytes_or_panic` adapters are still used by
+some standard-library code during migration. Manual allocators invalidate the
+old slice after successful resize or release. GC-backed `free` defers release to
+collection, and GC-backed `realloc` leaves the old allocation valid while it is
+reachable.
+
+An allocator implementation provides an `allocator()` method that returns
+this value. Its context storage must remain at a stable address until every
+consumer has released its allocations. A stateless implementation can use a
+null context. `CBytesAllocator` uses C FFI and accepts alignments up to 16
+bytes. Linux `MmapBytesAllocator` uses YSA syscall wrappers, works without
+libc, and accepts alignments up to 4096 bytes. Both reserve one physical
+byte for a zero-length result so it can be released.
+
+`Vec(T)`, `Queue(T)`, `Map(K, V)`, `Set(T)`, `Buffer`, the text builder,
+process and environment APIs, synchronization objects, and threaded I/O
+accept the same allocator value. Containers take it on each operation that can
+allocate, reallocate, or release storage; empty initialization requires none.
+They do not store it. Collections use typed allocator operations. The allocator
+computes element size and alignment in YSA, requests bytes, and creates typed
+slices through `@sliceFromPtr`. Requests preserve the element's trace metadata.
+
+`InitAllocator` wraps any allocator value and guards its operations during
+initialization. Create an `InitPhase`, construct the wrapper, then call its
+`allocator()` method. Keep both the wrapper and its phase alive at stable
+addresses while consumers hold the returned value. After `seal()`, allocation,
+reallocation, and release fail; existing allocations remain usable.
+
+```ysa
+backing :: std.mem.CBytesAllocator.{}
+phase : mut std.mem.InitPhase = std.mem.init_phase()
+phase_alloc : mut std.mem.InitAllocator = std.mem.init_allocator(backing.allocator(), ^phase)
+alloc :: phase_alloc.allocator()
+bytes :: alloc.alloc(u8, 4096) catch |_| { return }
+phase_alloc.seal()
+bytes[0] = 1
+```
+
+The wrapper checks the shared atomic phase before each operation. Another
+allocator value can still bypass it, and an operation already past the check
+can complete while another thread seals the phase. The TigerStyle build policy
+still needs a whole-program proof. The compiler's older `@createAlloc` primitive has been renamed
+`RawAllocator`; removing that primitive and its specialized IR remains work.
+
+`@createGC()` returns the built-in `Gc` struct. Its ordinary `allocator()`
+method returns `std.mem.Allocator`. The returned value stores the collector
+handle as its context and uses GC-specific callbacks. Passing that value through
+an API preserves its collector identity at runtime.
 
 The C allocator requires explicit matching release. Arena storage lives until
 the arena is released. GC storage is managed by YSA's exact nonmoving collector;
@@ -354,7 +460,7 @@ storage, and collection counts remain observable according to the explicit
 allocator operations.
 
 GC safepoints may occur only at compiler-designated operations. Native code
-must expose exact roots through generated stack maps. Interior and traced edges
+exposes exact roots through generated typed root frames. Interior and traced edges
 must follow the collector rules documented by the runtime; conservative pointer
 guessing is not part of the language.
 
@@ -433,6 +539,24 @@ padding rounds the size up to the struct alignment. This layout is part of
 the language contract, so declarations that must match an external ABI can
 assert their offsets with `@offsetOf` at compile time.
 
+`@typeTrace(T)` accepts a fully laid-out runtime type and returns an opaque
+`[*]u8` entry point. It needs no collector and performs no allocation.
+Application code must not dereference this pointer as data. It can pass the
+pointer through an allocation layout to a runtime that implements the visitor ABI.
+The entry point is a runtime value, not a compile-time constant.
+
+The native signature is `void trace(void *base, uintptr_t count, void *context,
+void (*visit)(void *context, void *edge))`. It visits typed references in
+`count` consecutive values of `T`. References include pointer and slice fields,
+strings, closure environments, and protocol objects. Fixed arrays recurse into
+their elements. Tagged values visit only the active payload. Scalar values and
+byte buffers contain no edges. Null edges can reach the visitor callback.
+When `count` is zero, the trace does not access `base`, which can be null.
+The caller must supply initialized storage with the size and alignment of `T`.
+It must also keep that storage alive throughout the trace.
+Concurrent writes require runtime-controlled atomic access to reference fields
+and discriminants. Other callers must prevent writes during the trace.
+
 Compile-time evaluation must be deterministic for the same source, target, and
 locked dependency graph. Compiler-owned filesystem, environment, network, and
 process access is forbidden unless exposed by a documented builtin.
@@ -496,9 +620,10 @@ same storage, must produce a compile error or a defined runtime trap.
 Initialization before the value is shared is not an atomic access.
 
 `std.sync` exposes allocator-owned opaque `Mutex` and `Condition` handles. Their
-lifecycle is explicit: `mutex_create(alloc, ^out)` / `mutex_destroy(alloc,
-mutex)` and `condition_create(alloc, ^out)` / `condition_destroy(alloc,
-condition)`. Mutex lock/unlock and condition wait/signal/broadcast receive an
+lifecycle is explicit: `mutex_create(alloc)` / `mutex_destroy(alloc, mutex)`
+and `condition_create(alloc)` / `condition_destroy(alloc, condition)`.
+Both constructors return `std.io.Error!` handles and report `out_of_memory`.
+Mutex lock/unlock and condition wait/signal/broadcast receive an
 `Io` value and return `std.io.Error!void`. A successful condition wait atomically releases
 the supplied mutex while blocked and reacquires it before returning; callers
 must test their predicate in a loop because wakeups can be spurious. The Linux
@@ -516,18 +641,19 @@ worker :: proc(arg: ^mut u8) ^mut u8 {
 
 gc :: @createGC()
 handle : mut u64 = 0
-status :: gc.spawn(worker, @null(^mut u8), ^handle)
+status :: @gcSpawn(gc, worker, @null(^mut u8), ^handle)
 std.thread.join(io, std.thread.Handle.{ id: handle }) catch |err| {
     return err
 }
 ```
 
-`gc.spawn` accepts only a named `proc(arg: ^mut u8) ^mut u8` entry that uses
+`@gcSpawn` accepts only a named `proc(arg: ^mut u8) ^mut u8` entry that uses
 the owning GC. It waits until the new native thread is registered before it
 returns. The trampoline enters managed execution before calling user code,
 publishes an empty final root state after the entry returns, waits out any
 active collection, and unregisters before `join` completes. The owner must join
-every spawned handle before its `GC` value leaves scope. Ordinary native calls
+every spawned handle before its `Gc` value leaves scope. `@gcJoin(gc, handle)`
+joins a handle directly. Ordinary native calls
 made by registered threads publish exact roots and leave managed execution even
 when the immediate wrapper itself does not allocate through the GC.
 

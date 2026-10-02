@@ -14,8 +14,13 @@ and compile-time evaluation. Native reports need no application allocator or lib
 Tests use the intrinsic directly. Test selection preserves original source spans.
 The [reference](reference.md#assertions) defines capture limits and current behavior.
 
-Remaining assertion work includes effect checks for predicates, full native
-stack unwinding, and compile-time value types.
+Runtime assertion conditions reject observable effects through the shared MIR
+analysis. The compile-time interpreter has no external I/O or shared mutable
+YSA values. It rejects and rolls back generated declarations created while
+evaluating an assertion condition. Full native stack unwinding and compile-time
+value types remain open.
+Native checked-operation failures report a source location and reason for
+bounds, arithmetic, cast, and allocator-kind failures.
 Native traces currently identify the assertion frame and caller return address,
 with an explicit partial-trace message. All three execution modes include
 each expression's source line and column, including skipped expressions.
@@ -118,6 +123,13 @@ Capture must preserve the condition's meaning:
 - Reject condition effects that mutate observable state or perform I/O.
   Reuse compiler effect analysis to check called procedures.
 
+Runtime conditions now use the shared MIR effect graph to reject observable
+effects and unresolved calls, including effects reached through helper
+procedures. Diagnostics point to the operation in the condition. Read-only
+atomic loads remain permitted. The compile-time evaluator rejects generated
+declarations in conditions and leaves its registration state unchanged when
+that check fails.
+
 Compiler-owned formatting prints scalar values and bounded aggregate
 representations. Pointer values do not authorize extra dereferences. Slices
 include their length, and aggregates include their type and active tag.
@@ -171,6 +183,47 @@ The policy requires an explicit initialization boundary. The build API must
 identify initialization and restricted execution roots. The compiler must
 reject an invalid or unprovable transition between those phases. A procedure
 name such as `init` does not establish a phase boundary.
+
+`std.mem.Allocator` re-exports an ordinary YSA struct from the built-in module,
+with context and
+procedure pointers. `Vec`, `Queue`, `Map`, `Set`, `Buffer`, byte-copy, process, environment,
+synchronization, and threaded I/O APIs consume this one value type. Hosted C and Linux mmap implementations return it
+from `allocator()`. `InitAllocator` wraps any such value and returns another
+value that rejects allocation, reallocation, and release after sealing.
+Copies of the wrapper share an `InitPhase`, but another allocator can bypass
+the guard. The wrapper and phase must outlive consumers of its value.
+Concurrent users must finish initialization before sealing.
+
+The ordinary library value now owns the name `std.mem.Allocator` and exposes
+fallible typed `alloc(T, count)` and `realloc(T, values, count)` operations.
+The compiler's old primitive is temporarily named `RawAllocator`. Production
+STD code no longer calls byte-level panic adapters, and the public
+`std.mem.c_allocator` raw value has been removed. Remaining legacy allocations
+in the environment table, file path scratch buffers, and test fixtures must
+move before the primitive and allocator-specific MIR operations can be removed.
+Typed allocation supports user-defined aggregates across module
+boundaries. Generated syntax retains the resolved type identity and source span.
+Layout queries do not resolve these types again by their short names.
+The target removes all compiler special cases for allocator types and method names.
+`@createGC()` now returns the built-in `Gc` struct. Its ordinary `allocator()`
+method returns the shared `Allocator` value, with the owning collector handle as
+context. GC-backed `free` defers reclamation to collection. Reallocation copies
+into new storage and keeps old references valid. The old `RawAllocator` primitive
+and its specialized operations still need removal. The
+[standard-library design](std-design.md#compiler-boundary) records the contract.
+
+Generated heap tracers visit typed reference fields through a supplied callback.
+Native code registers live typed root slots in stack-owned frames. The collector
+retains only addresses in its own allocations; it does not scan integers or byte
+buffers. Shared allocation requests carry the element count and `Layout`,
+including its generated trace entry point. Forwarding allocators preserve this
+metadata. The old semantic GC-pointer distinction still needs removal.
+
+Environment lookups, allocating reads, and threaded task construction report
+allocation failure. Allocating reads release storage on read, growth, and shrink
+errors. Threaded task construction releases partially allocated state before
+returning an error.
+The compiler policy still needs the whole-program proof below.
 
 Before implementation, settle how the build graph expresses this lifecycle.
 The representation must prevent later calls into unrestricted initialization
@@ -281,6 +334,37 @@ Dependencies retain their own source-style configuration.
 Each violation reports its source span, the governing build setting, and an
 unambiguous correction when one exists. Unknown effects and unproven bounds
 must remain errors while the corresponding check is enabled.
+
+## Cleanup and standard-library design
+
+### Cleanup before error propagation
+
+Implemented: `defer { ... }` runs on every normal scope exit, including error
+returns. `errdefer { ... }` runs only when a returned error leaves its scope.
+Both share reverse registration order. A later `try` does not require changing
+an unconditional `defer`. Direct error returns and `try` use the same cleanup
+rules in native code and the MIR interpreter.
+
+Control-transfer statements are rejected inside cleanup blocks. Caught errors
+do not trigger `errdefer` unless another error leaves the scope. Assertions and panic exits do
+not unwind cleanup. Compile-time interpretation of cleanup statements remains
+unsupported. The [language reference](reference.md#control-flow-and-cleanup)
+defines the runtime behavior.
+
+### Standard-library allocator migration
+
+Decision: standard containers take a `std.mem.Allocator` argument on each
+operation that can allocate, reallocate, or release storage. Empty initialization
+and operations that only access existing storage require no allocator.
+The [standard-library design](std-design.md#explicit-allocator-arguments) defines
+the convention, ownership requirements, and background-work exception.
+
+Implemented: `Vec`, `Queue`, `Map`, `Set`, `Buffer`, the text builder, and their
+callers use this convention. These containers no longer store allocators.
+`Vec`, `Queue`, `Map`, and `Set` use typed allocation, reallocation, and release.
+The allocator implements their shared element-size and alignment calculations.
+Examples, tests, and API guides use the same API. Failure-injection tests check
+partial allocation rollback and preservation of existing contents.
 
 ## E. Implementation sequence
 

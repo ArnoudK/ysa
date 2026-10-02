@@ -1,24 +1,25 @@
+mem :: @import("./mem.ysa")
+
 pub Queue :: comptime proc(T: type) type {
     return struct {
         head : u64,
         len : u64,
         storage : []mut T,
-        alloc : Allocator,
 
-        init :: proc(alloc: Allocator) @This() {
-            return @This().{
-                head: 0,
-                len: 0,
-                storage: alloc.alloc(T, 1),
-                alloc: alloc,
-            }
+        init :: proc() @This() {
+            return @This().{ head: 0, len: 0, storage: @sliceFromPtr(@null([*]mut T), 0) }
         }
 
-        push :: proc(self: ^mut Queue(T), value: T) void {
+        push :: proc(self: ^mut @This(), alloc: mem.Allocator, value: T) mem.Error!void {
             match self^.len == self^.storage.len {
                 true => {
                     old :: self^.storage
-                    replacement :: self^.alloc.alloc(T, old.len * 2 + 1)
+                    match old.len > 4611686018427387903 {
+                        true => { return mem.Error.size_overflow }
+                        false => {}
+                    }
+                    capacity : u64 = old.len * 2 + 1
+                    replacement :: try alloc.alloc(T, capacity)
                     index : u64 = 0
                     while index < self^.len {
                         source_offset :: self^.head + index
@@ -26,7 +27,10 @@ pub Queue :: comptime proc(T: type) type {
                         replacement[index] = old[source_index]
                         index = index + 1
                     }
-                    self^.alloc.free(old)
+                    match old.len > 0 {
+                        true => { alloc.free(T, old) }
+                        false => {}
+                    }
                     self^.storage = replacement
                     self^.head = 0
                 }
@@ -36,13 +40,12 @@ pub Queue :: comptime proc(T: type) type {
             tail :: tail_offset % self^.storage.len
             self^.storage[tail] = value
             self^.len = self^.len + 1
+            return
         }
 
-        pop :: proc(self: ^mut Queue(T)) ?T {
+        pop :: proc(self: ^mut @This()) ?T {
             match self^.len == 0 {
-                true => {
-                    return None
-                }
+                true => { return None }
                 false => {
                     value :: self^.storage[self^.head]
                     next_head :: self^.head + 1
@@ -53,10 +56,16 @@ pub Queue :: comptime proc(T: type) type {
             }
         }
 
-        deinit :: proc(self: ^mut Queue(T)) void {
-            self^.alloc.free(self^.storage)
-            self^.head = 0
+        deinit :: proc(self: ^mut @This(), alloc: mem.Allocator) void {
+            match self^.storage.len > 0 {
+                true => {
+                    alloc.free(T, self^.storage)
+                }
+                false => {}
+            }
             self^.len = 0
+            self^.storage = @sliceFromPtr(@null([*]mut T), 0)
+            self^.head = 0
         }
     }
 }

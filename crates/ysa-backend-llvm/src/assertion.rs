@@ -246,12 +246,19 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         Ok(())
     }
 
-    fn assert_terminate(&self) -> Result<(), BackendError> {
+    pub(super) fn assert_terminate(&self) -> Result<(), BackendError> {
         match self.module.target.os() {
-            TargetOs::Linux => self.module.call_exit_group(
-                self.builder,
-                self.module.context.i64_type().const_int(134, false),
-            ),
+            TargetOs::Linux => {
+                let exit = self.module.assert_exit()?;
+                self.builder
+                    .build_call(
+                        exit,
+                        &[self.module.context.i64_type().const_int(134, false).into()],
+                        "",
+                    )
+                    .map_err(llvm_error)?;
+                Ok(())
+            }
             TargetOs::Windows => {
                 let function = self.module.assert_windows_function(
                     "ExitProcess",
@@ -277,6 +284,29 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
 }
 
 impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
+    fn assert_exit(&self) -> Result<FunctionValue<'ctx>, BackendError> {
+        if let Some(function) = self.assertion_exit.get() {
+            return Ok(function);
+        }
+        let function = self.module.add_function(
+            "__ysa_assert_exit_group",
+            self.context
+                .void_type()
+                .fn_type(&[self.context.i64_type().into()], false),
+            Some(Linkage::Internal),
+        );
+        self.set_noinline_attribute(function);
+        let builder = self.context.create_builder();
+        builder.position_at_end(self.context.append_basic_block(function, "entry"));
+        let status = function.get_nth_param(0).ok_or_else(|| {
+            BackendError::InvalidMir("assertion exit status parameter is missing".into())
+        })?;
+        self.call_exit_group(&builder, status.into_int_value())?;
+        builder.build_unreachable().map_err(llvm_error)?;
+        self.assertion_exit.set(Some(function));
+        Ok(function)
+    }
+
     fn assert_windows_function(
         &self,
         name: &str,
@@ -310,6 +340,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 .fn_type(&[pointer.into(), i64_ty.into()], false),
             Some(Linkage::Internal),
         );
+        self.set_noinline_attribute(function);
         let builder = self.context.create_builder();
         builder.position_at_end(self.context.append_basic_block(function, "entry"));
         let bytes = function.get_nth_param(0).ok_or_else(|| {

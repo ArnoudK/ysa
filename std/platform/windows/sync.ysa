@@ -1,3 +1,4 @@
+mem :: @import("../../mem.ysa")
 result :: @import("../result.ysa")
 
 pub Error :: result.Error
@@ -24,14 +25,15 @@ signal :: @extern(.c, "WakeConditionVariable", proc(condition: ^mut Condition) v
 
 broadcast :: @extern(.c, "WakeAllConditionVariable", proc(condition: ^mut Condition) void)
 
-pub mutex_create :: proc(alloc: Allocator) ^mut Mutex {
-    storage :: alloc.create(MutexStorage)
+pub mutex_create :: proc(alloc: mem.Allocator) Error!^mut Mutex {
+    values :: alloc.alloc(MutexStorage, 1) catch |_| { return Error.out_of_memory }
+    storage : ^mut MutexStorage = @ptrCast(^mut MutexStorage, values.ptr)
     storage^.value = 0
     return @ptrCast(^mut Mutex, @ptrCast([*]mut u8, storage))
 }
 
 pub mutex_destroy :: proc(
-    alloc: Allocator,
+    alloc: mem.Allocator,
     mutex: ^mut Mutex,
 ) Error!void {
     storage :: @ptrCast(^mut MutexStorage, @ptrCast([*]mut u8, mutex))
@@ -42,7 +44,7 @@ pub mutex_destroy :: proc(
         true => {
         }
     }
-    alloc.free(storage)
+    alloc.free(MutexStorage, @sliceFromPtr(@ptrCast([*]mut MutexStorage, storage), 1))
     return
 }
 
@@ -56,18 +58,19 @@ pub mutex_unlock :: proc(mutex: ^mut Mutex) Error!void {
     return
 }
 
-pub condition_create :: proc(alloc: Allocator) ^mut Condition {
-    storage :: alloc.create(ConditionStorage)
+pub condition_create :: proc(alloc: mem.Allocator) Error!^mut Condition {
+    values :: alloc.alloc(ConditionStorage, 1) catch |_| { return Error.out_of_memory }
+    storage : ^mut ConditionStorage = @ptrCast(^mut ConditionStorage, values.ptr)
     storage^.value = 0
     return @ptrCast(^mut Condition, @ptrCast([*]mut u8, storage))
 }
 
 pub condition_destroy :: proc(
-    alloc: Allocator,
+    alloc: mem.Allocator,
     condition: ^mut Condition,
 ) void {
     storage :: @ptrCast(^mut ConditionStorage, @ptrCast([*]mut u8, condition))
-    alloc.free(storage)
+    alloc.free(ConditionStorage, @sliceFromPtr(@ptrCast([*]mut ConditionStorage, storage), 1))
 }
 
 pub condition_wait :: proc(

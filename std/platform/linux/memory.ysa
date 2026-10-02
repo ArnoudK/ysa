@@ -1,3 +1,4 @@
+mem :: @import("../../mem.ysa")
 sys :: @import("./arch.ysa").sys
 
 linux_result :: @import("../result.ysa")
@@ -309,4 +310,86 @@ protection_bits :: proc(protection: Protection) i32 {
             return PROT_READ_WRITE
         }
     }
+}
+
+check_mmap_alignment :: proc(alignment: u64) void {
+    @assert(alignment > 0)
+    @assert(alignment <= 4096)
+    previous : u64 = alignment - 1
+    @assert(alignment bAnd previous == 0)
+}
+
+pub MmapBytesAllocator :: struct {
+    pub allocator :: proc(self: MmapBytesAllocator) mem.Allocator {
+        _ = self
+        return mem.Allocator.{ context: @null(^mut u8), alloc_fn: mmap_bytes_alloc, realloc_fn: mmap_bytes_realloc, free_fn: mmap_bytes_free }
+    }
+
+    pub alloc :: proc(self: MmapBytesAllocator, count: u64, alignment: u64) mem.Error![]mut u8 {
+        check_mmap_alignment(alignment)
+        physical_count : mut u64 = count
+        match count == 0 {
+            true => { physical_count = 1 }
+            false => {}
+        }
+        address :: sys.mmap(@null(^mut u8), physical_count, sys.PROT_READ_WRITE, sys.MAP_PRIVATE_ANONYMOUS, -1, 0)
+        match address > 0 {
+            true => {}
+            false => { return mem.Error.out_of_memory }
+        }
+        ptr : [*]mut u8 = @ptrCast([*]mut u8, sys.int_to_pointer(address))
+        storage :: @sliceFromPtr(ptr, physical_count)
+        return storage[0..count]
+    }
+
+    pub realloc :: proc(self: MmapBytesAllocator, values: []mut u8, count: u64, alignment: u64) mem.Error![]mut u8 {
+        result :: try self.alloc(count, alignment)
+        copied : mut u64 = values.len
+        match count < copied {
+            true => { copied = count }
+            false => {}
+        }
+        @memCopyN(result, values, copied)
+        self.free(values, alignment)
+        return result
+    }
+
+    pub free :: proc(self: MmapBytesAllocator, values: []mut u8, alignment: u64) void {
+        check_mmap_alignment(alignment)
+        physical_count : mut u64 = values.len
+        match values.len == 0 {
+            true => { physical_count = 1 }
+            false => {}
+        }
+        base : ^mut u8 = @ptrCast(^mut u8, values.ptr)
+        status :: sys.munmap(base, physical_count)
+        @assert(status == 0, "munmap failed")
+    }
+}
+
+mmap_bytes_alloc :: proc(context: ^mut u8, count: u64, layout: mem.Layout, out: ^mut []mut u8) bool {
+    _ = context
+    backing :: MmapBytesAllocator.{}
+    result :: backing.alloc(count * layout.size, layout.alignment) catch |_| { return false }
+    out^ = result
+    return true
+}
+
+mmap_bytes_realloc :: proc(context: ^mut u8, values: []mut u8, count: u64, layout: mem.Layout, out: ^mut []mut u8) bool {
+    _ = context
+    backing :: MmapBytesAllocator.{}
+    result :: backing.realloc(values, count * layout.size, layout.alignment) catch |_| { return false }
+    out^ = result
+    return true
+}
+
+mmap_bytes_free :: proc(context: ^mut u8, values: []mut u8, layout: mem.Layout) void {
+    _ = context
+    backing :: MmapBytesAllocator.{}
+    backing.free(values, layout.alignment)
+}
+
+pub default_allocator :: proc() mem.Allocator {
+    backing :: MmapBytesAllocator.{}
+    return backing.allocator()
 }

@@ -1012,7 +1012,7 @@ fn collect_called_proc_paths_from_stmt(
             );
             collect_called_proc_paths(&statement.body, proc_locations, source_by_module_id, queue);
         }
-        Stmt::Defer(block) => {
+        Stmt::Defer { block, .. } => {
             collect_called_proc_paths(block, proc_locations, source_by_module_id, queue);
         }
         Stmt::Return { value, .. } => {

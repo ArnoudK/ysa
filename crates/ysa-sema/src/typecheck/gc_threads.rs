@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use ysa_diagnostics::{Diagnostic, Span};
 
-use crate::{Expr, ProcTypeParam, ResolvedName, Type, Value};
+use crate::{Expr, ModuleKey, ProcTypeParam, ResolvedName, Type, Value, builtin_module_path};
 
 pub(super) fn evaluate_gc_spawn(
     callee_span: Span,
@@ -13,20 +13,14 @@ pub(super) fn evaluate_gc_spawn(
 ) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
     if args.len() != 4 {
         diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
-            "gc.spawn",
-            "3 arguments",
+            "@gcSpawn",
+            "4 arguments",
             Some(callee_span),
         ));
         return (Type::Unknown, None, None);
     }
 
-    let mut valid = expect_type(
-        "gc.spawn",
-        &args[0],
-        &Type::Gc,
-        "a `GC` receiver",
-        diagnostics,
-    );
+    let mut valid = expect_gc(&args[0], "@gcSpawn", diagnostics);
     valid &= expect_thread_start(&args[1], diagnostics);
     valid &= expect_raw_mut_pointer(
         &args[2],
@@ -55,25 +49,20 @@ pub(super) fn evaluate_gc_join(
 ) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
     if args.len() != 2 {
         diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
-            "gc.join",
-            "1 argument",
+            "@gcJoin",
+            "2 arguments",
             Some(callee_span),
         ));
         return (Type::Unknown, None, None);
     }
-    let valid = expect_type(
-        "gc.join",
-        &args[0],
-        &Type::Gc,
-        "a `GC` receiver",
-        diagnostics,
-    ) && expect_type(
-        "gc.join",
-        &args[1],
-        &Type::U64,
-        "a `u64` thread handle",
-        diagnostics,
-    );
+    let valid = expect_gc(&args[0], "@gcJoin", diagnostics)
+        && expect_type(
+            "@gcJoin",
+            &args[1],
+            &Type::U64,
+            "a `u64` thread handle",
+            diagnostics,
+        );
     if valid {
         (Type::I32, None, None)
     } else {
@@ -96,7 +85,7 @@ fn expect_thread_start(expr: &Expr, diagnostics: &mut Vec<Diagnostic>) -> bool {
         return true;
     }
     diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
-        "gc.spawn",
+        "@gcSpawn",
         "a named `proc(arg: ^mut u8) ^mut u8` procedure",
         Some(expr.span),
     ));
@@ -129,7 +118,7 @@ fn expect_raw_mut_pointer(
         return true;
     }
     diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
-        "gc.spawn",
+        "@gcSpawn",
         expectation,
         Some(expr.span),
     ));
@@ -149,6 +138,24 @@ fn expect_type(
     diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
         builtin,
         expectation,
+        Some(expr.span),
+    ));
+    false
+}
+
+fn expect_gc(expr: &Expr, builtin: &'static str, diagnostics: &mut Vec<Diagnostic>) -> bool {
+    if matches!(
+        &expr.ty,
+        Type::Aggregate(aggregate)
+            if aggregate.name.as_ref() == "Gc"
+                && aggregate.module_key.as_ref()
+                    == Some(&ModuleKey::SourcePath(builtin_module_path().into()))
+    ) {
+        return true;
+    }
+    diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+        builtin,
+        "a built-in `Gc` value",
         Some(expr.span),
     ));
     false

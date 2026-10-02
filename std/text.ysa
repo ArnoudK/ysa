@@ -1,3 +1,4 @@
+mem :: @import("./mem.ysa")
 pub builders :: @import("./text/builder.ysa")
 
 pub Error :: error {
@@ -104,12 +105,12 @@ pub scalars :: proc(text: Text) Scalars {
     }
 }
 
-pub builder :: proc(alloc: Allocator) builders.Builder {
-    return builders.init(alloc)
+pub builder :: proc() builders.Builder {
+    return builders.init()
 }
 
-pub append_text :: proc(out: ^mut builders.Builder, text: Text) void {
-    out^.append_validated_bytes(text.bytes)
+pub append_text :: proc(out: ^mut builders.Builder, alloc: mem.Allocator, text: Text) mem.Error!void {
+    return out^.append_validated_bytes(alloc, text.bytes)
 }
 
 pub built_text :: proc(out: builders.Builder) Text {

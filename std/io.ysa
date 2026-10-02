@@ -1,3 +1,4 @@
+mem :: @import("./mem.ysa")
 pub context :: @import("./io/context.ysa")
 pub limits :: @import("./io/limit.ysa")
 pub times :: @import("./io/time.ysa")
@@ -38,7 +39,7 @@ pub sync :: proc() Io {
     return context.sync()
 }
 
-pub threaded :: proc(alloc: Allocator) Io {
+pub threaded :: proc(alloc: mem.Allocator) Io {
     return context.threaded(alloc)
 }
 

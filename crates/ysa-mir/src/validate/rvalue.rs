@@ -72,6 +72,21 @@ pub(crate) fn validate_rvalue(
     span: Option<Span>,
 ) -> Result<(), MirValidationError> {
     match value {
+        Rvalue::TypeTrace { ty, .. } => {
+            if !matches!(ty, Type::UnknownArray {
+                element, mutable: false, zero_terminated: false, gc_managed: false,
+                allocator: None,
+            } if element.as_ref() == &Type::U8)
+            {
+                return Err(block_error(
+                    module,
+                    function,
+                    block,
+                    span,
+                    "type visitor must produce an immutable byte pointer",
+                ));
+            }
+        }
         Rvalue::Assert {
             condition, info, ..
         } => {
@@ -154,11 +169,10 @@ pub(crate) fn validate_rvalue(
             validate_operand_has_type(module, function, block, value, source_ty, span)?;
         }
         Rvalue::SliceIndex { .. }
+        | Rvalue::SliceFromPtr { .. }
         | Rvalue::SliceRange { .. }
         | Rvalue::MemCopy { .. }
         | Rvalue::MemSet { .. }
-        | Rvalue::GcAllocator { .. }
-        | Rvalue::Collect { .. }
         | Rvalue::Alloc { .. }
         | Rvalue::Realloc { .. }
         | Rvalue::Free { .. } => {

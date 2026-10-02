@@ -1,51 +1,54 @@
+mem :: @import("./mem.ysa")
 pub buffer :: @import("./buffer.ysa")
 
-pub append_null :: proc(out: ^mut buffer.Buffer) void {
-    out^.append_byte(110)
-    out^.append_byte(117)
-    out^.append_byte(108)
-    out^.append_byte(108)
+pub append_null :: proc(out: ^mut buffer.Buffer, alloc: mem.Allocator) mem.Error!void {
+    try out^.append_byte(alloc, 110)
+    try out^.append_byte(alloc, 117)
+    try out^.append_byte(alloc, 108)
+    try out^.append_byte(alloc, 108)
+    return
 }
 
-pub append_bool :: proc(out: ^mut buffer.Buffer, value: bool) void {
+pub append_bool :: proc(out: ^mut buffer.Buffer, alloc: mem.Allocator, value: bool) mem.Error!void {
     match value {
         true => {
-            out^.append_byte(116)
-            out^.append_byte(114)
-            out^.append_byte(117)
-            out^.append_byte(101)
+            try out^.append_byte(alloc, 116)
+            try out^.append_byte(alloc, 114)
+            try out^.append_byte(alloc, 117)
+            try out^.append_byte(alloc, 101)
         }
         false => {
-            out^.append_byte(102)
-            out^.append_byte(97)
-            out^.append_byte(108)
-            out^.append_byte(115)
-            out^.append_byte(101)
+            try out^.append_byte(alloc, 102)
+            try out^.append_byte(alloc, 97)
+            try out^.append_byte(alloc, 108)
+            try out^.append_byte(alloc, 115)
+            try out^.append_byte(alloc, 101)
         }
     }
+    return
 }
 
-pub append_string :: proc(out: ^mut buffer.Buffer, bytes: []u8) void {
-    out^.append_byte(34)
+pub append_string :: proc(out: ^mut buffer.Buffer, alloc: mem.Allocator, bytes: []u8) mem.Error!void {
+    try out^.append_byte(alloc, 34)
     index : u64 = 0
     while index < bytes.len {
         byte :: bytes[index]
         match byte == 34 {
             true => {
-                append_escape(out, 34)
+                try append_escape(out, alloc, 34)
             }
             false => {
                 match byte == 92 {
                     true => {
-                        append_escape(out, 92)
+                        try append_escape(out, alloc, 92)
                     }
                     false => {
                         match byte < 32 {
                             true => {
-                                append_control_escape(out, byte)
+                                try append_control_escape(out, alloc, byte)
                             }
                             false => {
-                                out^.append_byte(byte)
+                                try out^.append_byte(alloc, byte)
                             }
                         }
                     }
@@ -54,21 +57,24 @@ pub append_string :: proc(out: ^mut buffer.Buffer, bytes: []u8) void {
         }
         index = index + 1
     }
-    out^.append_byte(34)
+    try out^.append_byte(alloc, 34)
+    return
 }
 
-append_escape :: proc(out: ^mut buffer.Buffer, byte: u8) void {
-    out^.append_byte(92)
-    out^.append_byte(byte)
+append_escape :: proc(out: ^mut buffer.Buffer, alloc: mem.Allocator, byte: u8) mem.Error!void {
+    try out^.append_byte(alloc, 92)
+    try out^.append_byte(alloc, byte)
+    return
 }
 
-append_control_escape :: proc(out: ^mut buffer.Buffer, byte: u8) void {
-    out^.append_byte(92)
-    out^.append_byte(117)
-    out^.append_byte(48)
-    out^.append_byte(48)
-    out^.append_byte(hex_digit(byte / 16))
-    out^.append_byte(hex_digit(byte % 16))
+append_control_escape :: proc(out: ^mut buffer.Buffer, alloc: mem.Allocator, byte: u8) mem.Error!void {
+    try out^.append_byte(alloc, 92)
+    try out^.append_byte(alloc, 117)
+    try out^.append_byte(alloc, 48)
+    try out^.append_byte(alloc, 48)
+    try out^.append_byte(alloc, hex_digit(byte / 16))
+    try out^.append_byte(alloc, hex_digit(byte % 16))
+    return
 }
 
 hex_digit :: proc(value: u8) u8 {

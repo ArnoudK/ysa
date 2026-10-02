@@ -206,7 +206,7 @@ pub(super) struct FunctionLowerer<'sema, 'context> {
     pub(super) return_type: Type,
     pub(super) locals: Vec<Local>,
     pub(super) blocks: Vec<BasicBlockDraft>,
-    pub(super) defer_scopes: Vec<Vec<&'sema Block>>,
+    pub(super) defer_scopes: Vec<Vec<(&'sema Block, bool)>>,
     pub(super) loop_targets: Vec<LoopTarget>,
     pub(super) assertion_captures: Option<Vec<crate::AssertionCapture>>,
 }

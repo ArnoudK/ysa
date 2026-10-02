@@ -1,11 +1,12 @@
 std :: @import("std")
 
 main :: proc() i32 {
-    alloc :: @createAlloc(.c_alloc)
+    backing :: std.mem.CBytesAllocator.{}
+    alloc :: backing.allocator()
     io :: std.io.sync()
-    random_bytes :: alloc.alloc(u8, 32)
+    random_bytes :: alloc.alloc(u8, 32) catch |_| { return 22 }
     std.random.fill(io, random_bytes) catch |_| { return 22 }
-    alloc.free(random_bytes)
+    alloc.free(u8, random_bytes)
     now := std.platform.time.clock_gettime(0) catch |_| {
     return 1
 }
@@ -39,7 +40,7 @@ main :: proc() i32 {
     std.platform.environment.unset("YSA_WINDOWS_TEST") catch |_| {
     return 7
 }
-    mutex :: std.sync.mutex_create(alloc)
+    mutex :: std.sync.mutex_create(alloc) catch |_| { return 8 }
     std.sync.mutex_lock(io, mutex) catch |_| {
     return 8
 }
@@ -49,7 +50,7 @@ main :: proc() i32 {
     std.sync.mutex_destroy(alloc, mutex) catch |_| {
     return 10
 }
-    arguments :: alloc.alloc(string, 2)
+    arguments :: alloc.alloc(string, 2) catch |_| { return 11 }
     arguments[0] = "/C"
     arguments[1] = "exit 42"
     child := std.platform.process.spawn("cmd.exe", arguments, alloc, std.platform.process.inherit_stdio()) catch |_| {
@@ -65,7 +66,7 @@ main :: proc() i32 {
         true => {
         }
     }
-    root :: alloc.alloc(u8, 3)
+    root :: alloc.alloc(u8, 3) catch |_| { return 14 }
     root[0] = 67
     root[1] = 58
     root[2] = 92

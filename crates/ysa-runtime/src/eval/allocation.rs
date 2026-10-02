@@ -76,37 +76,6 @@ pub(super) fn eval_alloc(
     }
 }
 
-pub(super) fn eval_collect(
-    module: &MirModule,
-    span: Span,
-    gc: &RuntimeValue,
-    state: &mut RuntimeState,
-) -> Result<RuntimeValue, RuntimeError> {
-    if !matches!(gc, RuntimeValue::Gc) {
-        return Err(RuntimeError::message(
-            "@collect expects a GC value",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    }
-    if !state.current_frame_gc_enabled() {
-        return Err(RuntimeError::message(
-            "GC collection requires a GC-enabled procedure",
-            module.source_path.clone(),
-            Some(span),
-        ));
-    }
-    let collected = state.collect_garbage();
-    let collected = i64::try_from(collected).map_err(|_| {
-        RuntimeError::message(
-            "runtime GC collected allocation count does not fit in i64",
-            module.source_path.clone(),
-            Some(span),
-        )
-    })?;
-    Ok(RuntimeValue::Int(collected))
-}
-
 pub(super) fn eval_realloc(
     module: &MirModule,
     span: Span,

@@ -1,3 +1,5 @@
+mem :: @import("../mem.ysa")
+
 buffer :: @import("../buffer.ysa")
 
 bytes :: @import("../bytes.ysa")
@@ -8,7 +10,12 @@ response :: @import("../http/response.ysa")
 
 test "std.http parses request lines and headers" {
     alloc :: @createAlloc(.c_alloc)
-    input :: bytes.clone(alloc, "GET /health HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain\r\n\r\n")
+    backing :: mem.CBytesAllocator.{}
+    byte_alloc :: backing.allocator()
+    input :: bytes.clone(byte_alloc, "GET /health HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain\r\n\r\n") catch |_| {
+        @assert(false)
+        return
+    }
     parsed :: request.parse(input) catch |_| {
         @assert(false)
         return
@@ -25,22 +32,24 @@ test "std.http parses request lines and headers" {
             @assert(false)
         }
     }
-    alloc.free(input)
+    byte_alloc.free_bytes(input, 1)
 }
 
 test "std.http builds responses" {
     alloc :: @createAlloc(.c_alloc)
-    out : mut buffer.Buffer = buffer.init(alloc)
-    reason :: bytes.clone(alloc, "OK")
-    content_type :: bytes.clone(alloc, "text/plain")
-    body :: bytes.clone(alloc, "hello")
-    response.append(^out, 200, reason, content_type, body) catch |_| {
+    backing :: mem.CBytesAllocator.{}
+    byte_alloc :: backing.allocator()
+    out : mut buffer.Buffer = buffer.init()
+    reason :: bytes.clone(byte_alloc, "OK") catch |_| { @assert(false) return }
+    content_type :: bytes.clone(byte_alloc, "text/plain") catch |_| { @assert(false) return }
+    body :: bytes.clone(byte_alloc, "hello") catch |_| { @assert(false) return }
+    response.append(^out, byte_alloc, 200, reason, content_type, body) catch |_| {
         @assert(false)
         return
     }
     @assert(bytes.equal(out.bytes(), "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nhello"))
-    alloc.free(body)
-    alloc.free(content_type)
-    alloc.free(reason)
-    out.deinit()
+    byte_alloc.free_bytes(body, 1)
+    byte_alloc.free_bytes(content_type, 1)
+    byte_alloc.free_bytes(reason, 1)
+    out.deinit(byte_alloc)
 }

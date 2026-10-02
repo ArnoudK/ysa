@@ -1,13 +1,11 @@
+use super::gc::reference_pair_pointer_index;
 use inkwell::{
     AtomicOrdering,
     values::{BasicValue, BasicValueEnum, PointerValue},
 };
 use ysa_sema::Type;
 
-use super::{
-    BackendError, FunctionLowerer, mir_struct_shape, points_into_gc_heap,
-    type_contains_gc_trace_edges,
-};
+use super::{BackendError, FunctionLowerer, mir_struct_shape, type_contains_gc_trace_edges};
 
 impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
     pub(super) fn store_value(
@@ -16,7 +14,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         ty: &Type,
         value: BasicValueEnum<'ctx>,
     ) -> Result<(), BackendError> {
-        if !points_into_gc_heap(ptr) || !type_contains_gc_trace_edges(ty, self.module.mir) {
+        if !self.module.module_uses_gc() || !type_contains_gc_trace_edges(ty, self.module.mir) {
             self.builder
                 .build_store(ptr, value)
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
@@ -31,7 +29,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         ty: &Type,
         name: &str,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
-        if !points_into_gc_heap(ptr) || !type_contains_gc_trace_edges(ty, self.module.mir) {
+        if !self.module.module_uses_gc() || !type_contains_gc_trace_edges(ty, self.module.mir) {
             return self
                 .builder
                 .build_load(self.module.lower_basic_type(ty)?, ptr, name)
@@ -46,12 +44,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         ty: &Type,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         match ty {
-            Type::Pointer {
-                gc_managed: true, ..
-            }
-            | Type::UnknownArray {
-                gc_managed: true, ..
-            } => {
+            Type::Pointer { .. } | Type::UnknownArray { .. } => {
                 let value = self
                     .builder
                     .build_load(self.module.lower_basic_type(ty)?, ptr, "gc_pointer_load")
@@ -65,9 +58,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;
                 Ok(value)
             }
-            Type::Slice {
-                gc_managed: true, ..
-            } => self.load_traced_slice(ptr, ty),
+            Type::Slice { .. } | Type::String | Type::Proc { .. } | Type::DynamicProtocol(_) => {
+                self.load_traced_slice(ptr, ty)
+            }
             Type::Aggregate(aggregate) => self.load_traced_aggregate(ptr, ty, aggregate),
             Type::Option(inner) => {
                 self.load_tagged_value(ptr, ty, &[Type::Bool, inner.as_ref().clone()])
@@ -91,6 +84,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         ty: &Type,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         let llvm_ty = self.module.lower_basic_type(ty)?.into_struct_type();
+        let pointer_index = reference_pair_pointer_index(ty).ok_or_else(|| {
+            BackendError::InvalidMir("reference pair has no pointer field".into())
+        })?;
         let mut result = llvm_ty.get_undef();
         for index in 0..2 {
             let field_ptr = self
@@ -104,7 +100,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 .builder
                 .build_load(field_ty, field_ptr, "gc_slice_field_load")
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
-            if index == 1 {
+            if index == pointer_index {
                 field
                     .as_instruction_value()
                     .ok_or_else(|| {
@@ -136,6 +132,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 aggregate.name
             ))
         })?;
+        if shape.kind == ysa_mir::MirAggregateKind::Tag {
+            return self.load_tagged_value(ptr, ty, &shape.field_types);
+        }
         let llvm_ty = self.module.lower_basic_type(ty)?.into_struct_type();
         let mut result = llvm_ty.get_undef();
         for (index, field_ty) in shape.field_types.iter().enumerate() {
@@ -207,7 +206,17 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 .builder
                 .build_struct_gep(llvm_ty, ptr, llvm_index, "gc_tagged_load_ptr")
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
-            let field = self.load_value(field_ptr, field_ty, "gc_tagged_load")?;
+            let field = if index == 0 {
+                self.module
+                    .load_trace_tag(
+                        self.builder,
+                        field_ptr,
+                        self.module.lower_basic_type(field_ty)?.into_int_type(),
+                    )?
+                    .into()
+            } else {
+                self.load_value(field_ptr, field_ty, "gc_tagged_load")?
+            };
             result = self
                 .builder
                 .build_insert_value(result, field, llvm_index, "gc_tagged_load_value")
@@ -224,16 +233,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         value: BasicValueEnum<'ctx>,
     ) -> Result<(), BackendError> {
         match ty {
-            Type::Pointer {
-                gc_managed: true, ..
+            Type::Pointer { .. } | Type::UnknownArray { .. } => {
+                self.store_gc_pointer(ptr, value.into_pointer_value())
             }
-            | Type::UnknownArray {
-                gc_managed: true, ..
-            } => self.store_gc_pointer(ptr, value.into_pointer_value()),
-            Type::Slice {
-                gc_managed: true, ..
-            } => {
+            Type::Slice { .. } | Type::String | Type::Proc { .. } | Type::DynamicProtocol(_) => {
                 let llvm_ty = self.module.lower_basic_type(ty)?.into_struct_type();
+                let pointer_index = reference_pair_pointer_index(ty).ok_or_else(|| {
+                    BackendError::InvalidMir("reference pair has no pointer field".into())
+                })?;
                 let value = value.into_struct_value();
                 for index in 0..2 {
                     let field_ptr = self
@@ -244,7 +251,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                         .builder
                         .build_extract_value(value, index, "gc_slice_store_value")
                         .map_err(|error| BackendError::Llvm(error.to_string()))?;
-                    if index == 1 {
+                    if index == pointer_index {
                         self.store_gc_pointer(field_ptr, field.into_pointer_value())?;
                     } else {
                         self.builder
@@ -254,29 +261,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 }
                 Ok(())
             }
-            Type::Aggregate(aggregate) => {
-                let shape = mir_struct_shape(self.module.mir, aggregate).ok_or_else(|| {
-                    BackendError::InvalidMir(format!(
-                        "missing traced aggregate layout for `{}`",
-                        aggregate.name
-                    ))
-                })?;
-                let llvm_ty = self.module.lower_basic_type(ty)?.into_struct_type();
-                let value = value.into_struct_value();
-                for (index, field_ty) in shape.field_types.iter().enumerate() {
-                    let llvm_index = crate::llvm_index(index, "traced store field index")?;
-                    let field_ptr = self
-                        .builder
-                        .build_struct_gep(llvm_ty, ptr, llvm_index, "gc_field_store_ptr")
-                        .map_err(|error| BackendError::Llvm(error.to_string()))?;
-                    let field = self
-                        .builder
-                        .build_extract_value(value, llvm_index, "gc_field_store_value")
-                        .map_err(|error| BackendError::Llvm(error.to_string()))?;
-                    self.store_value(field_ptr, field_ty, field)?;
-                }
-                Ok(())
-            }
+            Type::Aggregate(aggregate) => self.store_traced_aggregate(ptr, ty, aggregate, value),
             Type::Option(inner) => {
                 self.store_tagged_value(ptr, ty, &[Type::Bool, inner.as_ref().clone()], value)
             }
@@ -325,6 +310,39 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         }
     }
 
+    fn store_traced_aggregate(
+        &mut self,
+        ptr: PointerValue<'ctx>,
+        ty: &Type,
+        aggregate: &ysa_sema::AggregateType,
+        value: BasicValueEnum<'ctx>,
+    ) -> Result<(), BackendError> {
+        let shape = mir_struct_shape(self.module.mir, aggregate).ok_or_else(|| {
+            BackendError::InvalidMir(format!(
+                "missing traced aggregate layout for `{}`",
+                aggregate.name
+            ))
+        })?;
+        if shape.kind == ysa_mir::MirAggregateKind::Tag {
+            return self.store_tagged_value(ptr, ty, &shape.field_types, value);
+        }
+        let llvm_ty = self.module.lower_basic_type(ty)?.into_struct_type();
+        let value = value.into_struct_value();
+        for (index, field_ty) in shape.field_types.iter().enumerate() {
+            let llvm_index = crate::llvm_index(index, "traced store field index")?;
+            let field_ptr = self
+                .builder
+                .build_struct_gep(llvm_ty, ptr, llvm_index, "gc_field_store_ptr")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            let field = self
+                .builder
+                .build_extract_value(value, llvm_index, "gc_field_store_value")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            self.store_value(field_ptr, field_ty, field)?;
+        }
+        Ok(())
+    }
+
     fn store_tagged_value(
         &mut self,
         ptr: PointerValue<'ctx>,
@@ -334,7 +352,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
     ) -> Result<(), BackendError> {
         let llvm_ty = self.module.lower_basic_type(ty)?.into_struct_type();
         let value = value.into_struct_value();
-        for (index, field_ty) in fields.iter().enumerate() {
+        // Publish the active discriminant only after storing its payload.
+        for (index, field_ty) in fields.iter().enumerate().skip(1) {
             let llvm_index = crate::llvm_index(index, "tagged traced store field index")?;
             let field_ptr = self
                 .builder
@@ -346,6 +365,16 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
             self.store_value(field_ptr, field_ty, field)?;
         }
+        let tag_ptr = self
+            .builder
+            .build_struct_gep(llvm_ty, ptr, 0, "gc_tag_store_ptr")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let tag = self
+            .builder
+            .build_extract_value(value, 0, "gc_tag_store_value")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_int_value();
+        self.module.store_trace_tag(self.builder, tag_ptr, tag)?;
         Ok(())
     }
 
@@ -359,8 +388,17 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .symbol_function_values
             .get("ysa_gc_write_barrier")
         {
+            let raw_pointer = self.context().ptr_type(inkwell::AddressSpace::default());
+            let slot = self
+                .builder
+                .build_pointer_cast(ptr, raw_pointer, "barrier_slot")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            let edge = self
+                .builder
+                .build_pointer_cast(value, raw_pointer, "barrier_edge")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
             self.builder
-                .build_call(*write_barrier, &[ptr.into(), value.into()], "")
+                .build_call(*write_barrier, &[slot.into(), edge.into()], "")
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
         }
         let store = self

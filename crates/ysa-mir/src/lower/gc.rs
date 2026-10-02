@@ -106,8 +106,6 @@ fn builtin_call_uses_gc_directly(callee: &Expr, args: &[Expr]) -> bool {
     match kind {
         ysa_syntax::BuiltinKind::WithGc
         | ysa_syntax::BuiltinKind::CreateGc
-        | ysa_syntax::BuiltinKind::GcAllocator
-        | ysa_syntax::BuiltinKind::GcCollect
         | ysa_syntax::BuiltinKind::GcSpawn
         | ysa_syntax::BuiltinKind::GcJoin => true,
         ysa_syntax::BuiltinKind::AllocatorCreate

@@ -46,6 +46,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             debug_aggregate_types: RefCell::new(HashMap::new()),
             gc_trace_functions: RefCell::new(HashMap::new()),
             assertion_writer: std::cell::Cell::new(None),
+            assertion_exit: std::cell::Cell::new(None),
             assertion_integer_writer: std::cell::Cell::new(None),
             struct_types,
             mir_function_values: Vec::new(),
@@ -172,7 +173,6 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                             )
                         {
                             self.declare_gc_alloc_wrapper()?;
-                            self.declare_runtime_gc_mark_edge();
                         }
                         match allocator_value {
                             Operand::Const(Constant::Allocator(AllocatorKind::C)) => {
@@ -192,7 +192,6 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                     }
                     if let Rvalue::Realloc { .. } = value {
                         self.declare_gc_realloc_wrapper()?;
-                        self.declare_runtime_gc_mark_edge();
                         self.declare_runtime_c_realloc_raw()?;
                     }
                     if let Rvalue::Free { .. } = value {
@@ -209,6 +208,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             }
         }
         if self.module_uses_gc() {
+            self.declare_runtime_gc_roots();
             self.declare_runtime_gc_safepoint_poll();
             self.declare_runtime_gc_exit_managed();
             self.declare_runtime_gc_enter_managed();
@@ -453,10 +453,8 @@ fn function_requires_gc_statepoints(function: &ysa_mir::MirFunction) -> bool {
                         value,
                         Rvalue::GcEnable { .. }
                             | Rvalue::InitGc { .. }
-                            | Rvalue::GcAllocator { .. }
                             | Rvalue::GcSpawn { .. }
                             | Rvalue::GcJoin { .. }
-                            | Rvalue::Collect { .. }
                             | Rvalue::Call {
                                 safepoint: true,
                                 ..

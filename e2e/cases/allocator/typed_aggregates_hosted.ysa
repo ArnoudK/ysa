@@ -1,0 +1,6 @@
+std :: @import("std")
+shared :: @import("./typed_aggregates_shared.ysa")
+
+pub main :: proc() i32 {
+    return shared.run(std.mem.default_allocator())
+}

@@ -88,10 +88,31 @@ impl ComptimeVm<'_, '_> {
             );
             return None;
         }
+        let instantiations = self.seen_instantiations.clone();
+        let next_decl_id = *self.next_decl_id;
+        let next_container_id = *self.next_container_id;
+        let effect_count = effects.len();
         let previous = self.assertion_captures.replace(captures);
         let result = self.eval_expr(condition, frame, effects);
         let captures = self.assertion_captures.take();
         self.assertion_captures = previous;
+        if effects.len() != effect_count {
+            *self.seen_instantiations = instantiations;
+            *self.next_decl_id = next_decl_id;
+            *self.next_container_id = next_container_id;
+            effects.truncate(effect_count);
+            if result.is_some() {
+                self.diagnostics.push(
+                    Diagnostic::invalid_builtin_use(
+                        "assert",
+                        "condition generates a declaration; create it before the assertion",
+                        Some(condition_span),
+                    )
+                    .with_source_path(frame.scope_module.display()),
+                );
+            }
+            return None;
+        }
         let Some(captures) = captures else {
             self.diagnostics.push(
                 Diagnostic::compile_error("assertion capture state is missing", Some(span))

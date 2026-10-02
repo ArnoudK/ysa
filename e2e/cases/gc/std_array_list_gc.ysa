@@ -4,7 +4,7 @@ pub main :: proc() i32 {
     @withGC()
     gc :: @createGC()
     alloc :: gc.allocator()
-    items := alloc.alloc(i32, 2)
+    items := alloc.alloc(i32, 2) catch |_| { return 1 }
     items[0] = 20
     items[1] = 22
     return items[1]

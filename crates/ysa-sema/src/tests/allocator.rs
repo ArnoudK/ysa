@@ -2,73 +2,12 @@ use super::helpers::*;
 use crate::*;
 
 #[test]
-fn resolves_allocator_builtins() {
-    let source = r"
-            main :: proc() {
-                @withGC()
-                gc :: @createGC()
-                alloc :: gc.allocator()
-                single :: alloc.create(i32)
-                many :: alloc.alloc(i32, 4)
-                head :: many.ptr
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-
-    let Decl::Proc(proc) = &analyzed.module.decls[0] else {
-        panic!("expected proc");
-    };
-    let Stmt::Bind { value, .. } = &proc.body.statements[1] else {
-        panic!("expected allocator binding");
-    };
-    assert_eq!(value.ty, Type::Gc);
-    let Stmt::Bind { value, .. } = &proc.body.statements[2] else {
-        panic!("expected allocator binding");
-    };
-    assert_eq!(value.ty, Type::Allocator);
-    let Stmt::Bind { value, .. } = &proc.body.statements[3] else {
-        panic!("expected single allocation binding");
-    };
-    assert_eq!(
-        value.ty,
-        Type::Pointer {
-            pointee: Arc::new(Type::I32),
-            mutable: true,
-            gc_managed: true,
-            allocator: Some(AllocatorKind::Gc),
-        }
-    );
-    let Stmt::Bind { value, .. } = &proc.body.statements[4] else {
-        panic!("expected slice allocation binding");
-    };
-    assert_eq!(
-        value.ty,
-        Type::Slice {
-            element: Arc::new(Type::I32),
-            zero_terminated: false,
-            mutable: true,
-            gc_managed: true,
-            allocator: Some(AllocatorKind::Gc),
-        }
-    );
-}
-#[test]
 fn resolves_allocator_methods_on_allocator_values() {
     let source = r#"
             std :: @import("std")
 
             main :: proc() {
-                c_alloc :: std.mem.c_allocator
+                c_alloc :: @createAlloc(.c_alloc)
                 single :: c_alloc.create(i32)
                 many :: c_alloc.alloc(i32, 4)
                 head :: many.ptr
@@ -283,40 +222,6 @@ fn invalid_allocator_builtin_diagnostics_are_structured() {
     );
 }
 #[test]
-fn rejects_free_when_allocator_value_does_not_match_allocated_value() {
-    let source = r#"
-            std :: @import("std")
-
-            main :: proc() i32 {
-                gc :: @createGC()
-                managed :: gc.allocator().alloc(i32, 1)
-                std.mem.c_allocator.free(managed)
-                return 0
-            }
-        "#;
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.iter().any(|diagnostic| matches!(
-            &diagnostic.kind,
-            DiagnosticKind::AllocatorValueMismatch {
-                builtin,
-                allocator,
-                value_allocator,
-            } if builtin == "allocator.free"
-                && allocator == ".c_alloc"
-                && value_allocator == "GC allocator"
-                && diagnostic.span.is_some()
-        )),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
 fn accepts_unknown_length_array_types() {
     let source = r"
             main :: proc(bytes: [*:0](.c_alloc)u8) void {
@@ -355,32 +260,6 @@ fn accepts_free_for_c_alloc_values() {
                 items :: alloc.alloc(i32, 4)
                 alloc.free(single)
                 alloc.free(items)
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
-fn accepts_realloc_for_c_and_gc_slices() {
-    let source = r"
-            main :: proc() {
-                @withGC()
-                gc :: @createGC()
-                alloc :: @createAlloc(.c_alloc)
-                raw := alloc.alloc(i32, 2)
-                managed_alloc :: gc.allocator()
-                managed := managed_alloc.alloc(i32, 2)
-                raw = alloc.realloc(raw, 4)
-                managed = managed_alloc.realloc(managed, 4)
             }
         ";
 

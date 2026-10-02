@@ -8,10 +8,10 @@ use inkwell::{
     values::{BasicMetadataValueEnum, BasicValueEnum, CallSiteValue, FunctionValue},
 };
 use ysa_mir::{CallAbi, CallOperands, CallTarget, Operand, Rvalue, SourceInfo};
-use ysa_sema::{AllocatorKind, Type};
+use ysa_sema::Type;
 
 use super::{
-    BackendError, ExternAbiKind, ExternParamAbi, ExternReturnAbi, FunctionLowerer, allocator_tag,
+    BackendError, ExternAbiKind, ExternParamAbi, ExternReturnAbi, FunctionLowerer,
     lower_variant_value, mir_struct_shape,
 };
 
@@ -51,12 +51,22 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         }
     }
 
+    fn lower_type_trace(&self, element_ty: &Type) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        Ok(self
+            .module
+            .ensure_gc_trace_function(element_ty)?
+            .as_global_value()
+            .as_pointer_value()
+            .into())
+    }
+
     pub(super) fn lower_rvalue(
         &mut self,
         rvalue: &Rvalue,
         expected_ty: Option<&Type>,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         match rvalue {
+            Rvalue::TypeTrace { element_ty, .. } => self.lower_type_trace(element_ty),
             Rvalue::Assert {
                 condition, info, ..
             } => self.lower_assertion(condition, info),
@@ -93,10 +103,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             Rvalue::GcEnable { .. } => Err(BackendError::InvalidMir(
                 "GC enable cannot appear in a value position".to_string(),
             )),
-            Rvalue::InitGc { .. } => self.lower_gc_allocator_value(),
-            Rvalue::GcAllocator { gc, .. } => self.lower_operand_with_type(gc, Some(&Type::Gc)),
+            Rvalue::InitGc { ty, .. } => self.lower_gc_allocator_value(ty),
             Rvalue::GcSpawn { .. } | Rvalue::GcJoin { .. } => self.lower_gc_thread_rvalue(rvalue),
-            Rvalue::Collect { source, gc } => self.lower_collect(gc, source),
             Rvalue::Realloc {
                 allocator_value,
                 ty,
@@ -143,6 +151,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 index,
                 ..
             } => self.lower_slice_index(element_ty, slice, index),
+            Rvalue::SliceFromPtr { ty, ptr, len, .. } => self.lower_slice_from_ptr(ty, ptr, len),
             Rvalue::SliceRange {
                 ty,
                 slice,
@@ -894,26 +903,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .map(Into::into)
     }
 
-    fn lower_gc_allocator_value(&self) -> Result<BasicValueEnum<'ctx>, BackendError> {
+    fn lower_gc_allocator_value(&self, ty: &Type) -> Result<BasicValueEnum<'ctx>, BackendError> {
         let gc_allocator = self.gc_allocator.ok_or_else(|| {
             BackendError::InvalidMir("GC init requires a hidden allocator param".to_string())
         })?;
-        let allocator_ty = self.module.allocator_struct_type();
+        let allocator_ty = self.module.lower_basic_type(ty)?.into_struct_type();
         let value = self
             .builder
-            .build_insert_value(
-                allocator_ty.get_undef(),
-                self.context()
-                    .i8_type()
-                    .const_int(allocator_tag(AllocatorKind::Gc), false),
-                0,
-                "allocator_kind",
-            )
-            .map_err(|error| BackendError::Llvm(error.to_string()))?
-            .into_struct_value();
-        let value = self
-            .builder
-            .build_insert_value(value, gc_allocator, 1, "allocator_state")
+            .build_insert_value(allocator_ty.get_undef(), gc_allocator, 0, "gc_state")
             .map_err(|error| BackendError::Llvm(error.to_string()))?
             .into_struct_value();
         Ok(value.into())

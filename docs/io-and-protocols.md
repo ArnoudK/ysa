@@ -199,8 +199,8 @@ the architecture-specific syscall veneers.
 
 `std.sync` is separate from `std.io`. It exposes allocator-owned opaque mutex
 and condition handles. Lock, unlock, wait, signal, and broadcast receive `Io`.
-`mutex_create(alloc)` and `condition_create(alloc)` return typed handles directly;
-allocation follows the allocator's failure policy. No null output slot is needed.
+`mutex_create(alloc)` and `condition_create(alloc)` return `std.io.Error!`
+handles and report `out_of_memory` when allocation fails.
 Lock, unlock, wait, signal, broadcast, and mutex destruction return
 `std.io.Error!void`. Condition destruction returns `void`.
 

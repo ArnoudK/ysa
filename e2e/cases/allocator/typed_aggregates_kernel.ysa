@@ -1,0 +1,7 @@
+std :: @import("std")
+shared :: @import("./typed_aggregates_shared.ysa")
+
+pub main :: proc() i32 {
+    backing :: std.platform.linux.memory.MmapBytesAllocator.{}
+    return shared.run(backing.allocator())
+}

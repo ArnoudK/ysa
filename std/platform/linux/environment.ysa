@@ -1,3 +1,5 @@
+mem :: @import("../../mem.ysa")
+
 pub sys :: @import("./arch.ysa").sys
 
 linux_result :: @import("../result.ysa")
@@ -468,7 +470,7 @@ pub unset :: proc(name: string) Error!void {
 }
 
 pub get :: proc(
-    alloc: Allocator,
+    alloc: mem.Allocator,
     name: string,
 ) Error!Value {
     match valid_name(name.ptr, name.len) {
@@ -479,10 +481,10 @@ pub get :: proc(
         }
     }
     environment_lock()
+    defer { environment_unlock() }
     raw_base : ^mut u8 = environment_base()
     match sys.pointer_to_int(raw_base) == 0 {
         true => {
-            environment_unlock()
             return Value.missing{}
         }
         false => {
@@ -508,38 +510,19 @@ pub get :: proc(
                             value_len = value_len + 1
                             value_done = entry_pointer[value_start + value_len] == 0
                         }
-                        capacity : u64 = value_len
-                        match capacity == 0 {
-                            true => {
-                                capacity = 1
-                            }
-                            false => {
-                            }
-                        }
-                        storage : mut []mut u8 = alloc.alloc(u8, capacity)
-                        storage_pointer : ^u8 = @ptrCast(^u8, storage.ptr)
-                        match sys.pointer_to_int(storage_pointer) == 0 {
-                            true => {
-                                environment_unlock()
-                                return Error.out_of_memory
-                            }
-                            false => {
-                            }
-                        }
+                        storage :: alloc.alloc(u8, value_len) catch |_| { return Error.out_of_memory }
                         copy_index : u64 = 0
                         while copy_index < value_len {
                             storage[copy_index] = entry_pointer[value_start + copy_index]
                             copy_index = copy_index + 1
                         }
-                        environment_unlock()
-                        return Value.found{storage[0..value_len]}
+                        return Value.found{storage}
                     }
                     false => {
                     }
                 }
                 match entry_index == MAX_TABLE_ENTRIES {
                     true => {
-                        environment_unlock()
                         return Error.unexpected
                     }
                     false => {
@@ -549,7 +532,6 @@ pub get :: proc(
             }
         }
     }
-    environment_unlock()
     return Value.missing{}
 }
 

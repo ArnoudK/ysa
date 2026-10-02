@@ -37,8 +37,8 @@ fn repeated_concurrent_gc_threads_collect_and_unregister_cleanly() {
                 }
                 first : mut u64 = 0
                 second : mut u64 = 0
-                result : mut i32 = gc.spawn(worker, @ptrCast(^mut u8, state), ^first)
-                result = result + gc.spawn(worker, @ptrCast(^mut u8, state), ^second)
+                result : mut i32 = @gcSpawn(gc, worker, @ptrCast(^mut u8, state), ^first)
+                result = result + @gcSpawn(gc, worker, @ptrCast(^mut u8, state), ^second)
                 io :: std.io.sync()
                 result = result + join_status(io, std.thread.Handle.{ id: first })
                 result = result + join_status(io, std.thread.Handle.{ id: second })
@@ -116,8 +116,8 @@ fn kernel_gc_preserves_a_root_owned_only_by_a_parked_worker() {
 
             worker :: proc(raw: ^mut u8) ^mut u8 {
                 gc :: @createGC()
-                keep :: gc.allocator().create(i32)
-                keep^ = 42
+                keep :: gc.allocator().alloc(i32, 1) catch |_| { return raw }
+                keep[0] = 42
                 state : mut ^mut State = @ptrCast(^mut State, raw)
                 @atomicStore(^state^.ready, 1, .release)
                 waiting : bool = true
@@ -127,7 +127,7 @@ fn kernel_gc_preserves_a_root_owned_only_by_a_parked_worker() {
                         false => {}
                     }
                 }
-                @atomicStore(^state^.observed, keep^, .release)
+                @atomicStore(^state^.observed, keep[0], .release)
                 return raw
             }
 
@@ -141,7 +141,7 @@ fn kernel_gc_preserves_a_root_owned_only_by_a_parked_worker() {
                     observed: @atomicInit(i32, 0),
                 }
                 handle : mut u64 = 0
-                status :: gc.spawn(worker, @ptrCast(^mut u8, state), ^handle)
+                status :: @gcSpawn(gc, worker, @ptrCast(^mut u8, state), ^handle)
                 match status == 0 {
                     true => {}
                     false => { return 10 }
@@ -189,8 +189,8 @@ fn kernel_gc_preserves_a_root_owned_only_by_a_parked_worker() {
 }
 
 #[test]
-fn kernel_gc_reads_stack_maps_from_imported_objects() {
-    let temp_dir = unique_temp_dir("ysa-driver-kernel-gc-import-stackmaps-test").required();
+fn kernel_gc_reads_typed_roots_from_imported_objects() {
+    let temp_dir = unique_temp_dir("ysa-driver-kernel-gc-import-roots-test").required();
     fs::create_dir_all(&temp_dir).required();
     let helper_path = temp_dir.join("helper.ysa");
     fs::write(
@@ -200,12 +200,12 @@ fn kernel_gc_reads_stack_maps_from_imported_objects() {
                 @withGC()
                 gc :: @createGC()
                 alloc :: gc.allocator()
-                keep :: alloc.create(i32)
-                keep^ = 42
-                dead :: alloc.create(i32)
-                dead^ = 9
+                keep :: alloc.alloc(i32, 1) catch |_| { return 1 }
+                keep[0] = 42
+                dead :: alloc.alloc(i32, 1) catch |_| { return 1 }
+                dead[0] = 9
                 _ = gc.collect()
-                return keep^
+                return keep[0]
             }
         ",
     )
@@ -229,7 +229,7 @@ fn kernel_gc_reads_stack_maps_from_imported_objects() {
         &NativeBuildOptions {
             target: native_e2e_target(),
             link_mode: LinkMode::Kernel,
-            output_path: Some(temp_dir.join("kernel_gc_import_stackmaps")),
+            output_path: Some(temp_dir.join("kernel_gc_import_roots")),
             ..NativeBuildOptions::default()
         },
     )

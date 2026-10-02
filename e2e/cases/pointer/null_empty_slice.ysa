@@ -1,0 +1,8 @@
+main :: proc() i32 {
+    ptr : [*]mut u8 = @null([*]mut u8)
+    values :: @sliceFromPtr(ptr, 0)
+    match values.len == 0 {
+        true => { return 0 }
+        false => { return 1 }
+    }
+}

@@ -117,7 +117,7 @@ impl<'a> BorrowChecker<'a> {
             Stmt::Expr(expr) | Stmt::Discard(expr) => {
                 self.check_expr(expr);
             }
-            Stmt::Defer(block) => self.check_block(block),
+            Stmt::Defer { block, .. } => self.check_block(block),
             Stmt::Match { value, arms, .. } => {
                 self.check_expr(value);
                 let env = self.env.clone();
@@ -476,7 +476,7 @@ fn count_block_uses(block: &Block, counts: &mut HashMap<String, usize>) {
                 count_expr_uses(&item.condition, counts);
                 count_block_uses(&item.body, counts);
             }
-            Stmt::Defer(block) => count_block_uses(block, counts),
+            Stmt::Defer { block, .. } => count_block_uses(block, counts),
             Stmt::Give { value, .. } => count_expr_uses(value, counts),
             Stmt::Return { value, .. } => {
                 if let Some(value) = value {

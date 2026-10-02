@@ -12,22 +12,24 @@ less_u64 :: proc(left: u64, right: u64) bool {
     return left < right
 }
 
-rejects_surrogate :: proc(builder: ^mut std.text.builders.Builder) bool {
-    builder^.append_scalar(55296) catch |err| {
+rejects_surrogate :: proc(builder: ^mut std.text.builders.Builder, allocator: std.mem.Allocator) bool {
+    builder^.append_scalar(allocator, 55296) catch |err| {
         match err {
             .invalid_scalar => { return true }
+            _ => { return false }
         }
     }
     return false
 }
 
 pub main :: proc() u8 {
-    alloc :: std.mem.c_allocator
+    alloc :: std.mem.default_allocator()
 
-    values : mut std.vec.Vec(u64) = std.vec.Vec(u64).init(alloc)
-    values.append(9)
-    values.append(4)
-    values.append(7)
+    backing :: std.mem.CBytesAllocator.{}
+    values : mut std.vec.Vec(u64) = std.vec.Vec(u64).init()
+    values.append(backing.allocator(), 9) catch |_| { return 1 }
+    values.append(backing.allocator(), 4) catch |_| { return 1 }
+    values.append(backing.allocator(), 7) catch |_| { return 1 }
     std.sort.insertion(u64, values.items_mut(), less_u64)
 
     found :: std.search.find(u64, values.items(), 7, equal_u64)
@@ -61,9 +63,9 @@ pub main :: proc() u8 {
         }
     }
 
-    queue : mut std.queue.Queue(u64) = std.queue.Queue(u64).init(alloc)
-    queue.push(10)
-    queue.push(20)
+    queue : mut std.queue.Queue(u64) = std.queue.Queue(u64).init()
+    queue.push(backing.allocator(), 10) catch |_| { return 1 }
+    queue.push(backing.allocator(), 20) catch |_| { return 1 }
     first_queued :: queue.pop()
     match first_queued {
         Some(value) => {
@@ -79,8 +81,9 @@ pub main :: proc() u8 {
         }
     }
 
-    map : mut std.hash_map.Map(u64, u64) = std.hash_map.Map(u64, u64).init(alloc, hash_u64, equal_u64)
-    map.put(5, 42)
+    byte_alloc :: std.mem.CBytesAllocator.{}
+    map : mut std.hash_map.Map(u64, u64) = std.hash_map.Map(u64, u64).init(hash_u64, equal_u64)
+    map.put(byte_alloc.allocator(), 5, 42) catch |_| { return 1 }
     mapped :: map.get(5)
     match mapped {
         Some(value) => {
@@ -96,8 +99,8 @@ pub main :: proc() u8 {
         }
     }
 
-    set : mut std.hash_set.Set(u64) = std.hash_set.Set(u64).init(alloc, hash_u64, equal_u64)
-    set.insert(12)
+    set : mut std.hash_set.Set(u64) = std.hash_set.Set(u64).init(hash_u64, equal_u64)
+    set.insert(byte_alloc.allocator(), 12) catch |_| { return 1 }
     match set.contains(12) {
         true => {}
         false => {
@@ -105,13 +108,13 @@ pub main :: proc() u8 {
         }
     }
 
-    text_buffer : mut std.buffer.Buffer = std.buffer.init(alloc)
-    text_buffer.append_byte(65)
-    encoded :: alloc.alloc(u8, 3)
+    text_buffer : mut std.buffer.Buffer = std.buffer.init()
+    text_buffer.append_byte(backing.allocator(), 65) catch |_| { return 1 }
+    encoded :: alloc.alloc(u8, 3) catch |_| { return 1 }
     encoded[0] = 226
     encoded[1] = 130
     encoded[2] = 172
-    text_buffer.append(encoded)
+    text_buffer.append(backing.allocator(), encoded) catch |_| { return 1 }
     text :: std.text.validate(text_buffer.bytes()) catch |err| {
         return 10
     }
@@ -132,11 +135,11 @@ pub main :: proc() u8 {
         }
     }
 
-    unicode_builder : mut std.text.builders.Builder = std.text.builder(alloc)
-    unicode_builder.append_scalar(65) catch |err| {
+    unicode_builder : mut std.text.builders.Builder = std.text.builder()
+    unicode_builder.append_scalar(backing.allocator(), 65) catch |err| {
         return 24
     }
-    unicode_builder.append_scalar(8364) catch |err| {
+    unicode_builder.append_scalar(backing.allocator(), 8364) catch |err| {
         return 25
     }
     built : std.text.Text = std.text.built_text(unicode_builder)
@@ -148,7 +151,7 @@ pub main :: proc() u8 {
         true => {}
         false => { return 27 }
     }
-    match rejects_surrogate(^unicode_builder) {
+    match rejects_surrogate(^unicode_builder, backing.allocator()) {
         true => {}
         false => { return 29 }
     }
@@ -166,7 +169,7 @@ pub main :: proc() u8 {
             return 14
         }
     }
-    encoded_number :: alloc.alloc(u8, 4)
+    encoded_number :: alloc.alloc(u8, 4) catch |_| { return 1 }
     std.binary.write_u32_le(encoded_number, 305419896) catch |err| {
         return 15
     }
@@ -180,7 +183,7 @@ pub main :: proc() u8 {
         }
     }
     text_buffer.clear()
-    std.format.append_u64(^text_buffer, 42)
+    std.format.append_u64(^text_buffer, backing.allocator(), 42) catch |_| { return 1 }
     parsed :: std.parse.u64_decimal(text_buffer.bytes()) catch |err| {
         return 18
     }
@@ -191,11 +194,11 @@ pub main :: proc() u8 {
         }
     }
     text_buffer.clear()
-    json_source :: alloc.alloc(u8, 3)
+    json_source :: alloc.alloc(u8, 3) catch |_| { return 1 }
     json_source[0] = 65
     json_source[1] = 10
     json_source[2] = 34
-    std.json.append_string(^text_buffer, json_source)
+    std.json.append_string(^text_buffer, backing.allocator(), json_source) catch |_| { return 1 }
     match text_buffer.len == 11 {
         true => {}
         false => {
@@ -210,7 +213,7 @@ pub main :: proc() u8 {
     }
     log_message :: json_source[0..1]
     text_buffer.clear()
-    std.log.append(^text_buffer, std.log.Level.info{}, log_message)
+    std.log.append(^text_buffer, backing.allocator(), std.log.Level.info{}, log_message) catch |_| { return 1 }
     match text_buffer.len == 6 {
         true => {}
         false => {
@@ -218,14 +221,14 @@ pub main :: proc() u8 {
         }
     }
 
-    alloc.free(json_source)
-    alloc.free(encoded_number)
-    unicode_builder.deinit()
-    text_buffer.deinit()
-    alloc.free(encoded)
-    set.deinit()
-    map.deinit()
-    queue.deinit()
-    values.deinit()
+    alloc.free(u8, json_source)
+    alloc.free(u8, encoded_number)
+    unicode_builder.deinit(backing.allocator())
+    text_buffer.deinit(backing.allocator())
+    alloc.free(u8, encoded)
+    set.deinit(byte_alloc.allocator())
+    map.deinit(byte_alloc.allocator())
+    queue.deinit(backing.allocator())
+    values.deinit(backing.allocator())
     return 42
 }

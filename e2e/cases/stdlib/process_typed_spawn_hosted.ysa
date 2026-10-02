@@ -1,5 +1,7 @@
+std :: @import("std")
 shared :: @import("./process_typed_spawn_shared.ysa")
 
 pub main :: proc() i32 {
-    return shared.run()
+    backing :: std.mem.CBytesAllocator.{}
+    return shared.run(backing.allocator())
 }

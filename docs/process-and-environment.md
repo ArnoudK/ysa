@@ -20,7 +20,8 @@ Child processes inherit that environment. Empty values remain distinct from miss
 typed parent result because Linux reports zero when the parent is outside the
 current PID namespace. Both receive `Io`. `run_shell` receives `Io` and an
 allocator, invokes the platform shell, and returns a typed `Exit` containing
-the raw process status. `Exit.code()` returns `?u32` and preserves all 32 bits of a Windows exit code.
+the raw process status. It returns `out_of_memory` if argument storage cannot
+be allocated. `Exit.code()` returns `?u32` and preserves all 32 bits of a Windows exit code.
 On Linux, `Exit.exited()` must be true before `code()` yields the eight-bit exit code.
 The shell is `/bin/sh -c` on Linux and `cmd.exe /C` on Windows.
 The shell interprets the command. Do not concatenate untrusted input. `exit`

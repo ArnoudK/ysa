@@ -135,6 +135,27 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         lhs: &Operand,
         rhs: &Operand,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        if matches!(ty, Type::Pointer { .. } | Type::UnknownArray { .. }) && op == CompareOp::Eq {
+            let left = self
+                .lower_operand_with_type(lhs, Some(ty))?
+                .into_pointer_value();
+            let right = self
+                .lower_operand_with_type(rhs, Some(ty))?
+                .into_pointer_value();
+            let left_int = self
+                .builder
+                .build_ptr_to_int(left, self.module.context.i64_type(), "left_ptr_int")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            let right_int = self
+                .builder
+                .build_ptr_to_int(right, self.module.context.i64_type(), "right_ptr_int")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            return Ok(self
+                .builder
+                .build_int_compare(inkwell::IntPredicate::EQ, left_int, right_int, "ptr_eq")
+                .map_err(|error| BackendError::Llvm(error.to_string()))?
+                .into());
+        }
         if matches!(ty, Type::F32 | Type::F64) {
             let lhs = self
                 .lower_operand_with_type(lhs, Some(ty))?
@@ -291,6 +312,61 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .build_int_compare(IntPredicate::UGE, index, len, "index_oob")
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
         self.build_checked_trap(out_of_bounds, message)
+    }
+
+    pub(super) fn lower_slice_from_ptr(
+        &mut self,
+        ty: &Type,
+        ptr: &Operand,
+        len: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        if !matches!(ty, Type::Slice { .. }) {
+            return Err(BackendError::InvalidMir(
+                "pointer-to-slice result must be a slice".to_string(),
+            ));
+        }
+        let pointer_ty = operand_type(self.function, ptr, self.module.mir)?;
+        if !matches!(pointer_ty, Type::UnknownArray { .. }) {
+            return Err(BackendError::InvalidMir(
+                "pointer-to-slice source must be an unknown-length array".to_string(),
+            ));
+        }
+        let pointer = self
+            .lower_operand_with_type(ptr, Some(&pointer_ty))?
+            .into_pointer_value();
+        let length = self
+            .lower_operand_with_type(len, Some(&Type::U64))?
+            .into_int_value();
+        let nonempty = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                length,
+                length.get_type().const_zero(),
+                "slice_nonempty",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let null_pointer = self
+            .builder
+            .build_is_null(pointer, "slice_null_pointer")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let invalid = self
+            .builder
+            .build_and(nonempty, null_pointer, "slice_null_nonempty")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.build_checked_trap(invalid, "non-empty slice requires a non-null pointer")?;
+        let slice_ty = self.module.lower_basic_type(ty)?.into_struct_type();
+        let value = self
+            .builder
+            .build_insert_value(slice_ty.get_undef(), length, 0, "slice_insert_len")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_struct_value();
+        let value = self
+            .builder
+            .build_insert_value(value, pointer, 1, "slice_insert_ptr")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into_struct_value();
+        Ok(value.into())
     }
 
     pub(super) fn lower_slice_range(
@@ -1028,7 +1104,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
     pub(super) fn build_checked_trap(
         &mut self,
         condition: IntValue<'ctx>,
-        _message: &str,
+        message: &str,
     ) -> Result<(), BackendError> {
         let trap_block = self
             .module
@@ -1042,14 +1118,26 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .build_conditional_branch(condition, trap_block, continue_block)
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
         self.builder.position_at_end(trap_block);
-        let trap = self.module.get_or_declare_trap();
-        self.builder
-            .build_call(trap, &[], "trap")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.emit_checked_failure(message)?;
+        self.builder.position_at_end(continue_block);
+        Ok(())
+    }
+
+    pub(super) fn emit_checked_failure(&self, message: &str) -> Result<(), BackendError> {
+        let source = self.current_source_span.and_then(|span| {
+            let file = self.function.source.as_ref()?;
+            file.text.get(..span.start)?;
+            Some(file.display_span(span))
+        });
+        let location = source.as_deref().unwrap_or("<source unavailable>");
+        self.assert_text(&format!(
+            "{location}: checked operation failed in {}: {message}\n",
+            self.function.name
+        ))?;
+        self.assert_terminate()?;
         self.builder
             .build_unreachable()
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        self.builder.position_at_end(continue_block);
         Ok(())
     }
 }

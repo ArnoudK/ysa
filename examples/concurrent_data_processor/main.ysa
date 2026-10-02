@@ -2,5 +2,5 @@ std :: @import("std")
 processor :: @import("./processor.ysa")
 
 pub main :: proc() i32 {
-    return processor.run(std.io.sync(), std.mem.c_allocator)
+    return processor.run(std.io.sync(), std.mem.default_allocator())
 }

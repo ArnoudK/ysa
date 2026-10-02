@@ -151,6 +151,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             }
             locals.push(alloca);
         }
+        let gc_roots = Self::create_gc_roots(module, function, &entry_builder, &locals)?;
         for (index, param) in llvm_function
             .get_param_iter()
             .take(function.param_count)
@@ -192,24 +193,28 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             module,
             builder: &module.builder,
             function,
+            current_source_span: None,
             llvm_function,
             debug_scope,
             lexical_blocks,
             blocks,
             gc_allocator,
             locals,
+            gc_roots,
         })
     }
 
     pub(super) fn lower(&mut self) -> Result<(), BackendError> {
         for block in &self.function.blocks {
+            self.current_source_span = None;
             let llvm_block = self.block(block.id)?;
             self.builder.position_at_end(llvm_block);
             // The module builder is reused across every function. A block without a
             // source-bearing statement (for example, an ordered-match goto node) must
             // not inherit the previous block's or previous function's debug scope.
             self.builder.unset_current_debug_location();
-            for statement in &block.statements {
+            for (statement_index, statement) in block.statements.iter().enumerate() {
+                self.set_gc_roots_for_statement(block.id.0 as usize, statement_index)?;
                 self.lower_statement(statement)?;
             }
             if self
@@ -218,6 +223,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 .and_then(inkwell::basic_block::BasicBlock::get_terminator)
                 .is_none()
             {
+                self.set_gc_roots_for_terminator(block.id.0 as usize)?;
                 self.lower_terminator(&block.terminator)?;
             }
         }
@@ -233,6 +239,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 Some(source.span)
             }
         };
+        self.current_source_span = source;
         self.lower_statement_inner(statement)
             .map_err(|error| match source {
                 Some(span) => BackendError::Located {
@@ -318,15 +325,18 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
     }
 
     fn lower_terminator(&mut self, terminator: &Terminator) -> Result<(), BackendError> {
-        match terminator {
+        self.current_source_span = match terminator {
             Terminator::Return {
                 source: Some(source),
                 ..
             }
             | Terminator::Switch { source, .. }
-            | Terminator::Unreachable { source } => self.set_debug_location(source.span),
-            Terminator::Return { source: None, .. } | Terminator::Goto { .. } => {}
-        }
+            | Terminator::Unreachable { source } => {
+                self.set_debug_location(source.span);
+                Some(source.span)
+            }
+            Terminator::Return { source: None, .. } | Terminator::Goto { .. } => None,
+        };
         match terminator {
             Terminator::Unreachable { .. } => {
                 self.builder
@@ -339,12 +349,14 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             } => {
                 let value =
                     self.lower_operand_with_type(value, Some(&self.function.return_type))?;
+                self.pop_gc_roots()?;
                 self.builder
                     .build_return(Some(&value))
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;
                 Ok(())
             }
             Terminator::Return { value: None, .. } => {
+                self.pop_gc_roots()?;
                 self.builder
                     .build_return(None)
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;

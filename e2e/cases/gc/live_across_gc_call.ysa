@@ -5,8 +5,8 @@ pub bump :: proc() i32 {
 
 pub main :: proc() i32 {
     @withGC()
-    single :: @createGC().allocator().create(i32)
-    single^ = 41
+    single :: @createGC().allocator().alloc(i32, 1) catch |_| { return 1 }
+    single[0] = 41
     extra :: bump()
-    return single^ + extra
+    return single[0] + extra
 }

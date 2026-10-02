@@ -1,14 +1,10 @@
 use ysa_sema::Type;
 
-use std::collections::HashSet;
-
 use ysa_diagnostics::Span;
 use ysa_mir::{FunctionId, FunctionLiveness};
 use ysa_sema::AllocatorKind;
 
-use crate::types::{
-    RuntimeAllocationId, RuntimeError, RuntimeFrameId, RuntimePointer, RuntimeValue,
-};
+use crate::types::{RuntimeAllocationId, RuntimeError, RuntimeFrameId, RuntimeValue};
 
 pub(crate) type RuntimeLocals = Vec<Option<RuntimeValue>>;
 
@@ -120,10 +116,6 @@ impl RuntimeState {
         Ok(())
     }
 
-    pub(crate) fn collect_garbage(&mut self) -> usize {
-        self.heap.collect_garbage(&self.frames)
-    }
-
     pub(crate) fn set_statement_liveness(
         &mut self,
         frame_id: RuntimeFrameId,
@@ -224,29 +216,6 @@ impl RuntimeHeap {
         Some(id)
     }
 
-    pub(crate) fn collect_garbage(&mut self, frames: &[RuntimeFrame]) -> usize {
-        let mut reachable = HashSet::new();
-        for frame in frames {
-            for (value, live) in frame.locals.iter().zip(&frame.live_locals) {
-                if *live && let Some(value) = value {
-                    self.mark_value(value, &mut reachable);
-                }
-            }
-        }
-        let before = self.live_allocation_count();
-        for (index, allocation) in self.allocations.iter_mut().enumerate() {
-            let Some(record) = allocation else {
-                continue;
-            };
-            let allocation_id = RuntimeAllocationId(index as u64);
-            if matches!(record.allocator, AllocatorKind::Gc) && !reachable.contains(&allocation_id)
-            {
-                *allocation = None;
-            }
-        }
-        before.saturating_sub(self.live_allocation_count())
-    }
-
     pub(crate) fn free_c_allocation(
         &mut self,
         allocation: RuntimeAllocationId,
@@ -297,70 +266,5 @@ impl RuntimeHeap {
             ));
         }
         Ok(record.elements.clone())
-    }
-
-    fn mark_value(&self, value: &RuntimeValue, reachable: &mut HashSet<RuntimeAllocationId>) {
-        match value {
-            RuntimeValue::Int(_)
-            | RuntimeValue::F32(_)
-            | RuntimeValue::F64(_)
-            | RuntimeValue::Bool(_)
-            | RuntimeValue::Allocator(_)
-            | RuntimeValue::Null
-            | RuntimeValue::ProcRef(_)
-            | RuntimeValue::Closure { .. }
-            | RuntimeValue::ProtocolObject { .. }
-            | RuntimeValue::Gc
-            | RuntimeValue::String(_)
-            | RuntimeValue::Unit
-            // Unions hold scalar plain data only; no traced edges.
-            | RuntimeValue::Union { .. }
-            | RuntimeValue::Pointer(
-                RuntimePointer::Dangling
-                | RuntimePointer::String { .. }
-                | RuntimePointer::Frame { .. },
-            ) => {}
-            RuntimeValue::Struct(fields) => {
-                for field in fields {
-                    self.mark_value(field, reachable);
-                }
-            }
-            RuntimeValue::Option(value) => {
-                if let Some(value) = value {
-                    self.mark_value(value, reachable);
-                }
-            }
-            RuntimeValue::Slice(slice) => {
-                if let Some(allocation) = slice.allocation {
-                    self.mark_allocation(allocation, reachable);
-                }
-            }
-            RuntimeValue::Pointer(RuntimePointer::Heap { allocation, .. }) => {
-                self.mark_allocation(*allocation, reachable);
-            }
-        }
-    }
-
-    fn mark_allocation(
-        &self,
-        allocation: RuntimeAllocationId,
-        reachable: &mut HashSet<RuntimeAllocationId>,
-    ) {
-        if !reachable.insert(allocation) {
-            return;
-        }
-        let Some(allocation) = self.allocation(allocation) else {
-            return;
-        };
-        if !matches!(allocation.allocator, AllocatorKind::Gc) {
-            return;
-        }
-        for element in &allocation.elements {
-            self.mark_value(element, reachable);
-        }
-    }
-
-    fn live_allocation_count(&self) -> usize {
-        self.allocations.iter().flatten().count()
     }
 }
