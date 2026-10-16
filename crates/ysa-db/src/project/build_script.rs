@@ -178,7 +178,7 @@ pub(crate) fn evaluate_build_graph(
 
     let (root_syntax, root_declared) = &module_entries[root_index];
     let (proc_syntax, proc_head) = build_entry(root_syntax, root_declared, script_path)?;
-    validate_build_entry(
+    let target_type = validate_build_entry(
         db,
         root_source,
         proc_head.decl_id,
@@ -187,7 +187,10 @@ pub(crate) fn evaluate_build_graph(
     )?;
 
     let arguments = vec![ComptimeValue::StructValue(vec![
-        ("target".to_string(), target_enum_value(target)?),
+        (
+            "target".to_string(),
+            target_enum_value(target, target_type)?,
+        ),
         (
             "profile".to_string(),
             ComptimeValue::String("dev".to_string()),
@@ -238,7 +241,7 @@ fn validate_build_entry(
     decl_id: ysa_sema::DeclId,
     span: Span,
     script_path: &Path,
-) -> Result<(), ProjectError> {
+) -> Result<ysa_sema::AggregateType, ProjectError> {
     let typed = crate::program_graph::build_program_graph(db, root_source, Some(decl_id));
     let diagnostics = typed
         .modules
@@ -288,7 +291,30 @@ fn validate_build_entry(
         ));
     }
 
-    Ok(())
+    typed
+        .modules
+        .iter()
+        .flat_map(|module| &module.typed.module.decls)
+        .find_map(|decl| {
+            let ysa_sema::Decl::Struct(item) = decl else {
+                return None;
+            };
+            let aggregate = ysa_sema::AggregateType {
+                decl_id: item.decl_id,
+                module_key: Some(item.canonical_path.module.clone()),
+                generated_identity: item.generated_identity.clone(),
+                name: item.name.clone().into(),
+            };
+            is_build_type(&ysa_sema::Type::Aggregate(aggregate.clone()), "Target")
+                .then_some(aggregate)
+        })
+        .ok_or_else(|| {
+            build_script_error(
+                script_path,
+                span,
+                "compiler could not resolve `std.build.Target`".into(),
+            )
+        })
 }
 
 fn is_build_type(ty: &ysa_sema::Type, name: &str) -> bool {
@@ -339,7 +365,10 @@ fn check_build_graph(
     Ok(graph)
 }
 
-fn target_enum_value(target: Target) -> Result<ComptimeValue, ProjectError> {
+fn target_enum_value(
+    target: Target,
+    tag: ysa_sema::AggregateType,
+) -> Result<ComptimeValue, ProjectError> {
     let name = match target.config_name() {
         "x86_64-linux" => "x86_64_linux",
         "aarch64-linux" => "aarch64_linux",
@@ -351,7 +380,7 @@ fn target_enum_value(target: Target) -> Result<ComptimeValue, ProjectError> {
         }
     };
     Ok(ComptimeValue::Variant {
-        type_name: Some("Target".to_string()),
+        tag,
         name: name.to_string(),
         payload: None,
     })

@@ -2,8 +2,8 @@
 use super::protocol::eval_protocol_call_rvalue;
 use super::rvalue::invalid_rvalue_category;
 use super::{eval_operand, execute_function, runtime_effective_type};
-use crate::heap::RuntimeState;
 use crate::place::coerce_runtime_value;
+use crate::state::RuntimeState;
 use crate::types::{RuntimeError, RuntimeFrameId, RuntimeValue};
 use ysa_mir::{MirModule, Rvalue};
 use ysa_sema::Type;
@@ -45,7 +45,7 @@ fn eval_direct_call_rvalue(
     };
     let function_id = match callee {
         ysa_mir::CallTarget::Function(id) => *id,
-        ysa_mir::CallTarget::Extern(symbol) => {
+        ysa_mir::CallTarget::Extern { symbol, .. } => {
             return Err(RuntimeError::message(
                 format!("runtime cannot execute extern function `{symbol}`"),
                 module.source_path.clone(),

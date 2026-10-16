@@ -20,7 +20,15 @@ impl Analyzer {
     ) -> Expr {
         let inner = self.analyze_expr(expr, ctx, env);
         let (ty, const_value) = if let Some(Value::Int(value)) = inner.const_value {
-            (Type::ConstInt, Some(Value::Int(-value)))
+            if let Ok(value) = crate::integer::binary(&inner.ty, crate::BinaryOp::Sub, 0, value) {
+                (inner.ty, Some(Value::Int(value)))
+            } else {
+                self.diagnostics
+                    .push(Diagnostic::const_int_operation_overflow_or_invalid(Some(
+                        *span,
+                    )));
+                (Type::Unknown, None)
+            }
         } else {
             self.diagnostics
                 .push(Diagnostic::invalid_unary_negation(Some(*span)));
@@ -149,7 +157,7 @@ impl Analyzer {
                 }
                 None
             };
-            let const_value = tag_const_value(&tag.name, &field_name.name, value.as_deref());
+            let const_value = tag_const_value(tag, &field_name.name, value.as_deref());
             return self.finish_expr(Expr {
                 expr_id,
                 span: *span,

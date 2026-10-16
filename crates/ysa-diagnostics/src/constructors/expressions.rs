@@ -154,7 +154,6 @@ impl Diagnostic {
         )
     }
 
-    /// Creates a structured diagnostic for allocator policy needs context.
     #[must_use]
     /// Creates a structured diagnostic for unknown inferred member.
     pub fn unknown_inferred_member(member: impl Into<String>, span: Option<Span>) -> Self {

@@ -1,6 +1,6 @@
 use ysa_sema::sema_visit::{SemaVisitor, walk_expr, walk_stmt};
 
-use super::{AllocatorKind, Block, Expr, ExprKind, FunctionIds, RuntimeProc, Stmt};
+use super::{Block, Expr, ExprKind, FunctionIds, RuntimeProc, Stmt};
 
 pub(super) fn collect_gc_enabled_procs(
     procs: &[RuntimeProc<'_>],
@@ -29,19 +29,14 @@ pub(super) fn collect_gc_enabled_procs(
 }
 
 fn proc_uses_gc_directly(proc: &ysa_sema::ProcDecl) -> bool {
-    proc.params
-        .iter()
-        .any(|param| param.binding.ty.uses_gc_managed_refs())
-        || proc.return_type.uses_gc_managed_refs()
-        || block_uses_gc_directly(&proc.body)
+    block_uses_gc_directly(&proc.body)
 }
 
 fn block_uses_gc_directly(block: &Block) -> bool {
-    block_has_expr(block, |expr| {
-        expr.ty.uses_gc_managed_refs()
-            || matches!(&expr.kind, ExprKind::Call(callee, args)
-                if builtin_call_uses_gc_directly(callee, args))
-    })
+    block_has_expr(
+        block,
+        |expr| matches!(&expr.kind, ExprKind::Call(callee, _) if builtin_call_uses_gc_directly(callee)),
+    )
 }
 
 fn block_calls_gc_enabled(block: &Block, function_ids: &FunctionIds, gc_enabled: &[bool]) -> bool {
@@ -99,21 +94,15 @@ impl<'a, F: FnMut(&Expr) -> bool> SemaVisitor<'a> for ExprSearch<F> {
     }
 }
 
-fn builtin_call_uses_gc_directly(callee: &Expr, args: &[Expr]) -> bool {
+fn builtin_call_uses_gc_directly(callee: &Expr) -> bool {
     let ExprKind::Builtin(kind) = &callee.kind else {
         return false;
     };
-    match kind {
+    matches!(
+        kind,
         ysa_syntax::BuiltinKind::WithGc
-        | ysa_syntax::BuiltinKind::CreateGc
-        | ysa_syntax::BuiltinKind::GcSpawn
-        | ysa_syntax::BuiltinKind::GcJoin => true,
-        ysa_syntax::BuiltinKind::AllocatorCreate
-        | ysa_syntax::BuiltinKind::AllocatorAlloc
-        | ysa_syntax::BuiltinKind::AllocatorRealloc => args
-            .first()
-            .and_then(|allocator| allocator.const_value.as_ref())
-            .is_some_and(|value| matches!(value, ysa_sema::Value::Allocator(AllocatorKind::Gc))),
-        _ => false,
-    }
+            | ysa_syntax::BuiltinKind::CreateGc
+            | ysa_syntax::BuiltinKind::GcSpawn
+            | ysa_syntax::BuiltinKind::GcJoin
+    )
 }

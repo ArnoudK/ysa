@@ -3,7 +3,7 @@
 `ysa-backend-llvm` is the only compiler crate that uses LLVM or Inkwell. It
 accepts validated MIR and emits LLVM IR or an object file.
 
-The native targets are Linux x86_64 and AArch64. The workspace uses LLVM 22
+The native targets are Linux x86_64 and AArch64. The workspace uses LLVM 23
 through Inkwell. `ysa-target` supplies target triples and pointer sizes.
 
 ## Lowering
@@ -36,19 +36,20 @@ required tools produce a clear build error.
 
 ## Garbage Collection
 
-GC-enabled procedures use LLVM statepoints. The final native image contains
-stack maps for exact root discovery.
-
-The optimizer runs before statepoint rewriting. This order lets LLVM compute
-roots from the final SSA graph.
+GC-enabled procedures register typed root slots in stack-owned frames.
+Generated tracers visit live reference fields. The collector does not scan
+integers or byte storage for possible addresses.
+LLVM inserts cooperative polls before optimizing loop control flow.
 
 The runtime registers each managed thread. Native-call transitions publish
 exact roots and leave managed execution. The collector uses short initial and
 final stops while concurrent marking runs between them.
 
 Heap GC loads, stores, and bulk operations use atomic edges and an insertion
-barrier. Native externs reject GC references unless `.gc_unsafe` permits a
-borrow for that dynamic call.
+barrier. Explicit atomic pointer writes also publish through this barrier.
+Pointer types do not encode allocator ownership. `.gc_unsafe` permits a managed
+borrow for one native call and pauses collection; native code must not retain
+that storage.
 
 The backend must not introduce undefined behavior for safe YSA operations. FFI
 is the only boundary that can depend on external memory and concurrency rules.

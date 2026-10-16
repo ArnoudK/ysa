@@ -1,6 +1,6 @@
 use super::Required;
 use crate::{CallTarget, FunctionId, Operand, Rvalue, Statement, lower_to_mir};
-use ysa_sema::{ModuleKey, analyze, analyze_with_module_key};
+use ysa_sema::{ModuleKey, RecursionContract, analyze, analyze_with_module_key};
 use ysa_syntax::parse;
 
 #[test]
@@ -41,36 +41,49 @@ fn lowers_direct_proc_calls() {
 
 #[test]
 fn lowers_extern_proc_calls_to_symbol_name() {
-    let source = r#"
-        abs :: @extern(.c, "abs", proc(value: i32) i32)
+    for (option, contract) in [
+        ("", RecursionContract::Unknown),
+        (", .non_recursive", RecursionContract::NonRecursive),
+    ] {
+        let source = format!(
+            r#"
+        abs :: @extern(.c, "abs", proc(value: i32) i32{option})
 
-        main :: proc() i32 {
+        main :: proc() i32 {{
             result : i32 : abs(-7)
             return result
-        }
-    "#;
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-    let block = &mir.functions[0].blocks[0];
+        }}
+    "#
+        );
+        let parsed = parse(&source);
+        let analysis = analyze(&parsed.module);
+        let mir = lower_to_mir(&analysis.module).required();
+        let block = &mir.functions[0].blocks[0];
 
-    let Statement::Assign { value, .. } = &block.statements[0] else {
-        panic!("expected call assignment");
-    };
-    let Rvalue::Call {
-        callee,
-        abi,
-        safepoint,
-        args,
-        ..
-    } = value
-    else {
-        panic!("expected call rvalue");
-    };
-    assert_eq!(*callee, CallTarget::Extern("abs".to_string()));
-    assert_eq!(*abi, crate::CallAbi::NativeC);
-    assert!(!safepoint);
-    assert_eq!(args.as_slice(), &[Operand::Const(crate::Constant::Int(-7))]);
+        let Statement::Assign { value, .. } = &block.statements[0] else {
+            panic!("expected call assignment");
+        };
+        let Rvalue::Call {
+            callee,
+            abi,
+            safepoint,
+            args,
+            ..
+        } = value
+        else {
+            panic!("expected call rvalue");
+        };
+        assert_eq!(
+            *callee,
+            CallTarget::Extern {
+                symbol: "abs".to_string(),
+                contract,
+            }
+        );
+        assert_eq!(*abi, crate::CallAbi::NativeC);
+        assert!(!safepoint);
+        assert_eq!(args.as_slice(), &[Operand::Const(crate::Constant::Int(-7))]);
+    }
 }
 
 #[test]
@@ -147,7 +160,7 @@ fn lowers_generated_struct_methods_with_anonymous_struct_members() {
         ArrayList :: comptime proc(T: type) type {
             return struct {
                 size : u64,
-                items : [](.c_alloc)mut T,
+                items : []mut T,
                 set_first :: proc(self: ^mut ArrayList(T), value: T) void {
                     self^.items[0] = value
                 }

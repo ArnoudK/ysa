@@ -128,7 +128,7 @@ mod tests {
             "crates/ysa-alloc-runtime/src/allocation.rs",
             "crates/ysa-alloc-runtime/src/ffi.rs",
             "crates/ysa-backend-llvm/src/function_lowerer.rs",
-            "crates/ysa-backend-llvm/src/function_lowerer_alloc.rs",
+            "crates/ysa-backend-llvm/src/function_lowerer_memory.rs",
             "crates/ysa-backend-llvm/src/function_lowerer_values.rs",
             "crates/ysa-backend-llvm/src/function_lowerer_rvalue.rs",
             "crates/ysa-backend-llvm/src/function_lowerer_ops.rs",

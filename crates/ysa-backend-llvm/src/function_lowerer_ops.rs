@@ -267,10 +267,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 self.check_index_bounds(index, len_value, "fixed array index out of bounds")?;
                 let array_value = self.lower_operand_with_type(slice, Some(&slice_ty))?;
                 let array_ty = self.module.lower_basic_type(&slice_ty)?;
-                let array_slot = self
-                    .builder
-                    .build_alloca(array_ty, "array_index_slot")
-                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
+                let array_slot = self.entry_alloca(array_ty, "array_index_slot")?;
                 self.builder
                     .build_store(array_slot, array_value)
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;
@@ -467,21 +464,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                     element: target_element,
                     zero_terminated: target_zero_terminated,
                     mutable: target_mutable,
-                    gc_managed: target_gc_managed,
-                    allocator: target_allocator,
                 },
                 Type::Slice {
                     element: actual_element,
                     zero_terminated: actual_zero_terminated,
                     mutable: actual_mutable,
-                    gc_managed: actual_gc_managed,
-                    allocator: actual_allocator,
                 },
             ) if target_zero_terminated == actual_zero_terminated
                 && (!*target_mutable || *actual_mutable)
-                && target_gc_managed == actual_gc_managed
-                && target_allocator
-                    .is_none_or(|allocator| Some(allocator) == *actual_allocator)
                 && target_element == actual_element =>
             {
                 let slice = self

@@ -1,16 +1,15 @@
 use inkwell::{
-    AddressSpace, IntPredicate,
+    AddressSpace,
     basic_block::BasicBlock,
     context::Context,
     types::BasicTypeEnum,
-    values::{BasicValueEnum, IntValue, PointerValue, StructValue},
+    values::{BasicValueEnum, IntValue, PointerValue},
 };
 use ysa_mir::{BasicBlockId, Constant, Operand, Place, PlaceIndex, PlaceProjections, Projection};
-use ysa_sema::{AllocatorKind, Type};
+use ysa_sema::Type;
 
 use super::{
-    BackendError, FunctionLowerer, allocator_tag, display_type, place_type_from_locals,
-    projected_field_type,
+    BackendError, FunctionLowerer, display_type, place_type_from_locals, projected_field_type,
 };
 
 fn is_noop_load_coercion(actual: &Type, expected: &Type) -> bool {
@@ -19,35 +18,22 @@ fn is_noop_load_coercion(actual: &Type, expected: &Type) -> bool {
             Type::Pointer {
                 pointee: actual_pointee,
                 mutable: actual_mutable,
-                gc_managed: actual_gc,
-                allocator: actual_allocator,
             },
             Type::Pointer {
                 pointee: expected_pointee,
                 mutable: expected_mutable,
-                gc_managed: expected_gc,
-                allocator: expected_allocator,
             },
-        ) => {
-            actual_pointee == expected_pointee
-                && actual_gc == expected_gc
-                && (!expected_mutable || *actual_mutable)
-                && (expected_allocator.is_none() || expected_allocator == actual_allocator)
-        }
+        ) => actual_pointee == expected_pointee && (!expected_mutable || *actual_mutable),
         (
             Type::Slice {
                 element: actual_element,
                 zero_terminated: actual_zero_terminated,
                 mutable: actual_mutable,
-                gc_managed: actual_gc,
-                allocator: actual_allocator,
             },
             Type::Slice {
                 element: expected_element,
                 zero_terminated: expected_zero_terminated,
                 mutable: expected_mutable,
-                gc_managed: expected_gc,
-                allocator: expected_allocator,
             },
         )
         | (
@@ -55,22 +41,16 @@ fn is_noop_load_coercion(actual: &Type, expected: &Type) -> bool {
                 element: actual_element,
                 zero_terminated: actual_zero_terminated,
                 mutable: actual_mutable,
-                gc_managed: actual_gc,
-                allocator: actual_allocator,
             },
             Type::UnknownArray {
                 element: expected_element,
                 zero_terminated: expected_zero_terminated,
                 mutable: expected_mutable,
-                gc_managed: expected_gc,
-                allocator: expected_allocator,
             },
         ) => {
             actual_element == expected_element
                 && actual_zero_terminated == expected_zero_terminated
-                && actual_gc == expected_gc
                 && (!expected_mutable || *actual_mutable)
-                && (expected_allocator.is_none() || expected_allocator == actual_allocator)
         }
         _ => false,
     }
@@ -106,35 +86,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 .const_int(u64::from(*value), false)
                 .into()),
             Constant::String(value) => self.lower_string_constant(value),
-            Constant::Allocator(kind) => {
-                let allocator_ty = self.module.allocator_struct_type();
-                let mut aggregate = allocator_ty.get_undef();
-                aggregate = self
-                    .builder
-                    .build_insert_value(
-                        aggregate,
-                        self.context()
-                            .i8_type()
-                            .const_int(allocator_tag(*kind), false),
-                        0,
-                        "alloc_kind",
-                    )
-                    .map_err(|error| BackendError::Llvm(error.to_string()))?
-                    .into_struct_value();
-                aggregate = self
-                    .builder
-                    .build_insert_value(
-                        aggregate,
-                        self.context()
-                            .ptr_type(AddressSpace::default())
-                            .const_zero(),
-                        1,
-                        "alloc_state",
-                    )
-                    .map_err(|error| BackendError::Llvm(error.to_string()))?
-                    .into_struct_value();
-                Ok(aggregate.into())
-            }
             Constant::Null(ty) => {
                 let value_ty = self.module.lower_basic_type(ty)?;
                 match value_ty {
@@ -257,7 +208,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 ))),
             },
             Constant::String(_) => self.lower_constant(constant, Some(&Type::String)),
-            Constant::Allocator(_) => self.lower_constant(constant, Some(&Type::Allocator)),
             Constant::Null(_) | Constant::ProcRef { .. } => self.lower_constant(constant, None),
         }
     }
@@ -550,44 +500,5 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 )?
                 .into_int_value()),
         }
-    }
-
-    pub(super) fn assert_allocator_matches(
-        &mut self,
-        allocator_value: &Operand,
-        expected: AllocatorKind,
-    ) -> Result<StructValue<'ctx>, BackendError> {
-        let allocator = self
-            .lower_operand_with_type(allocator_value, Some(&Type::Allocator))?
-            .into_struct_value();
-        let kind = self
-            .builder
-            .build_extract_value(allocator, 0, "allocator_kind")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?
-            .into_int_value();
-        let expected = self
-            .context()
-            .i8_type()
-            .const_int(allocator_tag(expected), false);
-        let mismatch = self
-            .builder
-            .build_int_compare(IntPredicate::NE, kind, expected, "allocator_kind_mismatch")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        self.build_checked_trap(mismatch, "allocator kind mismatch")?;
-        Ok(allocator)
-    }
-
-    pub(super) fn lower_gc_allocator_state(
-        &mut self,
-        allocator_value: &Operand,
-        expected: AllocatorKind,
-    ) -> Result<PointerValue<'ctx>, BackendError> {
-        let allocator = self.assert_allocator_matches(allocator_value, expected)?;
-        let state = self
-            .builder
-            .build_extract_value(allocator, 1, "allocator_state")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?
-            .into_pointer_value();
-        Ok(state)
     }
 }

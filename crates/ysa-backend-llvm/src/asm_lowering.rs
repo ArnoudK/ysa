@@ -1,16 +1,14 @@
 //! Inline-assembly lowering for the LLVM backend.
 
 use inkwell::{
-    IntPredicate,
+    AddressSpace, IntPredicate,
     types::{BasicMetadataTypeEnum, BasicTypeEnum},
     values::{BasicMetadataValueEnum, BasicValueEnum, IntValue},
 };
 use ysa_mir::{MirAsmDirection, MirAsmOperand, Place};
 use ysa_sema::Type;
 
-use super::{
-    AttributeLoc, BackendError, FunctionLowerer, TargetArch, gc_address_space, operand_type,
-};
+use super::{AttributeLoc, BackendError, FunctionLowerer, TargetArch, operand_type};
 
 /// Returns whether `name` is a pointer-width general-purpose register on `arch`.
 fn is_valid_register(arch: TargetArch, name: &str) -> bool {
@@ -311,12 +309,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;
             return Ok(flag.into());
         }
-        if let Type::Pointer { gc_managed, .. } | Type::UnknownArray { gc_managed, .. } = ty {
+        if let Type::Pointer { .. } | Type::UnknownArray { .. } = ty {
             let pointer = self
                 .builder
                 .build_int_to_ptr(
                     bits,
-                    self.module.context.ptr_type(gc_address_space(*gc_managed)),
+                    self.module.context.ptr_type(AddressSpace::default()),
                     "asm_int_ptr",
                 )
                 .map_err(|error| BackendError::Llvm(error.to_string()))?;

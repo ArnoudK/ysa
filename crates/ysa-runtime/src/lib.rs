@@ -2,8 +2,9 @@
 
 mod arithmetic;
 mod eval;
-mod heap;
 mod place;
+mod sequence;
+mod state;
 mod types;
 mod union;
 

@@ -20,13 +20,8 @@ finish :: proc(
     queue: ^mut ring.Ring,
     null_fd: i32,
     zero_fd: i32,
-    alloc: RawAllocator,
-    message: []mut u8,
-    output: []mut u8,
     code: i32,
 ) i32 {
-    alloc.free(message)
-    alloc.free(output)
     _ = file.close(null_fd)
     _ = file.close(zero_fd)
     return fail(queue, code)
@@ -118,22 +113,23 @@ pub run :: proc() i32 {
         false => {
         }
     }
-    alloc :: @createAlloc(.c_alloc)
-    message :: alloc.alloc(u8, 4)
-    output :: alloc.alloc(u8, 4)
+    message_array : mut [4]u8 = @splat([4]u8, 0)
+    message :: @sliceFromPtr(@ptrCast([*]mut u8, ^message_array[0]), 4)
+    output_array : mut [4]u8 = @splat([4]u8, 0)
+    output :: @sliceFromPtr(@ptrCast([*]mut u8, ^output_array[0]), 4)
     message[0] = 49
     message[1] = 50
     message[2] = 51
     message[3] = 52
     current_offset : u64 = @intCast(u64, 9223372036854775807) + @intCast(u64, 9223372036854775807) + 1
     written := queue.write(null_fd, message, current_offset, 2002) catch |_| {
-    return finish(^queue, null_fd, zero_fd, alloc, message, output, 15)
+    return finish(^queue, null_fd, zero_fd, 15)
 }
     match written.user_data == 2002 {
         true => {
         }
         false => {
-            return finish(^queue, null_fd, zero_fd, alloc, message, output, 16)
+            return finish(^queue, null_fd, zero_fd, 16)
         }
     }
     match written.result {
@@ -142,12 +138,12 @@ pub run :: proc() i32 {
                 true => {
                 }
                 false => {
-                    return finish(^queue, null_fd, zero_fd, alloc, message, output, 17)
+                    return finish(^queue, null_fd, zero_fd, 17)
                 }
             }
         }
         .failure |_| => {
-            return finish(^queue, null_fd, zero_fd, alloc, message, output, 18)
+            return finish(^queue, null_fd, zero_fd, 18)
         }
     }
     output[0] = 1
@@ -155,13 +151,13 @@ pub run :: proc() i32 {
     output[2] = 1
     output[3] = 1
     read := queue.read(zero_fd, output, current_offset, 2003) catch |_| {
-    return finish(^queue, null_fd, zero_fd, alloc, message, output, 19)
+    return finish(^queue, null_fd, zero_fd, 19)
 }
     match read.user_data == 2003 {
         true => {
         }
         false => {
-            return finish(^queue, null_fd, zero_fd, alloc, message, output, 20)
+            return finish(^queue, null_fd, zero_fd, 20)
         }
     }
     match read.result {
@@ -170,12 +166,12 @@ pub run :: proc() i32 {
                 true => {
                 }
                 false => {
-                    return finish(^queue, null_fd, zero_fd, alloc, message, output, 21)
+                    return finish(^queue, null_fd, zero_fd, 21)
                 }
             }
         }
         .failure |_| => {
-            return finish(^queue, null_fd, zero_fd, alloc, message, output, 22)
+            return finish(^queue, null_fd, zero_fd, 22)
         }
     }
     index : u64 = 0
@@ -184,13 +180,11 @@ pub run :: proc() i32 {
             true => {
             }
             false => {
-                return finish(^queue, null_fd, zero_fd, alloc, message, output, 23)
+                return finish(^queue, null_fd, zero_fd, 23)
             }
         }
         index = index + 1
     }
-    alloc.free(message)
-    alloc.free(output)
     _ = file.close(null_fd)
     _ = file.close(zero_fd)
     queue.deinit() catch |_| {

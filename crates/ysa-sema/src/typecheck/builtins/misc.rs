@@ -1,8 +1,8 @@
 //! Miscellaneous builtins: links, layout, closures, this, imports.
 
 use super::{
-    AggregateType, AllocatorKind, Arc, BuiltinKind, CanonicalPath, ContainerId, DeclHead,
-    Diagnostic, Expr, ExprAnalysisCtx, ExprKind, ResolvedKind, ResolvedName, Span, Type, Value,
+    AggregateType, Arc, BuiltinKind, CanonicalPath, ContainerId, DeclHead, Diagnostic, Expr,
+    ExprAnalysisCtx, ExprKind, ResolvedKind, ResolvedName, Span, Type, Value,
     resolve_import_target, types_compatible_with_value,
 };
 
@@ -36,6 +36,41 @@ pub(crate) fn evaluate_assert_builtin(
         ));
     }
     (Type::Unit, None, None)
+}
+
+pub(crate) fn evaluate_splat_builtin(
+    span: Span,
+    args: &[Expr],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let [array, value] = args else {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@splat",
+            "a fixed-array type and an element value",
+            Some(span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    let Some(Value::Type(ty @ Type::FixedArray { element, .. })) = &array.const_value else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@splat",
+            "a fixed-array type as its first argument",
+            Some(array.span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    if !types_compatible_with_value(element, &value.ty, value.const_value.as_ref()) {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@splat",
+            format!(
+                "an element of type `{}`, got `{}`",
+                element.display(),
+                value.ty.display()
+            ),
+            Some(value.span),
+        ));
+    }
+    (ty.clone(), None, None)
 }
 
 pub(crate) fn reject_global_asm(
@@ -111,8 +146,6 @@ pub(crate) fn evaluate_layout_builtin(
                 element: Arc::new(Type::U8),
                 zero_terminated: false,
                 mutable: false,
-                gc_managed: false,
-                allocator: None,
             },
             None,
             None,
@@ -235,22 +268,15 @@ pub(crate) fn evaluate_closure_builtin(
         ));
         return (Type::Unknown, None, None);
     };
-    let Type::Pointer {
-        gc_managed: false,
-        allocator,
-        ..
-    } = &args[1].ty
-    else {
+    let Type::Pointer { .. } = &args[1].ty else {
         diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
             "@closure",
-            "a non-GC environment pointer as its second argument",
+            "an environment pointer as its second argument",
             Some(args[1].span),
         ));
         return (Type::Unknown, None, None);
     };
-    if matches!(allocator, Some(AllocatorKind::Stack))
-        || (allocator.is_none() && matches!(args[1].kind, ExprKind::AddressOf(_)))
-    {
+    if matches!(args[1].kind, ExprKind::AddressOf(_)) {
         diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
             "@closure",
             "an explicitly allocated non-stack environment pointer",

@@ -66,7 +66,7 @@ Generic definitions receive the check before specialization. No build setting ca
 Module and container declarations are visible throughout their scope, including before their source position.
 Procedure parameters, local bindings, loop captures, match patterns, and catch captures all participate.
 Parameter names in procedure types and protocol signatures also participate.
-Declarations cannot reuse primitive type names, such as `u8`, `usize`, `bool`, or `RawAllocator`.
+Declarations cannot reuse primitive type names, such as `u8`, `usize`, or `bool`.
 A local initializer uses the surrounding scope before its new binding becomes visible.
 
 Each procedure, test, loop body, match arm, `defer` or `errdefer` body, and `catch` body has a separate scope.
@@ -106,6 +106,20 @@ A local must be initialized before it is read. There is no observable
 uninitialized value and no default zero initialization unless an API states it
 explicitly. Invalid initialization must be diagnosed before native execution.
 
+`@splat([N]T, value)` constructs a fixed array by copying one value into every
+element. The first argument must be a fixed-array type. The value must match its
+element type. YSA evaluates the value exactly once, including for a zero-length
+array. Copies of aggregate values have independent element storage; copied
+references still refer to their original storage.
+
+```ysa
+scratch : mut [4096]u8 = @splat([4096]u8, 0)
+```
+
+This operation uses fixed local storage and needs no allocator. Native code
+reserves temporary storage once per expression site, including sites inside
+loops. The compile-time and MIR interpreters also support the initializer.
+
 Bindings are immutable and non-reassignable unless their declaration grants
 the corresponding capability. Reassignment, owned-field mutation, pointer
 referent mutation, and slice element mutation are separate permissions.
@@ -124,6 +138,7 @@ Ordinary integer arithmetic is checked. Overflow, division by zero, invalid
 shifts, and the signed minimum divided by `-1` trap with a source-located runtime
 error. The compiler and MIR runtime must agree with native execution. Shift
 counts must be within the left operand's bit width.
+Rotation counts use the remainder modulo the left operand's bit width.
 
 Comparisons produce `bool`. Integer division truncates toward zero. Signed
 remainder has the sign of the dividend. YSA does not use C integer promotion.
@@ -203,8 +218,10 @@ outside that scope does not run it. Return values are evaluated and retained
 before cleanup runs. A later `try` does not require changing a `defer`.
 Control-transfer statements (`return`, `try`, `break`, `continue`, and `give`)
 are rejected inside either cleanup block. Assertions and panic exits do not run cleanup.
-Native code and the MIR interpreter support both forms. The compile-time
-interpreter does not yet support cleanup statements.
+Native code, the MIR interpreter, and the compile-time interpreter support both
+cleanup forms. Compile-time loops support `while`, integer ranges, slice
+iteration, and labeled or unlabeled `break` and `continue`. Each iteration has
+its own lexical scope. Caught errors leave enclosing cleanup registered.
 
 ## Assertions
 
@@ -253,7 +270,7 @@ status 134 and skips YSA `defer` blocks. Output is best effort.
 An output error does not resume the program. Operating-system signals can
 interrupt reporting before the exit request.
 
-Native checked bounds, arithmetic, cast, and allocator-kind failures report their reason,
+Native checked bounds, arithmetic, and cast failures report their reason,
 procedure, and the containing statement's source path, line, and column through the same output path.
 They terminate with status 134. A generated procedure without retained source
 prints `<source unavailable>`.
@@ -327,7 +344,7 @@ Array indices, slice bounds, and allocation lengths accept integer types, includ
 An inferred type follows the same rules as an explicit type.
 Fixed-array and slice indexing checks the bounds before a read, write, or address operation, including in release builds.
 Negative indices and indices at or beyond the length fail the check.
-Native bounds failures currently terminate through a target trap without a source report. Interpreter failures include the source location.
+Native bounds failures report the containing statement's source location before terminating. Interpreter failures also include the source location.
 
 A pointer is valid only while its allocation is live, correctly aligned, and
 large enough for the accessed type. Dereferencing null, dangling, misaligned,
@@ -346,35 +363,37 @@ exclusive access that the compiler has not established.
 
 Reference lifetimes are inferred; YSA has no lifetime annotation syntax. A
 reference derived from a parameter can be returned, and the compiler records
-that relationship across procedure calls. A reference to a local or `.stack`
-allocation cannot escape its procedure, enter longer-lived storage, or cross a
+that relationship across procedure calls. A reference to local storage cannot escape its procedure, enter longer-lived storage, or cross a
 thread boundary.
 
 A mutable reference requires exclusive access until its final use. Read-only
 references can overlap, but they cannot overlap a mutable reference to the same
-storage. Reassignment, `free`, and `realloc` require access compatible with all
-live aliases. `free` invalidates the allocation; `realloc` invalidates every
-reference to the old allocation and returns the only valid replacement view.
+storage. Reassignment requires access compatible with all live aliases.
+Manual release and successful manual reallocation invalidate references into
+the old storage. These are allocator ownership contracts; the compiler does
+not infer them from method names. General custom-allocator ownership analysis
+remains roadmap work. GC-backed reallocation preserves old storage.
 
 ## Pointer-backed slices
 
 `@sliceFromPtr(pointer, length)` creates a slice view. `pointer` must have a
 non-terminated `[*]T` type, and `length` must be a non-negative `u64`. The
-result preserves the pointer's element type, mutability, and allocation kind.
+result preserves the pointer's element type and mutability.
 The operation does not allocate or copy elements. A non-empty slice with a
 null pointer traps with a source location.
 
 The caller must ensure that the pointer refers to at least `length` initialized,
 properly aligned elements for the slice's lifetime. The MIR interpreter checks
-known heap allocation bounds. Native code cannot determine the bounds of a
+known frame and string storage bounds. Slice views preserve their storage
+identity through indexing, subranges, and pointer conversion. Native code cannot determine the bounds of a
 pointer returned by foreign code; violating the foreign pointer's contract is
 an FFI error.
 
 ## Allocation and collection
 
-Allocation is always explicit through an allocator value or allocator-specific
-builtin. Ordinary expressions, conversions, calls, protocol dispatch, and I/O
-do not allocate implicitly.
+Allocation is explicit through an ordinary allocator value. APIs that allocate
+accept that value and report allocation failure. Expressions, conversions, and
+protocol dispatch do not create hidden allocations.
 
 `std.mem.Allocator` re-exports the ordinary `Allocator` struct from `builtin`.
 It contains a context pointer and
@@ -398,9 +417,7 @@ Forwarding allocators use `alloc_layout`, `realloc_layout`, and `free_layout`
 to preserve this metadata. Terminal byte allocators use the size and alignment.
 
 Byte-oriented implementation code can use `alloc_bytes` and `realloc_bytes`,
-which also return an error union, and `free_bytes`. The explicitly named
-`alloc_bytes_or_panic` and `realloc_bytes_or_panic` adapters are still used by
-some standard-library code during migration. Manual allocators invalidate the
+which also return an error union, and `free_bytes`. Manual allocators invalidate the
 old slice after successful resize or release. GC-backed `free` defers release to
 collection, and GC-backed `realloc` leaves the old allocation valid while it is
 reachable.
@@ -440,8 +457,9 @@ bytes[0] = 1
 The wrapper checks the shared atomic phase before each operation. Another
 allocator value can still bypass it, and an operation already past the check
 can complete while another thread seals the phase. The TigerStyle build policy
-still needs a whole-program proof. The compiler's older `@createAlloc` primitive has been renamed
-`RawAllocator`; removing that primitive and its specialized IR remains work.
+still needs a whole-program proof. Allocators use ordinary struct methods,
+procedure pointers, and calls. The compiler has no special allocator value
+type or allocation instructions.
 
 `@createGC()` returns the built-in `Gc` struct. Its ordinary `allocator()`
 method returns `std.mem.Allocator`. The returned value stores the collector
@@ -475,26 +493,31 @@ environment pointer. Named noncapturing procedures carry a null environment.
 Captures are explicit; YSA has no implicit lexical capture or implicit closure
 allocation. `@closure(code, environment)` accepts a named environment-taking
 procedure, removes its first parameter from the resulting callable type, and
-stores the supplied non-GC environment pointer:
+stores the supplied environment pointer:
 
 ```ysa
+std :: @import("std")
 Environment :: struct { offset: i32 }
 
 add_offset :: proc(environment: ^mut Environment, value: i32) i32 {
     return environment^.offset + value
 }
 
-alloc :: @createAlloc(.c_alloc)
-environment : mut ^mut Environment = alloc.create(Environment)
-environment^.offset = 40
-callback : proc(value: i32) i32 = @closure(add_offset, environment)
-result :: callback(2)
-alloc.free(environment)
+main :: proc() i32 {
+    alloc :: std.mem.default_allocator()
+    environment_storage :: alloc.alloc(Environment, 1) catch |_| { return 1 }
+    defer { alloc.free(Environment, environment_storage) }
+    environment :: ^environment_storage[0]
+    environment^.offset = 40
+    callback : proc(value: i32) i32 = @closure(add_offset, environment)
+    return callback(2)
+}
 ```
 
 The caller chooses and owns environment storage and must keep it alive through
-the callable's final use. Stack and GC-managed environment pointers are
-rejected. Indirect calls, threaded task values, and callback arguments
+the callable's final use. Direct addresses into the current frame are rejected.
+GC-owned environments participate in typed root tracking. Indirect calls,
+threaded task values, and callback arguments
 use the same two-pointer value. A C callback receives only the code pointer, so
 a capturing callable is rejected at that boundary; stateful C callbacks use an
 explicit userdata parameter plus a named noncapturing trampoline.
@@ -507,9 +530,9 @@ dynamic value dispatch through declaration-order table slots; no static call is
 silently converted to dynamic dispatch.
 
 The object pointer remains caller-owned and must outlive every use of the
-dynamic value. The compiler rejects stack and GC-managed objects because the
-two-pointer value neither extends a stack lifetime nor owns a GC retention
-root. Dynamic protocol methods require `Self` only in their first receiver
+dynamic value. Direct addresses into the current frame are rejected. GC-owned
+objects participate in typed root tracking. Dynamic protocol methods require
+`Self` only in their first receiver
 parameter; exposing the erased concrete type through another parameter or the
 result is rejected. Dynamic implementations that use the GC are rejected at
 MIR validation until the dynamic call ABI can carry the owning GC runtime.
@@ -523,9 +546,30 @@ located diagnostics; they do not fall back to a second evaluator.
 
 Compile-time procedures support assignment to local bindings and struct fields.
 Assignments in a selected match arm update enclosing bindings. The usual mutability and type rules apply.
+Integer values retain their declared width and signedness through arguments,
+returns, fields, tag payloads, arrays, and loop captures. Compile-time execution
+supports checked, wrapping, saturating, and bitwise integer operations, including
+the full unsigned 64-bit range. It also supports `@intCast` and `@truncate`.
+Integer failures identify the operation's source location and stop execution
+without running cleanup. Floating-point value execution remains unsupported.
 Compile-time `orelse` evaluates its right operand only when its left operand is `None`.
 Array literals in compile-time procedures can initialize plain read-only slices (`[]T`) when every element has a compatible type.
 The interpreter owns these sequence values. This rule does not create runtime pointers or extend runtime array lifetimes.
+
+Primitive type names are type values in expressions, including compile-time
+collections such as `types : []type = [i32, bool]`.
+Local struct types created in different loop iterations have distinct identities.
+Methods and constants in a generated struct capture factory locals when its
+struct expression is evaluated. Captured integers retain their declared types
+and values after the factory returns.
+
+Compile-time loops use the supported expression and statement forms. Range bounds
+and slice sources are evaluated once. A `while` condition is evaluated before
+each iteration. Slice captures use `|item|` or `|index, item|`.
+Each interpreter run permits 100,000 loop body iterations in total, including
+nested loops and callees, and 32 active procedure calls. Exceeding either limit
+produces a located compiler error without running cleanup. These fixed limits
+protect compiler resources; they do not prove runtime loop bounds.
 
 `@sizeOf(T)` and `@alignOf(T)` accept a single type argument and produce a
 `usize` constant describing the target layout of `T`. Both require a fully
@@ -567,7 +611,7 @@ Thread creation, joining, synchronization, and event waiting are explicit
 standard-library operations. GC-aware threads must register before executing
 managed code and unregister after leaving it.
 
-`@atomic(T)` provides atomic storage for `bool`, integer, and non-GC pointer
+`@atomic(T)` provides atomic storage for `bool`, integer, and pointer
 values. Atomic storage is initialized explicitly before sharing:
 
 ```ysa
@@ -597,9 +641,12 @@ that the optimizer must keep exactly where the source places them. They are
 the tools for memory-mapped device registers and signal-shared flags; ordinary
 variables do not need them.
 
-The pointer must reference plain data (garbage-collected storage is rejected),
-loads take any pointer, stores require a mutable pointer, and both are
-native-code only: the MIR runtime rejects them.
+The pointer must reference a scalar: a boolean, integer, flags value, float, or
+pointer. Aggregates and atomic wrappers are rejected. Stores require a mutable
+pointer. Both operations require native code; the MIR interpreter rejects them.
+When the collector is enabled, pointer loads and stores also use acquire and
+release ordering. Pointer stores publish through the collector barrier.
+Volatile access alone does not synchronize ordinary data between threads.
 
 ## Memory block operations
 
@@ -665,7 +712,8 @@ declaration must state its ABI and all supported ownership and callback rules.
 
 Foreign declarations use an explicit ABI such as `.c`. Only signatures validated
 for the selected target may reach code generation. ABI validation covers scalar
-widths, aggregate layout, calling convention, and GC-managed storage.
+widths, aggregate layout, and calling convention. Pointer types do not encode
+allocator ownership.
 
 Ownership never transfers across FFI unless the declaration or wrapper says so.
 Pointers are borrowed for the duration of a call by default. `.gc_unsafe`
@@ -689,12 +737,38 @@ Bindings name actual procedure-typed and pointer-typed parameters, so misspelled
 duplicate, missing, and mismatched policies are located declaration errors.
 
 At a call, the callback must be a statically known named noncapturing procedure.
-Retained userdata cannot be GC-managed storage or a direct address into the
-current stack frame. Its owner must keep explicitly allocated storage alive
+The compiler rejects a direct address into the current stack frame as retained
+userdata. Retained userdata must use manually owned storage; this is an external
+ownership contract that pointer types alone cannot prove. Its owner must keep storage alive
 through the native API's final callback use and release it afterward. `.gc_unsafe`
 continues to mean a dynamic call-only GC borrow; it never permits retention.
 Ownership does not transfer implicitly, and YSA currently provides no native
 ownership-transfer annotation.
+
+### Recursion contracts
+
+The optional `.non_recursive` extern option declares that native code does not
+recurse or re-enter YSA except through its declared callback parameters.
+`@extern` accepts it at most once:
+
+```ysa
+mmap :: @extern(.c, "mmap", proc(address: ^u8, length: u64) ^mut u8, .non_recursive)
+```
+
+The contract applies to recursion analysis only. It does not resolve the
+boundary's other effects, so an assertion condition still rejects the call. The
+compiler cannot verify the contract; it is an author declaration.
+
+Declared callbacks still participate in recursion and effect analysis.
+`.non_recursive` does not exempt their YSA code. Both borrowed and retained
+callbacks can contribute synchronous recursion; a lifetime contract does not
+prove a separate call stack. Unknown callback targets remain errors when
+`checks.forbid_recursion` is enabled. A procedure-pointer call and a protocol
+call have no declaration site, so they accept no contract.
+
+`checks.forbid_recursion` accepts a boundary only when its declaration carries
+`.non_recursive`. Without the option it reports the call site and names the
+missing option.
 
 Capturing closures are never converted to C callbacks implicitly. A module can
 declare a representation-hidden handle with `pub Handle :: opaque`. Other
@@ -801,7 +875,8 @@ start :: proc() void {
 ## Global assembly
 
 `@globalAsm` adds assembly lines to the current source module. The directive
-accepts one array of string literals and is valid only at the top level.
+accepts one array of string literals and is valid only at the top level. An
+optional second array specifies options, currently `[.non_recursive]`.
 
 ```ysa
 @globalAsm([
@@ -810,10 +885,14 @@ accepts one array of string literals and is valid only at the top level.
     "ysa_answer:",
     "movl $42, %eax",
     "ret",
-])
+], [.non_recursive])
 
 answer :: @extern(.c, "ysa_answer", proc() i32)
 ```
+
+`.non_recursive` declares that the emitted code does not recurse or re-enter YSA.
+`checks.forbid_recursion` accepts the directive only with that option, and the
+contract applies to recursion analysis only.
 
 The compiler joins the strings with newlines and passes the result to the LLVM
 target assembler. The assembly is architecture-specific and is emitted only in
@@ -847,7 +926,8 @@ sum : mut i64 = 0
 ```
 
 `@asm(instructions, operands, clobbers)` requires three compile-time arrays.
-An optional fourth array specifies options: `[.noreturn]`.
+An optional fourth array specifies options: `[.noreturn]` and `[.non_recursive]`.
+Each option is accepted at most once, and both may appear in one array.
 Use `[]` when an operand or clobber array is empty.
 Separate array entries and arguments with commas. Trailing commas are allowed.
 
@@ -867,6 +947,8 @@ The clobber array names additional
 destroyed registers or the `memory` pseudo-clobber so the optimizer knows what
 the assembly may change. The `.noreturn` option states that control never returns; the
 assembly then ends its basic block and code after it is unreachable.
+The `.non_recursive` option states that the assembly does not recurse or
+re-enter YSA. `checks.forbid_recursion` accepts the statement only with that option.
 
 Registers are validated against the selected architecture (for example,
 `rax`..`r15` on x86_64 and `x0`..`x30`, `xzr`, `sp` on AArch64), and template

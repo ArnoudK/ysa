@@ -1,19 +1,11 @@
 std :: @import("std")
 
 pub main :: proc() i32 {
-    alloc :: @createAlloc(.c_alloc)
     text : string = "GET / HTTP/1.1\r\n\r\n"
-    input :: alloc.alloc(u8, text.len)
-    index : u64 = 0
-    while index < text.len {
-        input[index] = text.ptr[index]
-        index = index + 1
-    }
+    input :: @sliceFromPtr(@ptrCast([*]u8, text.ptr), text.len)
     request :: std.http.request.parse(input) catch |err| {
-        alloc.free(input)
         return 1
     }
     length :: request.method.len
-    alloc.free(input)
     return @intCast(i32, length + 39)
 }

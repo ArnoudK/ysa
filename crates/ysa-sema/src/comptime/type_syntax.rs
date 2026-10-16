@@ -1,8 +1,8 @@
 use ysa_diagnostics::Span;
 use ysa_syntax as syntax;
 
+use crate::Type;
 use crate::model::decl::ProcHead;
-use crate::{AllocatorKind, Type};
 
 pub(super) fn type_syntax_from_semantic_type(ty: &Type, span: Span) -> Option<syntax::TypeSyntax> {
     if let Some(kind) = builtin_type_kind(ty) {
@@ -12,26 +12,22 @@ pub(super) fn type_syntax_from_semantic_type(ty: &Type, span: Span) -> Option<sy
     match ty {
         Type::Slice {
             element,
-            allocator,
             zero_terminated,
             mutable,
             ..
         } => Some(syntax::TypeSyntax::Slice {
             span,
-            allocator: allocator_type_syntax(*allocator, span),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
             element: Box::new(type_syntax_from_semantic_type(element, span)?),
         }),
         Type::UnknownArray {
             element,
-            allocator,
             zero_terminated,
             mutable,
             ..
         } => Some(syntax::TypeSyntax::UnknownArray {
             span,
-            allocator: allocator_type_syntax(*allocator, span),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
             element: Box::new(type_syntax_from_semantic_type(element, span)?),
@@ -51,14 +47,10 @@ pub(super) fn type_syntax_from_semantic_type(ty: &Type, span: Span) -> Option<sy
             payload: Box::new(type_syntax_from_semantic_type(payload, span)?),
         }),
         Type::Pointer {
-            pointee,
-            allocator,
-            mutable,
-            ..
+            pointee, mutable, ..
         } => Some(syntax::TypeSyntax::Pointer {
             span,
-            allocator: allocator_type_syntax(*allocator, span),
-            mutable: allocator.is_some() || *mutable,
+            mutable: *mutable,
             pointee: Box::new(type_syntax_from_semantic_type(pointee, span)?),
         }),
         Type::Proc {
@@ -101,23 +93,9 @@ pub(super) fn type_syntax_from_semantic_type(ty: &Type, span: Span) -> Option<sy
     }
 }
 
-fn allocator_type_syntax(
-    allocator: Option<AllocatorKind>,
-    span: Span,
-) -> Option<Box<syntax::ExprSyntax>> {
-    allocator.map(|allocator| {
-        Box::new(syntax::ExprSyntax::InferredMember(syntax::NameExprSyntax {
-            name: allocator.display().trim_start_matches('.').to_string(),
-            span,
-        }))
-    })
-}
-
 fn builtin_type_kind(ty: &Type) -> Option<syntax::BuiltinTypeSyntax> {
     match ty {
         Type::Type => Some(syntax::BuiltinTypeSyntax::Type),
-        Type::Allocator => Some(syntax::BuiltinTypeSyntax::Allocator),
-        Type::Gc => Some(syntax::BuiltinTypeSyntax::Gc),
         Type::Abi => Some(syntax::BuiltinTypeSyntax::Abi),
         Type::Link => Some(syntax::BuiltinTypeSyntax::Link),
         Type::LinkSet => Some(syntax::BuiltinTypeSyntax::LinkSet),

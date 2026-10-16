@@ -55,17 +55,18 @@ Procedure values contain a code pointer and an environment pointer. Use
 
 ## Memory And Threads
 
-Allocation is always explicit. Raw, arena, stack, and GC allocation policies
-produce distinct reference information during semantic analysis.
+Allocation is explicit through the ordinary `std.mem.Allocator` API.
+Manual and GC storage use the same pointer and slice types. Fixed arrays own
+inline storage and require no allocator.
 
 YSA source has no general unsafe mode. The compiler rejects unsafe memory and
 thread operations or emits a specified runtime trap. FFI is the only boundary
 that can depend on an external safety contract.
 
-The native GC is exact, nonmoving, and concurrent. LLVM statepoints and stack
-maps expose roots. GC-aware native workers start through `gc.spawn`.
+The native GC is exact, nonmoving, and concurrent. Typed root frames expose
+live references. GC-aware native workers start through `gc.spawn`.
 
-Atomic builtins support booleans, integers, and non-GC pointers. `std.sync`
+Atomic builtins support booleans, integers, and pointers. `std.sync`
 provides opaque mutex and condition handles.
 
 See [Memory and Sequence Types](memory-and-sequence-types.md) for pointer, slice,

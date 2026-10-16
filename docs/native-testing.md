@@ -1,7 +1,7 @@
 # Native runtime tests
 
 The shared runtime matrix tests Linux and Windows in debug and release builds.
-It covers files, directories, sockets, polling, futures, arena allocation, and GC.
+It covers files, directories, sockets, polling, futures, manual storage, and GC.
 Process tests cover a 128 KiB stdin transfer, separate output capture, EOF, broken pipes, polling, and termination.
 File tests cover positioned transfers, cursor preservation, resizing, and handle duplication.
 Socket tests cover half-close and boolean options. Randomness tests check buffer boundaries.
@@ -11,7 +11,7 @@ The matrix also runs the Rust allocator runtime tests for each target and profil
 ## Docker
 
 The image pins the Arch base digest, the package archive date, and Rust 1.97.1.
-It installs LLVM 22, MinGW, Python, and Wine inside the container.
+It installs LLVM 23, MinGW, Python, and Wine inside the container.
 
 Build the image from the repository root:
 
@@ -42,7 +42,7 @@ Each test process has a 60-second timeout.
 
 ## Installed toolchains
 
-With LLVM 22, MinGW, Wine, and both Rust targets installed, run:
+With LLVM 23, MinGW, Wine, and both Rust targets installed, run:
 
 ```sh
 cargo build --locked -p ysa-cli -j 10

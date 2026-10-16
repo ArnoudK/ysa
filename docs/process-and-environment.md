@@ -8,6 +8,10 @@ copy-on-write snapshot. Empty values are present values with zero bytes. Empty
 names, `=` or NUL in names, and NUL in values return `invalid_argument`.
 Linux hosted and kernel-direct programs use the same typed implementation. Child
 processes inherit the snapshot held at `fork`.
+The Linux standard library owns replacement storage through the runtime's
+ordinary allocator. It releases the previous owned snapshot under the same
+lock. The native shim exchanges the table pointer and byte length; it does
+not select or call an allocator.
 
 Linux hosted foreign code must not mutate `environ` concurrently with `std.env` or
 mix libc environment mutation with YSA mutation after YSA owns a replacement

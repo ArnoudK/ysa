@@ -2,23 +2,20 @@ std :: @import("std")
 
 pub run :: proc() i32 {
     io_value :: std.io.sync()
-    alloc :: @createAlloc(.c_alloc)
     streams : mut std.file.Process = std.file.process()
-    message :: alloc.alloc(u8, 4)
-    scratch :: alloc.alloc(u8, 1)
+    message_array : mut [4]u8 = @splat([4]u8, 0)
+    message :: @sliceFromPtr(@ptrCast([*]mut u8, ^message_array[0]), 4)
+    scratch_array : mut [1]u8 = @splat([1]u8, 0)
+    scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^scratch_array[0]), 1)
     message[0] = 121
     message[1] = 115
     message[2] = 97
     message[3] = 10
     written :: streams.stdout.write(io_value, message) catch |_| {
-    alloc.free(scratch)
-    alloc.free(message)
     return 1
 }
     match written == 4 {
         false => {
-            alloc.free(scratch)
-            alloc.free(message)
             return 2
         }
         true => {
@@ -40,7 +37,5 @@ pub run :: proc() i32 {
         .ok |_| => {
         }
     }
-    alloc.free(scratch)
-    alloc.free(message)
     return status
 }

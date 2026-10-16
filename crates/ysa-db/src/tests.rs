@@ -1,4 +1,5 @@
 mod checks;
+mod comptime;
 mod integers;
 mod nesting;
 mod source_limits;

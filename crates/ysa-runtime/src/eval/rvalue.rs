@@ -1,19 +1,17 @@
 //! rvalue evaluation.
 use super::aggregate_shape;
-use super::allocation::{
-    RuntimeAllocRequest, eval_alloc, eval_free, eval_mem_copy, eval_mem_set, eval_realloc,
-};
 use super::atomic::eval_atomic_rvalue;
 use super::calls::eval_call_rvalue;
 use super::casts::eval_cast;
+use super::memory::{eval_mem_copy, eval_mem_set};
 use super::protocol::eval_protocol_object;
 use super::slices::{eval_compare, eval_slice_rvalue};
 use super::variant::eval_variant_rvalue;
 use super::{eval_operand, runtime_effective_type};
 use crate::arithmetic::eval_binary;
 use crate::eval::gc_threads;
-use crate::heap::RuntimeState;
 use crate::place::{address_of_place, coerce_runtime_value};
+use crate::state::RuntimeState;
 use crate::types::{RuntimeError, RuntimeFrameId, RuntimeValue};
 use ysa_mir::{MirModule, Rvalue};
 use ysa_sema::Type;
@@ -25,10 +23,42 @@ pub(super) fn eval_rvalue(
     expected_ty: Option<&Type>,
     state: &mut RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
-    match value {
+    let result = match value {
         Rvalue::TypeTrace { element_ty, .. } => Ok(RuntimeValue::Pointer(
             crate::RuntimePointer::TypeTrace(std::sync::Arc::new(element_ty.clone())),
         )),
+        Rvalue::ArraySplat {
+            source,
+            ty,
+            value: operand,
+        } => {
+            let Type::FixedArray { element, len } = ty else {
+                return Err(invalid_rvalue_category(module, value, "array splat"));
+            };
+            let element_value = coerce_runtime_value(
+                eval_operand(module, operand, frame, state)?,
+                element,
+                module.source_path.clone(),
+                Some(source.span),
+            )?;
+            let len = usize::try_from(*len).map_err(|error| {
+                RuntimeError::message(
+                    error.to_string(),
+                    module.source_path.clone(),
+                    Some(source.span),
+                )
+            })?;
+            let mut values = Vec::new();
+            values.try_reserve_exact(len).map_err(|error| {
+                RuntimeError::message(
+                    error.to_string(),
+                    module.source_path.clone(),
+                    Some(source.span),
+                )
+            })?;
+            values.resize(len, element_value);
+            Ok(RuntimeValue::Struct(values))
+        }
         Rvalue::Assert {
             condition,
             info,
@@ -48,10 +78,7 @@ pub(super) fn eval_rvalue(
         | Rvalue::Cast { .. }
         | Rvalue::Not { .. } => eval_aggregate_rvalue(module, value, frame, expected_ty, state),
         Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {
-            eval_gc_rvalue(module, function_source_path, value, frame, state)
-        }
-        Rvalue::Alloc { .. } | Rvalue::Realloc { .. } | Rvalue::Free { .. } => {
-            eval_allocation_rvalue(module, value, frame, expected_ty, state)
+            eval_gc_rvalue(module, function_source_path, value)
         }
         Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => {
             eval_memory_rvalue(module, value, frame, state)
@@ -91,7 +118,8 @@ pub(super) fn eval_rvalue(
         Rvalue::SliceIndex { .. } | Rvalue::SliceFromPtr { .. } | Rvalue::SliceRange { .. } => {
             eval_slice_rvalue(module, value, frame, expected_ty, state)
         }
-    }
+    };
+    result.map_err(|error| error.at_source(function_source_path, value.source().span))
 }
 
 pub(crate) fn invalid_rvalue_category(
@@ -344,83 +372,15 @@ fn eval_gc_rvalue(
     module: &MirModule,
     source_path: Option<&str>,
     value: &Rvalue,
-    frame: RuntimeFrameId,
-    state: &mut RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
     match value {
-        Rvalue::GcEnable { .. } => {
-            state.set_frame_gc_enabled(frame, true)?;
-            Ok(RuntimeValue::Unit)
-        }
+        Rvalue::GcEnable { .. } => Ok(RuntimeValue::Unit),
         Rvalue::InitGc { .. } => Err(RuntimeError::message(
             "@createGC requires native execution",
             source_path.map(str::to_owned),
             Some(value.source().span),
         )),
         _ => Err(invalid_rvalue_category(module, value, "GC")),
-    }
-}
-
-fn eval_allocation_rvalue(
-    module: &MirModule,
-    value: &Rvalue,
-    frame: RuntimeFrameId,
-    expected_ty: Option<&Type>,
-    state: &mut RuntimeState,
-) -> Result<RuntimeValue, RuntimeError> {
-    match value {
-        Rvalue::Alloc {
-            source,
-            allocator_value,
-            ty,
-            element_ty,
-            count,
-        } => {
-            let allocator_value = eval_operand(module, allocator_value, frame, state)?;
-            let count = eval_operand(module, count, frame, state)?;
-            eval_alloc(
-                module,
-                RuntimeAllocRequest {
-                    span: source.span,
-                    allocator_value: &allocator_value,
-                    result_ty: runtime_effective_type(ty, expected_ty),
-                    element_ty,
-                    count: &count,
-                    frame,
-                },
-                state,
-            )
-        }
-        Rvalue::Realloc {
-            source,
-            allocator_value,
-            ty,
-            value,
-            count,
-        } => {
-            let allocator_value = eval_operand(module, allocator_value, frame, state)?;
-            let value = eval_operand(module, value, frame, state)?;
-            let count = eval_operand(module, count, frame, state)?;
-            eval_realloc(
-                module,
-                source.span,
-                &allocator_value,
-                runtime_effective_type(ty, expected_ty),
-                value,
-                &count,
-                state,
-            )
-        }
-        Rvalue::Free {
-            source,
-            allocator_value,
-            value,
-        } => {
-            let allocator_value = eval_operand(module, allocator_value, frame, state)?;
-            let value = eval_operand(module, value, frame, state)?;
-            eval_free(module, source.span, &allocator_value, &value, state)
-        }
-        _ => Err(invalid_rvalue_category(module, value, "allocation")),
     }
 }
 

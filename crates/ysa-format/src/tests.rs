@@ -174,7 +174,7 @@ fn formats_escaped_string_literals() {
 fn formats_slice_and_pointer_types() {
     let source = r#"
 main::proc(input:[]mut i64,unknown:[*]mut u8,inline:[3]i32,ptr:^f32,)string{
-view:[](.c_alloc)mut u8:input
+view:[]mut u8:input
 values:[3]i32:[1,2,3]
 head:^i32:ptr
 return "ok"
@@ -183,7 +183,7 @@ return "ok"
     let formatted = format_source(source).required();
     assert_eq!(
         formatted,
-        "main :: proc(\n    input: []mut i64,\n    unknown: [*]mut u8,\n    inline: [3]i32,\n    ptr: ^f32,\n) string {\n    view : [](.c_alloc)mut u8 : input\n    values : [3]i32 : [1, 2, 3]\n    head : ^i32 : ptr\n    return \"ok\"\n}\n"
+        "main :: proc(\n    input: []mut i64,\n    unknown: [*]mut u8,\n    inline: [3]i32,\n    ptr: ^f32,\n) string {\n    view : []mut u8 : input\n    values : [3]i32 : [1, 2, 3]\n    head : ^i32 : ptr\n    return \"ok\"\n}\n"
     );
 }
 
@@ -284,6 +284,24 @@ fn formats_asm_noreturn_option_array() {
     let formatted = format_source(source).required();
     assert!(formatted.contains("[.noreturn],"));
     assert_eq!(format_source(&formatted).required(), formatted);
+}
+
+#[test]
+fn formats_asm_recursion_contract_option_array() {
+    for (source, expected) in [
+        (
+            r#"main :: proc() void { @asm(["nop"], [], [], [.non_recursive]) }"#,
+            "[.non_recursive],",
+        ),
+        (
+            r#"main :: proc() void { @asm(["ud2"], [], [], [.noreturn, .non_recursive]) }"#,
+            "[.noreturn, .non_recursive],",
+        ),
+    ] {
+        let formatted = format_source(source).required();
+        assert!(formatted.contains(expected), "{formatted}");
+        assert_eq!(format_source(&formatted).required(), formatted);
+    }
 }
 
 #[test]

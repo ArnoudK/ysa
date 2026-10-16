@@ -24,6 +24,9 @@ impl<'a> FunctionLowerer<'a, '_> {
         use ysa_syntax::BuiltinKind;
         match &callee.kind {
             ExprKind::Builtin(BuiltinKind::TypeTrace) => self.lower_type_trace_call(expr, args),
+            ExprKind::Builtin(BuiltinKind::Splat) => {
+                self.lower_splat_call(expr, args, current, local_ids)
+            }
             ExprKind::Builtin(BuiltinKind::Assert) => {
                 self.lower_assertion(expr, args, current, local_ids)
             }
@@ -41,9 +44,6 @@ impl<'a> FunctionLowerer<'a, '_> {
                     len,
                 })
             }
-            ExprKind::Builtin(BuiltinKind::CreateAlloc) => {
-                self.lower_create_alloc_call(expr, args, current, local_ids)
-            }
             ExprKind::Builtin(
                 BuiltinKind::IntCast | BuiltinKind::Truncate | BuiltinKind::PtrCast,
             ) => self.lower_cast_call(expr, callee, args, current, local_ids),
@@ -53,23 +53,11 @@ impl<'a> FunctionLowerer<'a, '_> {
             ExprKind::Builtin(BuiltinKind::MemSet) => {
                 self.lower_mem_set_call(expr, args, current, local_ids)
             }
-            ExprKind::Builtin(BuiltinKind::AllocatorCreate) => {
-                self.lower_allocator_create_call(expr, args, current, local_ids)
-            }
-            ExprKind::Builtin(BuiltinKind::AllocatorAlloc) => {
-                self.lower_allocator_alloc_call(expr, args, current, local_ids)
-            }
             ExprKind::Builtin(BuiltinKind::GcSpawn) => {
                 self.lower_gc_spawn(expr, args, current, local_ids)
             }
             ExprKind::Builtin(BuiltinKind::GcJoin) => {
                 self.lower_gc_join(expr, args, current, local_ids)
-            }
-            ExprKind::Builtin(BuiltinKind::AllocatorRealloc) => {
-                self.lower_allocator_realloc_call(expr, args, current, local_ids)
-            }
-            ExprKind::Builtin(BuiltinKind::AllocatorFree) => {
-                self.lower_allocator_free_call(expr, args, current, local_ids)
             }
             ExprKind::Builtin(BuiltinKind::Null) => self.lower_null_call(expr, args),
             ExprKind::Builtin(BuiltinKind::Closure) => {
@@ -122,6 +110,21 @@ impl<'a> FunctionLowerer<'a, '_> {
             ty: expr.ty.clone(),
             element_ty: builtin_element_type_at(args, 0, "typeTrace")
                 .map_err(|message| self.error(Some(expr.span), message))?,
+        })
+    }
+
+    fn lower_splat_call(
+        &mut self,
+        expr: &'a Expr,
+        args: &'a [Expr],
+        current: &mut BasicBlockId,
+        local_ids: &LocalIds,
+    ) -> Result<Rvalue, MirLowerError> {
+        let value = self.call_arg(args, 1, expr, "@splat")?;
+        Ok(Rvalue::ArraySplat {
+            source: SourceInfo { span: expr.span },
+            ty: expr.ty.clone(),
+            value: self.lower_expr_operand(value, current, local_ids)?,
         })
     }
 
@@ -304,21 +307,6 @@ impl<'a> FunctionLowerer<'a, '_> {
         }
     }
 
-    fn lower_create_alloc_call(
-        &mut self,
-        expr: &'a Expr,
-        args: &'a [Expr],
-        current: &mut BasicBlockId,
-        local_ids: &LocalIds,
-    ) -> Result<Rvalue, MirLowerError> {
-        let allocator = self.call_arg(args, 0, expr, "@createAlloc")?;
-        Ok(Rvalue::Use {
-            source: SourceInfo { span: expr.span },
-            ty: expr.ty.clone(),
-            operand: self.lower_expr_operand(allocator, current, local_ids)?,
-        })
-    }
-
     fn lower_cast_call(
         &mut self,
         expr: &'a Expr,
@@ -382,81 +370,6 @@ impl<'a> FunctionLowerer<'a, '_> {
             source: SourceInfo { span: expr.span },
             dst: self.lower_expr_operand(dst, current, local_ids)?,
             value: self.lower_value_operand_as(value, value_ty, current, local_ids)?,
-        })
-    }
-
-    fn lower_allocator_create_call(
-        &mut self,
-        expr: &'a Expr,
-        args: &'a [Expr],
-        current: &mut BasicBlockId,
-        local_ids: &LocalIds,
-    ) -> Result<Rvalue, MirLowerError> {
-        let allocator = self.call_arg(args, 0, expr, "allocator.create")?;
-        let allocator_value = self.lower_expr_operand(allocator, current, local_ids)?;
-        Ok(Rvalue::Alloc {
-            source: SourceInfo { span: expr.span },
-            allocator_value,
-            ty: expr.ty.clone(),
-            element_ty: builtin_element_type_at(args, 1, "create")
-                .map_err(|message| self.error(Some(expr.span), message))?,
-            count: Operand::Const(Constant::Int(1)),
-        })
-    }
-
-    fn lower_allocator_alloc_call(
-        &mut self,
-        expr: &'a Expr,
-        args: &'a [Expr],
-        current: &mut BasicBlockId,
-        local_ids: &LocalIds,
-    ) -> Result<Rvalue, MirLowerError> {
-        let allocator = self.call_arg(args, 0, expr, "allocator.alloc")?;
-        let count = self.call_arg(args, 2, expr, "allocator.alloc")?;
-        let allocator_value = self.lower_expr_operand(allocator, current, local_ids)?;
-        Ok(Rvalue::Alloc {
-            source: SourceInfo { span: expr.span },
-            allocator_value,
-            ty: expr.ty.clone(),
-            element_ty: builtin_element_type_at(args, 1, "alloc")
-                .map_err(|message| self.error(Some(expr.span), message))?,
-            count: self.lower_expr_operand(count, current, local_ids)?,
-        })
-    }
-
-    fn lower_allocator_realloc_call(
-        &mut self,
-        expr: &'a Expr,
-        args: &'a [Expr],
-        current: &mut BasicBlockId,
-        local_ids: &LocalIds,
-    ) -> Result<Rvalue, MirLowerError> {
-        let allocator = self.call_arg(args, 0, expr, "allocator.realloc")?;
-        let value = self.call_arg(args, 1, expr, "allocator.realloc")?;
-        let count = self.call_arg(args, 2, expr, "allocator.realloc")?;
-        let allocator_value = self.lower_expr_operand(allocator, current, local_ids)?;
-        Ok(Rvalue::Realloc {
-            source: SourceInfo { span: expr.span },
-            allocator_value,
-            ty: expr.ty.clone(),
-            value: self.lower_expr_operand(value, current, local_ids)?,
-            count: self.lower_expr_operand(count, current, local_ids)?,
-        })
-    }
-
-    fn lower_allocator_free_call(
-        &mut self,
-        expr: &'a Expr,
-        args: &'a [Expr],
-        current: &mut BasicBlockId,
-        local_ids: &LocalIds,
-    ) -> Result<Rvalue, MirLowerError> {
-        let allocator = self.call_arg(args, 0, expr, "allocator.free")?;
-        let value = self.call_arg(args, 1, expr, "allocator.free")?;
-        Ok(Rvalue::Free {
-            source: SourceInfo { span: expr.span },
-            allocator_value: self.lower_expr_operand(allocator, current, local_ids)?,
-            value: self.lower_expr_operand(value, current, local_ids)?,
         })
     }
 
@@ -530,7 +443,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 .map(|ty| (*ty).clone())
                 .collect::<Vec<_>>()
                 .into(),
-            CallTarget::Extern(_) => {
+            CallTarget::Extern { .. } => {
                 let Type::Proc { params, .. } = &callee.ty else {
                     return Err(self.error(Some(callee.span), "external callee is not a procedure"));
                 };
@@ -596,8 +509,17 @@ impl<'a> FunctionLowerer<'a, '_> {
         expr: &Expr,
         callee: &Expr,
     ) -> Result<Option<(CallTarget, bool)>, MirLowerError> {
-        if let Some(ysa_sema::Value::ExternProc { symbol, .. }) = callee.const_value.as_ref() {
-            return Ok(Some((CallTarget::Extern(symbol.clone()), false)));
+        if let Some(ysa_sema::Value::ExternProc {
+            symbol, contract, ..
+        }) = callee.const_value.as_ref()
+        {
+            return Ok(Some((
+                CallTarget::Extern {
+                    symbol: symbol.clone(),
+                    contract: *contract,
+                },
+                false,
+            )));
         }
         let resolved = expr
             .resolved_to

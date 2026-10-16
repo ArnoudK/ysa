@@ -607,9 +607,9 @@ fn parses_qualified_type_calls() {
 }
 
 #[test]
-fn parses_builtin_allocator_aware_type_constructors() {
+fn parses_pointer_and_sequence_types() {
     let source = r"
-            main :: proc(items: [](.c_alloc)mut i32, ptr: ^(.c_alloc)i32, text: [:0]u8, bytes: ^mut (.stack)u8) void {
+            main :: proc(items: []mut i32, ptr: ^i32, text: [:0]u8, bytes: ^mut u8) void {
             }
         ";
 
@@ -621,7 +621,6 @@ fn parses_builtin_allocator_aware_type_constructors() {
     assert!(matches!(
         proc.params[0].ty,
         super::TypeSyntax::Slice {
-            allocator: Some(_),
             zero_terminated: false,
             mutable: true,
             ..
@@ -629,26 +628,18 @@ fn parses_builtin_allocator_aware_type_constructors() {
     ));
     assert!(matches!(
         proc.params[1].ty,
-        super::TypeSyntax::Pointer {
-            allocator: Some(_),
-            ..
-        }
+        super::TypeSyntax::Pointer { .. }
     ));
     assert!(matches!(
         proc.params[2].ty,
         super::TypeSyntax::Slice {
-            allocator: None,
             zero_terminated: true,
             ..
         }
     ));
     assert!(matches!(
         proc.params[3].ty,
-        super::TypeSyntax::Pointer {
-            allocator: Some(_),
-            mutable: true,
-            ..
-        }
+        super::TypeSyntax::Pointer { mutable: true, .. }
     ));
 }
 
@@ -1598,6 +1589,7 @@ fn parses_asm_statements_across_lines_with_all_arrays() {
                 assert_eq!(asm.operands.len(), 3);
                 assert_eq!(asm.clobbers.len(), 2);
                 assert!(asm.noreturn);
+                assert!(!asm.contract.trusted());
                 assert_eq!(asm.template_lines, ["movq $1, $0", "addq $2, $0"]);
             }
             other => panic!("expected asm statement, found {other:?}"),
@@ -1613,6 +1605,8 @@ fn asm_arrays_accept_empty_groups_and_trailing_commas() {
         r#"@asm(["nop",], [], [],)"#,
         r#"@asm(["nop"], [], [], [])"#,
         r#"@asm(["ud2"], [], ["memory",], [.noreturn,],)"#,
+        r#"@asm(["nop"], [], [], [.non_recursive])"#,
+        r#"@asm(["nop"], [], [], [.non_recursive, .noreturn])"#,
     ] {
         let parsed = parse(&format!("main :: proc() void {{ {call} }}"));
         assert!(
@@ -1633,6 +1627,7 @@ fn asm_rejects_mixed_clauses_and_malformed_arrays_at_source_locations() {
         r#"@asm(["nop"], [], [], noreturn)"#,
         r#"@asm(["nop"], [], [], [.unknown])"#,
         r#"@asm(["nop"], [], [], [.noreturn, .noreturn])"#,
+        r#"@asm(["nop"], [], [], [.non_recursive, .non_recursive])"#,
         r#"@asm(["nop"], [in("rax") value out("rdx") value], [])"#,
         r#"@asm(["nop"], [], ["memory" "rcx"])"#,
         r#"@asm(["nop"], [], [], [], [])"#,
@@ -1647,5 +1642,24 @@ fn asm_rejects_mixed_clauses_and_malformed_arrays_at_source_locations() {
                 .all(|diagnostic| diagnostic.span.is_some()),
             "{call}"
         );
+    }
+}
+
+#[test]
+fn asm_records_the_declared_recursion_contract() {
+    for (call, trusted) in [
+        (r#"@asm(["nop"], [], [])"#, false),
+        (r#"@asm(["nop"], [], [], [.non_recursive])"#, true),
+        (r#"@asm(["nop"], [], [], [.noreturn])"#, false),
+    ] {
+        let parsed = parse(&format!("main :: proc() void {{ {call} }}"));
+        assert!(parsed.diagnostics.is_empty(), "{call}");
+        let ItemSyntax::Proc(proc) = &parsed.module.items[0] else {
+            panic!("expected proc for {call}");
+        };
+        let super::StmtSyntax::Asm(asm) = &proc.body.statements[0] else {
+            panic!("expected asm statement for {call}");
+        };
+        assert_eq!(asm.contract.trusted(), trusted, "{call}");
     }
 }

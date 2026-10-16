@@ -170,7 +170,7 @@ fn recursion_checks_reject_native_and_unresolved_procedure_calls() {
             "native call",
         ),
         (
-            "invoke :: proc(callback: proc(arg: i32) i32) i32 { return callback(42) }\nidentity :: proc(value: i32) i32 { return value }\nmain :: proc() i32 { return invoke(identity) }",
+            "invoke :: proc(slot: ^proc(arg: i32) i32) i32 { callback :: slot^ return callback(42) }\nidentity :: proc(value: i32) i32 { return value }\nmain :: proc() i32 { callback : proc(arg: i32) i32 = identity return invoke(^callback) }",
             "procedure-pointer call",
         ),
     ] {
@@ -191,6 +191,107 @@ fn recursion_checks_reject_native_and_unresolved_procedure_calls() {
             "{diagnostics:?}"
         );
     }
+}
+
+#[test]
+fn recursion_checks_accept_declared_external_and_assembly_contracts() {
+    for text in [
+        "main :: proc() i32 { return 0 }\nabs :: @extern(.c, \"abs\", proc(value: i32) i32, .non_recursive)",
+        "main :: proc() void { @asm([\"nop\"], [], [], [.non_recursive]) }",
+        "@globalAsm([\".text\"], [.non_recursive])\nmain :: proc() i32 { return 0 }",
+        r#"native :: @extern(.c, "native", proc(entry: proc() void) void, .non_recursive, @callbackBorrowed("entry"))
+            finish :: proc() void {} main :: proc() void { native(finish) }"#,
+        r#"native :: @extern(.c, "native", proc(entry: proc() void) void, @callbackRetained("entry"), .non_recursive)
+            finish :: proc() void {} main :: proc() void { native(finish) }"#,
+    ] {
+        let mut db = Database::new();
+        let root = db.insert_source("main.ysa", text);
+        db.set_build_checks(
+            root,
+            BuildChecks {
+                forbid_recursion: true,
+                ..BuildChecks::default()
+            },
+        );
+        let diagnostics = db.check_diagnostics(root);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+}
+
+#[test]
+fn recursion_checks_report_the_missing_contract_option() {
+    let cases = [
+        (
+            "abs :: @extern(.c, \"abs\", proc(value: i32) i32)\nmain :: proc() i32 { return abs(1) }",
+            "a native call without a `.non_recursive` contract",
+        ),
+        (
+            "main :: proc() void { @asm([\"nop\"], [], []) }",
+            "inline assembly without a `.non_recursive` contract",
+        ),
+    ];
+    for (text, reason) in cases {
+        let mut db = Database::new();
+        let root = db.insert_source("main.ysa", text);
+        db.set_build_checks(
+            root,
+            BuildChecks {
+                forbid_recursion: true,
+                ..BuildChecks::default()
+            },
+        );
+        let diagnostics = db.check_diagnostics(root);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.message.contains("checks.forbid_recursion")
+                    && d.message.contains(reason)
+                    && d.span.is_some()),
+            "{diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn trusted_contracts_do_not_settle_assertion_effects() {
+    // A contract settles the call stack only. The boundary's other effects
+    // remain unknown, so an assertion condition still rejects the call.
+    let mut db = Database::new();
+    let root = db.insert_source(
+        "main.ysa",
+        "abs :: @extern(.c, \"abs\", proc(value: i32) i32, .non_recursive)\nmain :: proc() void { @assert(abs(1) > 0) }",
+    );
+    let diagnostics = db.mir_diagnostics(root);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.message.contains("native call with unknown effects")),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn recursion_checks_accept_the_contracted_standard_library() -> Result<(), Box<dyn Error>> {
+    // The check covers runtime code including imports. The standard library
+    // reaches the kernel through inline assembly, so every wrapper must carry
+    // a contract for a project to enable the check at all.
+    let (mut db, root) = Database::from_source(
+        "main.ysa",
+        "std :: @import(\"std\")\nmain :: proc() i32 { return std.platform.linux.file.close(-1) }",
+    )?;
+    db.set_build_checks(
+        root,
+        BuildChecks {
+            forbid_recursion: true,
+            ..BuildChecks::default()
+        },
+    );
+    let diagnostics = db.check_diagnostics(root);
+    assert!(
+        diagnostics.is_empty(),
+        "the standard library declares its kernel boundaries: {diagnostics:?}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -405,4 +506,76 @@ fn standard_build_api_is_not_evaluated_as_a_project_script() -> Result<(), Box<d
     let api = PathBuf::from(ysa_sema::standard_library_source_path()).with_file_name("build.ysa");
     assert!(crate::project::resolve_project_if_present(&api)?.is_none());
     Ok(())
+}
+
+#[test]
+fn known_indirect_assertion_effects_follow_import_edits() {
+    let main = "lib :: @import(\"./lib.ysa\")\ninvoke :: proc(callback: proc() bool) bool { return callback() }\nmain :: proc() void { table :: lib.select() callback :: table[1] @assert(invoke(callback)) }";
+    let mut db = Database::new();
+    let root = db.insert_source("src/main.ysa", main);
+    let helper = db.insert_source(
+        "src/lib.ysa",
+        "pure :: proc() bool { return true }\npub select :: proc() [2]proc() bool { return [pure, pure] }",
+    );
+    db.set_build_checks(
+        root,
+        BuildChecks {
+            forbid_recursion: true,
+            ..BuildChecks::default()
+        },
+    );
+    assert!(
+        db.full_diagnostics(root).is_empty(),
+        "{:?}",
+        db.full_diagnostics(root)
+    );
+
+    db.update_source(helper, "native :: @extern(.c, \"native\", proc() bool, .non_recursive)\nchanged :: proc() bool { return native() }\npure :: proc() bool { return true }\npub select :: proc() [2]proc() bool { return [pure, changed] }");
+    let diagnostics = db.full_diagnostics(root);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].source_path.as_deref(), Some("src/main.ysa"));
+    let span = diagnostics[0].span.required();
+    assert_eq!(&main[span.start..span.end], "invoke(callback)");
+    assert!(
+        diagnostics[0]
+            .message
+            .contains("native call with unknown effects")
+    );
+    assert!(diagnostics[0].message.contains("changed"));
+
+    db.update_source(helper, "recursive :: proc() bool { return recursive() }\npure :: proc() bool { return true }\npub select :: proc() [2]proc() bool { return [pure, recursive] }");
+    let diagnostics = db.check_diagnostics(root);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(
+        diagnostics[0].message.contains("recursion"),
+        "{diagnostics:?}"
+    );
+    assert_eq!(diagnostics[0].source_path.as_deref(), Some("src/lib.ysa"));
+}
+
+#[test]
+fn recursion_checks_include_native_callback_targets() {
+    let mut db = Database::new();
+    let text = r#"
+        native :: @extern(.c, "native", proc(entry: proc() void) void, .non_recursive, @callbackBorrowed("entry"))
+        callback :: proc() void { native(callback) }
+        main :: proc() void { native(callback) }
+    "#;
+    let root = db.insert_source("main.ysa", text);
+    db.set_build_checks(
+        root,
+        BuildChecks {
+            forbid_recursion: true,
+            ..BuildChecks::default()
+        },
+    );
+    let diagnostics = db.check_diagnostics(root);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(
+        diagnostics[0].message.contains("recursive cycle"),
+        "{diagnostics:?}"
+    );
+    let span = diagnostics[0].span.required();
+    assert_eq!(&text[span.start..span.end], "native(callback)");
+    assert_eq!(diagnostics[0].source_path.as_deref(), Some("main.ysa"));
 }

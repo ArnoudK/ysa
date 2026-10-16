@@ -11,42 +11,7 @@ pub(super) fn local_id_for_name(local_ids: &LocalIds, name: &str) -> Result<Loca
 }
 
 pub(super) fn value_source_span(value: &Rvalue) -> Span {
-    match value {
-        Rvalue::TypeTrace { source, .. }
-        | Rvalue::Assert { source, .. }
-        | Rvalue::Use { source, .. }
-        | Rvalue::AtomicInit { source, .. }
-        | Rvalue::AtomicLoad { source, .. }
-        | Rvalue::VolatileLoad { source, .. }
-        | Rvalue::VolatileStore { source, .. }
-        | Rvalue::AtomicStore { source, .. }
-        | Rvalue::AtomicRmw { source, .. }
-        | Rvalue::AtomicCompareExchange { source, .. }
-        | Rvalue::Binary { source, .. }
-        | Rvalue::Compare { source, .. }
-        | Rvalue::AggregateStruct { source, .. }
-        | Rvalue::Variant { source, .. }
-        | Rvalue::AddressOf { source, .. }
-        | Rvalue::Cast { source, .. }
-        | Rvalue::Not { source, .. }
-        | Rvalue::GcEnable { source }
-        | Rvalue::InitGc { source, .. }
-        | Rvalue::GcSpawn { source, .. }
-        | Rvalue::GcJoin { source, .. }
-        | Rvalue::Alloc { source, .. }
-        | Rvalue::Realloc { source, .. }
-        | Rvalue::Free { source, .. }
-        | Rvalue::SliceIndex { source, .. }
-        | Rvalue::SliceFromPtr { source, .. }
-        | Rvalue::SliceRange { source, .. }
-        | Rvalue::MemCopy { source, .. }
-        | Rvalue::MemSet { source, .. }
-        | Rvalue::Call { source, .. }
-        | Rvalue::CallPtr { source, .. }
-        | Rvalue::Closure { source, .. }
-        | Rvalue::ProtocolObject { source, .. }
-        | Rvalue::ProtocolCall { source, .. } => source.span,
-    }
+    value.source().span
 }
 
 pub(super) fn builtin_element_type_at(

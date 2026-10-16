@@ -5,8 +5,8 @@ use ysa_sema::Type;
 use crate::eval::eval_operand;
 use crate::eval::rvalue::invalid_rvalue_category;
 use crate::{
-    heap::RuntimeState,
     place::{assign_pointer, coerce_runtime_value, eval_pointer},
+    state::RuntimeState,
     types::{RuntimeError, RuntimeFrameId, RuntimePointer, RuntimeValue},
 };
 

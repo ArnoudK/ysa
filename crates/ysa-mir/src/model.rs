@@ -1,7 +1,9 @@
 use std::{collections::HashMap, fmt, sync::Arc};
 
 use ysa_diagnostics::Span;
-use ysa_sema::{AggregateKey, AggregateType, CanonicalPath, DeclId, ModuleKey, Type};
+use ysa_sema::{
+    AggregateKey, AggregateType, CanonicalPath, DeclId, ModuleKey, RecursionContract, Type,
+};
 
 use crate::{
     CallAbi, CallTarget, Constant, Operand, Place, Projection, Rvalue, Statement, Terminator,
@@ -19,10 +21,25 @@ pub struct MirModule {
     /// The `functions` component.
     pub functions: Vec<MirFunction>,
     /// Module-level assembly lines emitted verbatim into the object file.
-    pub global_asm: Vec<String>,
+    pub global_asm: Vec<MirGlobalAsm>,
+}
+
+/// One module-level assembly line with its declared recursion contract.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirGlobalAsm {
+    /// The raw assembly text.
+    pub text: String,
+    /// Declared recursion contract for this assembly boundary.
+    pub contract: RecursionContract,
 }
 
 impl MirModule {
+    /// Reports whether any procedure requires a collector context.
+    #[must_use]
+    pub fn uses_gc(&self) -> bool {
+        self.functions.iter().any(|function| function.gc_enabled)
+    }
+
     /// Performs the MIR `function` operation.
     #[must_use]
     pub fn function(&self, id: FunctionId) -> Option<&MirFunction> {
@@ -119,19 +136,13 @@ impl MirModule {
                     })
             }
             Type::Slice {
-                element,
-                gc_managed,
-                allocator,
-                mutable,
-                ..
+                element, mutable, ..
             } => match index {
                 0 => Ok(Type::U64),
                 1 => Ok(Type::UnknownArray {
                     element: Arc::clone(element),
                     zero_terminated: false,
                     mutable: *mutable,
-                    gc_managed: *gc_managed,
-                    allocator: *allocator,
                 }),
                 _ => Err(MirTypeError::new(format!(
                     "slice field index {index} is out of bounds"
@@ -158,8 +169,6 @@ impl MirModule {
                     element: Arc::new(Type::U8),
                     zero_terminated: false,
                     mutable: false,
-                    gc_managed: false,
-                    allocator: None,
                 }),
                 _ => Err(MirTypeError::new(format!(
                     "string field index {index} is out of bounds"
@@ -188,7 +197,6 @@ impl MirModule {
             Operand::Const(Constant::F64(_)) => Ok(Type::F64),
             Operand::Const(Constant::Bool(_)) => Ok(Type::Bool),
             Operand::Const(Constant::String(_)) => Ok(Type::String),
-            Operand::Const(Constant::Allocator(_)) => Ok(Type::Allocator),
             Operand::Const(Constant::Null(ty) | Constant::ProcRef { ty, .. }) => Ok(ty.clone()),
             Operand::Copy(place) => self.place_type(function, place),
         }
@@ -438,10 +446,6 @@ impl MirStats {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "rvalue dispatch is exhaustive in one place"
-    )]
     fn count_rvalue(&mut self, value: &Rvalue) {
         self.rvalue_count += 1;
         match value {
@@ -462,6 +466,7 @@ impl MirStats {
                 }
             }
             Rvalue::Use { operand, .. }
+            | Rvalue::ArraySplat { value: operand, .. }
             | Rvalue::AtomicInit { value: operand, .. }
             | Rvalue::AtomicLoad {
                 pointer: operand, ..
@@ -521,32 +526,6 @@ impl MirStats {
             Rvalue::GcJoin { gc, handle, .. } => {
                 self.count_operand(gc);
                 self.count_operand(handle);
-            }
-            Rvalue::Alloc {
-                allocator_value,
-                count,
-                ..
-            } => {
-                self.count_operand(allocator_value);
-                self.count_operand(count);
-            }
-            Rvalue::Realloc {
-                allocator_value,
-                value,
-                count,
-                ..
-            } => {
-                self.count_operand(allocator_value);
-                self.count_operand(value);
-                self.count_operand(count);
-            }
-            Rvalue::Free {
-                allocator_value,
-                value,
-                ..
-            } => {
-                self.count_operand(allocator_value);
-                self.count_operand(value);
             }
             Rvalue::Call { .. } | Rvalue::CallPtr { .. } => self.count_call_rvalue(value),
             Rvalue::ProtocolCall { object, args, .. } => {
@@ -610,7 +589,7 @@ impl MirStats {
         match value {
             Rvalue::Call { callee, args, .. } => {
                 self.call_arg_count += args.len();
-                if let CallTarget::Extern(symbol) = callee {
+                if let CallTarget::Extern { symbol, .. } = callee {
                     self.string_bytes += symbol.len();
                 }
                 for arg in args.iter() {
@@ -644,7 +623,6 @@ impl MirStats {
             | Constant::F32(_)
             | Constant::F64(_)
             | Constant::Bool(_)
-            | Constant::Allocator(_)
             | Constant::Null(_) => {}
         }
     }
@@ -694,7 +672,7 @@ pub struct MirFunction {
     pub source: Option<Arc<ysa_diagnostics::SourceFile>>,
     /// Explicit native export attached to this procedure, when declared in source.
     pub export: Option<MirExport>,
-    /// The `gc_enabled` component.
+    /// Requires a collector context for direct GC operations or resolved GC callees.
     pub gc_enabled: bool,
     /// The `param_count` component.
     pub param_count: usize,

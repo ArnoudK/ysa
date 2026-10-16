@@ -251,7 +251,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 self.assert_integer(address, false, 16, 1)?;
                 self.assert_text(" }")
             }
-            Type::Allocator | Type::Gc => self.assert_text(&format!("<{}>", ty.display())),
             Type::Unit => self.assert_text("void"),
             _ => Err(BackendError::InvalidMir(format!(
                 "unsupported assertion value type `{}`",

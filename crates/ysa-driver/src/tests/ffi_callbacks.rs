@@ -58,20 +58,21 @@ fn callback_lifetime_contracts_work_across_native_c_integration() {
             invoke_retained :: @extern(.c, "invoke_retained", proc(value: i32) i32)
 
             main :: proc() i32 {
-                alloc :: @createAlloc(.c_alloc)
-                state :: alloc.create(State)
+                alloc :: @import("std").mem.default_allocator()
+                state_storage :: alloc.alloc(State, 1) catch |_| { return 1 }
+                state :: ^state_storage[0]
                 state^.base = 40
                 borrowed :: invoke_twice(add, @ptrCast(^mut u8, state), 0)
                 match borrowed == 81 {
                     false => {
-                        alloc.free(state)
+                        alloc.free(State, state_storage)
                         return 1
                     }
                     true => {}
                 }
                 retain_callback(add, @ptrCast(^mut u8, state))
                 retained :: invoke_retained(2)
-                alloc.free(state)
+                alloc.free(State, state_storage)
                 return retained
             }
         "#,

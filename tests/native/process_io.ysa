@@ -2,10 +2,10 @@ std :: @import("std")
 
 child :: proc(
     io: std.io.Io,
-    alloc: RawAllocator,
 ) u8 {
     streams : mut std.file.Process = std.file.process()
-    buffer :: alloc.alloc(u8, 4096)
+    buffer_array : mut [4096]u8 = @splat([4096]u8, 0)
+    buffer :: @sliceFromPtr(@ptrCast([*]mut u8, ^buffer_array[0]), 4096)
     total : u64 = 0
     reading : bool = true
     while reading {
@@ -36,16 +36,14 @@ child :: proc(
     std.io.transfers.write_all(std.file.File, io, ^streams.stderr, buffer[0..1]) catch |_| {
     return 34
 }
-    alloc.free(buffer)
     return 23
 }
 
 main :: proc(args: []string) u8 {
     io :: std.io.sync()
-    alloc :: @createAlloc(.c_alloc)
     match args.len == 0 {
         true => {
-            return child(io, alloc)
+            return child(io)
         }
         false => {
         }
@@ -59,7 +57,7 @@ main :: proc(args: []string) u8 {
     errors : mut std.file.Pipe = std.file.pipe(io) catch |_| {
     return 3
 }
-    no_args :: alloc.alloc(string, 0)
+    no_args :: @sliceFromPtr(@null([*]string), 0)
     command : mut std.process.Command = std.process.command(args[0], no_args)
     command.stdin = Some(input.reader.handle)
     command.stdout = Some(output.writer.handle)
@@ -80,7 +78,8 @@ main :: proc(args: []string) u8 {
     errors.writer.close(io) catch |_| {
     return 7
 }
-    buffer :: alloc.alloc(u8, 131072)
+    buffer_array : mut [131072]u8 = @splat([131072]u8, 0)
+    buffer :: @sliceFromPtr(@ptrCast([*]mut u8, ^buffer_array[0]), 131072)
     @memSet(buffer, 42)
     std.io.transfers.write_all(std.file.File, io, ^input.writer, buffer) catch |_| {
     return 8
@@ -235,7 +234,5 @@ main :: proc(args: []string) u8 {
     blocked.writer.close(io) catch |_| { return 45 }
     invalid_termination : std.process.Error!void = killed.terminate(io)
     match invalid_termination { .err |err| => { match err { .invalid_argument => {} _ => { return 46 } } } .ok => { return 47 } }
-    alloc.free(buffer)
-    alloc.free(no_args)
     return 0
 }

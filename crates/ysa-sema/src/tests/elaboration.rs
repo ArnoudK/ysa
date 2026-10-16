@@ -374,6 +374,20 @@ fn specialization_instantiates_runtime_proc_head() {
     assert_eq!(instantiated.params[0].binding.ty, Type::U64);
     assert_eq!(instantiated.return_type, Type::Option(Arc::new(Type::U64)));
 }
+
+#[test]
+fn generic_type_substitution_preserves_paths_members_and_literals() {
+    let original = Type::Aggregate(AggregateType::unresolved(
+        r#"source:"src/(T).ysa"::Make([]T, TypeAlias, Options.T, "T", Nested(T))"#,
+    ));
+    let substituted = substitute_type_args(&original, &[("T".into(), Type::I32)]);
+    assert_eq!(
+        substituted,
+        Type::Aggregate(AggregateType::unresolved(
+            r#"source:"src/(T).ysa"::Make([]i32, TypeAlias, Options.T, "T", Nested(i32))"#,
+        )),
+    );
+}
 #[test]
 fn proc_body_records_runtime_generic_specialization_uses() {
     let source = r"
@@ -458,14 +472,14 @@ fn type_functions_generate_structs_for_type_positions() {
             .module
             .decls
             .iter()
-            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == "ArrayList(i32)"))
+            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == r#"source:"src/generated.ysa"::ArrayList(i32)"#))
     );
     let Decl::Proc(main) = &analyzed.module.decls[1] else {
         panic!("expected proc");
     };
     assert_eq!(main.params[0].mode, ParamMode::Runtime);
     assert!(
-        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == "ArrayList(i32)")
+        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == r#"source:"src/generated.ysa"::ArrayList(i32)"#)
     );
 }
 #[test]
@@ -499,7 +513,7 @@ fn type_functions_can_return_locally_bound_struct_types() {
             .module
             .decls
             .iter()
-            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == "ArrayList(i32)"))
+            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == r#"source:"src/generated.ysa"::ArrayList(i32)"#))
     );
 }
 #[test]
@@ -540,19 +554,19 @@ fn type_functions_can_chain_nested_type_function_calls() {
             .module
             .decls
             .iter()
-            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == "Pair(i32)"))
+            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == r#"source:"src/generated.ysa"::Pair(i32)"#))
     );
     let Decl::Struct(array_list) = analyzed
         .module
         .decls
         .iter()
-        .find(|decl| matches!(decl, Decl::Struct(item) if item.name == "ArrayList(i32)"))
+        .find(|decl| matches!(decl, Decl::Struct(item) if item.name == r#"source:"src/generated.ysa"::ArrayList(i32)"#))
         .required_with("generated ArrayList(i32) struct")
     else {
         unreachable!();
     };
     assert!(matches!(
         array_list.fields[0].ty,
-        Type::Slice { ref element, .. } if matches!(element.as_ref(), Type::Aggregate(aggregate) if aggregate.name.as_ref() == "Pair(i32)")
+        Type::Slice { ref element, .. } if matches!(element.as_ref(), Type::Aggregate(aggregate) if aggregate.name.as_ref() == r#"source:"src/generated.ysa"::Pair(i32)"#)
     ));
 }

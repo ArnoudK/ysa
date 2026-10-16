@@ -1,4 +1,5 @@
 mem :: @import("../../mem.ysa")
+allocator :: @import("./allocator.ysa")
 
 pub sys :: @import("./arch.ysa").sys
 
@@ -23,7 +24,7 @@ environment_lock :: @extern(.c, "ysa_environment_lock", proc() void)
 
 environment_unlock :: @extern(.c, "ysa_environment_unlock", proc() void)
 
-environment_commit :: @extern(.c, "ysa_environment_commit", proc(replacement: ^mut u8) void)
+environment_commit :: @extern(.c, "ysa_environment_commit", proc(replacement: ^mut u8, byte_len: u64, previous_len: ^mut u64) ^mut u8)
 
 MAX_TABLE_ENTRIES :: 2305843009213693950
 
@@ -205,6 +206,7 @@ environment_mutate :: proc(
         }
     }
     environment_lock()
+    defer { environment_unlock() }
     raw_base : ^mut u8 = environment_base()
     entries : [*]mut ArgumentPointer = @ptrCast([*]mut ArgumentPointer, raw_base)
     entry_index : u64 = 0
@@ -228,7 +230,6 @@ environment_mutate :: proc(
                     false => {
                         match retained_count == MAX_TABLE_ENTRIES {
                             true => {
-                                environment_unlock()
                                 return -1
                             }
                             false => {
@@ -241,7 +242,6 @@ environment_mutate :: proc(
                                 retained_bytes = next_bytes
                             }
                             false => {
-                                environment_unlock()
                                 return -1
                             }
                         }
@@ -259,7 +259,6 @@ environment_mutate :: proc(
                         true => {
                         }
                         false => {
-                            environment_unlock()
                             return 0
                         }
                     }
@@ -269,7 +268,6 @@ environment_mutate :: proc(
             }
             match retained_count == MAX_TABLE_ENTRIES {
                 true => {
-                    environment_unlock()
                     return -1
                 }
                 false => {
@@ -281,7 +279,6 @@ environment_mutate :: proc(
                 true => {
                 }
                 false => {
-                    environment_unlock()
                     return -1
                 }
             }
@@ -290,7 +287,6 @@ environment_mutate :: proc(
                 true => {
                 }
                 false => {
-                    environment_unlock()
                     return -1
                 }
             }
@@ -299,7 +295,6 @@ environment_mutate :: proc(
                 true => {
                 }
                 false => {
-                    environment_unlock()
                     return -1
                 }
             }
@@ -309,7 +304,6 @@ environment_mutate :: proc(
                     retained_bytes = next_bytes
                 }
                 false => {
-                    environment_unlock()
                     return -1
                 }
             }
@@ -319,7 +313,6 @@ environment_mutate :: proc(
                 true => {
                 }
                 false => {
-                    environment_unlock()
                     return 0
                 }
             }
@@ -332,22 +325,17 @@ environment_mutate :: proc(
         true => {
         }
         false => {
-            environment_unlock()
             return -1
         }
     }
-    alloc :: @createAlloc(.c_alloc)
-    storage : []mut u8 = alloc.alloc(u8, allocation_bytes)
-    storage_base : ^mut u8 = @ptrCast(^mut u8, storage.ptr)
-    storage_pointer : ^u8 = @ptrCast(^u8, storage_base)
-    match sys.pointer_to_int(storage_pointer) == 0 {
-        true => {
-            environment_unlock()
-            return MUTATE_OUT_OF_MEMORY
-        }
-        false => {
+    alloc :: allocator.backend.default_allocator()
+    storage :: alloc.alloc_bytes(allocation_bytes, 8) catch |err| {
+        match err {
+            .size_overflow => { return -1 }
+            .out_of_memory => { return MUTATE_OUT_OF_MEMORY }
         }
     }
+    storage_base : ^mut u8 = @ptrCast(^mut u8, storage.ptr)
     table : [*]mut ArgumentPointer = @ptrCast([*]mut ArgumentPointer, storage_base)
     bytes : [*]mut u8 = storage.ptr
     write_index : u64 = 0
@@ -401,8 +389,15 @@ environment_mutate :: proc(
         }
     }
     table[write_index].value = @null([*]u8)
-    environment_commit(storage_base)
-    environment_unlock()
+    previous_len : mut u64 = 0
+    previous_base :: environment_commit(storage_base, storage.len, ^previous_len)
+    match previous_len > 0 {
+        true => {
+            previous :: @sliceFromPtr(@ptrCast([*]mut u8, previous_base), previous_len)
+            alloc.free_bytes(previous, 8)
+        }
+        false => {}
+    }
     return 0
 }
 

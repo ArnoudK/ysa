@@ -1,7 +1,7 @@
 //! Inline assembly uses separate instruction, operand, clobber, and option arrays.
 
 use crate::Parser;
-use crate::ast::{AsmOperandDirection, AsmOperandSyntax, AsmStatementSyntax};
+use crate::ast::{AsmOperandDirection, AsmOperandSyntax, AsmStatementSyntax, RecursionContract};
 use crate::lexer::TokenKind;
 use ysa_diagnostics::Span;
 
@@ -84,25 +84,34 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_asm_options(&mut self) -> Option<bool> {
+    fn parse_asm_options(&mut self) -> Option<AsmOptions> {
         self.asm_expect(&TokenKind::LBracket, "expected an assembly option array")?;
-        let mut noreturn = false;
+        let mut options = AsmOptions::default();
         loop {
             self.skip_newlines();
             if self.at(&TokenKind::RBracket) {
                 self.bump();
-                return Some(noreturn);
+                return Some(options);
             }
-            self.asm_expect(&TokenKind::Dot, "expected `.noreturn` in assembly options")?;
-            if !self.at(&TokenKind::Ident) || self.current_name() != "noreturn" {
-                self.error_here("unknown assembly option; expected `.noreturn`");
+            self.asm_expect(&TokenKind::Dot, "expected an assembly option")?;
+            let name = self.current_name();
+            let fresh = match name.as_str() {
+                "noreturn" => !std::mem::replace(&mut options.noreturn, true),
+                "non_recursive" => {
+                    std::mem::replace(&mut options.contract, RecursionContract::NonRecursive)
+                        == RecursionContract::Unknown
+                }
+                _ => {
+                    self.error_here(&format!(
+                        "unknown assembly option `{name}`; expected `.noreturn` or `.non_recursive`"
+                    ));
+                    return None;
+                }
+            };
+            if !fresh {
+                self.error_here(&format!("duplicate `.{name}` assembly option"));
                 return None;
             }
-            if noreturn {
-                self.error_here("duplicate `.noreturn` assembly option");
-                return None;
-            }
-            noreturn = true;
             self.bump();
             self.asm_array_separator()?;
         }
@@ -118,13 +127,13 @@ impl Parser<'_> {
         let operands = self.parse_asm_operands()?;
         self.asm_expect(&TokenKind::Comma, "expected `,` before assembly clobbers")?;
         let (clobbers, _) = self.parse_asm_strings()?;
-        let mut noreturn = false;
+        let mut options = AsmOptions::default();
         self.skip_newlines();
         if self.at(&TokenKind::Comma) {
             self.bump();
             self.skip_newlines();
             if !self.at(&TokenKind::RParen) {
-                noreturn = self.parse_asm_options()?;
+                options = self.parse_asm_options()?;
                 self.skip_newlines();
                 if self.at(&TokenKind::Comma) {
                     self.bump();
@@ -137,8 +146,16 @@ impl Parser<'_> {
             template_span,
             operands,
             clobbers,
-            noreturn,
+            noreturn: options.noreturn,
+            contract: options.contract,
             span: Span::new(builtin_span.start, self.previous_span_end()),
         })
     }
+}
+
+/// Options accepted in the trailing `@asm` option array.
+#[derive(Default)]
+struct AsmOptions {
+    noreturn: bool,
+    contract: RecursionContract,
 }

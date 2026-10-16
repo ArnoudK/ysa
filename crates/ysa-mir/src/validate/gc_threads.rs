@@ -32,8 +32,8 @@ pub(super) fn validate_gc_spawn(
     };
     validate_operand(module, function, block, gc, span)?;
     validate_gc_operand(module, function, block, gc, span)?;
-    validate_raw_mut_pointer(module, function, block, arg, &Type::U8, span)?;
-    validate_raw_mut_pointer(module, function, block, out, &Type::U64, span)?;
+    validate_mut_pointer(module, function, block, arg, &Type::U8, span)?;
+    validate_mut_pointer(module, function, block, out, &Type::U64, span)?;
 
     let target = module.function(*target).ok_or_else(|| {
         block_error(
@@ -60,8 +60,8 @@ pub(super) fn validate_gc_spawn(
         && target
             .locals
             .first()
-            .is_some_and(|local| raw_mut_pointer_type(&local.ty, &Type::U8))
-        && raw_mut_pointer_type(&target.return_type, &Type::U8);
+            .is_some_and(|local| mut_pointer_type(&local.ty, &Type::U8))
+        && mut_pointer_type(&target.return_type, &Type::U8);
     if !valid_signature {
         return Err(block_error(
             module,
@@ -99,7 +99,7 @@ pub(super) fn validate_gc_join(
     validate_operand_has_type(module, function, block, handle, &Type::U64, span)
 }
 
-fn validate_raw_mut_pointer(
+fn validate_mut_pointer(
     module: &MirModule,
     function: &MirFunction,
     block: BasicBlockId,
@@ -111,7 +111,7 @@ fn validate_raw_mut_pointer(
     let actual = module
         .operand_type(function, operand)
         .map_err(|error| block_error(module, function, block, span, error.message))?;
-    if raw_mut_pointer_type(&actual, pointee) {
+    if mut_pointer_type(&actual, pointee) {
         Ok(())
     } else {
         Err(block_error(
@@ -160,13 +160,12 @@ fn validate_gc_operand(
     }
 }
 
-fn raw_mut_pointer_type(ty: &Type, expected_pointee: &Type) -> bool {
+fn mut_pointer_type(ty: &Type, expected_pointee: &Type) -> bool {
     matches!(
         ty,
         Type::Pointer {
             pointee,
             mutable: true,
-            gc_managed: false,
             ..
         } if pointee.as_ref() == expected_pointee
     )
@@ -181,7 +180,7 @@ mod tests {
 
     const SOURCE: &str = r"
         worker :: proc(arg: ^mut u8) ^mut u8 {
-            gc :: @createGC()
+            @withGC()
             return arg
         }
         main :: proc() i32 {
@@ -226,6 +225,17 @@ mod tests {
             .find(|function| function.name == "worker")
             .unwrap_or_else(|| panic!("missing worker function"));
         worker.gc_enabled = false;
+        for block in &mut worker.blocks {
+            block.statements.retain(|statement| {
+                !matches!(
+                    statement,
+                    Statement::Eval {
+                        value: Rvalue::GcEnable { .. },
+                        ..
+                    }
+                )
+            });
+        }
         let Err(error) = validate_mir(&mir) else {
             panic!("non-GC entry must be rejected");
         };

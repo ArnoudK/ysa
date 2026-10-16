@@ -30,8 +30,9 @@ fn repeated_concurrent_gc_threads_collect_and_unregister_cleanly() {
 
             main :: proc() i32 {
                 gc :: @createGC()
-                alloc :: @createAlloc(.c_alloc)
-                state := alloc.create(State)
+                alloc :: std.mem.default_allocator()
+                state_storage :: alloc.alloc(State, 1) catch |_| { return 1 }
+                state :: ^state_storage[0]
                 state^ = State.{
                     completed: @atomicInit(u64, 0),
                 }
@@ -43,7 +44,7 @@ fn repeated_concurrent_gc_threads_collect_and_unregister_cleanly() {
                 result = result + join_status(io, std.thread.Handle.{ id: first })
                 result = result + join_status(io, std.thread.Handle.{ id: second })
                 completed :: @atomicLoad(^state^.completed, .acquire)
-                alloc.free(state)
+                alloc.free(State, state_storage)
                 match completed == 2 {
                     true => { return result }
                     false => { return 99 }
@@ -133,8 +134,10 @@ fn kernel_gc_preserves_a_root_owned_only_by_a_parked_worker() {
 
             main :: proc() i32 {
                 gc :: @createGC()
-                raw :: @createAlloc(.c_alloc)
-                state := raw.create(State)
+                backing :: std.platform.linux.memory.MmapBytesAllocator.{}
+                raw :: backing.allocator()
+                state_storage :: raw.alloc(State, 1) catch |_| { return 1 }
+                state :: ^state_storage[0]
                 state^ = State.{
                     ready: @atomicInit(u64, 0),
                     proceed: @atomicInit(u64, 0),
@@ -159,7 +162,7 @@ fn kernel_gc_preserves_a_root_owned_only_by_a_parked_worker() {
                     return 11
                 }
                 observed :: @atomicLoad(^state^.observed, .acquire)
-                raw.free(state)
+                raw.free(State, state_storage)
                 return observed
             }
         "#,

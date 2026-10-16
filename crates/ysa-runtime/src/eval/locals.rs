@@ -2,7 +2,7 @@ use ysa_diagnostics::Span;
 use ysa_mir::LocalId;
 
 use crate::{
-    heap::RuntimeLocals,
+    state::RuntimeLocals,
     types::{RuntimeError, RuntimeValue},
 };
 

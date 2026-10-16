@@ -1,6 +1,6 @@
 use crate::{
     AbiKind, CanonicalPath, ContainerId, Decl, DeclHead, DeclId, DeclTable, ModuleId, ModuleKey,
-    ProcHeadsById, ProtocolHeadsById, StructTable,
+    ProcHeadsById, ProtocolHeadsById, RecursionContract, StructTable,
 };
 use smallvec::SmallVec;
 use std::{collections::HashMap, sync::Arc};
@@ -36,6 +36,8 @@ pub struct GlobalAsmLine {
     pub text: String,
     /// Source range of the string literal.
     pub span: Span,
+    /// Declared recursion contract shared by the directive's lines.
+    pub contract: RecursionContract,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

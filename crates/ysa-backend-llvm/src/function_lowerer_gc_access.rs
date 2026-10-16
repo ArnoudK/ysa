@@ -383,30 +383,42 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         ptr: PointerValue<'ctx>,
         value: PointerValue<'ctx>,
     ) -> Result<(), BackendError> {
-        if let Some(write_barrier) = self
-            .module
-            .symbol_function_values
-            .get("ysa_gc_write_barrier")
-        {
-            let raw_pointer = self.context().ptr_type(inkwell::AddressSpace::default());
-            let slot = self
-                .builder
-                .build_pointer_cast(ptr, raw_pointer, "barrier_slot")
-                .map_err(|error| BackendError::Llvm(error.to_string()))?;
-            let edge = self
-                .builder
-                .build_pointer_cast(value, raw_pointer, "barrier_edge")
-                .map_err(|error| BackendError::Llvm(error.to_string()))?;
-            self.builder
-                .build_call(*write_barrier, &[slot.into(), edge.into()], "")
-                .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        }
+        self.publish_gc_edge(ptr, value)?;
         let store = self
             .builder
             .build_store(ptr, value)
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
         store
-            .set_atomic_ordering(AtomicOrdering::Release)
-            .map_err(|error| BackendError::Llvm(error.to_string()))
+            .set_atomic_ordering(inkwell::AtomicOrdering::Release)
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(())
+    }
+
+    pub(super) fn publish_gc_edge(
+        &mut self,
+        ptr: PointerValue<'ctx>,
+        value: PointerValue<'ctx>,
+    ) -> Result<(), BackendError> {
+        if !self.module.module_uses_gc() {
+            return Ok(());
+        }
+        let write_barrier = self
+            .module
+            .symbol_function_values
+            .get("ysa_gc_write_barrier")
+            .ok_or_else(|| BackendError::InvalidMir("collector write barrier is missing".into()))?;
+        let raw_pointer = self.context().ptr_type(inkwell::AddressSpace::default());
+        let slot = self
+            .builder
+            .build_pointer_cast(ptr, raw_pointer, "barrier_slot")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let edge = self
+            .builder
+            .build_pointer_cast(value, raw_pointer, "barrier_edge")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.builder
+            .build_call(*write_barrier, &[slot.into(), edge.into()], "")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        Ok(())
     }
 }

@@ -3,7 +3,7 @@
 use ysa_syntax as syntax;
 
 use super::{
-    AllocatorKind, Analyzer, Expr, ExprAnalysisCtx, ExprKind, ScopeStack, Type, Value,
+    Analyzer, Expr, ExprAnalysisCtx, ExprKind, ScopeStack, Type, Value,
     lower_type_in_scope_with_module, syntax_expr_span,
 };
 
@@ -50,21 +50,18 @@ impl Analyzer {
             syntax::ExprSyntax::InferredMember(name) => {
                 self.analyze_inferred_member_expr(expr_id, name)
             }
-            syntax::ExprSyntax::Type(ty) => Expr {
+            syntax::ExprSyntax::Type(ty) => Self::type_expr(
                 expr_id,
-                span: syntax_expr_span(&syntax::ExprSyntax::Type(ty.clone())),
-                kind: ExprKind::Builtin(syntax::BuiltinKind::InternalTypeExpr),
-                ty: Type::Type,
-                const_value: Some(Value::Type(lower_type_in_scope_with_module(
+                lower_type_in_scope_with_module(
                     ty,
                     ctx.current_container_id,
                     ctx.heads,
                     ctx.decl_table,
                     ctx.local_module,
                     ctx.module_registry,
-                ))),
-                resolved_to: None,
-            },
+                ),
+                syntax_expr_span(expr),
+            ),
             syntax::ExprSyntax::Builtin(name) => Expr {
                 expr_id,
                 span: name.span,
@@ -131,18 +128,13 @@ impl Analyzer {
     }
 }
 
-pub(super) fn address_of_place_allocator(expr: &Expr) -> Option<AllocatorKind> {
-    match &expr.kind {
-        ExprKind::Deref(pointer) => pointer.ty.allocator_kind(),
-        ExprKind::Field(base, _) => address_of_place_allocator(base),
-        ExprKind::SliceIndex(base, _) => base.ty.allocator_kind(),
-        _ => None,
-    }
-}
-
-pub(super) fn tag_const_value(type_name: &str, name: &str, value: Option<&Expr>) -> Option<Value> {
+pub(super) fn tag_const_value(
+    tag: &crate::AggregateType,
+    name: &str,
+    value: Option<&Expr>,
+) -> Option<Value> {
     Some(Value::Variant {
-        type_name: type_name.to_string(),
+        tag: tag.clone(),
         name: name.to_string(),
         payload: match value {
             Some(value) => Some(Box::new(value.const_value.clone()?)),

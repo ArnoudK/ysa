@@ -183,7 +183,7 @@ pub exit_group :: proc(status: i32) void {
             in ("x8") SYS_exit_group,
         ],
         ["memory"],
-        [.noreturn],
+        [.noreturn, .non_recursive],
     )
 }
 
@@ -206,6 +206,7 @@ pub openat :: proc(
             in ("x8") SYS_openat,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -227,6 +228,7 @@ pub read :: proc(
             in ("x8") SYS_read,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return first
 }
@@ -248,6 +250,7 @@ pub write :: proc(
             in ("x8") SYS_write,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return first
 }
@@ -263,6 +266,7 @@ pub close :: proc(fd: i32) i32 {
             in ("x8") SYS_close,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -278,6 +282,7 @@ pub fsync :: proc(fd: i32) i32 {
             in ("x8") SYS_fsync,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -299,6 +304,7 @@ pub lseek :: proc(
             in ("x8") SYS_lseek,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return first
 }
@@ -318,6 +324,7 @@ pub fstat :: proc(
             in ("x8") SYS_fstat,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -341,6 +348,7 @@ pub fstatat :: proc(
             in ("x8") SYS_fstatat,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -362,6 +370,7 @@ pub mkdirat :: proc(
             in ("x8") SYS_mkdirat,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -383,6 +392,7 @@ pub unlinkat :: proc(
             in ("x8") SYS_unlinkat,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -406,6 +416,7 @@ pub renameat :: proc(
             in ("x8") SYS_renameat,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -427,6 +438,7 @@ pub getdents64 :: proc(
             in ("x8") SYS_getdents64,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return first
 }
@@ -448,6 +460,7 @@ pub ioctl :: proc(
             in ("x8") SYS_ioctl,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -467,6 +480,7 @@ pub clock_gettime :: proc(
             in ("x8") SYS_clock_gettime,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -491,6 +505,7 @@ pub getrandom :: proc(
             in ("x8") SYS_getrandom,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return result
 }
@@ -514,6 +529,7 @@ pub rt_sigprocmask :: proc(
             in ("x8") SYS_rt_sigprocmask,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -536,6 +552,7 @@ pub clock_nanosleep :: proc(
             in ("x8") SYS_clock_nanosleep,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -580,6 +597,7 @@ pub poll :: proc(
             in ("x8") SYS_ppoll,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -614,6 +632,7 @@ pub mmap :: proc(
             in ("x8") SYS_mmap,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return result
 }
@@ -631,6 +650,7 @@ pub int_to_pointer :: proc(value: i64) ^mut u8 {
             in ("x1") value,
         ],
         [],
+        [.non_recursive],
     )
     return result
 }
@@ -646,6 +666,7 @@ pub pointer_to_int :: proc(pointer: ^u8) i64 {
             in ("x1") pointer,
         ],
         [],
+        [.non_recursive],
     )
     return value
 }
@@ -668,6 +689,7 @@ pub munmap :: proc(
             in ("x8") SYS_munmap,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -692,6 +714,7 @@ pub mprotect :: proc(
             in ("x8") SYS_mprotect,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -708,6 +731,7 @@ pub getpid :: proc() i32 {
             in ("x8") SYS_getpid,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -724,6 +748,7 @@ pub getppid :: proc() i32 {
             in ("x8") SYS_getppid,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -740,6 +765,7 @@ pub gettid :: proc() i32 {
             in ("x8") SYS_gettid,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -767,6 +793,7 @@ pub futex :: proc(
             in ("x8") SYS_futex,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -789,6 +816,7 @@ pub io_uring_setup :: proc(
             in ("x8") SYS_io_uring_setup,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -819,6 +847,7 @@ pub io_uring_enter :: proc(
             in ("x8") SYS_io_uring_enter,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -845,6 +874,7 @@ pub io_uring_register :: proc(
             in ("x8") SYS_io_uring_register,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -885,6 +915,7 @@ pub spawn_thread :: proc(
             in ("x8") SYS_clone,
         ],
         ["x19", "memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -909,6 +940,7 @@ pub socket :: proc(
             in ("x8") SYS_socket,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -933,6 +965,7 @@ pub connect :: proc(
             in ("x8") SYS_connect,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -959,6 +992,7 @@ pub accept4 :: proc(
             in ("x8") SYS_accept4,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -983,6 +1017,7 @@ pub bind :: proc(
             in ("x8") SYS_bind,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1005,6 +1040,7 @@ pub listen :: proc(
             in ("x8") SYS_listen,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1029,6 +1065,7 @@ pub getsockname :: proc(
             in ("x8") SYS_getsockname,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1057,6 +1094,7 @@ pub setsockopt :: proc(
             in ("x8") SYS_setsockopt,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1085,6 +1123,7 @@ pub getsockopt :: proc(
             in ("x8") SYS_getsockopt,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1107,6 +1146,7 @@ pub shutdown :: proc(
             in ("x8") SYS_shutdown,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1134,6 +1174,7 @@ pub sendto :: proc(
             in ("x8") SYS_sendto,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return first
 }
@@ -1161,6 +1202,7 @@ pub recvfrom :: proc(
             in ("x8") SYS_recvfrom,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return first
 }
@@ -1180,6 +1222,7 @@ pub fcntl_getfl :: proc(fd: i32) i32 {
             in ("x8") SYS_fcntl,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1203,6 +1246,7 @@ pub fcntl_setfl :: proc(
             in ("x8") SYS_fcntl,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1225,6 +1269,7 @@ pub kill :: proc(
             in ("x8") SYS_kill,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1250,6 +1295,7 @@ pub fork :: proc() i32 {
             in ("x8") SYS_clone,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1271,6 +1317,7 @@ pub execve :: proc(
             in ("x8") SYS_execve,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1296,6 +1343,7 @@ pub wait4 :: proc(
             in ("x8") SYS_wait4,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1322,6 +1370,7 @@ pub rt_sigaction :: proc(
             in ("x8") SYS_rt_sigaction,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1341,6 +1390,7 @@ pub pipe2 :: proc(
             in ("x8") SYS_pipe2,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -1362,6 +1412,7 @@ pub dup3 :: proc(
             in ("x8") SYS_dup3,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -1382,6 +1433,7 @@ pub duplicate_cloexec :: proc(
             in ("x8") SYS_fcntl,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, first)
 }
@@ -1404,6 +1456,7 @@ pub rt_sigpending :: proc(
             in ("x8") SYS_rt_sigpending,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1430,6 +1483,7 @@ pub rt_sigtimedwait :: proc(
             in ("x8") SYS_rt_sigtimedwait,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, result)
 }
@@ -1444,6 +1498,7 @@ pub ftruncate :: proc(fd: i32, length: i64) i32 {
             in ("x8") SYS_ftruncate,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return @truncate(i32, raw)
 }
@@ -1460,6 +1515,7 @@ pub pread64 :: proc(fd: i32, buffer: [*]mut u8, length: u64, offset: i64) i64 {
             in ("x8") SYS_pread64,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return raw
 }
@@ -1476,6 +1532,7 @@ pub pwrite64 :: proc(fd: i32, buffer: [*]u8, length: u64, offset: i64) i64 {
             in ("x8") SYS_pwrite64,
         ],
         ["memory"],
+        [.non_recursive],
     )
     return raw
 }

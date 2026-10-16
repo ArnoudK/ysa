@@ -1,0 +1,44 @@
+Record :: struct { value: i32, active: bool }
+
+next :: proc(calls: ^mut u32) i32 {
+    calls^ = calls^ + 1
+    return @intCast(i32, calls^)
+}
+
+verify_comptime :: comptime proc() type {
+    cleaned : bool = false
+    defer { @assert(cleaned) }
+    defer { cleaned = true }
+    flags :: @splat([3]bool, true)
+    _ = flags
+    bytes :: @splat([2]u8, 250)
+    return struct {
+        narrow_value :: proc() u16 { return @intCast(u16, bytes[0] +| 10) }
+    }
+}
+
+CheckedArray :: verify_comptime()
+
+main :: proc() i32 {
+    @assert(CheckedArray.narrow_value() == 255)
+    calls : mut u32 = 0
+    numbers : mut [4]i32 = @splat([4]i32, next(^calls))
+    @assert(calls == 1)
+    @assert(numbers[0] == 1)
+    @assert(numbers[3] == 1)
+    numbers[0] = 9
+    @assert(numbers[1] == 1)
+    empty : [0]i32 = @splat([0]i32, next(^calls))
+    _ = empty
+    @assert(calls == 2)
+    records : mut [2]Record = @splat([2]Record, Record.{value: 7, active: true})
+    records[0].value = 8
+    @assert(records[1].value == 7)
+    @assert(records[1].active)
+    nested : [2][3]bool = @splat([2][3]bool, @splat([3]bool, true))
+    @assert(nested[1][2])
+    bytes : [4096]u8 = @splat([4096]u8, 85)
+    @assert(bytes[0] == 85)
+    @assert(bytes[4095] == 85)
+    return 0
+}

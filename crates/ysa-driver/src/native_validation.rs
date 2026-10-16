@@ -67,34 +67,17 @@ fn validate_native_extern_declarations(
         let ysa_sema::Decl::Const(item) = decl else {
             continue;
         };
-        let Some(Value::ExternProc {
-            abi, gc_mode, ty, ..
-        }) = item.value.const_value.as_ref()
-        else {
+        let Some(Value::ExternProc { abi, ty, .. }) = item.value.const_value.as_ref() else {
             continue;
         };
         if !matches!(abi, AbiKind::C) {
             continue;
         }
-        if *gc_mode == ysa_sema::ExternGcMode::Safe
-            && ysa_sema::native_c_extern_proc_uses_gc(ty, |aggregate| {
-                mir.structs
-                    .get_aggregate(aggregate)
-                    .map(|shape| shape.field_types.as_slice())
-            })
-        {
-            diagnostics.push(Diagnostic::unsupported_native_c_extern_signature(
-                "contains GC-managed storage; add `.gc_unsafe` to borrow it only for the duration of the native call"
-                    .to_string(),
-                Some(item.value.span),
-            ));
-        } else if let Err(message) =
-            validate_native_c_extern_proc_signature(ty, target, |aggregate| {
-                mir.structs
-                    .get_aggregate(aggregate)
-                    .map(|shape| shape.field_types.as_slice())
-            })
-        {
+        if let Err(message) = validate_native_c_extern_proc_signature(ty, target, |aggregate| {
+            mir.structs
+                .get_aggregate(aggregate)
+                .map(|shape| shape.field_types.as_slice())
+        }) {
             diagnostics.push(Diagnostic::unsupported_native_c_extern_signature(
                 message,
                 Some(item.value.span),
@@ -141,17 +124,12 @@ fn validate_native_exports(
             ));
             continue;
         }
-        let uses_gc = ysa_sema::native_c_extern_proc_uses_gc(&ty, |aggregate| {
-            mir.structs
-                .get_aggregate(aggregate)
-                .map(|shape| shape.field_types.as_slice())
-        });
         let gc_enabled = mir
             .functions
             .iter()
             .find(|function| function.canonical_path == export.canonical_path)
             .is_some_and(|function| function.gc_enabled);
-        if uses_gc || gc_enabled {
+        if gc_enabled {
             diagnostics.push(Diagnostic::unsupported_native_c_extern_signature(
                 format!(
                     "export `{}` may not use the YSA garbage collector",

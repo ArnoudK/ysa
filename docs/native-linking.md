@@ -181,7 +181,7 @@ Windows rejects ELF SONAMEs, ELF interpreters, kernel-direct startup, weak expor
 GC and arena allocation use the native runtime built for `x86_64-pc-windows-gnu`.
 Install that Rust target with `rustup target add x86_64-pc-windows-gnu`.
 The driver links the runtime and its Windows system libraries when the program needs them.
-The GC reads LLVM stack maps from the PE image and walks frames with Windows unwind metadata.
+The GC visits typed root frames registered by generated code.
 It supports both debug and release builds, including managed threads.
 
 Windows standard-library backends provide file and directory operations, IPv4 sockets, socket polling, DNS, clocks, environment access, processes, and threads.

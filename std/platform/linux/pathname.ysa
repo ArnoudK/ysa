@@ -12,3 +12,19 @@ pub encode :: proc(path: string, out: []mut u8) i32 {
     out[path.len] = 0
     return 0
 }
+
+test "Linux pathnames require room for NUL and reject embedded NUL" {
+    bytes : mut [8]u8 = @splat([8]u8, 85)
+    view :: @sliceFromPtr(@ptrCast([*]mut u8, ^bytes[0]), 8)
+    maximum :: encode("abcdefg", view)
+    @assert(maximum == 0)
+    @assert(bytes[6] == 103)
+    @assert(bytes[7] == 0)
+    too_long :: encode("abcdefgh", view)
+    @assert(too_long == -22)
+    embedded :: encode("a\0b", view)
+    @assert(embedded == -22)
+    empty :: encode("", view)
+    @assert(empty == 0)
+    @assert(bytes[0] == 0)
+}

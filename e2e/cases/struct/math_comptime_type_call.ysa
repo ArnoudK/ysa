@@ -6,8 +6,9 @@ pub Pair :: comptime proc(T: type) type {
 }
 
 pub make_pair :: proc() Pair(i32) {
-    return Pair(i32).{
-        left: 20,
-        right: 22,
-    }
+    return typed_pair(i32, 20, 22)
+}
+
+pub typed_pair :: proc(T: type, left: T, right: T) Pair(T) {
+    return Pair(T).{ left: left, right: right }
 }

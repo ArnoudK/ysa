@@ -1,6 +1,6 @@
 use smallvec::SmallVec;
 use ysa_diagnostics::Span;
-use ysa_sema::{AllocatorKind, BinaryOp, Type};
+use ysa_sema::{BinaryOp, RecursionContract, Type};
 
 use crate::{AssertionInfo, BasicBlockId, FunctionId, LocalId};
 
@@ -61,6 +61,8 @@ pub enum Statement {
         clobbers: Vec<String>,
         /// Whether control never returns from this assembly.
         noreturn: bool,
+        /// Declared recursion contract for this assembly boundary.
+        contract: RecursionContract,
     },
     /// The `Assign` alternative.
     Assign {
@@ -322,6 +324,15 @@ pub enum Rvalue {
         /// The `fields` operand.
         fields: Vec<Operand>,
     },
+    /// Copies one value into all elements of a fixed array.
+    ArraySplat {
+        /// Source location.
+        source: SourceInfo,
+        /// Fixed-array result type.
+        ty: Type,
+        /// Element value, evaluated once before construction.
+        value: Operand,
+    },
     /// The `Variant` alternative.
     Variant {
         /// The `source` operand.
@@ -444,41 +455,6 @@ pub enum Rvalue {
         /// Runtime-issued thread handle to claim and join.
         handle: Operand,
     },
-    /// The `Alloc` alternative.
-    Alloc {
-        /// The `source` operand.
-        source: SourceInfo,
-        /// The `allocator_value` operand.
-        allocator_value: Operand,
-        /// The `ty` operand.
-        ty: Type,
-        /// The `element_ty` operand.
-        element_ty: Type,
-        /// The `count` operand.
-        count: Operand,
-    },
-    /// The `Realloc` alternative.
-    Realloc {
-        /// The `source` operand.
-        source: SourceInfo,
-        /// The `allocator_value` operand.
-        allocator_value: Operand,
-        /// The `ty` operand.
-        ty: Type,
-        /// The `value` operand.
-        value: Operand,
-        /// The `count` operand.
-        count: Operand,
-    },
-    /// The `Free` alternative.
-    Free {
-        /// The `source` operand.
-        source: SourceInfo,
-        /// The `allocator_value` operand.
-        allocator_value: Operand,
-        /// The `value` operand.
-        value: Operand,
-    },
     /// The `Call` alternative.
     Call {
         /// The `source` operand.
@@ -569,6 +545,7 @@ impl Rvalue {
             | Self::Compare { source, .. }
             | Self::Not { source, .. }
             | Self::AggregateStruct { source, .. }
+            | Self::ArraySplat { source, .. }
             | Self::Variant { source, .. }
             | Self::AddressOf { source, .. }
             | Self::Cast { source, .. }
@@ -581,9 +558,6 @@ impl Rvalue {
             | Self::InitGc { source, .. }
             | Self::GcSpawn { source, .. }
             | Self::GcJoin { source, .. }
-            | Self::Alloc { source, .. }
-            | Self::Realloc { source, .. }
-            | Self::Free { source, .. }
             | Self::Call { source, .. }
             | Self::CallPtr { source, .. }
             | Self::Closure { source, .. }
@@ -605,13 +579,12 @@ impl Rvalue {
             | Self::AtomicCompareExchange { ty, .. }
             | Self::Binary { ty, .. }
             | Self::AggregateStruct { ty, .. }
+            | Self::ArraySplat { ty, .. }
             | Self::Variant { ty, .. }
             | Self::AddressOf { ty, .. }
             | Self::Cast { ty, .. }
             | Self::SliceFromPtr { ty, .. }
             | Self::SliceRange { ty, .. }
-            | Self::Alloc { ty, .. }
-            | Self::Realloc { ty, .. }
             | Self::Call { ty, .. }
             | Self::CallPtr { ty, .. }
             | Self::Closure { ty, .. }
@@ -625,8 +598,7 @@ impl Rvalue {
             | Self::MemSet { .. }
             | Self::VolatileStore { .. }
             | Self::AtomicStore { .. }
-            | Self::GcEnable { .. }
-            | Self::Free { .. } => Type::Unit,
+            | Self::GcEnable { .. } => Type::Unit,
             Self::GcSpawn { .. } | Self::GcJoin { .. } => Type::I32,
         }
     }
@@ -654,8 +626,6 @@ pub enum Constant {
     Bool(bool),
     /// The `String` alternative.
     String(String),
-    /// The `Allocator` alternative.
-    Allocator(AllocatorKind),
     /// The `Null` alternative.
     Null(Type),
     /// The `ProcRef` alternative.
@@ -673,7 +643,12 @@ pub enum CallTarget {
     /// The `Function` alternative.
     Function(FunctionId),
     /// The `Extern` alternative.
-    Extern(String),
+    Extern {
+        /// Native symbol named by the declaration.
+        symbol: String,
+        /// Declared recursion contract for this native boundary.
+        contract: RecursionContract,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

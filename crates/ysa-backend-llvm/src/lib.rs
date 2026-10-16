@@ -29,10 +29,10 @@ use inkwell::{
 };
 use ysa_diagnostics::Span;
 use ysa_mir::{
-    CallAbi, CallTarget, Constant, FunctionId, MirAggregateKind, MirFunction, MirModule, Operand,
-    Rvalue, SourceInfo, Statement, Terminator,
+    CallAbi, CallTarget, FunctionId, MirAggregateKind, MirFunction, MirModule, Rvalue, SourceInfo,
+    Statement, Terminator,
 };
-use ysa_sema::{AggregateKey, AggregateType, AllocatorKind, BinaryOp, ModuleKey, Type};
+use ysa_sema::{AggregateKey, AggregateType, BinaryOp, ModuleKey, Type};
 pub use ysa_target::{Target, TargetArch, TargetKind, TargetOs};
 
 #[cfg(test)]
@@ -43,11 +43,12 @@ mod assertion;
 mod assertion_values;
 mod debug_info;
 mod entry_wrapper;
+mod environment;
 mod function_lowerer;
-mod function_lowerer_alloc;
 mod function_lowerer_atomic;
 mod function_lowerer_gc_access;
 mod function_lowerer_gc_threads;
+mod function_lowerer_memory;
 mod function_lowerer_native_boundary;
 mod function_lowerer_ops;
 mod function_lowerer_roots;
@@ -69,10 +70,7 @@ use debug_info::{
     create_debug_info, debug_subroutine_type, debug_type_for, function_debug_line,
     insert_debug_declare, lexical_scope_for_span,
 };
-use gc::{
-    allocator_tag, function_uses_gc, gc_address_space, gc_trace_key, module_uses_gc,
-    type_contains_gc_trace_edges,
-};
+use gc::{gc_trace_key, type_contains_gc_trace_edges};
 use lowering_helpers::{
     display_type, lower_variant_value, op_name, operand_type, place_type_from_locals,
     projected_field_type,
@@ -298,19 +296,6 @@ fn lower_module<'ctx>(
             lowerer
                 .define_gc_safepoint_poll()
                 .map_err(|error| capture_failure(error, &llvm_module))?;
-            if lowerer.symbol_function_values.contains_key("ysa_gc_alloc") {
-                lowerer
-                    .define_gc_alloc_wrapper()
-                    .map_err(|error| capture_failure(error, &llvm_module))?;
-            }
-            if lowerer
-                .symbol_function_values
-                .contains_key("ysa_gc_realloc")
-            {
-                lowerer
-                    .define_gc_realloc_wrapper()
-                    .map_err(|error| capture_failure(error, &llvm_module))?;
-            }
         }
         lowerer
             .define_global_asm(options.entry.kernel_start)
@@ -319,19 +304,14 @@ fn lower_module<'ctx>(
             debug.builder.finalize();
         }
     }
-    if module_uses_gc(mir) {
-        // LLVM's statepoint rewriting must see optimized SSA so it computes liveness for the
-        // pointer values the machine backend will actually use. Running general optimization after
-        // rewriting can fold relocated base pointers into derived pointers and erase their
-        // `gc-live` entries, producing an empty stack map for a genuinely live allocation.
-        // LLVM 22 can crash while lowering a rewritten statepoint when a dangling local-variable
-        // debug record refers to a value folded by the rewrite. Keep source line tables for
-        // diagnostics and traces, but drop variable records before machine-code selection.
+    if mir.uses_gc() {
+        // Insert cooperative GC polls before optimization reshapes loop control flow.
+        // Typed root frames retain live references independently of LLVM stack maps.
         let pipeline = if optimize {
             "function(place-safepoints),default<O2>"
         } else {
-            // LLVM 22's fixpoint verifier aborts on valid GC stress IR after one
-            // InstCombine iteration; the pass itself still runs in this mode.
+            // Development builds run one combining iteration. It need not reach
+            // a fixpoint; LLVM's IR verifier still checks the resulting module.
             "function(place-safepoints),function(mem2reg),function(instcombine<no-verify-fixpoint>)"
         };
         llvm_module
@@ -426,7 +406,7 @@ struct FunctionLowerer<'ctx, 'a, 'mir, 'm> {
     debug_scope: Option<DISubprogram<'ctx>>,
     lexical_blocks: RefCell<HashMap<(u32, u32), DILexicalBlock<'ctx>>>,
     blocks: Vec<BasicBlock<'ctx>>,
-    gc_allocator: Option<PointerValue<'ctx>>,
+    gc_context: Option<PointerValue<'ctx>>,
     locals: Vec<PointerValue<'ctx>>,
     gc_roots: Option<function_lowerer_roots::GcRoots<'ctx>>,
 }
@@ -443,8 +423,6 @@ fn mem_copy_slice_types_compatible(dst: &Type, src: &Type) -> bool {
         element: dst_element,
         zero_terminated: dst_zero_terminated,
         mutable: true,
-        gc_managed: dst_gc_managed,
-        allocator: dst_allocator,
     } = dst
     else {
         return false;
@@ -452,17 +430,12 @@ fn mem_copy_slice_types_compatible(dst: &Type, src: &Type) -> bool {
     let Type::Slice {
         element: src_element,
         zero_terminated: src_zero_terminated,
-        gc_managed: src_gc_managed,
-        allocator: src_allocator,
         ..
     } = src
     else {
         return false;
     };
-    dst_zero_terminated == src_zero_terminated
-        && dst_gc_managed == src_gc_managed
-        && dst_allocator == src_allocator
-        && dst_element.as_ref() == src_element.as_ref()
+    dst_zero_terminated == src_zero_terminated && dst_element.as_ref() == src_element.as_ref()
 }
 
 impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
@@ -527,7 +500,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 self.set_gc_leaf_attribute(function, self.gc_call_needs_result_storage(function));
                 return Ok(());
             }
-            CallTarget::Extern(symbol)
+            CallTarget::Extern { symbol, .. }
                 if self.symbol_function_values.get(symbol).copied().is_some() =>
             {
                 let function = self.symbol_function_values[symbol];
@@ -539,7 +512,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 self.set_gc_leaf_attribute(function, leaf);
                 return Ok(());
             }
-            CallTarget::Extern(_) => {}
+            CallTarget::Extern { .. } => {}
         }
 
         let callee_symbol = self.call_target_display(callee)?;

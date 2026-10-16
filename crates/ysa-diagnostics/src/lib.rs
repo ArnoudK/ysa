@@ -212,8 +212,6 @@ pub enum DiagnosticKind {
         /// expectation information used to render this diagnostic.
         expectation: String,
     },
-    /// Reports create alloc cannot create gc allocator.
-    CreateAllocCannotCreateGcAllocator,
     /// Reports null requires pointer type.
     NullRequiresPointerType {
         /// actual information used to render this diagnostic.
@@ -228,36 +226,6 @@ pub enum DiagnosticKind {
         /// target information used to render this diagnostic.
         target: String,
     },
-    /// Reports allocator cannot allocate comptime only.
-    AllocatorCannotAllocateComptimeOnly {
-        /// builtin information used to render this diagnostic.
-        builtin: String,
-        /// actual information used to render this diagnostic.
-        actual: String,
-    },
-    /// Reports allocator unsupported operation.
-    AllocatorUnsupportedOperation {
-        /// builtin information used to render this diagnostic.
-        builtin: String,
-        /// allocator information used to render this diagnostic.
-        allocator: String,
-    },
-    /// Reports allocator value mismatch.
-    AllocatorValueMismatch {
-        /// builtin information used to render this diagnostic.
-        builtin: String,
-        /// allocator information used to render this diagnostic.
-        allocator: String,
-        /// `value_allocator` information used to render this diagnostic.
-        value_allocator: String,
-    },
-    /// Reports allocator free unsupported.
-    AllocatorFreeUnsupported {
-        /// supported information used to render this diagnostic.
-        supported: String,
-    },
-    /// Reports allocator free requires pointer or slice.
-    AllocatorFreeRequiresPointerOrSlice,
     /// Reports this requires type container.
     ThisRequiresTypeContainer,
     /// Reports invalid import path.
@@ -274,21 +242,6 @@ pub enum DiagnosticKind {
     TopLevelMainReturnNotRuntime {
         /// actual information used to render this diagnostic.
         actual: String,
-    },
-    /// Reports struct field stack allocated reference.
-    StructFieldStackAllocatedReference {
-        /// allocator information used to render this diagnostic.
-        allocator: String,
-    },
-    /// Reports proc return stack allocated reference.
-    ProcReturnStackAllocatedReference {
-        /// allocator information used to render this diagnostic.
-        allocator: String,
-    },
-    /// Reports proc param stack allocated reference.
-    ProcParamStackAllocatedReference {
-        /// allocator information used to render this diagnostic.
-        allocator: String,
     },
     /// Reports expected proc head at index.
     ExpectedProcHeadAtIndex {
@@ -572,11 +525,6 @@ pub enum DiagnosticKind {
     },
     /// Reports catch block must give or return.
     CatchBlockMustGiveOrReturn,
-    /// Reports allocator policy needs context.
-    AllocatorPolicyNeedsContext {
-        /// policy information used to render this diagnostic.
-        policy: String,
-    },
     /// Reports unknown inferred member.
     UnknownInferredMember {
         /// member information used to render this diagnostic.
@@ -951,11 +899,6 @@ pub enum DiagnosticKind {
         /// guidance information used to render this diagnostic.
         guidance: Option<TypeMismatchGuidance>,
     },
-    /// Reports return stack allocated reference.
-    ReturnStackAllocatedReference {
-        /// allocator information used to render this diagnostic.
-        allocator: String,
-    },
     /// Reports a reference that can outlive its storage.
     InvalidReferenceLifetime {
         /// Precise lifetime rule that was violated.
@@ -969,13 +912,6 @@ pub enum DiagnosticKind {
         reason: String,
         /// Source span where the earlier borrow was created.
         borrowed_at: Span,
-    },
-    /// Reports access through an explicitly invalidated allocation reference.
-    UseAfterInvalidation {
-        /// Operation that invalidated the allocation.
-        operation: String,
-        /// Source span of the invalidating operation.
-        invalidated_at: Span,
     },
     /// Reports unhandled error union expression.
     UnhandledErrorUnionExpression {
@@ -1245,53 +1181,12 @@ mod tests {
             "@withGC expects no arguments"
         );
         assert_eq!(
-            Diagnostic::builtin_argument_expectation_mismatch(
-                "@createAlloc",
-                "an allocator policy",
-                None,
-            )
-            .message,
-            "@createAlloc expects an allocator policy"
-        );
-        assert_eq!(
-            Diagnostic::create_alloc_cannot_create_gc_allocator(None).message,
-            "@createAlloc cannot create a GC allocator; use `gc.allocator()`"
-        );
-        assert_eq!(
             Diagnostic::null_requires_pointer_type("i32", None).message,
             "@null expects a pointer type but got `i32`"
         );
         assert_eq!(
             Diagnostic::builtin_conversion_not_allowed("@intCast", "bool", "i32", None).message,
             "@intCast cannot convert `bool` to `i32`"
-        );
-        assert_eq!(
-            Diagnostic::allocator_cannot_allocate_comptime_only("allocator.create", "type", None)
-                .message,
-            "allocator.create cannot allocate compile-time-only `type`"
-        );
-        assert_eq!(
-            Diagnostic::allocator_unsupported_operation("allocator.realloc", ".arena_alloc", None)
-                .message,
-            "allocator.realloc does not support `.arena_alloc`"
-        );
-        assert_eq!(
-            Diagnostic::allocator_value_mismatch(
-                "allocator.free",
-                ".c_alloc",
-                ".arena_alloc",
-                None
-            )
-            .message,
-            "allocator.free with `.c_alloc` does not match value allocated with `.arena_alloc`"
-        );
-        assert_eq!(
-            Diagnostic::allocator_free_unsupported(".c_alloc", None).message,
-            "allocator.free only supports `.c_alloc`"
-        );
-        assert_eq!(
-            Diagnostic::allocator_free_requires_pointer_or_slice(None).message,
-            "allocator.free expects a pointer or slice value"
         );
         assert_eq!(
             Diagnostic::this_requires_type_container(None).message,
@@ -1320,18 +1215,6 @@ mod tests {
         assert_eq!(
             Diagnostic::top_level_main_return_not_runtime("type", None).message,
             "top-level `main` must return a runtime value, got `type`"
-        );
-        assert_eq!(
-            Diagnostic::struct_field_stack_allocated_reference(".stack", None).message,
-            "struct fields cannot use `.stack`-allocated reference types because they may escape the current frame"
-        );
-        assert_eq!(
-            Diagnostic::proc_return_stack_allocated_reference(".stack", None).message,
-            "procedures cannot return `.stack`-allocated reference types"
-        );
-        assert_eq!(
-            Diagnostic::proc_param_stack_allocated_reference(".stack", None).message,
-            "procedure parameters cannot use `.stack`-allocated reference types"
         );
         assert_eq!(
             Diagnostic::expected_proc_head_at_index(7, None).message,

@@ -100,7 +100,12 @@ fn build_checks_apply_to_commands_profiles_targets_and_cached_objects() -> Resul
     }
     fs::write(
         directory.join("src/main.ysa"),
-        "main :: proc() i32 { return 0 }",
+        concat!(
+            "invoke :: proc(callbacks: [2]proc(value: i32) i32) i32 {\n",
+            "    selected :: callbacks[1]\n    return selected(0)\n}\n",
+            "identity :: proc(value: i32) i32 { return value }\n",
+            "main :: proc() i32 { return invoke([identity, identity]) }\n",
+        ),
     )?;
     assert_success(&ysa(&directory, &["run"])?);
     fs::remove_dir_all(directory)?;
@@ -172,7 +177,24 @@ fn library_only_project_has_no_implicit_executable() -> Result<(), Box<dyn Error
     fs::create_dir_all(directory.join("src"))?;
     fs::write(
         directory.join("build.ysa"),
-        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph { graph : mut std.build.Graph = std.build.graph(\"math\", config) graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\")) return graph }",
+        r#"std :: @import("std")
+Failure :: error { unavailable }
+plan :: comptime proc(config: std.build.Config) Failure!std.build.Graph {
+    for 0..<1 |attempt| { return Failure.unavailable }
+    return std.build.graph("math", config)
+}
+build :: comptime proc(config: std.build.Config) std.build.Graph {
+    graph : mut std.build.Graph = plan(config) catch |_| { give std.build.graph("math", config) }
+    limit : u32 = 0
+    while limit < 2 { limit = limit + 1 }
+    graph.checks.max_nesting = Some(limit)
+    defer { graph.executables = [std.build.executable("unexpected", "missing.ysa")] }
+    for 0..<1 |pass| {
+        graph.executables = []
+        graph.library = Some(std.build.library("lib.ysa", ""))
+    }
+    return graph
+}"#,
     )?;
     fs::write(
         directory.join("src/lib.ysa"),

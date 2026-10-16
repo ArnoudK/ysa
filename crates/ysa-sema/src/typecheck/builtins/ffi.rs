@@ -1,7 +1,7 @@
 //! Foreign-function-interface builtin evaluation.
 
 use super::{Arc, BuiltinKind, Diagnostic, Expr, ExprKind, ResolvedName, Span, Type, Value};
-use crate::ExternGcMode;
+use crate::{ExternGcMode, RecursionContract};
 pub(crate) fn evaluate_ffi_builtin(
     kind: &BuiltinKind,
     span: Span,
@@ -84,19 +84,11 @@ pub(crate) fn evaluate_extern_builtin(
         ));
         return (Type::Unknown, None, None);
     };
-    let Some((gc_mode, callback_bindings)) =
+    let Some((gc_mode, contract, callback_bindings)) =
         evaluate_extern_boundary_modes(&args[3..], diagnostics)
     else {
         return (Type::Unknown, None, None);
     };
-    if gc_mode == ExternGcMode::Safe && ty.uses_gc_managed_refs() {
-        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
-            "@extern",
-            "a signature without GC-managed references; add `.gc_unsafe` for a call-borrowed native reference",
-            Some(args[2].span),
-        ));
-        return (Type::Unknown, None, None);
-    }
     if let Type::Proc { params, .. } = ty
         && params.iter().any(|param| {
             matches!(&param.ty, Type::Proc { .. })
@@ -123,6 +115,7 @@ pub(crate) fn evaluate_extern_builtin(
         Some(Value::ExternProc {
             abi: *abi,
             gc_mode,
+            contract,
             callback_bindings: callback_bindings.into(),
             symbol: symbol.clone(),
             ty: ty.clone(),
@@ -134,8 +127,13 @@ pub(crate) fn evaluate_extern_builtin(
 pub(crate) fn evaluate_extern_boundary_modes(
     args: &[Expr],
     diagnostics: &mut Vec<Diagnostic>,
-) -> Option<(ExternGcMode, Vec<crate::ExternCallbackBinding>)> {
+) -> Option<(
+    ExternGcMode,
+    RecursionContract,
+    Vec<crate::ExternCallbackBinding>,
+)> {
     let mut gc_mode = ExternGcMode::Safe;
+    let mut contract = RecursionContract::Unknown;
     let mut callback_bindings = Vec::new();
     for arg in args {
         match arg.const_value {
@@ -144,20 +142,25 @@ pub(crate) fn evaluate_extern_boundary_modes(
             {
                 gc_mode = ExternGcMode::UnsafeBorrow;
             }
+            Some(Value::RecursionContract(RecursionContract::NonRecursive))
+                if !contract.trusted() =>
+            {
+                contract = RecursionContract::NonRecursive;
+            }
             Some(Value::ExternCallbackBinding(ref binding)) => {
                 callback_bindings.push(binding.clone());
             }
             _ => {
                 diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
                     "@extern",
-                    "`.gc_unsafe` at most once and callback policies from `@callbackBorrowed` or `@callbackRetained`",
+                    "`.gc_unsafe` at most once, `.non_recursive` at most once, and callback policies from `@callbackBorrowed` or `@callbackRetained`",
                     Some(arg.span),
                 ));
                 return None;
             }
         }
     }
-    Some((gc_mode, callback_bindings))
+    Some((gc_mode, contract, callback_bindings))
 }
 
 pub(crate) fn c_callback_signature_uses_only_abi_types(ty: &Type) -> bool {

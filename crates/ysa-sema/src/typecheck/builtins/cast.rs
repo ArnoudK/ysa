@@ -2,7 +2,7 @@
 
 use super::{
     AggregateKind, Arc, BuiltinKind, Diagnostic, Expr, ExprAnalysisCtx, ResolvedName, Span, Type,
-    Value, allocator_precision_can_erase, types_compatible_with_value,
+    Value, types_compatible_with_value,
 };
 pub(crate) fn evaluate_cast_builtin(
     kind: &BuiltinKind,
@@ -60,7 +60,20 @@ pub(crate) fn evaluate_cast_builtin(
         ));
         return (Type::Unknown, None, None);
     }
-    (target_ty.clone(), None, None)
+    let const_value = match (kind, value.const_value.as_ref()) {
+        (BuiltinKind::IntCast, Some(Value::Int(integer))) => {
+            crate::integer::cast(target_ty, &value.ty, *integer)
+                .ok()
+                .map(Value::Int)
+        }
+        (BuiltinKind::Truncate, Some(Value::Int(integer))) => {
+            crate::integer::truncate(target_ty, &value.ty, *integer)
+                .ok()
+                .map(Value::Int)
+        }
+        _ => None,
+    };
+    (target_ty.clone(), const_value, None)
 }
 
 pub(crate) fn opaque_cast_outside_owner(
@@ -89,20 +102,20 @@ pub(crate) fn opaque_cast_outside_owner(
 }
 
 pub(crate) fn int_cast_allowed(target: &Type, actual: &Type, const_value: Option<&Value>) -> bool {
-    if !is_integer_type(target) || !is_integer_type(actual) {
+    if crate::integer::layout(target).is_none() || crate::integer::layout(actual).is_none() {
         return false;
     }
     if let Some(Value::Int(value)) = const_value {
-        return int_value_fits_type(*value, target);
+        return crate::integer::cast(target, actual, *value).is_ok();
     }
     true
 }
 
 pub(crate) fn truncate_allowed(target: &Type, actual: &Type) -> bool {
-    let Some(target_bits) = int_type_bits(target) else {
+    let Some((target_bits, _)) = crate::integer::layout(target) else {
         return false;
     };
-    let Some(actual_bits) = int_type_bits(actual) else {
+    let Some((actual_bits, _)) = crate::integer::layout(actual) else {
         return false;
     };
     target_bits < actual_bits
@@ -117,19 +130,13 @@ pub(crate) fn ptr_cast_allowed(target: &Type, actual: &Type) -> bool {
             Type::Pointer {
                 pointee: expected_pointee,
                 mutable: expected_mutable,
-                gc_managed: expected_gc_managed,
-                allocator: expected_allocator,
             },
             Type::Pointer {
                 pointee: actual_pointee,
                 mutable: actual_mutable,
-                gc_managed: actual_gc_managed,
-                allocator: actual_allocator,
             },
         ) => {
             (!*expected_mutable || *actual_mutable)
-                && expected_gc_managed == actual_gc_managed
-                && allocator_precision_can_erase(*expected_allocator, *actual_allocator)
                 && (types_compatible_with_value(expected_pointee, actual_pointee, None)
                     || matches!(expected_pointee.as_ref(), Type::U8)
                     || matches!(actual_pointee.as_ref(), Type::U8))
@@ -139,41 +146,29 @@ pub(crate) fn ptr_cast_allowed(target: &Type, actual: &Type) -> bool {
                 element: expected_element,
                 zero_terminated: false,
                 mutable: expected_mutable,
-                gc_managed: expected_gc_managed,
-                allocator: expected_allocator,
             },
             Type::Pointer {
                 pointee: actual_element,
                 mutable: actual_mutable,
-                gc_managed: actual_gc_managed,
-                allocator: actual_allocator,
             }
             | Type::UnknownArray {
                 element: actual_element,
                 zero_terminated: false,
                 mutable: actual_mutable,
-                gc_managed: actual_gc_managed,
-                allocator: actual_allocator,
             },
         )
         | (
             Type::Pointer {
                 pointee: expected_element,
                 mutable: expected_mutable,
-                gc_managed: expected_gc_managed,
-                allocator: expected_allocator,
             },
             Type::UnknownArray {
                 element: actual_element,
                 zero_terminated: false,
                 mutable: actual_mutable,
-                gc_managed: actual_gc_managed,
-                allocator: actual_allocator,
             },
         ) => {
             (!*expected_mutable || *actual_mutable)
-                && expected_gc_managed == actual_gc_managed
-                && allocator_precision_can_erase(*expected_allocator, *actual_allocator)
                 && (types_compatible_with_value(expected_element, actual_element, None)
                     || matches!(expected_element.as_ref(), Type::U8)
                     || matches!(actual_element.as_ref(), Type::U8))
@@ -183,51 +178,17 @@ pub(crate) fn ptr_cast_allowed(target: &Type, actual: &Type) -> bool {
                 element: expected_element,
                 zero_terminated: expected_zero_terminated,
                 mutable: expected_mutable,
-                gc_managed: expected_gc_managed,
-                allocator: expected_allocator,
             },
             Type::Slice {
                 element: actual_element,
                 zero_terminated: actual_zero_terminated,
                 mutable: actual_mutable,
-                gc_managed: actual_gc_managed,
-                allocator: actual_allocator,
             },
         ) => {
             expected_zero_terminated == actual_zero_terminated
                 && (!*expected_mutable || *actual_mutable)
-                && expected_gc_managed == actual_gc_managed
-                && allocator_precision_can_erase(*expected_allocator, *actual_allocator)
                 && types_compatible_with_value(expected_element, actual_element, None)
         }
-        _ => false,
-    }
-}
-
-pub(crate) fn is_integer_type(ty: &Type) -> bool {
-    int_type_bits(ty).is_some()
-}
-
-pub(crate) fn int_type_bits(ty: &Type) -> Option<u32> {
-    match ty {
-        Type::I8 | Type::U8 => Some(8),
-        Type::I16 | Type::U16 => Some(16),
-        Type::I32 | Type::U32 => Some(32),
-        Type::I64 | Type::U64 | Type::ISize | Type::USize | Type::ConstInt => Some(64),
-        _ => None,
-    }
-}
-
-pub(crate) fn int_value_fits_type(value: i64, ty: &Type) -> bool {
-    match ty {
-        Type::I8 => i8::try_from(value).is_ok(),
-        Type::I16 => i16::try_from(value).is_ok(),
-        Type::I32 => i32::try_from(value).is_ok(),
-        Type::I64 | Type::ISize | Type::ConstInt => true,
-        Type::U8 => u8::try_from(value).is_ok(),
-        Type::U16 => u16::try_from(value).is_ok(),
-        Type::U32 => u32::try_from(value).is_ok(),
-        Type::U64 | Type::USize => value >= 0,
         _ => false,
     }
 }

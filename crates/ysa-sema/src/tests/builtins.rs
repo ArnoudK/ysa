@@ -1,0 +1,103 @@
+use super::helpers::*;
+use crate::*;
+
+#[test]
+fn invalid_core_builtin_diagnostics_are_structured() {
+    let source = r"
+            main :: proc() void {
+                @withGC(1)
+                _null_value := @null(i32)
+                @compileError(1)
+                _cast := @intCast(i32, false)
+            }
+        ";
+
+    let analyzed = analyze(&parse(source).module);
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::BuiltinArgumentCountMismatch { builtin, expected }
+                if builtin == "@withGC" && expected == "no arguments" && diagnostic.span.is_some()
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::NullRequiresPointerType { actual }
+                if actual == "i32" && diagnostic.span.is_some()
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::BuiltinConversionNotAllowed {
+                builtin,
+                actual,
+                target,
+            } if builtin == "@intCast"
+                && actual == "bool"
+                && target == "i32"
+                && diagnostic.span.is_some()
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+#[test]
+fn accepts_unknown_length_array_types() {
+    let source = r"
+            main :: proc(bytes: [*:0]u8) void {
+            }
+        ";
+
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+
+    let Decl::Proc(main) = &analyzed.module.decls[0] else {
+        panic!("expected main proc");
+    };
+    assert!(matches!(
+        main.params[0].binding.ty,
+        Type::UnknownArray {
+            zero_terminated: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn volatile_access_rejects_aggregates_and_readonly_writes() {
+    let source = r"
+        Pair :: struct { first: i32, second: i32 }
+        access :: proc(pair: ^mut Pair, readonly: ^i32) void {
+            _ = @volatileLoad(pair)
+            @volatileStore(pair, Pair.{first: 1, second: 2})
+            @volatileStore(readonly, 3)
+        }
+    ";
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let analyzed = analyze(&parsed.module);
+    assert_eq!(analyzed.diagnostics.len(), 3, "{:?}", analyzed.diagnostics);
+    for diagnostic in &analyzed.diagnostics {
+        assert!(
+            matches!(&diagnostic.kind,
+                DiagnosticKind::BuiltinArgumentExpectationMismatch { builtin, .. }
+                    if builtin == "@volatileLoad" || builtin == "@volatileStore"
+            ) && diagnostic.span.is_some(),
+            "{diagnostic:?}"
+        );
+    }
+}

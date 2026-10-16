@@ -229,81 +229,6 @@ fn keeps_calls_assigned_to_dead_locals() {
 }
 
 #[test]
-fn keeps_dead_gc_alloc_assignments() {
-    let module = MirModule {
-        source_path: Some("demo.ysa".to_string()),
-        line_starts: vec![0],
-        structs: MirStructTable::new(),
-        functions: vec![MirFunction {
-            name: "main".to_string(),
-            canonical_path: function_path("demo.ysa::main"),
-            source: None,
-            export: None,
-            gc_enabled: true,
-            param_count: 0,
-            locals: vec![Local {
-                name: "unused".to_string(),
-                definition_span: None,
-                ty: Type::Pointer {
-                    pointee: Type::I32.into(),
-                    mutable: true,
-                    gc_managed: true,
-                    allocator: Some(ysa_sema::AllocatorKind::Gc),
-                },
-                mutable: false,
-            }],
-            blocks: vec![BasicBlock {
-                id: BasicBlockId(0),
-                statements: vec![Statement::Assign {
-                    source: ysa_mir::SourceInfo {
-                        span: Span::new(0, 0),
-                    },
-                    target: Place {
-                        local: LocalId(0),
-                        projections: PlaceProjections::new(),
-                    },
-                    value: Rvalue::Alloc {
-                        source: ysa_mir::SourceInfo {
-                            span: Span::new(0, 0),
-                        },
-                        allocator_value: Operand::Const(Constant::Allocator(
-                            ysa_sema::AllocatorKind::Gc,
-                        )),
-                        ty: Type::Pointer {
-                            pointee: Type::I32.into(),
-                            mutable: true,
-                            gc_managed: true,
-                            allocator: Some(ysa_sema::AllocatorKind::Gc),
-                        },
-                        element_ty: Type::I32,
-                        count: Operand::Const(Constant::Int(1)),
-                    },
-                }],
-                terminator: Terminator::Return {
-                    source: None,
-                    value: Some(Operand::Const(Constant::Int(0))),
-                },
-            }],
-            return_type: Type::I32,
-        }],
-        global_asm: Vec::new(),
-    };
-
-    let optimized = optimize_required(module);
-    let function = &optimized.functions[0];
-
-    assert_eq!(function.locals.len(), 1);
-    assert_eq!(function.blocks[0].statements.len(), 1);
-    assert!(matches!(
-        function.blocks[0].statements[0],
-        Statement::Assign {
-            value: Rvalue::Alloc { .. },
-            ..
-        }
-    ));
-}
-
-#[test]
 fn keeps_locals_used_only_in_index_projections() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
@@ -324,8 +249,6 @@ fn keeps_locals_used_only_in_index_projections() {
                         element: Type::I32.into(),
                         zero_terminated: false,
                         mutable: true,
-                        gc_managed: false,
-                        allocator: None,
                     },
                     mutable: true,
                 },
@@ -419,8 +342,6 @@ fn preserves_deref_projections_when_compacting_locals() {
                     ty: Type::Pointer {
                         pointee: Type::I32.into(),
                         mutable: true,
-                        gc_managed: false,
-                        allocator: None,
                     },
                     mutable: false,
                 },
@@ -501,8 +422,6 @@ fn keeps_pointer_bindings_used_only_through_projection_targets() {
                     ty: Type::Pointer {
                         pointee: Type::I32.into(),
                         mutable: true,
-                        gc_managed: false,
-                        allocator: None,
                     },
                     mutable: false,
                 },
@@ -531,8 +450,6 @@ fn keeps_pointer_bindings_used_only_through_projection_targets() {
                             ty: Type::Pointer {
                                 pointee: Type::I32.into(),
                                 mutable: true,
-                                gc_managed: false,
-                                allocator: None,
                             },
                             place: Place {
                                 local: LocalId(1),

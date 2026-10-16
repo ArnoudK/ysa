@@ -6,8 +6,8 @@ use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax::BuiltinKind;
 
 use crate::{
-    Expr, ExprKind, ExternCallbackBinding, ExternCallbackMode, ExternGcMode, ProcTypeParam,
-    ResolvedKind, ResolvedName, Type, Value,
+    Expr, ExprKind, ExternCallbackBinding, ExternCallbackMode, ProcTypeParam, ResolvedKind,
+    ResolvedName, Type, Value,
 };
 
 pub(super) fn evaluate_callback_binding(
@@ -70,7 +70,6 @@ pub(super) fn diagnose_callback_call(
     args: &[Expr],
     params: &[ProcTypeParam],
     bindings: &[ExternCallbackBinding],
-    _gc_mode: ExternGcMode,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for binding in bindings {
@@ -96,10 +95,10 @@ pub(super) fn diagnose_callback_call(
         else {
             continue;
         };
-        if userdata.ty.uses_gc_managed_refs() || is_direct_stack_address(userdata) {
+        if is_direct_stack_address(userdata) {
             diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
                 "retained C callback userdata",
-                "non-GC storage that is not a direct address into the current stack frame",
+                "manually owned storage that is not a direct address into the current stack frame",
                 Some(userdata.span),
             ));
         }

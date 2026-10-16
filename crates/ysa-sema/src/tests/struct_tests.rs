@@ -250,12 +250,10 @@ fn dynamic_protocol_erasure_rejects_stack_objects_and_missing_methods() {
         AnyWriter :: @protocol(Writer)
         Empty :: struct {}
 
-        main :: proc() void {
+        main :: proc(object: ^mut Empty) void {
             empty : mut Empty = Empty.{}
             first : AnyWriter = @protocol(Writer, ^empty)
-            alloc :: @createAlloc(.c_alloc)
-            heap_empty :: alloc.create(Empty)
-            second : AnyWriter = @protocol(Writer, heap_empty)
+            second : AnyWriter = @protocol(Writer, object)
         }
     ";
     let parsed = parse(source);
@@ -423,13 +421,13 @@ fn local_struct_aliases_can_be_reused_in_later_local_type_fields() {
         .module
         .decls
         .iter()
-        .find(|decl| matches!(decl, Decl::Struct(item) if item.name == "Wrap(i32)"))
+        .find(|decl| matches!(decl, Decl::Struct(item) if item.name == r#"source:"src/generated.ysa"::Wrap(i32)"#))
         .required_with("generated Wrap(i32) struct")
     else {
         unreachable!();
     };
     assert!(
-        matches!(wrap.fields[0].ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == "Wrap(i32)::Inner")
+        matches!(wrap.fields[0].ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == r#"source:"src/generated.ysa"::Wrap(i32)::Inner"#)
     );
 }
 #[test]
@@ -555,8 +553,6 @@ fn nested_structs_and_builtin_views_have_layouts() {
             element: Arc::new(Type::I32),
             zero_terminated: false,
             mutable: false,
-            gc_managed: false,
-            allocator: None,
         },
         &table,
         default_target_layout(),
@@ -841,8 +837,6 @@ fn classifies_supported_native_c_aggregate_shapes() {
                 Type::Pointer {
                     pointee: Arc::new(Type::U8),
                     mutable: false,
-                    gc_managed: false,
-                    allocator: None,
                 },
                 Type::U64,
             ],

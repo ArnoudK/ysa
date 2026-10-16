@@ -68,8 +68,6 @@ pub(crate) fn lookup_field_type(
         Type::Slice {
             element,
             zero_terminated: _,
-            gc_managed,
-            allocator,
             mutable,
         } => match field {
             "len" => Type::U64,
@@ -77,8 +75,6 @@ pub(crate) fn lookup_field_type(
                 element: Arc::clone(element),
                 zero_terminated: false,
                 mutable: *mutable,
-                gc_managed: *gc_managed,
-                allocator: *allocator,
             },
             _ => {
                 diagnostics.push(Diagnostic::missing_slice_field(field, Some(field_span)));
@@ -98,8 +94,6 @@ pub(crate) fn lookup_field_type(
                 element: Arc::new(Type::U8),
                 zero_terminated: false,
                 mutable: false,
-                gc_managed: false,
-                allocator: None,
             },
             _ => {
                 diagnostics.push(Diagnostic::missing_string_field(field, Some(field_span)));

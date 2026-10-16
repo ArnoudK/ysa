@@ -38,17 +38,6 @@ impl Diagnostic {
         )
     }
 
-    /// Creates a structured diagnostic for create alloc cannot create gc allocator.
-    #[must_use]
-    /// Creates a structured diagnostic for create alloc cannot create gc allocator.
-    pub fn create_alloc_cannot_create_gc_allocator(span: Option<Span>) -> Self {
-        Self::from_kind(
-            Severity::Error,
-            DiagnosticKind::CreateAllocCannotCreateGcAllocator,
-            span,
-        )
-    }
-
     /// Creates a structured diagnostic for null requires pointer type.
     #[must_use]
     /// Creates a structured diagnostic for null requires pointer type.

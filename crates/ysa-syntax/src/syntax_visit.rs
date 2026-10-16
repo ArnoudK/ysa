@@ -39,7 +39,7 @@ pub trait SyntaxVisitor<'a> {
         walk_expr(self, expr);
     }
 
-    /// Visits type syntax and expressions embedded in type arguments or allocators.
+    /// Visits type syntax and expressions embedded in type arguments.
     fn visit_type(&mut self, ty: &'a syntax::TypeSyntax) {
         walk_type(self, ty);
     }
@@ -272,7 +272,7 @@ where
     }
 }
 
-/// Walks type arguments, allocator expressions, and nested type annotations.
+/// Walks type arguments and nested type annotations.
 pub fn walk_type<'a, V: SyntaxVisitor<'a> + ?Sized>(visitor: &mut V, ty: &'a syntax::TypeSyntax) {
     use syntax::TypeSyntax;
     match ty {
@@ -281,23 +281,13 @@ pub fn walk_type<'a, V: SyntaxVisitor<'a> + ?Sized>(visitor: &mut V, ty: &'a syn
                 visitor.visit_expr(arg);
             }
         }
-        TypeSyntax::Slice {
-            allocator, element, ..
-        }
-        | TypeSyntax::UnknownArray {
-            allocator, element, ..
-        }
+        TypeSyntax::Slice { element, .. }
+        | TypeSyntax::UnknownArray { element, .. }
         | TypeSyntax::Pointer {
-            allocator,
-            pointee: element,
-            ..
-        } => {
-            if let Some(allocator) = allocator {
-                visitor.visit_expr(allocator);
-            }
-            visitor.visit_type(element);
+            pointee: element, ..
         }
-        TypeSyntax::FixedArray { element, .. } | TypeSyntax::Option { inner: element, .. } => {
+        | TypeSyntax::FixedArray { element, .. }
+        | TypeSyntax::Option { inner: element, .. } => {
             visitor.visit_type(element);
         }
         TypeSyntax::ErrorUnion { error, payload, .. } => {

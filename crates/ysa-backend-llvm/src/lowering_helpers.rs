@@ -53,8 +53,6 @@ pub(super) fn place_type_from_locals(
 pub(super) fn display_type(ty: &Type) -> &'static str {
     match ty {
         Type::Type => "type",
-        Type::Allocator => "Allocator",
-        Type::Gc => "GC",
         Type::Abi => "Abi",
         Type::Link => "Link",
         Type::LinkSet => "LinkSet",

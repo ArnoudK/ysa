@@ -4,9 +4,9 @@ use super::type_paths::{
     resolve_type_call_display,
 };
 use super::{
-    AggregateType, AllocatorKind, Arc, CanonicalPath, ContainerId, DeclHead, DeclTable, HashSet,
-    ModuleKey, ModuleRegistry, ProcTypeParam, Type, Value, allocator_kind_for_member,
-    current_module_key, lower_type, resolve_type_in_heads, syntax,
+    AggregateType, Arc, CanonicalPath, ContainerId, DeclHead, DeclTable, HashSet, ModuleKey,
+    ModuleRegistry, ProcTypeParam, Type, current_module_key, lower_type, resolve_type_in_heads,
+    syntax,
 };
 
 pub(super) fn resolve_type_in_scope(
@@ -118,30 +118,16 @@ impl TypeScopeLowerer<'_> {
             ),
             syntax::TypeSyntax::Slice {
                 element,
-                allocator,
                 zero_terminated,
                 mutable,
                 ..
-            } => self.lower_sequence(
-                element,
-                allocator.as_deref(),
-                *zero_terminated,
-                *mutable,
-                false,
-            ),
+            } => self.lower_sequence(element, *zero_terminated, *mutable, false),
             syntax::TypeSyntax::UnknownArray {
                 element,
-                allocator,
                 zero_terminated,
                 mutable,
                 ..
-            } => self.lower_sequence(
-                element,
-                allocator.as_deref(),
-                *zero_terminated,
-                *mutable,
-                true,
-            ),
+            } => self.lower_sequence(element, *zero_terminated, *mutable, true),
             syntax::TypeSyntax::FixedArray { element, len, .. } => Type::FixedArray {
                 element: Arc::new(self.lower(element)),
                 len: *len,
@@ -152,11 +138,8 @@ impl TypeScopeLowerer<'_> {
                 payload: Arc::new(self.lower(payload)),
             },
             syntax::TypeSyntax::Pointer {
-                pointee,
-                mutable,
-                allocator,
-                ..
-            } => self.lower_pointer(pointee, allocator.as_deref(), *mutable),
+                pointee, mutable, ..
+            } => self.lower_pointer(pointee, *mutable),
             syntax::TypeSyntax::Proc {
                 params,
                 return_type,
@@ -210,44 +193,29 @@ impl TypeScopeLowerer<'_> {
     fn lower_sequence(
         self,
         element: &syntax::TypeSyntax,
-        allocator: Option<&syntax::ExprSyntax>,
         zero_terminated: bool,
         mutable: bool,
         unknown_length: bool,
     ) -> Type {
-        let allocator = lower_allocator_annotation(allocator, self.container_id, self.decl_table);
-        let gc_managed = matches!(allocator, Some(AllocatorKind::Gc));
         if unknown_length {
             Type::UnknownArray {
                 element: Arc::new(self.lower(element)),
                 zero_terminated,
                 mutable,
-                gc_managed,
-                allocator,
             }
         } else {
             Type::Slice {
                 element: Arc::new(self.lower(element)),
                 zero_terminated,
                 mutable,
-                gc_managed,
-                allocator,
             }
         }
     }
 
-    fn lower_pointer(
-        self,
-        pointee: &syntax::TypeSyntax,
-        allocator: Option<&syntax::ExprSyntax>,
-        mutable: bool,
-    ) -> Type {
-        let allocator = lower_allocator_annotation(allocator, self.container_id, self.decl_table);
+    fn lower_pointer(self, pointee: &syntax::TypeSyntax, mutable: bool) -> Type {
         Type::Pointer {
             pointee: Arc::new(self.lower(pointee)),
             mutable,
-            gc_managed: matches!(allocator, Some(AllocatorKind::Gc)),
-            allocator,
         }
     }
 
@@ -490,39 +458,4 @@ fn resolve_protocol_type_argument(
         generated_identity: None,
         name: protocol.name.clone().into(),
     })
-}
-
-pub(super) fn allocator_kind_from_type_expr(
-    expr: Option<&syntax::ExprSyntax>,
-) -> Option<AllocatorKind> {
-    match expr? {
-        syntax::ExprSyntax::InferredMember(name) => allocator_kind_for_member(&name.name),
-        _ => None,
-    }
-}
-
-fn lower_allocator_annotation(
-    expr: Option<&syntax::ExprSyntax>,
-    container_id: ContainerId,
-    decl_table: &DeclTable,
-) -> Option<AllocatorKind> {
-    allocator_kind_from_type_expr_in_scope(expr, container_id, decl_table)
-}
-
-fn allocator_kind_from_type_expr_in_scope(
-    expr: Option<&syntax::ExprSyntax>,
-    container_id: ContainerId,
-    decl_table: &DeclTable,
-) -> Option<AllocatorKind> {
-    match expr? {
-        syntax::ExprSyntax::InferredMember(name) => allocator_kind_for_member(&name.name),
-        syntax::ExprSyntax::Name(name) => decl_table
-            .resolve_in_scope(container_id, &name.name)
-            .and_then(|decl| decl.const_value.as_ref())
-            .and_then(|value| match value {
-                Value::Allocator(allocator) => Some(*allocator),
-                _ => None,
-            }),
-        _ => None,
-    }
 }

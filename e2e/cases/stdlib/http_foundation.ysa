@@ -1,29 +1,20 @@
 std :: @import("std")
 
 pub main :: proc() i32 {
-    alloc :: @createAlloc(.c_alloc)
     request_text : string = "GET /health HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain\r\n\r\n"
-    request_bytes :: alloc.alloc(u8, request_text.len)
-    request_index : u64 = 0
-    while request_index < request_text.len {
-        request_bytes[request_index] = request_text.ptr[request_index]
-        request_index = request_index + 1
-    }
+    request_bytes :: @sliceFromPtr(@ptrCast([*]u8, request_text.ptr), request_text.len)
     request :: std.http.request.parse(request_bytes) catch |err| {
-        alloc.free(request_bytes)
         return 1
     }
     match request.method.len == 3 {
         true => {}
         false => {
-            alloc.free(request_bytes)
             return 2
         }
     }
     match request.target.len == 7 {
         true => {}
         false => {
-            alloc.free(request_bytes)
             return 3
         }
     }
@@ -33,40 +24,24 @@ pub main :: proc() i32 {
             match header.name.len == 4 {
                 true => {}
                 false => {
-                    alloc.free(request_bytes)
                     return 4
                 }
             }
         }
         None => {
-            alloc.free(request_bytes)
             return 5
         }
     }
 
     buffer_backing :: std.mem.CBytesAllocator.{}
     response : mut std.buffer.Buffer = std.buffer.init()
+    defer { response.deinit(buffer_backing.allocator()) }
     reason : string = "OK"
     content_type : string = "text/plain"
     body : string = "healthy"
-    reason_bytes :: alloc.alloc(u8, reason.len)
-    content_type_bytes :: alloc.alloc(u8, content_type.len)
-    body_bytes :: alloc.alloc(u8, body.len)
-    index : u64 = 0
-    while index < reason.len {
-        reason_bytes[index] = reason.ptr[index]
-        index = index + 1
-    }
-    index = 0
-    while index < content_type.len {
-        content_type_bytes[index] = content_type.ptr[index]
-        index = index + 1
-    }
-    index = 0
-    while index < body.len {
-        body_bytes[index] = body.ptr[index]
-        index = index + 1
-    }
+    reason_bytes :: @sliceFromPtr(@ptrCast([*]u8, reason.ptr), reason.len)
+    content_type_bytes :: @sliceFromPtr(@ptrCast([*]u8, content_type.ptr), content_type.len)
+    body_bytes :: @sliceFromPtr(@ptrCast([*]u8, body.ptr), body.len)
     std.http.response.append(
         ^response, buffer_backing.allocator(),
         200,
@@ -74,40 +49,20 @@ pub main :: proc() i32 {
         content_type_bytes,
         body_bytes,
     ) catch |err| {
-        alloc.free(body_bytes)
-        alloc.free(content_type_bytes)
-        alloc.free(reason_bytes)
-        response.deinit(buffer_backing.allocator())
-        alloc.free(request_bytes)
         return 6
     }
     response_bytes :: response.bytes()
     match response_bytes.len > body.len {
         true => {}
         false => {
-            alloc.free(body_bytes)
-            alloc.free(content_type_bytes)
-            alloc.free(reason_bytes)
-            response.deinit(buffer_backing.allocator())
-            alloc.free(request_bytes)
             return 7
         }
     }
     match response_bytes[response_bytes.len - 1] == 121 {
         true => {
-            alloc.free(body_bytes)
-            alloc.free(content_type_bytes)
-            alloc.free(reason_bytes)
-            response.deinit(buffer_backing.allocator())
-            alloc.free(request_bytes)
             return 42
         }
         false => {
-            alloc.free(body_bytes)
-            alloc.free(content_type_bytes)
-            alloc.free(reason_bytes)
-            response.deinit(buffer_backing.allocator())
-            alloc.free(request_bytes)
             return 8
         }
     }

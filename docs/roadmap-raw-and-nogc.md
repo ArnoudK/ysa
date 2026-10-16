@@ -19,11 +19,10 @@ Two constraints from the project guidelines shape every item:
 Goal: a complete, documented program can run with the GC runtime unlinked and
 provable zero collections, with all standard collections participating.
 
-Current state: allocation is always explicit through allocator values
-(`.c_alloc`, `.arena_alloc`, `.stack` policies plus the GC allocator; see
-[memory-and-sequence-types.md](memory-and-sequence-types.md)). Standard
-collections such as `std.vec` and `std.hash_map` already take an `Allocator`
-in their constructors. Kernel-direct builds already link mmap-backed non-GC
+Current state: allocation is explicit through `std.mem.Allocator` values; see
+[memory-and-sequence-types.md](memory-and-sequence-types.md). Manual and GC
+storage use the same pointer and slice types. Standard collections take an
+allocator on each operation that can allocate or release storage. Kernel-direct builds already link mmap-backed non-GC
 allocator symbols (`ysa_kernel_*`) emitted from the backend, so non-GC
 executables need no runtime archive.
 
@@ -32,15 +31,13 @@ executables need no runtime archive.
 Catalog every place that assumes GC storage is reachable or that a safepoint
 may occur:
 
-- Backend: confirm statepoints and stack maps are only emitted when a GC
-  allocator is reachable in the call graph, and define what happens when they
-  are absent (today they may still be emitted into executables that never
-  allocate from GC).
+- Backend: typed root frames and collector support depend on the shared MIR
+  collector-context flag. Audit reachability so unused collector code does not
+  introduce runtime dependencies.
 - Runtime crates: `ysa-alloc-runtime` (hosted) and `ysa-kernel-gc-runtime`
   must remain fully optional link-time dependencies of any non-GC executable.
-- Standard library: find modules that construct GC allocators internally
-  (for example DNS and environment snapshots) and convert them to take an
-  `Allocator` parameter with the caller's policy.
+- Standard library: keep collector construction explicit. DNS scratch uses
+  local arrays. Environment snapshots use ordinary manual allocation.
 
 Deliverable: an audit note in this document listing each finding and its
 resolution.
@@ -49,9 +46,9 @@ resolution.
 
 - Every public collection and I/O module accepts an allocator (or allocator
   policy context) end to end; no module constructs a GC allocator implicitly.
-- Verify per-policy restrictions are enforced with located diagnostics:
-  `.arena_alloc` and `.stack` do not support per-allocation reallocation;
-  `.stack` references cannot appear in struct fields, parameters, or returns.
+- Complete ownership contracts for user-defined allocators. Allocation and
+  release use ordinary procedures; the compiler does not infer their effects
+  from names or an allocator policy tag. Local references must not escape.
 
 ### A3. Zero-GC milestone
 
@@ -151,8 +148,5 @@ native x86_64, native AArch64).
   required comment, or call-shape convention)? Must be greppable and located.
 - Does the mapping owner become the first standard type whose constructor is
   only callable from raw-mint sites?
-- Should `.stack` and `.arena_alloc` policy restrictions (no realloc, no
-  escaping) be relaxed once raw builtins exist, or do policies stay strict
-  and raw bypasses them explicitly?
 - How do interpreter and native execution agree on trapping semantics for
   each raw operation, so the e2e corpus can diff them like everything else?

@@ -114,6 +114,26 @@ pub struct AsmOperandSyntax {
     pub value: ExprSyntax,
 }
 
+/// Trust in an external or assembly boundary for recursion analysis.
+///
+/// A contract is a declaration by the author. The compiler cannot verify it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RecursionContract {
+    /// The compiler cannot prove the boundary avoids recursion.
+    #[default]
+    Unknown,
+    /// Native code does not recurse or re-enter YSA except through declared callbacks.
+    NonRecursive,
+}
+
+impl RecursionContract {
+    /// Returns the declaration that makes the boundary non-recursive.
+    #[must_use]
+    pub const fn trusted(self) -> bool {
+        matches!(self, Self::NonRecursive)
+    }
+}
+
 /// A typed inline-assembly statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AsmStatementSyntax {
@@ -127,6 +147,8 @@ pub struct AsmStatementSyntax {
     pub clobbers: Vec<(String, Span)>,
     /// Whether control never returns from this assembly.
     pub noreturn: bool,
+    /// Declared recursion contract for this assembly boundary.
+    pub contract: RecursionContract,
     /// Full span of the statement.
     pub span: Span,
 }
@@ -749,8 +771,6 @@ pub enum BuiltinKind {
     GcSpawn,
     /// Joins a native thread owned by this garbage collector.
     GcJoin,
-    /// Represents create alloc syntax.
-    CreateAlloc,
     /// Represents null syntax.
     Null,
     /// Represents compile error syntax.
@@ -771,14 +791,8 @@ pub enum BuiltinKind {
     MemCopyN,
     /// Represents mem set syntax.
     MemSet,
-    /// Represents allocator create syntax.
-    AllocatorCreate,
-    /// Represents allocator alloc syntax.
-    AllocatorAlloc,
-    /// Represents allocator realloc syntax.
-    AllocatorRealloc,
-    /// Represents allocator free syntax.
-    AllocatorFree,
+    /// Constructs a fixed array by copying one evaluated value into every element.
+    Splat,
     /// Represents extern syntax.
     Extern,
     /// Declares a call-borrowed native callback parameter.
@@ -862,7 +876,6 @@ impl BuiltinKind {
             "createGC" => Self::CreateGc,
             "gcSpawn" => Self::GcSpawn,
             "gcJoin" => Self::GcJoin,
-            "createAlloc" => Self::CreateAlloc,
             "null" => Self::Null,
             "compileError" => Self::CompileError,
             "assert" => Self::Assert,
@@ -873,10 +886,7 @@ impl BuiltinKind {
             "memCopy" => Self::MemCopy,
             "memCopyN" => Self::MemCopyN,
             "memSet" => Self::MemSet,
-            "$allocator.create" => Self::AllocatorCreate,
-            "$allocator.alloc" => Self::AllocatorAlloc,
-            "$allocator.realloc" => Self::AllocatorRealloc,
-            "$allocator.free" => Self::AllocatorFree,
+            "splat" => Self::Splat,
             "extern" => Self::Extern,
             "callbackBorrowed" => Self::CallbackBorrowed,
             "callbackRetained" => Self::CallbackRetained,
@@ -924,7 +934,6 @@ impl BuiltinKind {
             Self::CreateGc => "createGC",
             Self::GcSpawn => "gcSpawn",
             Self::GcJoin => "gcJoin",
-            Self::CreateAlloc => "createAlloc",
             Self::Null => "null",
             Self::CompileError => "compileError",
             Self::Assert => "assert",
@@ -935,10 +944,7 @@ impl BuiltinKind {
             Self::MemCopy => "memCopy",
             Self::MemCopyN => "memCopyN",
             Self::MemSet => "memSet",
-            Self::AllocatorCreate => "$allocator.create",
-            Self::AllocatorAlloc => "$allocator.alloc",
-            Self::AllocatorRealloc => "$allocator.realloc",
-            Self::AllocatorFree => "$allocator.free",
+            Self::Splat => "splat",
             Self::Extern => "extern",
             Self::CallbackBorrowed => "callbackBorrowed",
             Self::CallbackRetained => "callbackRetained",
@@ -984,10 +990,6 @@ impl BuiltinKind {
 pub enum BuiltinTypeSyntax {
     /// Represents type syntax.
     Type,
-    /// Represents allocator syntax.
-    Allocator,
-    /// Represents gc syntax.
-    Gc,
     /// Represents abi syntax.
     Abi,
     /// Represents link syntax.
@@ -1032,8 +1034,6 @@ impl BuiltinTypeSyntax {
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "type" => Self::Type,
-            "RawAllocator" => Self::Allocator,
-            "GC" => Self::Gc,
             "Abi" => Self::Abi,
             "Link" => Self::Link,
             "LinkSet" => Self::LinkSet,
@@ -1061,8 +1061,6 @@ impl BuiltinTypeSyntax {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Type => "type",
-            Self::Allocator => "RawAllocator",
-            Self::Gc => "GC",
             Self::Abi => "Abi",
             Self::Link => "Link",
             Self::LinkSet => "LinkSet",
@@ -1145,8 +1143,6 @@ pub enum TypeSyntax {
     Slice {
         /// The `span` component of this syntax form.
         span: Span,
-        /// The `allocator` component of this syntax form.
-        allocator: Option<Box<ExprSyntax>>,
         /// The `zero_terminated` component of this syntax form.
         zero_terminated: bool,
         /// The `mutable` component of this syntax form.
@@ -1158,8 +1154,6 @@ pub enum TypeSyntax {
     UnknownArray {
         /// The `span` component of this syntax form.
         span: Span,
-        /// The `allocator` component of this syntax form.
-        allocator: Option<Box<ExprSyntax>>,
         /// The `zero_terminated` component of this syntax form.
         zero_terminated: bool,
         /// The `mutable` component of this syntax form.
@@ -1196,8 +1190,6 @@ pub enum TypeSyntax {
     Pointer {
         /// The `span` component of this syntax form.
         span: Span,
-        /// The `allocator` component of this syntax form.
-        allocator: Option<Box<ExprSyntax>>,
         /// The `mutable` component of this syntax form.
         mutable: bool,
         /// The `pointee` component of this syntax form.

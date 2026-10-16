@@ -6,10 +6,10 @@ managed :: proc() i32 {
     @withGC()
     gc :: @createGC()
     alloc :: gc.allocator()
-    live :: alloc.create(i32)
-    live^ = 42
-    dead :: alloc.create(i32)
-    dead^ = 7
+    live :: alloc.alloc(i32, 1) catch |_| { return 1 }
+    live[0] = 42
+    dead :: alloc.alloc(i32, 1) catch |_| { return 2 }
+    dead[0] = 7
     reclaimed :: collector.collect()
     match reclaimed > 0 {
         false => {
@@ -18,12 +18,11 @@ managed :: proc() i32 {
         true => {
         }
     }
-    return live^
+    return live[0]
 }
 
 main :: proc() i32 {
-    arena :: @createAlloc(.arena_alloc)
-    values :: arena.alloc(i32, 2)
+    values : mut [2]i32 = @splat([2]i32, 0)
     values[0] = managed()
     values[1] = 2
     return values[0] + values[1] - 44

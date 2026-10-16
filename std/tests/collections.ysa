@@ -72,7 +72,6 @@ less_u64 :: proc(
 }
 
 test "std hash collections update, deduplicate, collide, and grow" {
-    alloc :: @createAlloc(.c_alloc)
     allocations : mut u64 = 0
     byte_alloc : mut CountingAllocator = CountingAllocator.{ backing: mem.CBytesAllocator.{}, allocations: ^allocations }
     map : mut hash_map.Map(u64, u64) = hash_map.Map(u64, u64).init(hash_u64, equal_u64)
@@ -105,8 +104,9 @@ test "std hash collections update, deduplicate, collide, and grow" {
 }
 
 test "std iter, search, sort, and hash table handle boundaries" {
-    alloc :: @createAlloc(.c_alloc)
-    values :: alloc.alloc(u64, 5)
+    alloc :: mem.default_allocator()
+    values :: alloc.alloc(u64, 5) catch |_| { @assert(false, "allocation failed") return }
+    defer { alloc.free(u64, values) }
     values[0] = 5
     values[1] = 1
     values[2] = 3
@@ -134,7 +134,8 @@ test "std iter, search, sort, and hash table handle boundaries" {
             @assert(false)
         }
     }
-    occupied :: alloc.alloc(bool, 3)
+    occupied :: alloc.alloc(bool, 3) catch |_| { @assert(false, "allocation failed") return }
+    defer { alloc.free(bool, occupied) }
     occupied[0] = true
     occupied[1] = true
     occupied[2] = true
@@ -142,6 +143,4 @@ test "std iter, search, sort, and hash table handle boundaries" {
     @assert(not occupied[0])
     @assert(not occupied[1])
     @assert(not occupied[2])
-    alloc.free(occupied)
-    alloc.free(values)
 }

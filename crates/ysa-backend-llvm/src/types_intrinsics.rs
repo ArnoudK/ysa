@@ -5,7 +5,7 @@ use ysa_sema::Type;
 
 use super::{
     AddressSpace, BackendError, BasicType, BasicTypeEnum, BinaryOp, FunctionValue, ModuleLowerer,
-    display_type, gc_address_space, op_name,
+    display_type, op_name,
 };
 
 impl ModuleLowerer<'_, '_, '_> {
@@ -49,8 +49,8 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             )),
             Type::F32 => Ok(self.context.f32_type().into()),
             Type::F64 => Ok(self.context.f64_type().into()),
-            Type::Pointer { gc_managed, .. } | Type::UnknownArray { gc_managed, .. } => {
-                Ok(self.context.ptr_type(gc_address_space(*gc_managed)).into())
+            Type::Pointer { .. } | Type::UnknownArray { .. } => {
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             Type::FixedArray { element, len } => {
                 let element = self.lower_basic_type(element)?;
@@ -59,9 +59,9 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 })?;
                 Ok(element.array_type(len).into())
             }
-            Type::Slice { gc_managed, .. } => {
+            Type::Slice { .. } | Type::String => {
                 let len = self.context.i64_type().into();
-                let ptr = self.context.ptr_type(gc_address_space(*gc_managed)).into();
+                let ptr = self.context.ptr_type(AddressSpace::default()).into();
                 Ok(self.context.struct_type(&[len, ptr], false).into())
             }
             Type::Option(inner) => {
@@ -82,12 +82,6 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 Ok(self.context.i8_type().into())
             }
             Type::Atomic(inner) => self.lower_basic_type(inner),
-            Type::String => {
-                let len = self.context.i64_type().into();
-                let ptr = self.context.ptr_type(AddressSpace::default()).into();
-                Ok(self.context.struct_type(&[len, ptr], false).into())
-            }
-            Type::Allocator | Type::Gc => Ok(self.allocator_struct_type().into()),
             Type::Proc { .. } | Type::DynamicProtocol(_) => {
                 let pointer = self.context.ptr_type(AddressSpace::default()).into();
                 Ok(self.context.struct_type(&[pointer, pointer], false).into())

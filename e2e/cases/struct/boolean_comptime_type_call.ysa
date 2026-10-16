@@ -1,0 +1,10 @@
+pub Pair :: comptime proc(T: type) type {
+    _ = T
+    return struct {
+        left: bool,
+        right: bool,
+        both :: proc(self: @This()) bool {
+            match self.left { true => { return self.right } false => { return false } }
+        }
+    }
+}

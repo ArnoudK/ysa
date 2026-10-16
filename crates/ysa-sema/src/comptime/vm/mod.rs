@@ -1,45 +1,42 @@
 use crate::comptime::{
-    ComptimeCall, ComptimeFrame, ComptimeInstantiations, ComptimeModuleEnvs, ComptimeStmtIr,
-    ComptimeValue, ComptimeVm, ComptimeVmResult, Diagnostic, InstantiationKey, ParamMode, VmEffect,
-    display_comptime_value, lower_comptime_body,
+    ComptimeCall, ComptimeFrame, ComptimeInstantiations, ComptimeModuleEnvs, ComptimeValue,
+    ComptimeVm, ComptimeVmResult, Diagnostic, ParamMode, Type, lower_comptime_body,
+    lower_comptime_type, type_syntax_from_semantic_type,
 };
-use std::{collections::HashMap, ops::ControlFlow};
 
 mod builtins;
+mod calls;
+mod constants;
+mod control;
+mod error_control;
 mod eval;
+mod flow;
 mod generated;
+mod integer;
+mod loops;
 mod types;
+mod value_context;
 mod values;
+pub(in crate::comptime) use flow::{VmExit, VmResult};
 pub(super) use generated::GeneratedStructLiteral;
-
-fn assign_local(
-    frame: &mut ComptimeFrame,
-    root: &str,
-    fields: &[String],
-    value: ComptimeValue,
-) -> Option<()> {
-    let mut target = frame.locals.get_mut(root)?;
-    for name in fields {
-        let ComptimeValue::StructValue(members) = target else {
-            return None;
-        };
-        target = &mut members.iter_mut().find(|(field, _)| field == name)?.1;
-    }
-    *target = value;
-    Some(())
-}
 
 impl<'a, 'b> ComptimeVm<'a, 'b> {
     pub(in crate::comptime) fn new(
         module_envs: &'a ComptimeModuleEnvs<'a>,
+        registration_module: &crate::ModuleKey,
         seen_instantiations: &'b mut ComptimeInstantiations,
         next_decl_id: &'b mut u32,
         next_container_id: &'b mut u32,
         diagnostics: &'b mut Vec<Diagnostic>,
     ) -> Self {
         Self {
+            registration_module: registration_module.clone(),
+            remaining_loop_iterations: loops::ITERATION_LIMIT,
+            call_depth: 0,
+            generated_declaration: false,
             assertion_captures: None,
             assertion_stack: Vec::new(),
+            const_stack: Vec::new(),
             module_envs,
             seen_instantiations,
             next_decl_id,
@@ -67,6 +64,25 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         &mut self,
         call: &ComptimeCall<'a>,
     ) -> Option<ComptimeVmResult> {
+        if self.call_depth == 32 {
+            self.diagnostics.push(
+                Diagnostic::compile_error(
+                    "compile-time evaluation exceeds 32 active procedure calls",
+                    Some(call.call_span),
+                )
+                .with_source_path(call.caller_module_key.display()),
+            );
+            return None;
+        }
+        self.call_depth += 1;
+        let captures = self.assertion_captures.take();
+        let result = self.execute_proc_uncaptured(call);
+        self.assertion_captures = captures;
+        self.call_depth -= 1;
+        result
+    }
+
+    fn execute_proc_uncaptured(&mut self, call: &ComptimeCall<'a>) -> Option<ComptimeVmResult> {
         if call.proc_head.params.len() != call.args.len()
             || !call
                 .proc_head
@@ -88,12 +104,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 .params
                 .iter()
                 .zip(call.args.iter())
-                .map(|(param, arg)| {
-                    (
-                        param.binding.name.clone(),
-                        Self::contextualize_comptime_value(arg.clone(), &param.binding.ty),
-                    )
-                })
+                .map(|(param, arg)| (param.binding.name.clone(), arg.clone()))
                 .collect(),
             local_type_syntaxes: call
                 .proc_head
@@ -102,123 +113,65 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 .zip(call.arg_type_syntaxes.iter())
                 .filter_map(|(param, ty)| Some((param.binding.name.clone(), ty.clone()?)))
                 .collect(),
+            give_type: None,
+            loop_path: Vec::new(),
             arg_displays: call.arg_displays.clone(),
             call_span: call.call_span,
         };
         let mut effects = Vec::new();
-        let captures = self.assertion_captures.take();
+        for (param, syntax) in call.proc_head.params.iter().zip(&call.proc_syntax.params) {
+            let name = &param.binding.name;
+            let value = frame.locals.get(name)?.clone();
+            let ty = type_syntax_from_semantic_type(&param.binding.ty, syntax.name_span)?;
+            let ty = self
+                .lower_type_in_frame(&lower_comptime_type(&ty)?, &mut frame, &mut effects)
+                .ok()?;
+            let value = self
+                .contextualize_comptime_value(value, &ty, &mut frame, &mut effects)
+                .ok()?;
+            frame.locals.insert(name.clone(), value);
+        }
+        let return_type = type_syntax_from_semantic_type(
+            &call.proc_head.return_type,
+            call.proc_head.source_name.span,
+        )?;
+        frame.proc_head.return_type = self
+            .lower_type_in_frame(
+                &lower_comptime_type(&return_type)?,
+                &mut frame,
+                &mut effects,
+            )
+            .ok()?;
         let result = self.execute_block(&body, &mut frame, &mut effects);
-        self.assertion_captures = captures;
 
-        let ControlFlow::Break(value) = result? else {
-            return None;
+        let value = match result {
+            Err(VmExit::Return(value)) => *value,
+            Ok(()) if frame.proc_head.return_type == Type::Unit => ComptimeValue::Unit,
+            Ok(()) | Err(VmExit::Abort) => return None,
+            Err(VmExit::Break { label, span } | VmExit::Continue { label, span }) => {
+                self.diagnostics.push(
+                    Diagnostic::compile_error(
+                        label.map_or_else(
+                            || "loop exit requires an enclosing loop".to_owned(),
+                            |label| format!("loop exit has no enclosing loop labeled `{label}`"),
+                        ),
+                        Some(span),
+                    )
+                    .with_source_path(frame.scope_module.display()),
+                );
+                return None;
+            }
+            Err(VmExit::Give(_)) => {
+                self.diagnostics.push(
+                    Diagnostic::compile_error(
+                        "`give` requires an enclosing catch block",
+                        Some(frame.call_span),
+                    )
+                    .with_source_path(frame.scope_module.display()),
+                );
+                return None;
+            }
         };
         Some(ComptimeVmResult { value, effects })
-    }
-
-    fn execute_block(
-        &mut self,
-        statements: &[ComptimeStmtIr],
-        frame: &mut ComptimeFrame,
-        effects: &mut Vec<VmEffect>,
-    ) -> Option<ControlFlow<ComptimeValue>> {
-        for statement in statements {
-            match statement {
-                ComptimeStmtIr::Assign {
-                    root,
-                    fields,
-                    value,
-                } => {
-                    let value = self.eval_expr(value, frame, effects)?;
-                    assign_local(frame, root, fields, value)?;
-                }
-                ComptimeStmtIr::Bind { name, value } => {
-                    let value = self.eval_expr(value, frame, effects)?;
-                    let value = match value {
-                        ComptimeValue::StructLiteral {
-                            fields,
-                            items,
-                            span,
-                        } => {
-                            let provenance = self.call_provenance(frame)?;
-                            self.instantiate_struct_literal(
-                                GeneratedStructLiteral {
-                                    display: Self::local_struct_display(frame, name),
-                                    fields,
-                                    items,
-                                    span,
-                                    canonical_path: frame
-                                        .proc_head
-                                        .canonical_path
-                                        .child(name)
-                                        .with_instantiation(
-                                            InstantiationKey::from_arg_displays(
-                                                &frame.arg_displays,
-                                            )
-                                            .as_str(),
-                                        ),
-                                    provenance,
-                                },
-                                frame,
-                                effects,
-                            )?
-                        }
-                        other => other,
-                    };
-                    frame.locals.insert(name.clone(), value);
-                }
-                ComptimeStmtIr::Expr(expr) => {
-                    let _ = self.eval_expr(expr, frame, effects)?;
-                }
-                ComptimeStmtIr::Match { span, value, arms } => {
-                    let matched = self.eval_expr(value, frame, effects)?;
-                    let mut matched_arm = false;
-                    for arm in arms {
-                        let mut pattern_bindings = HashMap::new();
-                        if Self::match_pattern(&matched, &arm.pattern, &mut pattern_bindings) {
-                            let mut arm_frame = frame.clone();
-                            arm_frame.locals.extend(pattern_bindings);
-                            if let Some((guard, guard_span)) = &arm.guard {
-                                match self.eval_expr(guard, &arm_frame, effects)? {
-                                    ComptimeValue::Bool(true) => {}
-                                    ComptimeValue::Bool(false) => continue,
-                                    actual => {
-                                        self.diagnostics.push(
-                                            Diagnostic::match_guard_type_mismatch(
-                                                display_comptime_value(&actual),
-                                                Some(*guard_span),
-                                            ),
-                                        );
-                                        return None;
-                                    }
-                                }
-                            }
-                            matched_arm = true;
-                            if let ControlFlow::Break(result) =
-                                self.execute_block(&arm.block, &mut arm_frame, effects)?
-                            {
-                                return Some(ControlFlow::Break(result));
-                            }
-                            for (name, value) in &mut frame.locals {
-                                if let Some(updated) = arm_frame.locals.remove(name) {
-                                    *value = updated;
-                                }
-                            }
-                            break;
-                        }
-                    }
-                    if !matched_arm {
-                        self.diagnostics
-                            .push(Diagnostic::comptime_match_no_arm(Some(*span)));
-                        return None;
-                    }
-                }
-                ComptimeStmtIr::Return(expr) => {
-                    return Some(ControlFlow::Break(self.eval_expr(expr, frame, effects)?));
-                }
-            }
-        }
-
-        Some(ControlFlow::Continue(()))
     }
 }

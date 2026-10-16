@@ -47,14 +47,13 @@ fn builds_and_runs_an_explicit_environment_callable() {
                 return environment^.offset + value
             }
 
-            main :: proc() i32 {
-                alloc :: @createAlloc(.c_alloc)
-                environment : mut ^mut Environment = alloc.create(Environment)
-                environment^.offset = 40
+            invoke :: proc(environment: ^mut Environment) i32 {
                 callback : proc(value: i32) i32 = @closure(add_offset, environment)
-                result :: callback(2)
-                alloc.free(environment)
-                return result
+                return callback(2)
+            }
+            main :: proc() i32 {
+                environment_storage : mut Environment = Environment.{ offset: 40 }
+                return invoke(^environment_storage)
             }
         ",
     )
@@ -89,7 +88,7 @@ fn native_index_bounds_trap_before_reads_writes_and_addresses() {
     fs::create_dir_all(&directory).required();
     let path = directory.join("main.ysa");
     let array = "items : mut [3]i32 = [1, 2, 3]";
-    let slice = "allocator :: @createAlloc(.c_alloc) items :: allocator.alloc(i32, 3)";
+    let slice = "storage : mut [3]i32 = @splat([3]i32, 0) items :: @sliceFromPtr(@ptrCast([*]mut i32, ^storage[0]), 3)";
     for (declaration, index_type, index_value, access) in [
         (array, "usize", "@sizeOf([3]u8)", "return items[index]"),
         (slice, "isize", "-1", "return items[index]"),
@@ -148,8 +147,8 @@ fn builds_and_runs_a_native_host_executable_with_ptr_cast_slice_to_unknown_array
                 }
 
                 main :: proc() i32 {
-                    alloc :: @createAlloc(.c_alloc)
-                    items :: alloc.alloc(i32, 2)
+                    items_storage : mut [2]i32 = @splat([2]i32, 0)
+                    items :: @sliceFromPtr(@ptrCast([*]mut i32, ^items_storage[0]), 2)
                     write_first(@ptrCast([*]mut i32, items))
                     return items[0]
                 }
@@ -218,8 +217,8 @@ fn builds_and_runs_a_native_host_executable_with_mem_set() {
         &source_path,
         r"
                 main :: proc() i32 {
-                    alloc :: @createAlloc(.c_alloc)
-                    values :: alloc.alloc(i32, 3)
+                    values_storage : mut [3]i32 = @splat([3]i32, 0)
+                    values :: @sliceFromPtr(@ptrCast([*]mut i32, ^values_storage[0]), 3)
                     @memSet(values, 4)
                     return values[0] + values[1] + values[2]
                 }
@@ -261,8 +260,8 @@ fn builds_and_runs_a_native_host_executable_with_specialized_generic_proc() {
                 }
 
                 main :: proc() i32 {
-                    alloc :: @createAlloc(.c_alloc)
-                    values :: alloc.alloc(i32, 2)
+                    values_storage : mut [2]i32 = @splat([2]i32, 0)
+                    values :: @sliceFromPtr(@ptrCast([*]mut i32, ^values_storage[0]), 2)
                     values[0] = 7
                     values[1] = 3
                     same :: passthrough(i32, values)
@@ -307,8 +306,8 @@ fn builds_and_runs_a_native_host_executable_with_defer() {
                 }
 
                 main :: proc() i32 {
-                    alloc :: @createAlloc(.c_alloc)
-                    values :: alloc.alloc(i32, 1)
+                    values_storage : mut [1]i32 = @splat([1]i32, 0)
+                    values :: @sliceFromPtr(@ptrCast([*]mut i32, ^values_storage[0]), 1)
                     values[0] = 1
                     cleanup(values)
                     return values[0]

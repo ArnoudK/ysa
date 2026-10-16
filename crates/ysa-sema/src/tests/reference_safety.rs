@@ -51,66 +51,6 @@ fn infers_a_returned_slice_borrowed_from_a_parameter() {
 }
 
 #[test]
-fn rejects_use_after_free_and_realloc() {
-    for operation in ["free", "realloc"] {
-        let tail = if operation == "free" {
-            "alloc.free(alias)"
-        } else {
-            "replacement :: alloc.realloc(alias, 2)\n                _ = replacement"
-        };
-        let source = format!(
-            r"
-                main :: proc() i32 {{
-                    alloc :: @createAlloc(.c_alloc)
-                    items :: alloc.alloc(i32, 1)
-                    alias :: items
-                    {tail}
-                    return items[0]
-                }}
-            "
-        );
-        let analyzed = analyze(&parse(&source).module);
-        assert!(
-            analyzed.diagnostics.iter().any(|diagnostic| matches!(
-                diagnostic.kind,
-                DiagnosticKind::UseAfterInvalidation { .. }
-            ) && diagnostic.span.is_some()),
-            "{operation}: {:?}",
-            analyzed.diagnostics
-        );
-    }
-}
-
-#[test]
-fn rejects_an_invalidation_reused_by_a_later_loop_iteration() {
-    let analyzed = analyze(
-        &parse(
-            r"
-                main :: proc() void {
-                    alloc :: @createAlloc(.c_alloc)
-                    items :: alloc.alloc(i32, 1)
-                    keep_going : bool = true
-                    while keep_going {
-                        _ = items[0]
-                        alloc.free(items)
-                    }
-                }
-            ",
-        )
-        .module,
-    );
-
-    assert!(
-        analyzed.diagnostics.iter().any(|diagnostic| matches!(
-            diagnostic.kind,
-            DiagnosticKind::UseAfterInvalidation { .. }
-        )),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-
-#[test]
 fn rejects_transferring_a_frame_address_to_a_gc_thread() {
     let analyzed = analyze(
         &parse(
@@ -294,69 +234,6 @@ fn allows_returning_a_pointer_minted_by_inline_assembly() {
         !analyzed.diagnostics.iter().any(|diagnostic| matches!(
             diagnostic.kind,
             DiagnosticKind::InvalidReferenceLifetime { .. }
-        )),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-
-#[test]
-fn match_arm_invalidation_does_not_leak_from_a_returning_arm() {
-    let analyzed = analyze(
-        &parse(
-            r"
-            main :: proc(fail: bool) i32 {
-                alloc :: @createAlloc(.c_alloc)
-                value := alloc.create(i32)
-                match fail {
-                    true => {
-                        alloc.free(value)
-                        return 1
-                    }
-                    false => {}
-                }
-                value^ = 2
-                alloc.free(value)
-                return 0
-            }
-        ",
-        )
-        .module,
-    );
-
-    assert!(
-        !analyzed.diagnostics.iter().any(|diagnostic| matches!(
-            diagnostic.kind,
-            DiagnosticKind::UseAfterInvalidation { .. }
-        )),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-
-#[test]
-fn match_arm_invalidation_reaches_code_after_the_match() {
-    let analyzed = analyze(
-        &parse(
-            r"
-            main :: proc(free_value: bool) i32 {
-                alloc :: @createAlloc(.c_alloc)
-                value := alloc.create(i32)
-                match free_value {
-                    true => { alloc.free(value) }
-                    false => {}
-                }
-                return value^
-            }
-        ",
-        )
-        .module,
-    );
-
-    assert!(
-        analyzed.diagnostics.iter().any(|diagnostic| matches!(
-            diagnostic.kind,
-            DiagnosticKind::UseAfterInvalidation { .. }
         )),
         "{:?}",
         analyzed.diagnostics

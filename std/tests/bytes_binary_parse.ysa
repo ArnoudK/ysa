@@ -25,8 +25,9 @@ test "std.bytes compares and clones byte slices" {
 }
 
 test "std.binary round trips little endian u32 values" {
-    alloc :: @createAlloc(.c_alloc)
-    storage :: alloc.alloc(u8, 4)
+    alloc :: mem.default_allocator()
+    storage :: alloc.alloc(u8, 4) catch |_| { @assert(false, "allocation failed") return }
+    defer { alloc.free(u8, storage) }
     binary.write_u32_le(storage, 305419896) catch |_| {
         @assert(false)
         return
@@ -37,7 +38,6 @@ test "std.binary round trips little endian u32 values" {
         return
     }
     @assert(value == 305419896)
-    alloc.free(storage)
 }
 
 test "std.parse accepts bounds and rejects invalid decimals" {

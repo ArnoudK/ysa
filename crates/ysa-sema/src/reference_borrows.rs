@@ -260,43 +260,6 @@ impl<'a> BorrowChecker<'a> {
                 ));
             }
         }
-        if let ExprKind::Builtin(BuiltinKind::AllocatorFree | BuiltinKind::AllocatorRealloc) =
-            &callee.kind
-            && let Some(value_targets) = targets.get(1)
-        {
-            let consumed_name = args.get(1).and_then(|arg| match &arg.kind {
-                ExprKind::Name(name) => Some(name.as_str()),
-                _ => None,
-            });
-            for (name, alias_targets) in &self.env {
-                if Some(name.as_str()) != consumed_name
-                    && self.remaining_uses.get(name).copied().unwrap_or(0) > 0
-                    && !alias_targets.is_disjoint(value_targets)
-                {
-                    self.diagnostics.push(Diagnostic::use_after_invalidation(
-                        match &callee.kind {
-                            ExprKind::Builtin(BuiltinKind::AllocatorRealloc) => "realloc",
-                            _ => "free",
-                        },
-                        expr.span,
-                        Some(expr.span),
-                    ));
-                    break;
-                }
-            }
-        }
-        if matches!(
-            &callee.kind,
-            ExprKind::Builtin(BuiltinKind::AllocatorCreate | BuiltinKind::AllocatorAlloc)
-        ) {
-            return HashSet::from([LoanTarget::Storage(expr.span)]);
-        }
-        if matches!(
-            &callee.kind,
-            ExprKind::Builtin(BuiltinKind::AllocatorRealloc)
-        ) {
-            return HashSet::from([LoanTarget::Storage(expr.span)]);
-        }
         let mut result = Targets::new();
         if reference_type(&expr.ty) {
             for target in targets {

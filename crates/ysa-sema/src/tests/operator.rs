@@ -183,6 +183,8 @@ fn invalid_operator_diagnostics_are_structured() {
                 div_zero :: 1 / 0
                 rem_zero :: 1 % 0
                 overflow :: 9223372036854775807 + 1
+                minimum :: -9223372036854775807 - 1
+                negated_minimum :: -minimum
                 return incompatible_add == invalid_bitwise
             }
         "#;
@@ -234,6 +236,18 @@ fn invalid_operator_diagnostics_are_structured() {
             &diagnostic.kind,
             DiagnosticKind::ConstIntOperationOverflowOrInvalid if diagnostic.span.is_some()
         )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic.kind,
+                DiagnosticKind::ConstIntOperationOverflowOrInvalid
+            ) && diagnostic
+                .span
+                .is_some_and(|span| &source[span.start..span.end] == "-")
+        }),
         "{:?}",
         analyzed.diagnostics
     );
@@ -351,7 +365,7 @@ fn diagnoses_unsupported_atomic_storage_in_declared_types() {
                     builtin,
                     expectation,
                 } if builtin == "@atomic"
-                    && expectation == "an integer, boolean, or non-GC pointer type"
+                    && expectation == "an integer, boolean, or pointer type"
             ) && diagnostic.span.is_some()
         })
         .count();

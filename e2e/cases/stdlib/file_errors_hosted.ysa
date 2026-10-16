@@ -12,7 +12,6 @@ missing :: proc(io: std.io.Io) std.io.Error!u8 {
 }
 
 main :: proc() i32 {
-    alloc :: @createAlloc(.c_alloc)
     io :: std.io.sync()
     cwd : mut std.file.Dir = std.file.cwd()
     cwd.make_dir(io, "ysa-file-errors") catch |_| {
@@ -83,7 +82,8 @@ main :: proc() i32 {
     directory_file : mut std.file.File = cwd.open(io, "ysa-file-errors", std.file.open_directory()) catch |_| {
     return 12
 }
-    buffer :: alloc.alloc(u8, 1)
+    buffer_array : mut [1]u8 = @splat([1]u8, 0)
+    buffer :: @sliceFromPtr(@ptrCast([*]mut u8, ^buffer_array[0]), 1)
     match directory_file.read(io, buffer) {
         .err |err| => {
             match err {

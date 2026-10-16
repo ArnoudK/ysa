@@ -45,8 +45,7 @@ mod tests {
             }
             main :: proc() i32 {
                 gc :: @createGC()
-                alloc :: @createAlloc(.c_alloc)
-                arg :: alloc.create(u8)
+                arg :: @null(^mut u8)
                 handle : mut u64 = 0
                 return @gcSpawn(gc, worker, arg, ^handle)
             }

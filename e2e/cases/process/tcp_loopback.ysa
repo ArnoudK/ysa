@@ -12,18 +12,15 @@ client :: proc(raw: ^mut u8) ^mut u8 {
     stream : mut std.net.TcpStream = std.net.connect_tcp(io, std.net.loopback_ipv4, state^.port) catch |err| {
         return raw
     }
-    alloc :: @createAlloc(.c_alloc)
-    message :: alloc.alloc(u8, 1)
+    message_array : mut [1]u8 = @splat([1]u8, 0)
+    message :: @sliceFromPtr(@ptrCast([*]mut u8, ^message_array[0]), 1)
     message[0] = 42
     std.io.transfers.write_all(std.net.TcpStream, io, ^stream, message) catch |err| {
-        alloc.free(message)
         return raw
     }
     stream.close(io) catch |err| {
-        alloc.free(message)
         return raw
     }
-    alloc.free(message)
     return raw
 }
 
@@ -48,8 +45,8 @@ pub main :: proc() i32 {
     stream : mut std.net.TcpStream = listener.accept(io) catch |err| {
         return 4
     }
-    alloc :: @createAlloc(.c_alloc)
-    received :: alloc.alloc(u8, 1)
+    received_array : mut [1]u8 = @splat([1]u8, 0)
+    received :: @sliceFromPtr(@ptrCast([*]mut u8, ^received_array[0]), 1)
     std.io.transfers.read_exact(std.net.TcpStream, io, ^stream, received) catch |err| {
         return 5
     }
@@ -61,6 +58,5 @@ pub main :: proc() i32 {
         return 7
     }
     value :: received[0]
-    alloc.free(received)
     return @intCast(i32, value)
 }

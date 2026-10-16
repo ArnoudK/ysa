@@ -29,10 +29,9 @@ pub(crate) use crate::{
 };
 pub(crate) use ysa_diagnostics::Span;
 pub(crate) use ysa_mir::{
-    BasicBlock, BasicBlockId, Constant, MirFunction, MirModule, Operand, Rvalue, SourceInfo,
-    Statement, Terminator,
+    BasicBlock, BasicBlockId, MirFunction, MirModule, Rvalue, SourceInfo, Statement, Terminator,
 };
-pub(crate) use ysa_sema::{AllocatorKind, CanonicalPath, ModuleKey, Type};
+pub(crate) use ysa_sema::{CanonicalPath, ModuleKey, Type};
 
 pub const NATIVE_E2E_TARGET_ENV: &str = "YSA_NATIVE_E2E_TARGET";
 const NATIVE_C_UBSAN_ENV: &str = "YSA_NATIVE_C_UBSAN";

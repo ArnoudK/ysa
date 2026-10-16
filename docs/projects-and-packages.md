@@ -234,9 +234,25 @@ When enabled, the compiler rejects direct and mutual recursion after generic spe
 Each call within a recursive group receives a diagnostic with its source location.
 Calls in generated methods retain their original definition locations.
 
-Unresolved procedure pointers, dynamic protocol calls, native calls, and assembly also cause errors.
+Procedure-pointer and protocol calls participate in the same call graph when
+all targets are known.
+Known YSA callbacks passed to native functions also participate. A native
+`.non_recursive` contract does not exempt those callback targets.
+The compiler follows callable values through struct
+fields, fixed arrays, parameters, returns, closures, and protocol method tables.
+Unresolved procedure pointers and protocol tables, native calls, and assembly
+also cause errors.
 The compiler cannot prove that recursion is absent across these boundaries.
-External recursion contracts and complete indirect-target analysis remain planned.
+A native call, an `@asm` statement, or a `@globalAsm` directive is accepted when it declares
+the `.non_recursive` option. The compiler cannot verify the contract. The diagnostic for an
+uncontracted boundary names the missing option.
+A contract resolves recursion only, so the boundary's other effects stay unknown. A
+procedure-pointer call and a protocol call have no declaration site for a contract.
+Fixed arrays merge targets from every element; constant indices do not narrow
+that set. Splats and writes to array elements participate.
+Reference aliases, slices, unknown-length views, external inputs, and unsupported
+value representations still leave targets unknown. Branch and loop assignments
+merge their targets; a later assignment does not remove an earlier target.
 The check covers the reachable YSA call graph. Compiler runtime routines remain trusted primitives.
 Compile-time evaluation uses its existing limits.
 Worker procedures receive checks on their own call stacks. Spawning a worker does not create synchronous recursion.

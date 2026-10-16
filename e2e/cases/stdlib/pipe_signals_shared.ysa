@@ -3,8 +3,8 @@ sys :: std.platform.linux.file.sys
 
 pub run :: proc() i32 {
     io :: std.io.sync()
-    alloc :: @createAlloc(.c_alloc)
-    bytes :: alloc.alloc(u8, 1)
+    bytes_array : mut [1]u8 = @splat([1]u8, 0)
+    bytes :: @sliceFromPtr(@ptrCast([*]mut u8, ^bytes_array[0]), 1)
     bytes[0] = 42
     pipe : mut std.file.Pipe = std.file.pipe(io) catch |_| { return 1 }
     pipe.reader.close(io) catch |_| { return 2 }
@@ -41,6 +41,5 @@ pub run :: proc() i32 {
     }
     match sys.rt_sigprocmask(2, ^old_mask, @null(^mut u64), 8) == 0 { true => {} false => { return 12 } }
     pipe.writer.close(io) catch |_| { return 13 }
-    alloc.free(bytes)
     return 0
 }

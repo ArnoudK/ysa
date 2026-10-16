@@ -63,12 +63,18 @@ impl std::error::Error for MirValidationError {}
 /// Returns the first structural MIR invariant violation with source context when available.
 pub fn validate_mir(module: &MirModule) -> Result<(), MirValidationError> {
     for function in &module.functions {
+        validate_function_header(module, function)?;
+    }
+    for function in &module.functions {
         validate_function(module, function)?;
     }
     Ok(())
 }
 
-fn validate_function(module: &MirModule, function: &MirFunction) -> Result<(), MirValidationError> {
+fn validate_function_header(
+    module: &MirModule,
+    function: &MirFunction,
+) -> Result<(), MirValidationError> {
     if function.param_count > function.locals.len() {
         return Err(function_error(
             module,
@@ -88,6 +94,10 @@ fn validate_function(module: &MirModule, function: &MirFunction) -> Result<(), M
         ));
     }
 
+    Ok(())
+}
+
+fn validate_function(module: &MirModule, function: &MirFunction) -> Result<(), MirValidationError> {
     for (index, block) in function.blocks.iter().enumerate() {
         if block.id.0 as usize != index {
             return Err(block_error(
@@ -262,8 +272,9 @@ fn validate_operand(
     match operand {
         Operand::Copy(place) => validate_place(module, function, block, place, span),
         Operand::Const(Constant::ProcRef {
-            function: target, ..
-        }) => validate_function_target(module, function, block, target.0, span),
+            function: target,
+            ty,
+        }) => validate_proc_reference(module, function, block, *target, ty, span),
         Operand::Const(_) => Ok(()),
     }
 }
@@ -330,19 +341,13 @@ fn mir_types_compatible(expected: &Type, actual: &Type) -> bool {
             Type::Pointer {
                 pointee: expected_pointee,
                 mutable: expected_mutable,
-                gc_managed: expected_gc,
-                allocator: expected_allocator,
             },
             Type::Pointer {
                 pointee: actual_pointee,
                 mutable: actual_mutable,
-                gc_managed: actual_gc,
-                allocator: actual_allocator,
             },
         ) => {
-            expected_gc == actual_gc
-                && (!expected_mutable || *actual_mutable)
-                && (expected_allocator.is_none() || expected_allocator == actual_allocator)
+            (!expected_mutable || *actual_mutable)
                 && mir_types_compatible(expected_pointee, actual_pointee)
         }
         (
@@ -350,15 +355,11 @@ fn mir_types_compatible(expected: &Type, actual: &Type) -> bool {
                 element: expected_element,
                 zero_terminated: expected_zero,
                 mutable: expected_mutable,
-                gc_managed: expected_gc,
-                allocator: expected_allocator,
             },
             Type::UnknownArray {
                 element: actual_element,
                 zero_terminated: actual_zero,
                 mutable: actual_mutable,
-                gc_managed: actual_gc,
-                allocator: actual_allocator,
             },
         )
         | (
@@ -366,21 +367,15 @@ fn mir_types_compatible(expected: &Type, actual: &Type) -> bool {
                 element: expected_element,
                 zero_terminated: expected_zero,
                 mutable: expected_mutable,
-                gc_managed: expected_gc,
-                allocator: expected_allocator,
             },
             Type::Slice {
                 element: actual_element,
                 zero_terminated: actual_zero,
                 mutable: actual_mutable,
-                gc_managed: actual_gc,
-                allocator: actual_allocator,
             },
         ) => {
             expected_zero == actual_zero
-                && expected_gc == actual_gc
                 && (!expected_mutable || *actual_mutable)
-                && (expected_allocator.is_none() || expected_allocator == actual_allocator)
                 && mir_types_compatible(expected_element, actual_element)
         }
         (
@@ -388,8 +383,6 @@ fn mir_types_compatible(expected: &Type, actual: &Type) -> bool {
                 element,
                 zero_terminated: false,
                 mutable: false,
-                gc_managed: false,
-                allocator: None,
             },
             Type::String,
         ) => element.as_ref() == &Type::U8,
@@ -570,32 +563,20 @@ mod tests {
     };
 
     #[test]
-    fn unknown_array_compatibility_preserves_access_and_storage_constraints() {
-        let array = |mutable, allocator, zero_terminated, gc_managed| Type::UnknownArray {
-            element: Arc::new(Type::U8),
+    fn unknown_array_compatibility_preserves_access_and_shape() {
+        let array = |mutable, zero_terminated, element| Type::UnknownArray {
+            element: Arc::new(element),
             mutable,
-            allocator,
             zero_terminated,
-            gc_managed,
         };
-        let read = array(false, None, false, false);
-        let write = array(true, None, false, false);
-        let stack = array(true, Some(ysa_sema::AllocatorKind::Stack), false, false);
-        assert!(mir_types_compatible(&read, &stack));
-        assert!(mir_types_compatible(&write, &stack));
+        let read = array(false, false, Type::U8);
+        let write = array(true, false, Type::U8);
+        assert!(mir_types_compatible(&read, &write));
         assert!(!mir_types_compatible(&write, &read));
-        assert!(!mir_types_compatible(&stack, &write));
-        assert!(!mir_types_compatible(
-            &stack,
-            &array(true, Some(ysa_sema::AllocatorKind::C), false, false),
-        ));
+        assert!(!mir_types_compatible(&read, &array(false, true, Type::U8)));
         assert!(!mir_types_compatible(
             &read,
-            &array(false, None, true, false)
-        ));
-        assert!(!mir_types_compatible(
-            &read,
-            &array(false, None, false, true)
+            &array(false, false, Type::I32)
         ));
     }
 
@@ -622,6 +603,103 @@ mod tests {
             }],
             global_asm: Vec::new(),
         }
+    }
+
+    #[test]
+    fn rejects_gc_operation_without_collector_context_at_source_location() {
+        let span = Span::new(7, 16);
+        let mut module = module_with_terminator(Terminator::Return {
+            source: None,
+            value: Some(Operand::Const(Constant::Int(0))),
+        });
+        module.functions[0].blocks[0]
+            .statements
+            .push(Statement::Eval {
+                source: SourceInfo { span },
+                value: Rvalue::GcEnable {
+                    source: SourceInfo { span },
+                },
+            });
+        let Err(error) = validate_mir(&module) else {
+            panic!("GC operation without collector context must be rejected");
+        };
+        assert_eq!(error.span, Some(span));
+        assert_eq!(error.source_path.as_deref(), Some("test.ysa"));
+        assert!(error.message.contains("collector context"));
+        module.functions[0].gc_enabled = true;
+        assert!(validate_mir(&module).is_ok());
+    }
+
+    #[test]
+    fn rejects_procedure_reference_signature_mismatch_at_source_location() {
+        let span = Span::new(12, 18);
+        let mut module = module_with_terminator(Terminator::Return {
+            source: None,
+            value: Some(Operand::Const(Constant::Int(0))),
+        });
+        module.functions[0].blocks[0]
+            .statements
+            .push(Statement::Eval {
+                source: SourceInfo { span },
+                value: Rvalue::Use {
+                    source: SourceInfo { span },
+                    ty: Type::Proc {
+                        params: Arc::default(),
+                        return_type: Arc::new(Type::Unit),
+                    },
+                    operand: Operand::Const(Constant::ProcRef {
+                        function: crate::FunctionId(0),
+                        ty: Type::Proc {
+                            params: Arc::default(),
+                            return_type: Arc::new(Type::Unit),
+                        },
+                    }),
+                },
+            });
+        let Err(error) = validate_mir(&module) else {
+            panic!("mismatched procedure reference must be rejected");
+        };
+        assert_eq!(error.span, Some(span));
+        assert_eq!(error.source_path.as_deref(), Some("test.ysa"));
+        assert!(error.message.contains("disagrees with code procedure"));
+    }
+
+    #[test]
+    fn validates_all_parameter_counts_before_following_calls() {
+        let mut module = module_with_terminator(Terminator::Return {
+            source: None,
+            value: Some(Operand::Const(Constant::Int(0))),
+        });
+        let mut callee = module.functions[0].clone();
+        callee.name = "callee".into();
+        callee.param_count = 1;
+        module.functions.push(callee);
+        module.functions[0].blocks[0]
+            .statements
+            .push(Statement::Eval {
+                source: SourceInfo {
+                    span: Span::new(0, 1),
+                },
+                value: Rvalue::Call {
+                    source: SourceInfo {
+                        span: Span::new(0, 1),
+                    },
+                    ty: Type::I32,
+                    callee: CallTarget::Function(crate::FunctionId(1)),
+                    abi: crate::CallAbi::Ysa,
+                    safepoint: false,
+                    args: Box::default(),
+                    params: Arc::default(),
+                },
+            });
+        let Err(error) = validate_mir(&module) else {
+            panic!("invalid callee parameter count must be rejected");
+        };
+        assert!(
+            error
+                .message
+                .contains("parameter count 1 exceeds local count 0")
+        );
     }
 
     #[test]
@@ -660,8 +738,6 @@ mod tests {
             ty: Type::Pointer {
                 pointee: Arc::new(Type::U8),
                 mutable: true,
-                gc_managed: false,
-                allocator: None,
             },
             mutable: false,
         });
@@ -703,8 +779,6 @@ mod tests {
             ty: Type::Pointer {
                 pointee: Arc::new(Type::U8),
                 mutable: true,
-                gc_managed: false,
-                allocator: None,
             },
             mutable: false,
         });
@@ -743,8 +817,6 @@ mod tests {
             ty: Type::Pointer {
                 pointee: Arc::new(Type::Atomic(Arc::new(Type::I32))),
                 mutable: false,
-                gc_managed: false,
-                allocator: None,
             },
             mutable: false,
         });
@@ -991,8 +1063,6 @@ mod tests {
             element: Arc::new(Type::U8),
             zero_terminated: false,
             mutable: false,
-            gc_managed: false,
-            allocator: None,
         };
         module.functions[0].locals.extend([
             Local {

@@ -269,10 +269,6 @@ fn collect_volatile_store_uses(value: &Rvalue, locals: &mut [bool]) {
     collect_operand_uses(value, locals);
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "rvalue use collection remains exhaustive"
-)]
 fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
     match value {
         Rvalue::Assert {
@@ -284,6 +280,7 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
             }
         }
         Rvalue::Use { operand, .. }
+        | Rvalue::ArraySplat { value: operand, .. }
         | Rvalue::AtomicInit { value: operand, .. }
         | Rvalue::AtomicLoad {
             pointer: operand, ..
@@ -329,32 +326,6 @@ fn collect_rvalue_uses(value: &Rvalue, locals: &mut [bool]) {
         }
         Rvalue::AddressOf { place, .. } => collect_place_locals(place, locals),
         Rvalue::TypeTrace { .. } | Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
-        Rvalue::Alloc {
-            allocator_value,
-            count,
-            ..
-        } => {
-            collect_operand_uses(allocator_value, locals);
-            collect_operand_uses(count, locals);
-        }
-        Rvalue::Realloc {
-            allocator_value,
-            value,
-            count,
-            ..
-        } => {
-            collect_operand_uses(allocator_value, locals);
-            collect_operand_uses(value, locals);
-            collect_operand_uses(count, locals);
-        }
-        Rvalue::Free {
-            allocator_value,
-            value,
-            ..
-        } => {
-            collect_operand_uses(allocator_value, locals);
-            collect_operand_uses(value, locals);
-        }
         Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => collect_memory_rvalue_uses(value, locals),
         Rvalue::SliceIndex { slice, index, .. } => {
             collect_operand_uses(slice, locals);
@@ -449,51 +420,13 @@ fn rvalue_is_pure(value: &Rvalue) -> bool {
             | Rvalue::AtomicStore { .. }
             | Rvalue::AtomicRmw { .. }
             | Rvalue::AtomicCompareExchange { .. }
-            | Rvalue::Alloc { .. }
-            | Rvalue::Realloc { .. }
-            | Rvalue::Free { .. }
             | Rvalue::GcSpawn { .. }
             | Rvalue::GcJoin { .. }
     )
 }
 
 fn rvalue_span(value: &Rvalue) -> Span {
-    match value {
-        Rvalue::Assert { source, .. }
-        | Rvalue::Use { source, .. }
-        | Rvalue::AtomicInit { source, .. }
-        | Rvalue::AtomicLoad { source, .. }
-        | Rvalue::VolatileLoad { source, .. }
-        | Rvalue::VolatileStore { source, .. }
-        | Rvalue::AtomicStore { source, .. }
-        | Rvalue::AtomicRmw { source, .. }
-        | Rvalue::AtomicCompareExchange { source, .. }
-        | Rvalue::Binary { source, .. }
-        | Rvalue::Compare { source, .. }
-        | Rvalue::Not { source, .. }
-        | Rvalue::AggregateStruct { source, .. }
-        | Rvalue::Variant { source, .. }
-        | Rvalue::AddressOf { source, .. }
-        | Rvalue::Cast { source, .. }
-        | Rvalue::SliceIndex { source, .. }
-        | Rvalue::SliceFromPtr { source, .. }
-        | Rvalue::SliceRange { source, .. }
-        | Rvalue::MemCopy { source, .. }
-        | Rvalue::MemSet { source, .. }
-        | Rvalue::TypeTrace { source, .. }
-        | Rvalue::GcEnable { source }
-        | Rvalue::InitGc { source, .. }
-        | Rvalue::GcSpawn { source, .. }
-        | Rvalue::GcJoin { source, .. }
-        | Rvalue::Alloc { source, .. }
-        | Rvalue::Realloc { source, .. }
-        | Rvalue::Free { source, .. }
-        | Rvalue::Call { source, .. }
-        | Rvalue::CallPtr { source, .. }
-        | Rvalue::Closure { source, .. }
-        | Rvalue::ProtocolObject { source, .. }
-        | Rvalue::ProtocolCall { source, .. } => source.span,
-    }
+    value.source().span
 }
 
 fn function_error(
@@ -558,6 +491,7 @@ fn remap_statement(
             operands,
             clobbers,
             noreturn,
+            contract,
         } => {
             let mut remapped = Vec::with_capacity(operands.len());
             for operand in operands {
@@ -578,6 +512,7 @@ fn remap_statement(
                 operands: remapped,
                 clobbers,
                 noreturn,
+                contract,
             }
         }
     })
@@ -648,6 +583,7 @@ fn remap_rvalue(
         | Rvalue::Binary { .. }
         | Rvalue::Compare { .. }
         | Rvalue::AggregateStruct { .. }
+        | Rvalue::ArraySplat { .. }
         | Rvalue::Variant { .. }
         | Rvalue::AddressOf { .. }
         | Rvalue::Cast { .. }
@@ -657,10 +593,7 @@ fn remap_rvalue(
         value @ (Rvalue::GcEnable { .. }
         | Rvalue::InitGc { .. }
         | Rvalue::GcSpawn { .. }
-        | Rvalue::GcJoin { .. }
-        | Rvalue::Alloc { .. }
-        | Rvalue::Realloc { .. }
-        | Rvalue::Free { .. }) => remap_allocation_rvalue(value, remap, function_name),
+        | Rvalue::GcJoin { .. }) => remap_gc_rvalue(value, remap, function_name),
         value @ (Rvalue::AtomicInit { .. }
         | Rvalue::AtomicLoad { .. }
         | Rvalue::AtomicStore { .. }
@@ -721,9 +654,9 @@ fn remap_pure_rvalue(
             op,
             rhs: remap_operand(rhs, remap, function_name, span)?,
         },
-        value @ (Rvalue::AggregateStruct { .. } | Rvalue::Variant { .. }) => {
-            remap_constructed_rvalue(value, remap, function_name, span)?
-        }
+        value @ (Rvalue::AggregateStruct { .. }
+        | Rvalue::ArraySplat { .. }
+        | Rvalue::Variant { .. }) => remap_constructed_rvalue(value, remap, function_name, span)?,
         Rvalue::AddressOf { source, ty, place } => Rvalue::AddressOf {
             source,
             ty,
@@ -785,6 +718,11 @@ fn remap_constructed_rvalue(
     span: Option<Span>,
 ) -> Result<Rvalue, MirOptimizationError> {
     Ok(match value {
+        Rvalue::ArraySplat { source, ty, value } => Rvalue::ArraySplat {
+            source,
+            ty,
+            value: remap_operand(value, remap, function_name, span)?,
+        },
         Rvalue::AggregateStruct { source, ty, fields } => Rvalue::AggregateStruct {
             source,
             ty,
@@ -816,7 +754,7 @@ fn remap_constructed_rvalue(
     })
 }
 
-fn remap_allocation_rvalue(
+fn remap_gc_rvalue(
     value: Rvalue,
     remap: &[Option<LocalId>],
     function_name: &str,
@@ -843,46 +781,11 @@ fn remap_allocation_rvalue(
             gc: remap_operand(gc, remap, function_name, span)?,
             handle: remap_operand(handle, remap, function_name, span)?,
         },
-        Rvalue::Alloc {
-            source,
-            allocator_value,
-            ty,
-            element_ty,
-            count,
-        } => Rvalue::Alloc {
-            source,
-            allocator_value: remap_operand(allocator_value, remap, function_name, span)?,
-            ty,
-            element_ty,
-            count: remap_operand(count, remap, function_name, span)?,
-        },
-        Rvalue::Realloc {
-            source,
-            allocator_value,
-            ty,
-            value,
-            count,
-        } => Rvalue::Realloc {
-            source,
-            allocator_value: remap_operand(allocator_value, remap, function_name, span)?,
-            ty,
-            value: remap_operand(value, remap, function_name, span)?,
-            count: remap_operand(count, remap, function_name, span)?,
-        },
-        Rvalue::Free {
-            source,
-            allocator_value,
-            value,
-        } => Rvalue::Free {
-            source,
-            allocator_value: remap_operand(allocator_value, remap, function_name, span)?,
-            value: remap_operand(value, remap, function_name, span)?,
-        },
         _ => {
             return Err(named_function_error(
                 function_name,
                 span,
-                "non-allocation rvalue reached allocation rvalue remapping",
+                "non-GC rvalue reached GC rvalue remapping",
             ));
         }
     })

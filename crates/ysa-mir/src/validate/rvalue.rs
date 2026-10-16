@@ -74,8 +74,7 @@ pub(crate) fn validate_rvalue(
     match value {
         Rvalue::TypeTrace { ty, .. } => {
             if !matches!(ty, Type::UnknownArray {
-                element, mutable: false, zero_terminated: false, gc_managed: false,
-                allocator: None,
+                element, mutable: false, zero_terminated: false,
             } if element.as_ref() == &Type::U8)
             {
                 return Err(block_error(
@@ -159,6 +158,19 @@ pub(crate) fn validate_rvalue(
         Rvalue::AggregateStruct { .. } | Rvalue::Variant { .. } => {
             validate_constructed_value(module, function, block, value, span)?;
         }
+        Rvalue::ArraySplat { ty, value, .. } => {
+            let Type::FixedArray { element, .. } = ty else {
+                return Err(block_error(
+                    module,
+                    function,
+                    block,
+                    span,
+                    "array splat requires a fixed-array result type",
+                ));
+            };
+            validate_operand(module, function, block, value, span)?;
+            validate_operand_has_type(module, function, block, value, element, span)?;
+        }
         Rvalue::AddressOf {
             source, ty, place, ..
         } => validate_address_of(module, function, block, place, ty, source.span)?,
@@ -172,10 +184,7 @@ pub(crate) fn validate_rvalue(
         | Rvalue::SliceFromPtr { .. }
         | Rvalue::SliceRange { .. }
         | Rvalue::MemCopy { .. }
-        | Rvalue::MemSet { .. }
-        | Rvalue::Alloc { .. }
-        | Rvalue::Realloc { .. }
-        | Rvalue::Free { .. } => {
+        | Rvalue::MemSet { .. } => {
             validate_memory_rvalue(module, function, block, value, span)?;
         }
         Rvalue::Call {
@@ -203,7 +212,17 @@ pub(crate) fn validate_rvalue(
         Rvalue::GcJoin { .. } => {
             gc_threads::validate_gc_join(module, function, block, value, span)?;
         }
-        Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
+        Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {
+            if !function.gc_enabled {
+                return Err(block_error(
+                    module,
+                    function,
+                    block,
+                    span,
+                    "GC operation requires a collector context",
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -293,20 +312,14 @@ pub(crate) fn validate_protocol_object(
     let object_ty = module
         .operand_type(function, object)
         .map_err(|error| block_error(module, function, block, span, error.message))?;
-    if !matches!(
-        object_ty,
-        Type::Pointer {
-            gc_managed: false,
-            ..
-        }
-    ) {
+    if !matches!(object_ty, Type::Pointer { .. }) {
         return Err(block_error(
             module,
             function,
             block,
             span,
             format!(
-                "protocol object requires a non-GC pointer, found `{}`",
+                "protocol object requires a pointer, found `{}`",
                 object_ty.display()
             ),
         ));
@@ -415,19 +428,13 @@ pub(crate) fn validate_closure(
     let environment_ty = module
         .operand_type(function, environment)
         .map_err(|error| block_error(module, function, block, span, error.message))?;
-    if !matches!(
-        environment_ty,
-        Type::Pointer {
-            gc_managed: false,
-            ..
-        }
-    ) {
+    if !matches!(environment_ty, Type::Pointer { .. }) {
         return Err(block_error(
             module,
             function,
             block,
             span,
-            "closure environment must be a non-GC pointer".to_string(),
+            "closure environment must be a pointer".to_string(),
         ));
     }
     let target_function = module.function(target).ok_or_else(|| {
@@ -825,17 +832,17 @@ fn validate_volatile_pointer(
         .operand_type(function, pointer)
         .map_err(|error| block_error(module, function, block, span, error.message))?;
     match pointer_ty {
-        Type::Pointer {
-            mutable,
-            gc_managed: false,
-            ..
-        } if !require_mutable || mutable => Ok(()),
+        Type::Pointer { mutable, pointee }
+            if (!require_mutable || mutable) && pointee.supports_volatile_storage() =>
+        {
+            Ok(())
+        }
         _ => Err(block_error(
             module,
             function,
             block,
             span,
-            "volatile access requires a plain-data pointer; garbage-collected storage cannot be volatile".to_string(),
+            "volatile access requires a scalar pointer with the requested mutability".to_string(),
         )),
     }
 }

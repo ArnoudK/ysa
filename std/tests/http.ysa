@@ -9,7 +9,6 @@ request :: @import("../http/request.ysa")
 response :: @import("../http/response.ysa")
 
 test "std.http parses request lines and headers" {
-    alloc :: @createAlloc(.c_alloc)
     backing :: mem.CBytesAllocator.{}
     byte_alloc :: backing.allocator()
     input :: bytes.clone(byte_alloc, "GET /health HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain\r\n\r\n") catch |_| {
@@ -36,7 +35,6 @@ test "std.http parses request lines and headers" {
 }
 
 test "std.http builds responses" {
-    alloc :: @createAlloc(.c_alloc)
     backing :: mem.CBytesAllocator.{}
     byte_alloc :: backing.allocator()
     out : mut buffer.Buffer = buffer.init()

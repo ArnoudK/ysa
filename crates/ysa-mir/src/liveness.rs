@@ -164,10 +164,6 @@ fn mark_memory_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "rvalue dispatch is exhaustive in one place"
-)]
 fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
     match value {
         Rvalue::Assert {
@@ -179,6 +175,7 @@ fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
             }
         }
         Rvalue::Use { operand, .. }
+        | Rvalue::ArraySplat { value: operand, .. }
         | Rvalue::AtomicInit { value: operand, .. }
         | Rvalue::AtomicLoad {
             pointer: operand, ..
@@ -224,32 +221,6 @@ fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
         }
         Rvalue::AddressOf { place, .. } => mark_place(place, live),
         Rvalue::TypeTrace { .. } | Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
-        Rvalue::Alloc {
-            allocator_value,
-            count,
-            ..
-        } => {
-            mark_operand(allocator_value, live);
-            mark_operand(count, live);
-        }
-        Rvalue::Realloc {
-            allocator_value,
-            value,
-            count,
-            ..
-        } => {
-            mark_operand(allocator_value, live);
-            mark_operand(value, live);
-            mark_operand(count, live);
-        }
-        Rvalue::Free {
-            allocator_value,
-            value,
-            ..
-        } => {
-            mark_operand(allocator_value, live);
-            mark_operand(value, live);
-        }
         Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => mark_memory_rvalue_uses(value, live),
         Rvalue::SliceIndex { slice, index, .. } => {
             mark_operand(slice, live);

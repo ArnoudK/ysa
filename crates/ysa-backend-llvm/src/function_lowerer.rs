@@ -171,7 +171,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 declare_anchor = Some(store);
             }
         }
-        let gc_allocator = if module.function_uses_gc_hidden_param(function) {
+        let gc_context = if module.function_uses_gc_hidden_param(function) {
             llvm_function
                 .get_nth_param(crate::llvm_index(
                     function.param_count,
@@ -198,7 +198,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             debug_scope,
             lexical_blocks,
             blocks,
-            gc_allocator,
+            gc_context,
             locals,
             gc_roots,
         })
@@ -230,6 +230,26 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
         Ok(())
     }
 
+    /// Reserves one temporary slot per source site, even inside a loop.
+    pub(super) fn entry_alloca(
+        &self,
+        ty: BasicTypeEnum<'ctx>,
+        name: &str,
+    ) -> Result<PointerValue<'ctx>, BackendError> {
+        let entry = self.llvm_function.get_first_basic_block().ok_or_else(|| {
+            BackendError::InvalidMir("temporary storage requires a function entry block".into())
+        })?;
+        let builder = self.context().create_builder();
+        if let Some(first) = entry.get_first_instruction() {
+            builder.position_before(&first);
+        } else {
+            builder.position_at_end(entry);
+        }
+        builder
+            .build_alloca(ty, name)
+            .map_err(|error| BackendError::Llvm(error.to_string()))
+    }
+
     fn lower_statement(&mut self, statement: &Statement) -> Result<(), BackendError> {
         let source = match statement {
             Statement::Assign { source, .. }
@@ -258,6 +278,9 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             Statement::Assign { target, value, .. } => {
                 let ptr = self.lower_place_ptr(target)?;
                 let target_ty = self.place_type(target)?;
+                if let Rvalue::ArraySplat { ty, value, .. } = value {
+                    return self.lower_array_splat_into(ptr, ty, value);
+                }
                 let value = self.lower_rvalue(value, Some(&target_ty))?;
                 self.store_value(ptr, &target_ty, value)
             }
@@ -267,6 +290,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 operands,
                 clobbers,
                 noreturn,
+                ..
             } => {
                 self.begin_native_call(source, false)?;
                 self.lower_asm_statement(template, operands, clobbers, *noreturn)?;
@@ -276,6 +300,11 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 Ok(())
             }
             Statement::Eval { value, .. } => match value {
+                Rvalue::ArraySplat { ty, value, .. } => {
+                    let storage =
+                        self.entry_alloca(self.module.lower_basic_type(ty)?, "splat_storage")?;
+                    self.lower_array_splat_into(storage, ty, value)
+                }
                 Rvalue::GcEnable { .. } => Ok(()),
                 Rvalue::Call {
                     ty: Type::Unit,
@@ -447,12 +476,11 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 "float `match` lowering to LLVM is not implemented yet".to_string(),
             )),
             Constant::Bool(value) => Ok(discr_ty.const_int(u64::from(*value), false)),
-            Constant::String(_)
-            | Constant::Allocator(_)
-            | Constant::Null(_)
-            | Constant::ProcRef { .. } => Err(BackendError::Unsupported(
-                "string `match` lowering to LLVM is not implemented yet".to_string(),
-            )),
+            Constant::String(_) | Constant::Null(_) | Constant::ProcRef { .. } => {
+                Err(BackendError::Unsupported(
+                    "string `match` lowering to LLVM is not implemented yet".to_string(),
+                ))
+            }
         }
     }
 

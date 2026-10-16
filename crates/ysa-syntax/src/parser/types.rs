@@ -46,14 +46,6 @@ impl Parser<'_> {
                 false
             };
             self.expect(TokenKind::RBracket, "expected `]` in slice type");
-            let allocator = if fixed_len.is_none() && self.at(&TokenKind::LParen) {
-                self.bump();
-                let allocator = self.parse_expr().map(Box::new);
-                self.expect(TokenKind::RParen, "expected `)` after slice allocator");
-                allocator
-            } else {
-                None
-            };
             let mutable = if self.at(&TokenKind::Mut) {
                 self.bump();
                 true
@@ -71,7 +63,6 @@ impl Parser<'_> {
             } else if many {
                 TypeSyntax::UnknownArray {
                     span: Span::new(start, end),
-                    allocator,
                     zero_terminated,
                     mutable,
                     element: Box::new(element),
@@ -79,7 +70,6 @@ impl Parser<'_> {
             } else {
                 TypeSyntax::Slice {
                     span: Span::new(start, end),
-                    allocator,
                     zero_terminated,
                     mutable,
                     element: Box::new(element),
@@ -103,19 +93,10 @@ impl Parser<'_> {
             } else {
                 false
             };
-            let allocator = if self.at(&TokenKind::LParen) {
-                self.bump();
-                let allocator = self.parse_expr().map(Box::new);
-                self.expect(TokenKind::RParen, "expected `)` after pointer allocator");
-                allocator
-            } else {
-                None
-            };
             let pointee = self.parse_type();
             let end = type_span(&pointee).end;
             TypeSyntax::Pointer {
                 span: Span::new(start, end),
-                allocator,
                 mutable,
                 pointee: Box::new(pointee),
             }

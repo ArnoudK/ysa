@@ -1,8 +1,8 @@
 use super::helpers::{local_id_for_name, lower_expr_place};
 use super::shapes::field_projection_index;
 use super::{
-    AllocatorKind, CompareOp, Constant, Expr, ExprKind, LocalIds, Operand, Place, PlaceProjections,
-    Projection, SemaCompareOp, StructLoweringTable, Type,
+    CompareOp, Constant, Expr, ExprKind, LocalIds, Operand, Place, PlaceProjections, Projection,
+    SemaCompareOp, StructLoweringTable, Type,
 };
 
 pub(super) fn expr_can_lower_to_operand(expr: &Expr) -> bool {
@@ -164,11 +164,7 @@ pub(super) fn constant_from_expr_with_hint(
         expr.resolved_to.as_ref().map(|resolved| &resolved.kind),
         Some(ysa_sema::ResolvedKind::Local)
     ) {
-        match expr.const_value {
-            Some(ysa_sema::Value::Allocator(allocator))
-                if !matches!(allocator, AllocatorKind::Gc) => {}
-            _ => return None,
-        }
+        return None;
     }
 
     if let Some(ysa_sema::Value::Float(bits)) = &expr.const_value {
@@ -188,7 +184,6 @@ pub(super) fn constant_from_sema_value(value: &ysa_sema::Value) -> Option<Consta
         ysa_sema::Value::Int(value) => Some(Constant::Int(*value)),
         ysa_sema::Value::Bool(value) => Some(Constant::Bool(*value)),
         ysa_sema::Value::String(value) => Some(Constant::String(value.clone())),
-        ysa_sema::Value::Allocator(value) => Some(Constant::Allocator(*value)),
         ysa_sema::Value::Null(ty) => Some(Constant::Null(ty.clone())),
         ysa_sema::Value::ProcRef { .. }
         | ysa_sema::Value::Float(_)
@@ -203,6 +198,7 @@ pub(super) fn constant_from_sema_value(value: &ysa_sema::Value) -> Option<Consta
         | ysa_sema::Value::Type(_)
         | ysa_sema::Value::ExternProc { .. }
         | ysa_sema::Value::ExternGcMode(_)
+        | ysa_sema::Value::RecursionContract(_)
         | ysa_sema::Value::ExternCallbackBinding(_) => None,
     }
 }

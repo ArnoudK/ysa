@@ -1,13 +1,14 @@
+use super::{VmExit, VmResult};
 use crate::comptime::{
     ComptimeExprIr, ComptimeFrame, ComptimeValue, ComptimeVm, Diagnostic, LinkDirective,
-    LinkDirectiveKind, Span, VmEffect, lower_comptime_expr, syntax, syntax_expr_span,
+    LinkDirectiveKind, Span, Type, VmEffect, lower_comptime_expr, syntax, syntax_expr_span,
 };
 
 impl ComptimeVm<'_, '_> {
     pub(in crate::comptime) fn collect_link_directives(
         &mut self,
         expr: &syntax::ExprSyntax,
-        frame: &ComptimeFrame,
+        frame: &mut ComptimeFrame,
         effects: &mut Vec<VmEffect>,
     ) -> Option<Vec<LinkDirective>> {
         let syntax::ExprSyntax::Call(callee, args, _) = expr else {
@@ -44,7 +45,7 @@ impl ComptimeVm<'_, '_> {
             return None;
         };
 
-        match self.eval_expr(&link_expr, frame, effects)? {
+        match self.eval_expr(&link_expr, frame, effects).ok()? {
             ComptimeValue::Link(link) => Some(vec![link]),
             ComptimeValue::LinkSet(links) => Some(links),
             _ => {
@@ -62,16 +63,18 @@ impl ComptimeVm<'_, '_> {
         builtin: &str,
         args: &[ComptimeExprIr],
         span: Span,
-        frame: &ComptimeFrame,
+        frame: &mut ComptimeFrame,
         effects: &mut Vec<VmEffect>,
-    ) -> Option<ComptimeValue> {
+    ) -> VmResult<ComptimeValue> {
         match builtin {
+            "intCast" | "truncate" => self.eval_integer_cast(builtin, args, span, frame, effects),
+            "splat" => self.eval_splat(args, span, frame, effects),
             "compileError" => {
                 let message =
                     self.eval_string_argument("@compileError", args, span, frame, effects)?;
                 self.diagnostics
                     .push(Diagnostic::compile_error(message, Some(span)));
-                None
+                Err(VmExit::Abort)
             }
             "systemLibrary" => self.eval_link_builtin(
                 "@systemLibrary",
@@ -119,18 +122,62 @@ impl ComptimeVm<'_, '_> {
                                     Some(span),
                                 ),
                             );
-                            return None;
+                            return Err(VmExit::Abort);
                         }
                     }
                 }
-                Some(ComptimeValue::LinkSet(links))
+                Ok(ComptimeValue::LinkSet(links))
             }
             _ => {
                 self.diagnostics
                     .push(Diagnostic::unknown_comptime_builtin(builtin, Some(span)));
-                None
+                Err(VmExit::Abort)
             }
         }
+    }
+
+    fn eval_splat(
+        &mut self,
+        args: &[ComptimeExprIr],
+        span: Span,
+        frame: &mut ComptimeFrame,
+        effects: &mut Vec<VmEffect>,
+    ) -> VmResult<ComptimeValue> {
+        let [array, value] = args else {
+            self.diagnostics
+                .push(Diagnostic::builtin_argument_count_mismatch(
+                    "@splat",
+                    "a fixed-array type and an element value",
+                    Some(span),
+                ));
+            return Err(VmExit::Abort);
+        };
+        let ComptimeValue::Type(Type::FixedArray { len, element }) =
+            self.eval_expr(array, frame, effects)?
+        else {
+            self.diagnostics
+                .push(Diagnostic::builtin_argument_expectation_mismatch(
+                    "@splat",
+                    "a fixed-array type as its first argument",
+                    Some(span),
+                ));
+            return Err(VmExit::Abort);
+        };
+        let value = self.eval_expr(value, frame, effects)?;
+        let value = self.contextualize_comptime_value(value, &element, frame, effects)?;
+        let mut values = Vec::new();
+        let allocation = usize::try_from(len)
+            .ok()
+            .and_then(|len| values.try_reserve_exact(len).ok().map(|()| len));
+        let Some(len) = allocation else {
+            self.diagnostics.push(Diagnostic::compile_error(
+                "array splat exceeds compile-time memory capacity",
+                Some(span),
+            ));
+            return Err(VmExit::Abort);
+        };
+        values.resize(len, value);
+        Ok(ComptimeValue::Array(values))
     }
 
     fn eval_link_builtin(
@@ -139,11 +186,11 @@ impl ComptimeVm<'_, '_> {
         kind: LinkDirectiveKind,
         args: &[ComptimeExprIr],
         span: Span,
-        frame: &ComptimeFrame,
+        frame: &mut ComptimeFrame,
         effects: &mut Vec<VmEffect>,
-    ) -> Option<ComptimeValue> {
+    ) -> VmResult<ComptimeValue> {
         let name = self.eval_string_argument(builtin, args, span, frame, effects)?;
-        Some(ComptimeValue::Link(LinkDirective {
+        Ok(ComptimeValue::Link(LinkDirective {
             span,
             kind,
             name,
@@ -156,9 +203,9 @@ impl ComptimeVm<'_, '_> {
         builtin: &str,
         args: &[ComptimeExprIr],
         span: Span,
-        frame: &ComptimeFrame,
+        frame: &mut ComptimeFrame,
         effects: &mut Vec<VmEffect>,
-    ) -> Option<String> {
+    ) -> VmResult<String> {
         let [arg] = args else {
             self.diagnostics
                 .push(Diagnostic::builtin_argument_count_mismatch(
@@ -166,10 +213,10 @@ impl ComptimeVm<'_, '_> {
                     "one string argument",
                     Some(span),
                 ));
-            return None;
+            return Err(VmExit::Abort);
         };
         match self.eval_expr(arg, frame, effects)? {
-            ComptimeValue::String(value) | ComptimeValue::Enum(value) => Some(value),
+            ComptimeValue::String(value) | ComptimeValue::Enum(value) => Ok(value),
             _ => {
                 self.diagnostics
                     .push(Diagnostic::builtin_argument_expectation_mismatch(
@@ -177,7 +224,7 @@ impl ComptimeVm<'_, '_> {
                         "a string argument",
                         Some(span),
                     ));
-                None
+                Err(VmExit::Abort)
             }
         }
     }

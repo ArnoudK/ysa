@@ -1,17 +1,17 @@
 //! Name, member, pointer, field, index, and slice-range expression analysis.
-use super::expr::{address_of_place_allocator, unknown_expr};
+use super::expr::unknown_expr;
 use super::{
-    AggregateKind, AllocatorKind, Analyzer, Expr, ExprAnalysisCtx, ExprKind, ResolvedKind,
-    ResolvedName, ScopeStack, Type, Value, abi_kind_for_member, allocator_kind_for_member,
-    can_resolve_container_member, expr_is_place, expr_place_is_mutable, integer_argument_valid,
-    lookup_field_type, resolve_container_member, resolve_current_module_member,
+    AggregateKind, Analyzer, Expr, ExprAnalysisCtx, ExprKind, ResolvedKind, ResolvedName,
+    ScopeStack, Type, Value, abi_kind_for_member, can_resolve_container_member, expr_is_place,
+    expr_place_is_mutable, integer_argument_valid, lookup_field_type, resolve_container_member,
+    resolve_current_module_member,
 };
 use std::sync::Arc;
 use ysa_diagnostics::SliceRangeBound;
 use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax as syntax;
 
-use crate::ExternGcMode;
+use crate::{ExternGcMode, RecursionContract};
 
 impl Analyzer {
     pub(super) fn analyze_name_expr(
@@ -21,6 +21,10 @@ impl Analyzer {
         ctx: &ExprAnalysisCtx<'_>,
         env: &ScopeStack,
     ) -> Expr {
+        if let Some(kind) = syntax::BuiltinTypeSyntax::from_name(&name.name) {
+            let ty = super::types::lower_builtin_type(&kind);
+            return Self::type_expr(expr_id, ty, name.span);
+        }
         if name.name == "None"
             && env.get("None").is_none()
             && ctx
@@ -115,18 +119,13 @@ impl Analyzer {
                 const_value: Some(Value::ExternGcMode(ExternGcMode::UnsafeBorrow)),
                 resolved_to: None,
             }
-        } else if allocator_kind_for_member(&name.name).is_some() {
-            self.diagnostics
-                .push(Diagnostic::allocator_policy_needs_context(
-                    name.name.clone(),
-                    Some(name.span),
-                ));
+        } else if name.name == "non_recursive" {
             Expr {
                 expr_id,
                 span: name.span,
                 kind: ExprKind::InferredMember(name.name.clone()),
-                ty: Type::Unknown,
-                const_value: None,
+                ty: Type::Abi,
+                const_value: Some(Value::RecursionContract(RecursionContract::NonRecursive)),
                 resolved_to: None,
             }
         } else if let Some(abi) = abi_kind_for_member(&name.name) {
@@ -176,7 +175,6 @@ impl Analyzer {
             };
         }
         let mutable = expr_place_is_mutable(&inner, ctx.struct_table, env);
-        let allocator = address_of_place_allocator(&inner);
         Expr {
             expr_id,
             span: *span,
@@ -184,8 +182,6 @@ impl Analyzer {
             ty: Type::Pointer {
                 pointee: Arc::new(inner.ty.clone()),
                 mutable,
-                gc_managed: matches!(allocator, Some(AllocatorKind::Gc)),
-                allocator,
             },
             const_value: None,
             resolved_to: None,
@@ -314,7 +310,7 @@ impl Analyzer {
                 },
                 ty: Type::Aggregate(tag.clone()),
                 const_value: Some(Value::Variant {
-                    type_name: tag.name.to_string(),
+                    tag: tag.clone(),
                     name: field.name.clone(),
                     payload: None,
                 }),
@@ -451,14 +447,10 @@ impl Analyzer {
                 element,
                 zero_terminated,
                 mutable,
-                gc_managed,
-                allocator,
             } => Type::Slice {
                 element: Arc::clone(element),
                 zero_terminated: *zero_terminated,
                 mutable: *mutable,
-                gc_managed: *gc_managed,
-                allocator: *allocator,
             },
             Type::Unknown => Type::Unknown,
             other => {

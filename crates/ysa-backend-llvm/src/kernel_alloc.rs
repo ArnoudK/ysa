@@ -16,7 +16,6 @@ use super::{AddressSpace, BackendError, BinaryOp, Builder, ModuleLowerer, Target
 pub(crate) const KERNEL_REALLOC_SYMBOL: &str = "ysa_kernel_realloc_raw";
 pub(crate) const KERNEL_FREE_SYMBOL: &str = "ysa_kernel_free";
 pub(crate) const KERNEL_CALLOC_SYMBOL: &str = "ysa_kernel_calloc_raw";
-pub(crate) const KERNEL_ARENA_SYMBOL: &str = "ysa_kernel_arena_alloc_raw";
 
 const HEADER_BYTES: i64 = 16;
 const PROT_READ_WRITE: u64 = 3;
@@ -40,7 +39,6 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         let realloc = self.define_kernel_realloc()?;
         self.define_kernel_free()?;
         self.define_kernel_calloc(realloc)?;
-        self.define_kernel_arena(realloc)?;
         self.define_kernel_memset()?;
         self.define_kernel_memcpy()?;
         self.define_kernel_memmove()?;
@@ -56,7 +54,6 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 KERNEL_REALLOC_SYMBOL,
                 KERNEL_FREE_SYMBOL,
                 KERNEL_CALLOC_SYMBOL,
-                KERNEL_ARENA_SYMBOL,
                 "memset",
                 "memcpy",
                 "memmove",
@@ -693,45 +690,6 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             realloc,
             bytes,
             i64_ty.const_int(HEADER_BYTES.cast_unsigned(), false),
-            self.context.ptr_type(AddressSpace::default()),
-        )?;
-        builder
-            .build_return(Some(&result))
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        Ok(())
-    }
-
-    fn define_kernel_arena(&mut self, realloc: FunctionValue<'ctx>) -> Result<(), BackendError> {
-        let pointer_ty = self.context.ptr_type(AddressSpace::default());
-        let i64_ty = self.context.i64_type();
-        let usize_ty = self.pointer_sized_int_type()?;
-        let function = self
-            .module
-            .get_function(KERNEL_ARENA_SYMBOL)
-            .unwrap_or_else(|| {
-                self.module.add_function(
-                    KERNEL_ARENA_SYMBOL,
-                    pointer_ty.fn_type(&[usize_ty.into(), usize_ty.into()], false),
-                    None,
-                )
-            });
-        let entry = self.context.append_basic_block(function, "entry");
-        let builder = self.context.create_builder();
-        builder.position_at_end(entry);
-        let params: Vec<_> = function.get_param_iter().collect();
-        let size = params[0].into_int_value();
-        let align = params[1].into_int_value();
-        let wide_size = builder
-            .build_int_z_extend_or_bit_cast(size, i64_ty, "size_wide")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        let wide_align = builder
-            .build_int_z_extend_or_bit_cast(align, i64_ty, "align_wide")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        let result = call_realloc_for_zeroed(
-            &builder,
-            realloc,
-            wide_size,
-            wide_align,
             self.context.ptr_type(AddressSpace::default()),
         )?;
         builder

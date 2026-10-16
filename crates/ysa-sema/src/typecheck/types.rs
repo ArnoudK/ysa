@@ -1,8 +1,8 @@
 use super::patterns::match_is_exhaustive;
 use super::{
-    AggregateType, AllocatorKind, Arc, BinaryOp, Block, CompareOp, Diagnostic, Expr, ExprKind,
-    ParamMode, ProcHead, ProcTypeParam, Span, Stmt, StructTable, Type, TypeMismatchGuidance, Value,
-    allocator_kind_from_type_expr, format_comptime_arg_syntax, lower_builtin_type_syntax, syntax,
+    AggregateType, Arc, BinaryOp, Block, CompareOp, Diagnostic, Expr, ExprKind, ParamMode,
+    ProcHead, ProcTypeParam, Span, Stmt, StructTable, Type, TypeMismatchGuidance, Value,
+    format_comptime_arg_syntax, lower_builtin_type_syntax, syntax,
 };
 
 pub(crate) fn is_compile_time_only_type(ty: &Type) -> bool {
@@ -32,52 +32,6 @@ pub(crate) fn current_proc_error_type(current_proc: Option<&ProcHead>) -> Option
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LoweredBinarySyntax {
-    Binary(BinaryOp),
-    Compare(CompareOp),
-}
-
-pub(crate) fn lower_binary_syntax(op: syntax::BinaryOpSyntax) -> LoweredBinarySyntax {
-    use syntax::BinaryOpSyntax as Syntax;
-
-    match op {
-        Syntax::Eq => LoweredBinarySyntax::Compare(CompareOp::Eq),
-        Syntax::Lt => LoweredBinarySyntax::Compare(CompareOp::Lt),
-        Syntax::Le => LoweredBinarySyntax::Compare(CompareOp::Le),
-        Syntax::Gt => LoweredBinarySyntax::Compare(CompareOp::Gt),
-        Syntax::Ge => LoweredBinarySyntax::Compare(CompareOp::Ge),
-        Syntax::FloatEq => LoweredBinarySyntax::Compare(CompareOp::FloatEq),
-        Syntax::FloatLt => LoweredBinarySyntax::Compare(CompareOp::FloatLt),
-        Syntax::FloatLe => LoweredBinarySyntax::Compare(CompareOp::FloatLe),
-        Syntax::FloatGt => LoweredBinarySyntax::Compare(CompareOp::FloatGt),
-        Syntax::FloatGe => LoweredBinarySyntax::Compare(CompareOp::FloatGe),
-        Syntax::Add => LoweredBinarySyntax::Binary(BinaryOp::Add),
-        Syntax::Sub => LoweredBinarySyntax::Binary(BinaryOp::Sub),
-        Syntax::Mul => LoweredBinarySyntax::Binary(BinaryOp::Mul),
-        Syntax::Div => LoweredBinarySyntax::Binary(BinaryOp::Div),
-        Syntax::Rem => LoweredBinarySyntax::Binary(BinaryOp::Rem),
-        Syntax::FloatAdd => LoweredBinarySyntax::Binary(BinaryOp::FloatAdd),
-        Syntax::FloatSub => LoweredBinarySyntax::Binary(BinaryOp::FloatSub),
-        Syntax::FloatMul => LoweredBinarySyntax::Binary(BinaryOp::FloatMul),
-        Syntax::FloatDiv => LoweredBinarySyntax::Binary(BinaryOp::FloatDiv),
-        Syntax::FloatRem => LoweredBinarySyntax::Binary(BinaryOp::FloatRem),
-        Syntax::AddWrap => LoweredBinarySyntax::Binary(BinaryOp::AddWrap),
-        Syntax::SubWrap => LoweredBinarySyntax::Binary(BinaryOp::SubWrap),
-        Syntax::MulWrap => LoweredBinarySyntax::Binary(BinaryOp::MulWrap),
-        Syntax::AddSat => LoweredBinarySyntax::Binary(BinaryOp::AddSat),
-        Syntax::SubSat => LoweredBinarySyntax::Binary(BinaryOp::SubSat),
-        Syntax::MulSat => LoweredBinarySyntax::Binary(BinaryOp::MulSat),
-        Syntax::BitAnd => LoweredBinarySyntax::Binary(BinaryOp::BitAnd),
-        Syntax::BitOr => LoweredBinarySyntax::Binary(BinaryOp::BitOr),
-        Syntax::BitXor => LoweredBinarySyntax::Binary(BinaryOp::BitXor),
-        Syntax::BitShl => LoweredBinarySyntax::Binary(BinaryOp::BitShl),
-        Syntax::BitShr => LoweredBinarySyntax::Binary(BinaryOp::BitShr),
-        Syntax::BitRotL => LoweredBinarySyntax::Binary(BinaryOp::BitRotL),
-        Syntax::BitRotR => LoweredBinarySyntax::Binary(BinaryOp::BitRotR),
-    }
-}
-
 pub(crate) fn analyze_binary_expr(
     lhs: &Expr,
     op: BinaryOp,
@@ -100,8 +54,12 @@ pub(crate) fn analyze_binary_expr(
     }
 
     let const_value = match (&lhs.const_value, &rhs.const_value, &common_ty) {
-        (Some(Value::Int(left)), Some(Value::Int(right)), Type::ConstInt | Type::Flags { .. }) => {
-            eval_const_int_binary(*left, op, *right, diagnostics, span).map(Value::Int)
+        (Some(Value::Int(left)), Some(Value::Int(right)), ty) if is_integer_like(ty) => {
+            eval_const_int_binary(ty, *left, op, *right, diagnostics, span).map(Value::Int)
+        }
+        (Some(Value::Int(left)), Some(Value::Int(right)), Type::Flags { .. }) => {
+            eval_const_int_binary(&Type::ConstInt, *left, op, *right, diagnostics, span)
+                .map(Value::Int)
         }
         _ => None,
     };
@@ -125,9 +83,12 @@ pub(crate) fn analyze_compare_expr(
     };
 
     let const_value = match (&lhs.const_value, &rhs.const_value, &common_ty) {
-        (Some(Value::Int(left)), Some(Value::Int(right)), ty)
-            if is_integer_like(ty) || matches!(ty, Type::Flags { .. }) =>
-        {
+        (Some(Value::Int(left)), Some(Value::Int(right)), ty) if is_integer_like(ty) => {
+            crate::integer::compare(ty, op, *left, *right)
+                .ok()
+                .map(Value::Bool)
+        }
+        (Some(Value::Int(left)), Some(Value::Int(right)), Type::Flags { .. }) => {
             Some(Value::Bool(match op {
                 CompareOp::Lt => left < right,
                 CompareOp::Le => left <= right,
@@ -351,60 +312,35 @@ pub(crate) fn resolve_compare_type(
 }
 
 pub(crate) fn eval_const_int_binary(
+    ty: &Type,
     lhs: i64,
     op: BinaryOp,
     rhs: i64,
     diagnostics: &mut Vec<Diagnostic>,
     span: Span,
 ) -> Option<i64> {
-    match op {
-        BinaryOp::Add => lhs.checked_add(rhs),
-        BinaryOp::Sub => lhs.checked_sub(rhs),
-        BinaryOp::Mul => lhs.checked_mul(rhs),
-        BinaryOp::Div => {
-            if rhs == 0 {
-                diagnostics.push(Diagnostic::const_int_divide_by_zero(Some(span)));
-                None
-            } else {
-                lhs.checked_div(rhs)
-            }
-        }
-        BinaryOp::Rem => {
-            if rhs == 0 {
-                diagnostics.push(Diagnostic::const_int_modulo_by_zero(Some(span)));
-                None
-            } else {
-                lhs.checked_rem(rhs)
-            }
-        }
-        BinaryOp::FloatAdd
-        | BinaryOp::FloatSub
-        | BinaryOp::FloatMul
-        | BinaryOp::FloatDiv
-        | BinaryOp::FloatRem => {
-            diagnostics.push(Diagnostic::float_operation_in_const_int(Some(span)));
+    match crate::integer::binary(ty, op, lhs, rhs) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            let diagnostic = match error {
+                crate::integer::IntegerError::DivideByZero if op == BinaryOp::Rem => {
+                    Diagnostic::const_int_modulo_by_zero(Some(span))
+                }
+                crate::integer::IntegerError::DivideByZero => {
+                    Diagnostic::const_int_divide_by_zero(Some(span))
+                }
+                crate::integer::IntegerError::InvalidOperation => {
+                    Diagnostic::float_operation_in_const_int(Some(span))
+                }
+                crate::integer::IntegerError::Overflow
+                | crate::integer::IntegerError::InvalidShift { .. } => {
+                    Diagnostic::const_int_operation_overflow_or_invalid(Some(span))
+                }
+            };
+            diagnostics.push(diagnostic);
             None
         }
-        BinaryOp::AddWrap => Some(lhs.wrapping_add(rhs)),
-        BinaryOp::SubWrap => Some(lhs.wrapping_sub(rhs)),
-        BinaryOp::MulWrap => Some(lhs.wrapping_mul(rhs)),
-        BinaryOp::AddSat => Some(lhs.saturating_add(rhs)),
-        BinaryOp::SubSat => Some(lhs.saturating_sub(rhs)),
-        BinaryOp::MulSat => Some(lhs.saturating_mul(rhs)),
-        BinaryOp::BitAnd => Some(lhs & rhs),
-        BinaryOp::BitOr => Some(lhs | rhs),
-        BinaryOp::BitXor => Some(lhs ^ rhs),
-        BinaryOp::BitShl => u32::try_from(rhs).ok().map(|rhs| lhs.wrapping_shl(rhs)),
-        BinaryOp::BitShr => u32::try_from(rhs).ok().map(|rhs| lhs.wrapping_shr(rhs)),
-        BinaryOp::BitRotL => u32::try_from(rhs).ok().map(|rhs| lhs.rotate_left(rhs)),
-        BinaryOp::BitRotR => u32::try_from(rhs).ok().map(|rhs| lhs.rotate_right(rhs)),
     }
-    .or_else(|| {
-        diagnostics.push(Diagnostic::const_int_operation_overflow_or_invalid(Some(
-            span,
-        )));
-        None
-    })
 }
 
 pub(crate) fn is_wrapping_op(op: BinaryOp) -> bool {
@@ -454,31 +390,11 @@ pub(crate) fn is_float_compare_op(op: CompareOp) -> bool {
 }
 
 pub(crate) fn is_integer_like(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::I8
-            | Type::I16
-            | Type::I32
-            | Type::I64
-            | Type::U8
-            | Type::U16
-            | Type::U32
-            | Type::U64
-            | Type::USize
-            | Type::ISize
-            | Type::ConstInt
-    )
+    crate::integer::layout(ty).is_some()
 }
 
 pub(crate) fn integer_bit_width(ty: &Type) -> Option<u32> {
-    match ty {
-        Type::I8 | Type::U8 => Some(8),
-        Type::I16 | Type::U16 => Some(16),
-        Type::I32 | Type::U32 => Some(32),
-        // Pointer-sized integers use the default target layout width.
-        Type::I64 | Type::U64 | Type::USize | Type::ISize | Type::ConstInt => Some(64),
-        _ => None,
-    }
+    crate::integer::layout(ty).map(|(bits, _)| bits)
 }
 
 pub(crate) fn is_float_like(ty: &Type) -> bool {
@@ -497,8 +413,6 @@ pub(crate) fn types_compatible_with_value(
         return expected.0 == actual.0
             && expected.2 == actual.2
             && (!expected.3 || actual.3)
-            && expected.4 == actual.4
-            && allocator_policies_compatible(expected.5, actual.5)
             && types_compatible_with_value(expected.1, actual.1, None);
     }
     if let (
@@ -540,20 +454,14 @@ pub(crate) fn types_compatible_with_value(
             Type::Pointer {
                 pointee: expected_pointee,
                 mutable: expected_mutable,
-                gc_managed: expected_gc_managed,
-                allocator: expected_allocator,
             },
             Type::Pointer {
                 pointee: actual_pointee,
                 mutable: actual_mutable,
-                gc_managed: actual_gc_managed,
-                allocator: actual_allocator,
             },
             _,
         ) => {
             (!*expected_mutable || *actual_mutable)
-                && expected_gc_managed == actual_gc_managed
-                && allocator_policies_compatible(*expected_allocator, *actual_allocator)
                 && types_compatible_with_value(expected_pointee, actual_pointee, None)
         }
         (
@@ -628,7 +536,7 @@ fn proc_types_compatible(
         && types_compatible_with_value(expected_return, actual_return, None)
 }
 
-type SequenceParts<'a> = (u8, &'a Type, bool, bool, bool, Option<AllocatorKind>);
+type SequenceParts<'a> = (u8, &'a Type, bool, bool);
 
 fn sequence_parts(ty: &Type) -> Option<SequenceParts<'_>> {
     match ty {
@@ -636,39 +544,14 @@ fn sequence_parts(ty: &Type) -> Option<SequenceParts<'_>> {
             element,
             zero_terminated,
             mutable,
-            gc_managed,
-            allocator,
-        } => Some((
-            0,
-            element,
-            *zero_terminated,
-            *mutable,
-            *gc_managed,
-            *allocator,
-        )),
+        } => Some((0, element, *zero_terminated, *mutable)),
         Type::UnknownArray {
             element,
             zero_terminated,
             mutable,
-            gc_managed,
-            allocator,
-        } => Some((
-            1,
-            element,
-            *zero_terminated,
-            *mutable,
-            *gc_managed,
-            *allocator,
-        )),
+        } => Some((1, element, *zero_terminated, *mutable)),
         _ => None,
     }
-}
-
-pub(crate) fn allocator_policies_compatible(
-    expected: Option<AllocatorKind>,
-    actual: Option<AllocatorKind>,
-) -> bool {
-    expected == actual || (expected.is_none() && actual.is_some())
 }
 
 pub(crate) fn type_mismatch_guidance(
@@ -793,17 +676,8 @@ pub(crate) fn wrap_expr_for_expected_type(expr: &Expr, expected: &Type) -> Optio
 }
 
 pub(crate) fn can_coerce_const_int(value: i64, target: &Type) -> bool {
-    match target {
-        Type::I8 => i8::try_from(value).is_ok(),
-        Type::I16 => i16::try_from(value).is_ok(),
-        Type::I32 => i32::try_from(value).is_ok(),
-        Type::I64 | Type::F32 | Type::F64 | Type::ISize => true,
-        Type::U8 => u8::try_from(value).is_ok(),
-        Type::U16 => u16::try_from(value).is_ok(),
-        Type::U32 => u32::try_from(value).is_ok(),
-        Type::U64 | Type::USize => u64::try_from(value).is_ok(),
-        _ => false,
-    }
+    matches!(target, Type::F32 | Type::F64)
+        || crate::integer::cast(target, &Type::ConstInt, value).is_ok()
 }
 
 pub(crate) fn can_coerce_const_float(value: u64, target: &Type) -> bool {
@@ -883,7 +757,6 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
         }
         syntax::TypeSyntax::Slice {
             element,
-            allocator,
             zero_terminated,
             mutable,
             ..
@@ -891,13 +764,9 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
             element: Arc::new(lower_type(element)),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
-            gc_managed: allocator_kind_from_type_expr(allocator.as_deref())
-                .is_some_and(|allocator| matches!(allocator, AllocatorKind::Gc)),
-            allocator: allocator_kind_from_type_expr(allocator.as_deref()),
         },
         syntax::TypeSyntax::UnknownArray {
             element,
-            allocator,
             zero_terminated,
             mutable,
             ..
@@ -905,9 +774,6 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
             element: Arc::new(lower_type(element)),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
-            gc_managed: allocator_kind_from_type_expr(allocator.as_deref())
-                .is_some_and(|allocator| matches!(allocator, AllocatorKind::Gc)),
-            allocator: allocator_kind_from_type_expr(allocator.as_deref()),
         },
         syntax::TypeSyntax::FixedArray { element, len, .. } => Type::FixedArray {
             element: Arc::new(lower_type(element)),
@@ -919,16 +785,10 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
             payload: Arc::new(lower_type(payload)),
         },
         syntax::TypeSyntax::Pointer {
-            pointee,
-            mutable,
-            allocator,
-            ..
+            pointee, mutable, ..
         } => Type::Pointer {
             pointee: Arc::new(lower_type(pointee)),
             mutable: *mutable,
-            gc_managed: allocator_kind_from_type_expr(allocator.as_deref())
-                .is_some_and(|allocator| matches!(allocator, AllocatorKind::Gc)),
-            allocator: allocator_kind_from_type_expr(allocator.as_deref()),
         },
         syntax::TypeSyntax::Proc {
             params,
@@ -947,11 +807,9 @@ pub(crate) fn lower_type(ty: &syntax::TypeSyntax) -> Type {
     }
 }
 
-fn lower_builtin_type(kind: &syntax::BuiltinTypeSyntax) -> Type {
+pub(super) fn lower_builtin_type(kind: &syntax::BuiltinTypeSyntax) -> Type {
     match kind {
         syntax::BuiltinTypeSyntax::Type => Type::Type,
-        syntax::BuiltinTypeSyntax::Allocator => Type::Allocator,
-        syntax::BuiltinTypeSyntax::Gc => Type::Gc,
         syntax::BuiltinTypeSyntax::Abi => Type::Abi,
         syntax::BuiltinTypeSyntax::Link => Type::Link,
         syntax::BuiltinTypeSyntax::LinkSet => Type::LinkSet,
@@ -1014,32 +872,16 @@ pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
         ),
         syntax::TypeSyntax::Slice {
             element,
-            allocator,
             zero_terminated,
             mutable,
             ..
-        } => format_sequence_type(
-            "[]",
-            "[:0]",
-            element,
-            allocator.as_deref(),
-            *zero_terminated,
-            *mutable,
-        ),
+        } => format_sequence_type("[]", "[:0]", element, *zero_terminated, *mutable),
         syntax::TypeSyntax::UnknownArray {
             element,
-            allocator,
             zero_terminated,
             mutable,
             ..
-        } => format_sequence_type(
-            "[*]",
-            "[*:0]",
-            element,
-            allocator.as_deref(),
-            *zero_terminated,
-            *mutable,
-        ),
+        } => format_sequence_type("[*]", "[*:0]", element, *zero_terminated, *mutable),
         syntax::TypeSyntax::FixedArray { element, len, .. } => {
             format!("[{len}]{}", format_type_syntax(element))
         }
@@ -1052,11 +894,8 @@ pub fn format_type_syntax(ty: &syntax::TypeSyntax) -> String {
             )
         }
         syntax::TypeSyntax::Pointer {
-            pointee,
-            mutable,
-            allocator,
-            ..
-        } => format_pointer_type(pointee, allocator.as_deref(), *mutable),
+            pointee, mutable, ..
+        } => format_pointer_type(pointee, *mutable),
         syntax::TypeSyntax::Proc {
             params,
             return_type,
@@ -1079,7 +918,6 @@ fn format_sequence_type(
     plain_prefix: &str,
     terminated_prefix: &str,
     element: &syntax::TypeSyntax,
-    allocator: Option<&syntax::ExprSyntax>,
     zero_terminated: bool,
     mutable: bool,
 ) -> String {
@@ -1089,32 +927,10 @@ fn format_sequence_type(
         plain_prefix
     };
     let mutability = if mutable { "mut " } else { "" };
-    allocator.map_or_else(
-        || format!("{prefix}{mutability}{}", format_type_syntax(element)),
-        |allocator| {
-            format!(
-                "{prefix}({}){mutability}{}",
-                format_comptime_arg_syntax(allocator),
-                format_type_syntax(element)
-            )
-        },
-    )
+    format!("{prefix}{mutability}{}", format_type_syntax(element))
 }
 
-fn format_pointer_type(
-    pointee: &syntax::TypeSyntax,
-    allocator: Option<&syntax::ExprSyntax>,
-    mutable: bool,
-) -> String {
-    let pointee = format_type_syntax(pointee);
-    match (mutable, allocator) {
-        (true, Some(allocator)) => {
-            format!("^mut ({}){pointee}", format_comptime_arg_syntax(allocator))
-        }
-        (true, None) => format!("^mut {pointee}"),
-        (false, Some(allocator)) => {
-            format!("^({}){pointee}", format_comptime_arg_syntax(allocator))
-        }
-        (false, None) => format!("^{pointee}"),
-    }
+fn format_pointer_type(pointee: &syntax::TypeSyntax, mutable: bool) -> String {
+    let mutability = if mutable { "mut " } else { "" };
+    format!("^{mutability}{}", format_type_syntax(pointee))
 }

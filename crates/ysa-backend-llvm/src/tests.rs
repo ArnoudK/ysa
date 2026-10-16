@@ -2,10 +2,12 @@ use std::sync::Arc;
 
 use ysa_mir::{
     BasicBlock, BasicBlockId, CallAbi, CallTarget, Constant, FunctionId, Local, LocalId,
-    MirAggregateKind, MirFunction, MirModule, MirStruct, MirStructTable, Operand, Place,
-    PlaceProjections, Projection, Rvalue, SourceInfo, Statement, Terminator, lower_to_mir,
+    MirAggregateKind, MirFunction, MirGlobalAsm, MirModule, MirStruct, MirStructTable, Operand,
+    Place, PlaceProjections, Projection, Rvalue, SourceInfo, Statement, Terminator, lower_to_mir,
 };
-use ysa_sema::{AggregateType, BinaryOp, CanonicalPath, DeclId, ModuleKey, Type, analyze};
+use ysa_sema::{
+    AggregateType, BinaryOp, CanonicalPath, DeclId, ModuleKey, RecursionContract, Type, analyze,
+};
 use ysa_syntax::parse;
 
 use super::{
@@ -137,12 +139,18 @@ fn emits_llvm_ir_for_direct_call_and_checked_add() {
 #[test]
 fn emits_module_level_assembly() {
     let mut module = demo_module();
-    module.global_asm = vec![
-        ".text".to_string(),
-        ".weak ysa_test_assembly".to_string(),
-        "ysa_test_assembly:".to_string(),
-        "ret".to_string(),
-    ];
+    module.global_asm = [
+        ".text",
+        ".weak ysa_test_assembly",
+        "ysa_test_assembly:",
+        "ret",
+    ]
+    .into_iter()
+    .map(|text| MirGlobalAsm {
+        text: text.to_string(),
+        contract: RecursionContract::NonRecursive,
+    })
+    .collect();
 
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
 
@@ -205,12 +213,13 @@ fn referenced_kernel_runtime_uses_kernel_environment_symbols() {
         environment_base :: @extern(.c, "ysa_environment_base", proc() ^mut u8)
         environment_lock :: @extern(.c, "ysa_environment_lock", proc() void)
         environment_unlock :: @extern(.c, "ysa_environment_unlock", proc() void)
-        environment_commit :: @extern(.c, "ysa_environment_commit", proc(replacement: ^mut u8) void)
+        environment_commit :: @extern(.c, "ysa_environment_commit", proc(replacement: ^mut u8, byte_len: u64, previous_len: ^mut u64) ^mut u8)
 
         main :: proc() i32 {
             environment_lock()
             base :: environment_base()
-            environment_commit(base)
+            previous_len : mut u64 = 0
+            _ = environment_commit(base, 0, ^previous_len)
             environment_unlock()
             return 0
         }
@@ -234,7 +243,7 @@ fn referenced_kernel_runtime_uses_kernel_environment_symbols() {
     let ir = emit_llvm_ir(&mir, &options).required();
 
     assert!(ir.contains("@ysa_kernel_environ"), "{ir}");
-    assert!(ir.contains("@ysa_kernel_free"), "{ir}");
+    assert!(ir.contains("@ysa_environment_owned_len"), "{ir}");
     assert!(!ir.contains("@environ"), "{ir}");
     assert!(!ir.contains("@free"), "{ir}");
 }
@@ -1197,8 +1206,6 @@ fn emits_llvm_ir_with_slice_debug_field_metadata() {
                     element: Arc::new(Type::I32),
                     zero_terminated: false,
                     mutable: false,
-                    gc_managed: false,
-                    allocator: None,
                 },
                 mutable: false,
             }],
@@ -1502,4 +1509,60 @@ fn native_calls_preserve_declared_integer_widths_across_call_sites() {
         assert!(ir.contains("declare i32 @native_widths(i32, i16)"), "{ir}");
         assert!(ir.contains("call i32 @native_widths(i32 0, i16 1)"), "{ir}");
     }
+}
+
+#[test]
+fn atomic_pointer_publication_uses_the_collector_barrier() {
+    let source = r"
+        publish :: proc(slot: ^mut @atomic(^mut i32), volatile_slot: ^mut ^mut i32, first: ^mut i32, second: ^mut i32) void {
+            @withGC()
+            @atomicStore(slot, first, .release)
+            _ = @atomicExchange(slot, second, .acq_rel)
+            _ = @atomicCompareExchange(slot, second, first, .acq_rel, .acquire)
+            @volatileStore(volatile_slot, first)
+            _ = @volatileLoad(volatile_slot)
+        }
+    ";
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let analysis = analyze(&parsed.module);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mir = lower_to_mir(&analysis.module).required();
+    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
+    let mut last_barrier = "";
+    for line in ir.lines() {
+        if line.contains("call void @ysa_gc_write_barrier(") {
+            last_barrier = line;
+        }
+        let slot = if line.contains("store atomic") {
+            line.split_once(", ptr ").map(|(_, tail)| tail)
+        } else if line.contains("atomicrmw xchg ptr ") {
+            line.split_once("atomicrmw xchg ptr ").map(|(_, tail)| tail)
+        } else if line.contains("cmpxchg ptr ") {
+            line.split_once("cmpxchg ptr ").map(|(_, tail)| tail)
+        } else {
+            None
+        };
+        if let Some(slot) = slot {
+            let Some(slot) = slot.split([',', ' ']).next() else {
+                panic!("missing atomic destination: {line}");
+            };
+            assert!(
+                last_barrier
+                    .split(',')
+                    .next()
+                    .is_some_and(|argument| argument.ends_with(slot)),
+                "missing barrier for {line}\n{ir}"
+            );
+        }
+    }
+    assert!(ir.contains("store atomic ptr"), "{ir}");
+    assert!(ir.contains("atomicrmw xchg"), "{ir}");
+    assert!(ir.contains("cmpxchg"), "{ir}");
+    assert!(ir.contains("store atomic volatile ptr"), "{ir}");
+    assert!(ir.contains("load atomic volatile ptr"), "{ir}");
 }

@@ -183,9 +183,6 @@ impl DiagnosticKind {
             } => {
                 format!("{builtin} expects {expectation}")
             }
-            Self::CreateAllocCannotCreateGcAllocator => {
-                "@createAlloc cannot create a GC allocator; use `gc.allocator()`".to_string()
-            }
             Self::NullRequiresPointerType { actual } => {
                 format!("@null expects a pointer type but got `{actual}`")
             }
@@ -195,27 +192,6 @@ impl DiagnosticKind {
                 target,
             } => {
                 format!("{builtin} cannot convert `{actual}` to `{target}`")
-            }
-            Self::AllocatorCannotAllocateComptimeOnly { builtin, actual } => {
-                format!("{builtin} cannot allocate compile-time-only `{actual}`")
-            }
-            Self::AllocatorUnsupportedOperation { builtin, allocator } => {
-                format!("{builtin} does not support `{allocator}`")
-            }
-            Self::AllocatorValueMismatch {
-                builtin,
-                allocator,
-                value_allocator,
-            } => {
-                format!(
-                    "{builtin} with `{allocator}` does not match value allocated with `{value_allocator}`"
-                )
-            }
-            Self::AllocatorFreeUnsupported { supported } => {
-                format!("allocator.free only supports `{supported}`")
-            }
-            Self::AllocatorFreeRequiresPointerOrSlice => {
-                "allocator.free expects a pointer or slice value".to_string()
             }
             Self::ThisRequiresTypeContainer => {
                 "`@This()` is only valid inside a type container".to_string()
@@ -237,17 +213,6 @@ impl DiagnosticKind {
             }
             Self::TopLevelMainReturnNotRuntime { actual } => {
                 format!("top-level `main` must return a runtime value, got `{actual}`")
-            }
-            Self::StructFieldStackAllocatedReference { allocator } => {
-                format!(
-                    "struct fields cannot use `{allocator}`-allocated reference types because they may escape the current frame"
-                )
-            }
-            Self::ProcReturnStackAllocatedReference { allocator } => {
-                format!("procedures cannot return `{allocator}`-allocated reference types")
-            }
-            Self::ProcParamStackAllocatedReference { allocator } => {
-                format!("procedure parameters cannot use `{allocator}`-allocated reference types")
             }
             Self::ExpectedProcHeadAtIndex { index } => {
                 format!("internal error: expected proc head at index {index}")
@@ -470,11 +435,6 @@ impl DiagnosticKind {
             }
             Self::CatchBlockMustGiveOrReturn => {
                 "`catch` block must end every path with `give` or `return`".to_string()
-            }
-            Self::AllocatorPolicyNeedsContext { policy } => {
-                format!(
-                    "allocator policy `.{policy}` needs an expected context; use `@createAlloc(.{policy})` to create an allocator"
-                )
             }
             Self::UnknownInferredMember { member } => {
                 format!("unknown inferred member `.{member}`")
@@ -773,9 +733,6 @@ impl DiagnosticKind {
                 actual,
                 format!("`give` expects `{expected}`. Found `{actual}` instead."),
             ),
-            Self::ReturnStackAllocatedReference { allocator } => {
-                format!("cannot return `{allocator}`-allocated reference values")
-            }
             Self::InvalidReferenceLifetime { reason, origin } => format!(
                 "{reason}; reference originates at byte range {}..{}",
                 origin.start, origin.end
@@ -786,13 +743,6 @@ impl DiagnosticKind {
             } => format!(
                 "{reason}; conflicting borrow starts at byte range {}..{}",
                 borrowed_at.start, borrowed_at.end
-            ),
-            Self::UseAfterInvalidation {
-                operation,
-                invalidated_at,
-            } => format!(
-                "reference was invalidated by `{operation}` at byte range {}..{}",
-                invalidated_at.start, invalidated_at.end
             ),
             Self::UnhandledErrorUnionExpression { ty } => {
                 format!("unhandled `{ty}`; use `try`, `catch`, or `match`")

@@ -31,10 +31,10 @@ fn limit(
     match super::field(fields, name)? {
         ComptimeValue::OptionNone => Ok(None),
         ComptimeValue::OptionSome(value) => {
-            let ComptimeValue::Int(value) = value.as_ref() else {
+            let Some(value) = value.as_integer() else {
                 return Err(super::invalid_value(name));
             };
-            let value = u32::try_from(*value).map_err(|_| super::invalid_value(name))?;
+            let value = u32::try_from(value).map_err(|_| super::invalid_value(name))?;
             if value < minimum {
                 return Err(ProjectError::Config(format!(
                     "Checks.{name} must be in {minimum}..4294967295"

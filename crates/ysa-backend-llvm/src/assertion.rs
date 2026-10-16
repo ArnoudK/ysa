@@ -103,17 +103,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             report_source.location.column
         ))?;
         let pointer_ty = self.module.context.ptr_type(AddressSpace::default());
-        let return_address = self
-            .module
-            .module
-            .get_function("llvm.returnaddress")
-            .unwrap_or_else(|| {
-                self.module.module.add_function(
-                    "llvm.returnaddress",
-                    pointer_ty.fn_type(&[self.module.context.i32_type().into()], false),
-                    None,
-                )
-            });
+        let return_address = inkwell::intrinsics::Intrinsic::find("llvm.returnaddress")
+            .and_then(|intrinsic| {
+                intrinsic.get_declaration(self.module.module, &[pointer_ty.into()])
+            })
+            .ok_or_else(|| {
+                BackendError::Llvm("LLVM return-address intrinsic is unavailable".into())
+            })?;
         let address = self
             .builder
             .build_call(
@@ -131,8 +127,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             &Type::Pointer {
                 pointee: std::sync::Arc::new(Type::U8),
                 mutable: false,
-                gc_managed: false,
-                allocator: None,
             },
             address,
             0,

@@ -103,9 +103,9 @@ Layering, bottom-up:
 - Inline-assembly-written locals may now escape their frame: assembly is the
   documented external-contract boundary alongside FFI, which lets syscall
   wrappers mint pointers from kernel results.
-- Non-GC allocation works without libc: kernel mode emits mmap-backed
-  allocator symbols (`ysa_kernel_*`) from the backend, so `@createAlloc`
-  policies need no runtime archive.
+- Non-GC allocation works without libc through the ordinary Linux mmap
+  allocator. Kernel mode provides the freestanding memory symbols needed by
+  generated code.
 - Every kernel-direct root object owns the complete freestanding memory-symbol
   family (`memset`, `memcpy`, `memmove`, `memcmp`, and `strlen`), including
   string-match support in non-GC and GC executables.
@@ -148,22 +148,25 @@ The remaining work includes:
 - Complete native assertion unwinding and compile-time value types.
 - Configure allocation restrictions, loop bounds, stack
   budgets, and additional source checks through `build.ysa`.
-- Add external recursion contracts and complete indirect-target analysis.
+- External recursion contracts are implemented through the `.non_recursive` option on
+  `@extern`, `@asm`, and `@globalAsm`. By-value callable targets now propagate
+  through fields, fixed arrays, arguments, returns, closures, and protocol tables.
+  Fixed arrays merge element targets without expanding array lengths. Reference
+  aliases, slices, unknown-length views, and additional value representations remain open.
 - Extend shared compiler and LSP enforcement with each additional check.
 - Support custom standard libraries and allocators without special exemptions.
-- Migrate remaining local standard-library allocations to the ordinary
-  `std.mem.Allocator`, including environment mutation and fixed-size file path
-  scratch buffers. DNS and network poll descriptors now use ordinary stack
-  arrays. Production STD allocation paths propagate errors without byte-level
-  panic adapters. `std.mem.c_allocator` no longer exposes `RawAllocator`.
-  Typed allocation supports user-defined aggregates
-  across module boundaries. Remove the built-in `RawAllocator`,
-  `@createAlloc`, and allocator-specific MIR operations. `@createGC` now returns
-  the built-in `Gc` struct, whose ordinary `allocator()` method returns the shared
-  `Allocator` value. Heap tracing uses collector-supplied visitors for typed
-  reference fields. Native stack roots use typed frames; remove the remaining
-  semantic GC-pointer distinction. Shared allocator callbacks
-  preserve element layout and trace metadata. GC release defers reclamation; resize preserves old
+- Complete allocator ownership and external-effect contracts. STD, compiler
+  fixtures, system examples, and native tests now use `std.mem.Allocator` or
+  fixed arrays. The old raw allocator type, constructor, and specialized MIR
+  operations are removed. Methods named `free` or `realloc` receive no special
+  compiler treatment. `@createGC` returns the built-in `Gc` struct, whose
+  ordinary `allocator()` method returns `std.mem.Allocator`. Heap tracing uses
+  collector-supplied visitors for typed
+  reference fields. Native stack roots use typed frames. Pointer and slice types
+  have no allocator or GC ownership flags. Atomic pointer writes publish through
+  the collector barrier. Shared allocator callbacks
+  preserve element layout and trace metadata. GC release defers reclamation;
+  resize preserves old
   references until collection.
 
 

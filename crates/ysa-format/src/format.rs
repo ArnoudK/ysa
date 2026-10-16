@@ -1,11 +1,12 @@
 use ysa_diagnostics::Diagnostic;
 use ysa_diagnostics::Span;
 use ysa_syntax::{
-    AsmOperandDirection, BinaryOpSyntax, BindingSyntax, BlockSyntax, ConstSyntax, DirectiveSyntax,
-    ErrorSyntax, ExprSyntax, FieldSyntax, FlagsSyntax, ForSourceSyntax, ForSyntax, ItemSyntax,
-    MatchPatternSyntax, MatchSyntax, ModuleSyntax, Note, ParamSyntax, PlaceProjectionSyntax,
-    PlaceSyntax, ProcSyntax, ProtocolSyntax, StmtSyntax, StructMemberSyntax, StructSyntax,
-    StructValueFieldSyntax, TagSyntax, TypeSyntax, UnionSyntax, WhileSyntax, parse,
+    AsmOperandDirection, AsmStatementSyntax, BinaryOpSyntax, BindingSyntax, BlockSyntax,
+    ConstSyntax, DirectiveSyntax, ErrorSyntax, ExprSyntax, FieldSyntax, FlagsSyntax,
+    ForSourceSyntax, ForSyntax, ItemSyntax, MatchPatternSyntax, MatchSyntax, ModuleSyntax, Note,
+    ParamSyntax, PlaceProjectionSyntax, PlaceSyntax, ProcSyntax, ProtocolSyntax, StmtSyntax,
+    StructMemberSyntax, StructSyntax, StructValueFieldSyntax, TagSyntax, TypeSyntax, UnionSyntax,
+    WhileSyntax, parse,
 };
 
 /// Failure returned when source cannot be formatted.
@@ -342,10 +343,7 @@ fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
             }
             out.push_str(&" ".repeat(indent + 4));
             out.push_str("],\n");
-            if asm.noreturn {
-                out.push_str(&" ".repeat(indent + 4));
-                out.push_str("[.noreturn],\n");
-            }
+            format_asm_options(out, asm, indent);
             out.push_str(&" ".repeat(indent));
             out.push(')');
         }
@@ -473,6 +471,25 @@ fn format_while(out: &mut String, while_stmt: &WhileSyntax, indent: usize) {
     format_block(out, &while_stmt.body, indent + 4);
     out.push_str(&" ".repeat(indent));
     out.push('}');
+}
+
+/// Writes the optional `@asm` option array. The array is omitted when empty.
+fn format_asm_options(out: &mut String, asm: &AsmStatementSyntax, indent: usize) {
+    if !asm.noreturn && !asm.contract.trusted() {
+        return;
+    }
+    out.push_str(&" ".repeat(indent + 4));
+    out.push('[');
+    if asm.noreturn {
+        out.push_str(".noreturn");
+    }
+    if asm.contract.trusted() {
+        if asm.noreturn {
+            out.push_str(", ");
+        }
+        out.push_str(".non_recursive");
+    }
+    out.push_str("],\n");
 }
 
 fn format_defer(out: &mut String, block: &BlockSyntax, error_only: bool, indent: usize) {
@@ -824,7 +841,6 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
         }
         TypeSyntax::Slice {
             element,
-            allocator,
             zero_terminated,
             mutable,
             ..
@@ -834,11 +850,6 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
             } else {
                 out.push_str("[]");
             }
-            if let Some(allocator) = allocator {
-                out.push('(');
-                format_expr(out, allocator);
-                out.push(')');
-            }
             if *mutable {
                 out.push_str("mut ");
             }
@@ -846,7 +857,6 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
         }
         TypeSyntax::UnknownArray {
             element,
-            allocator,
             zero_terminated,
             mutable,
             ..
@@ -855,11 +865,6 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
                 out.push_str("[*:0]");
             } else {
                 out.push_str("[*]");
-            }
-            if let Some(allocator) = allocator {
-                out.push('(');
-                format_expr(out, allocator);
-                out.push(')');
             }
             if *mutable {
                 out.push_str("mut ");

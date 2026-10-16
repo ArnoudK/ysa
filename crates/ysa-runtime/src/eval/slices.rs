@@ -1,12 +1,9 @@
 //! slices evaluation.
 use super::rvalue::invalid_rvalue_category;
-use super::value_types::eval_string_pointer_index;
 use super::{display_type, runtime_effective_type};
-use crate::heap::RuntimeState;
 use crate::place::{coerce_runtime_value, eval_place};
-use crate::types::{
-    RuntimeAllocationId, RuntimeError, RuntimeFrameId, RuntimePointer, RuntimeSlice, RuntimeValue,
-};
+use crate::state::RuntimeState;
+use crate::types::{RuntimeError, RuntimeFrameId, RuntimePointer, RuntimeSlice, RuntimeValue};
 use ysa_diagnostics::Span;
 use ysa_mir::{CompareOp, Constant, MirModule, Operand, Rvalue};
 use ysa_sema::Type;
@@ -48,42 +45,26 @@ pub(super) fn eval_slice_rvalue(
                 "runtime slice construction requires an integer length",
                 "runtime slice length must be non-negative",
             )?;
-            match ptr {
-                RuntimeValue::Null if len == 0 => Ok(RuntimeValue::Slice(RuntimeSlice {
-                    allocation: None,
-                    offset: 0,
-                    len: 0,
-                })),
-                RuntimeValue::Pointer(RuntimePointer::Heap {
-                    allocation,
-                    element_index,
-                    projections,
-                }) => {
-                    if !projections.is_empty()
-                        || state.heap.allocation(allocation).is_none_or(|storage| {
-                            element_index
-                                .checked_add(len)
-                                .is_none_or(|end| end > storage.elements.len())
-                        })
-                    {
-                        return Err(RuntimeError::message(
-                            "runtime slice length exceeds its allocation",
-                            module.source_path.clone(),
-                            Some(source.span),
-                        ));
-                    }
-                    Ok(RuntimeValue::Slice(RuntimeSlice {
-                        allocation: Some(allocation),
-                        offset: element_index,
-                        len,
-                    }))
+            let pointer = match ptr {
+                RuntimeValue::Null => RuntimePointer::Dangling,
+                RuntimeValue::Pointer(pointer) => pointer,
+                _ => {
+                    return Err(RuntimeError::message(
+                        "runtime slice construction requires a pointer",
+                        module.source_path.clone(),
+                        Some(source.span),
+                    ));
                 }
-                _ => Err(RuntimeError::message(
-                    "runtime slice construction requires a flat heap pointer, or null with zero length",
+            };
+            let region = crate::sequence::region(module, &pointer, state)?;
+            if len > region.remaining() {
+                return Err(RuntimeError::message(
+                    "runtime slice length exceeds its allocation",
                     module.source_path.clone(),
                     Some(source.span),
-                )),
+                ));
             }
+            Ok(RuntimeValue::Slice(RuntimeSlice { pointer, len }))
         }
         Rvalue::SliceRange {
             source,
@@ -139,17 +120,6 @@ pub(super) fn require_slice_value(
     Ok(slice)
 }
 
-pub(super) fn require_slice_allocation(
-    module: &MirModule,
-    span: Span,
-    slice: &RuntimeSlice,
-    message: &'static str,
-) -> Result<RuntimeAllocationId, RuntimeError> {
-    slice
-        .allocation
-        .ok_or_else(|| RuntimeError::message(message, module.source_path.clone(), Some(span)))
-}
-
 pub(crate) fn eval_operand(
     module: &MirModule,
     operand: &Operand,
@@ -162,7 +132,6 @@ pub(crate) fn eval_operand(
         Operand::Const(Constant::F64(value)) => Ok(RuntimeValue::F64(*value)),
         Operand::Const(Constant::Bool(value)) => Ok(RuntimeValue::Bool(*value)),
         Operand::Const(Constant::String(value)) => Ok(RuntimeValue::String(value.clone())),
-        Operand::Const(Constant::Allocator(value)) => Ok(RuntimeValue::Allocator(*value)),
         Operand::Const(Constant::Null(_)) => Ok(RuntimeValue::Null),
         Operand::Const(Constant::ProcRef { function, .. }) => Ok(RuntimeValue::ProcRef(*function)),
         Operand::Copy(place) => eval_place(module, place, frame, state),
@@ -176,7 +145,6 @@ pub(super) fn runtime_value_matches_constant(value: &RuntimeValue, constant: &Co
         (RuntimeValue::F64(lhs), Constant::F64(rhs)) => *lhs == *rhs,
         (RuntimeValue::Bool(lhs), Constant::Bool(rhs)) => *lhs == *rhs,
         (RuntimeValue::String(lhs), Constant::String(rhs)) => lhs == rhs,
-        (RuntimeValue::Allocator(lhs), Constant::Allocator(rhs)) => lhs == rhs,
         (RuntimeValue::Null, Constant::Null(_)) => true,
         (RuntimeValue::ProcRef(lhs), Constant::ProcRef { function, .. }) => lhs == function,
         _ => false,
@@ -209,27 +177,29 @@ pub(super) fn eval_compare(
                 ));
             }
         },
-        (
-            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::ISize | Type::ConstInt,
-            RuntimeValue::Int(lhs),
-            RuntimeValue::Int(rhs),
-        ) => match op {
-            CompareOp::Lt => lhs < rhs,
-            CompareOp::Le => lhs <= rhs,
-            CompareOp::Eq => lhs == rhs,
-            CompareOp::FloatLt | CompareOp::FloatLe | CompareOp::FloatEq => {
-                return Err(RuntimeError::message(
-                    "runtime float comparison op received integer operands",
+        (ty, RuntimeValue::Int(lhs), RuntimeValue::Int(rhs))
+            if ysa_sema::integer::layout(ty).is_some() =>
+        {
+            let op = match op {
+                CompareOp::Eq => ysa_sema::CompareOp::Eq,
+                CompareOp::Lt => ysa_sema::CompareOp::Lt,
+                CompareOp::Le => ysa_sema::CompareOp::Le,
+                _ => {
+                    return Err(RuntimeError::message(
+                        "runtime float comparison op received integer operands",
+                        module.source_path.clone(),
+                        Some(span),
+                    ));
+                }
+            };
+            ysa_sema::integer::compare(ty, op, lhs, rhs).map_err(|error| {
+                RuntimeError::message(
+                    format!("invalid runtime integer comparison: {error:?}"),
                     module.source_path.clone(),
                     Some(span),
-                ));
-            }
-        },
-        (
-            Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::USize,
-            RuntimeValue::Int(lhs),
-            RuntimeValue::Int(rhs),
-        ) => eval_unsigned_compare(module, span, op, lhs, rhs)?,
+                )
+            })?
+        }
         (Type::Flags { .. }, RuntimeValue::Int(lhs), RuntimeValue::Int(rhs))
             if matches!(op, CompareOp::Eq) =>
         {
@@ -282,34 +252,6 @@ pub(super) fn eval_compare(
     Ok(RuntimeValue::Bool(result))
 }
 
-fn eval_unsigned_compare(
-    module: &MirModule,
-    span: Span,
-    op: CompareOp,
-    lhs: i64,
-    rhs: i64,
-) -> Result<bool, RuntimeError> {
-    let negative = || {
-        RuntimeError::message(
-            "runtime unsigned comparison received a negative value",
-            module.source_path.clone(),
-            Some(span),
-        )
-    };
-    let lhs = u64::try_from(lhs).map_err(|_| negative())?;
-    let rhs = u64::try_from(rhs).map_err(|_| negative())?;
-    match op {
-        CompareOp::Lt => Ok(lhs < rhs),
-        CompareOp::Le => Ok(lhs <= rhs),
-        CompareOp::Eq => Ok(lhs == rhs),
-        CompareOp::FloatLt | CompareOp::FloatLe | CompareOp::FloatEq => Err(RuntimeError::message(
-            "runtime float comparison op received integer operands",
-            module.source_path.clone(),
-            Some(span),
-        )),
-    }
-}
-
 fn eval_slice_index(
     module: &MirModule,
     span: Span,
@@ -336,58 +278,24 @@ fn eval_slice_index(
                     Some(span),
                 ));
             }
-            let allocation = slice.allocation.ok_or_else(|| {
-                RuntimeError::message(
-                    "runtime slice has no backing allocation",
-                    module.source_path.clone(),
-                    Some(span),
-                )
-            })?;
-            state
-                .heap
-                .allocation(allocation)
-                .and_then(|allocation| allocation.elements.get(slice.offset + index))
-                .cloned()
-                .ok_or_else(|| {
-                    RuntimeError::message(
-                        "runtime slice index out of bounds",
-                        module.source_path.clone(),
-                        Some(span),
-                    )
-                })?
-        }
-        RuntimeValue::Pointer(RuntimePointer::Heap {
-            allocation,
-            element_index,
-            projections,
-        }) if projections.is_empty() => state
-            .heap
-            .allocation(allocation)
-            .and_then(|allocation| allocation.elements.get(element_index + index))
-            .cloned()
-            .ok_or_else(|| {
-                RuntimeError::message(
-                    "runtime unknown-length array index out of bounds",
-                    module.source_path.clone(),
-                    Some(span),
-                )
-            })?,
-        RuntimeValue::Pointer(RuntimePointer::Dangling) => {
-            return Err(RuntimeError::message(
-                "runtime indexing on dangling unknown-length array",
+            let pointer = crate::sequence::region(module, &slice.pointer, state)?.element(index)?;
+            crate::place::eval_pointer(
+                module,
+                &pointer,
+                state,
                 module.source_path.clone(),
                 Some(span),
-            ));
+            )?
         }
-        RuntimeValue::Pointer(RuntimePointer::String { bytes, byte_index }) => {
-            eval_string_pointer_index(module, span, &bytes, byte_index, index)?
-        }
-        RuntimeValue::Pointer(RuntimePointer::Frame { .. } | RuntimePointer::Heap { .. }) => {
-            return Err(RuntimeError::message(
-                "runtime unknown-length array indexing requires a flat heap pointer",
+        RuntimeValue::Pointer(pointer) => {
+            let pointer = crate::sequence::region(module, &pointer, state)?.element(index)?;
+            crate::place::eval_pointer(
+                module,
+                &pointer,
+                state,
                 module.source_path.clone(),
                 Some(span),
-            ));
+            )?
         }
         RuntimeValue::Struct(values) => values.get(index).cloned().ok_or_else(|| {
             RuntimeError::message(
@@ -451,18 +359,7 @@ fn eval_slice_range(
         ));
     }
     Ok(RuntimeValue::Slice(RuntimeSlice {
-        allocation: slice.allocation,
-        offset: slice.offset + start,
+        pointer: crate::sequence::offset_pointer(slice.pointer, start)?,
         len: end - start,
     }))
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct RuntimeAllocRequest<'a> {
-    pub(super) span: Span,
-    pub(super) allocator_value: &'a RuntimeValue,
-    pub(super) result_ty: &'a Type,
-    pub(super) element_ty: &'a Type,
-    pub(super) count: &'a RuntimeValue,
-    pub(super) frame: RuntimeFrameId,
 }

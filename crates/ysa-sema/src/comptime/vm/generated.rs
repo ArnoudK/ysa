@@ -1,11 +1,13 @@
+use crate::comptime::support::publish_generated_path;
+use std::fmt::Write;
+
 use crate::comptime::{
-    AggregateKind, AggregateType, Binding, CanonicalPath, ComptimeCall, ComptimeFrame,
-    ComptimeInstantiation, ComptimeValue, ComptimeVm, ConstHead, Container, ContainerId,
-    ContainerKind, DeclId, Diagnostic, FieldDecl, InstantiationKey, ProcHead, ProcParam,
-    ProtocolConstraints, Provenance, RegistrationRequest, Span, StructDecl, SymbolInterner, Type,
-    Visibility, VmEffect, comptime_proc_param_mode, instantiate_const_syntax,
-    instantiate_proc_syntax, lower_comptime_type, proc_syntax_from_head, substitute_this_type,
-    syntax,
+    AggregateKind, AggregateType, Binding, CanonicalPath, ComptimeFrame, ComptimeInstantiation,
+    ComptimeValue, ComptimeVm, ConstHead, Container, ContainerId, ContainerKind, DeclId,
+    Diagnostic, FieldDecl, InstantiationKey, ProcHead, ProcParam, ProtocolConstraints, Provenance,
+    RegistrationRequest, Span, StructDecl, SymbolInterner, Type, Visibility, VmEffect,
+    comptime_instantiation_display, comptime_proc_param_mode, lower_comptime_type,
+    proc_syntax_from_head, substitute_this_type, syntax,
 };
 
 pub(in crate::comptime) struct GeneratedStructLiteral {
@@ -19,6 +21,8 @@ pub(in crate::comptime) struct GeneratedStructLiteral {
     pub span: Span,
     /// The `canonical_path` component.
     pub canonical_path: CanonicalPath,
+    /// Nominal identity remains in the factory's origin module.
+    pub identity: CanonicalPath,
     /// The `provenance` component.
     pub provenance: Provenance,
 }
@@ -30,32 +34,26 @@ struct GeneratedMembersCtx<'a> {
     provenance: &'a Provenance,
 }
 
-fn generated_type_identity(
-    canonical_path: &CanonicalPath,
-    provenance: &Provenance,
-) -> CanonicalPath {
-    CanonicalPath {
-        module: provenance.origin_module_key.clone(),
-        segments: canonical_path.segments.clone(),
-        instantiation: canonical_path.instantiation.clone(),
-    }
-}
-
-impl<'a> ComptimeVm<'a, '_> {
+impl ComptimeVm<'_, '_> {
     pub(in crate::comptime) fn instantiate_struct_literal(
         &mut self,
         literal: GeneratedStructLiteral,
         frame: &ComptimeFrame,
         effects: &mut Vec<VmEffect>,
     ) -> Option<ComptimeValue> {
+        // Cached generation has the same assertion effects as a new declaration.
+        self.generated_declaration = true;
         let GeneratedStructLiteral {
             display,
             fields,
             items,
             span,
             canonical_path,
+            identity: generated_identity,
             provenance,
         } = literal;
+        // Nested calls keep their lexical origin, but their effects are registered here.
+        let canonical_path = publish_generated_path(canonical_path, &self.registration_module);
         let Some(declared) = self
             .module_envs
             .get(&canonical_path.module)
@@ -70,7 +68,6 @@ impl<'a> ComptimeVm<'a, '_> {
             ));
             return None;
         };
-        let generated_identity = generated_type_identity(&canonical_path, &provenance);
         let instantiation_key = InstantiationKey::new(display.clone());
         if !self
             .seen_instantiations
@@ -80,7 +77,6 @@ impl<'a> ComptimeVm<'a, '_> {
             *self.next_decl_id += 1;
             let container_id = ContainerId(*self.next_container_id);
             *self.next_container_id += 1;
-            let mut decl_interner = SymbolInterner::new();
             self.seen_instantiations.insert(
                 canonical_path.module.clone(),
                 instantiation_key.clone(),
@@ -89,20 +85,22 @@ impl<'a> ComptimeVm<'a, '_> {
                     container_id,
                 },
             );
+            let head = StructDecl {
+                decl_id,
+                container_id,
+                parent_container_id: declared.root_container,
+                canonical_path: canonical_path.clone(),
+                generated_identity: Some(generated_identity.clone()),
+                source_name: SymbolInterner::new().name(&display, span),
+                name: display.clone().into(),
+                visibility: Visibility::Private,
+                kind: AggregateKind::Struct,
+                note: None,
+                fields: fields.into(),
+            };
+            self.seen_instantiations.record_struct(&head);
             effects.push(VmEffect::Register(RegistrationRequest::Struct {
-                head: StructDecl {
-                    decl_id,
-                    container_id,
-                    parent_container_id: declared.root_container,
-                    canonical_path: canonical_path.clone(),
-                    generated_identity: Some(generated_identity.clone()),
-                    source_name: decl_interner.name(&display, span),
-                    name: display.clone().into(),
-                    visibility: Visibility::Private,
-                    kind: AggregateKind::Struct,
-                    note: None,
-                    fields: fields.into(),
-                },
+                head,
                 container: Container {
                     container_id,
                     kind: ContainerKind::Struct,
@@ -186,9 +184,8 @@ impl<'a> ComptimeVm<'a, '_> {
                 | syntax::ItemSyntax::Test(_)
                 | syntax::ItemSyntax::Union(_) => {}
                 syntax::ItemSyntax::Proc(proc_syntax) => {
-                    // Resolve the original signature in the generic frame so type parameters
-                    // retain their defining module before syntax substitution.
-                    let proc = instantiate_proc_syntax(proc_syntax, frame);
+                    let proc = proc_syntax;
+                    let mut signature_frame = frame.clone();
                     let decl_id = DeclId(*self.next_decl_id);
                     *self.next_decl_id += 1;
                     let mut param_interner = SymbolInterner::new();
@@ -197,7 +194,9 @@ impl<'a> ComptimeVm<'a, '_> {
                         .iter()
                         .map(|param| {
                             let ty = lower_comptime_type(&param.ty)?;
-                            let mut ty = self.lower_type_in_frame(&ty, frame, effects)?;
+                            let mut ty = self
+                                .lower_type_in_frame(&ty, &mut signature_frame, effects)
+                                .ok()?;
                             substitute_this_type(&mut ty, ctx.this_ty);
                             Some(ProcParam {
                                 name: param_interner.name(&param.name, param.name_span),
@@ -219,9 +218,10 @@ impl<'a> ComptimeVm<'a, '_> {
                         return;
                     };
                     let mut return_type = if let Some(ty) = &proc_syntax.return_type {
-                        let Some(ty) = lower_comptime_type(ty)
-                            .and_then(|ty| self.lower_type_in_frame(&ty, frame, effects))
-                        else {
+                        let Some(ty) = lower_comptime_type(ty).and_then(|ty| {
+                            self.lower_type_in_frame(&ty, &mut signature_frame, effects)
+                                .ok()
+                        }) else {
                             self.invalid_generated_signature(proc.name_span, frame);
                             return;
                         };
@@ -243,7 +243,7 @@ impl<'a> ComptimeVm<'a, '_> {
                         params: params.into(),
                         return_type,
                     };
-                    let proc_syntax = proc_syntax_from_head(&proc, &head);
+                    let proc_syntax = proc_syntax_from_head(proc, &head);
                     effects.push(VmEffect::Register(RegistrationRequest::Proc {
                         head: head.clone(),
                         syntax: Some(proc_syntax),
@@ -256,7 +256,6 @@ impl<'a> ComptimeVm<'a, '_> {
                     }));
                 }
                 syntax::ItemSyntax::Const(item) => {
-                    let item = instantiate_const_syntax(item, frame);
                     let decl_id = DeclId(*self.next_decl_id);
                     *self.next_decl_id += 1;
                     let head = ConstHead {
@@ -270,7 +269,7 @@ impl<'a> ComptimeVm<'a, '_> {
                     };
                     effects.push(VmEffect::Register(RegistrationRequest::Const {
                         head: head.clone(),
-                        syntax: Some(item),
+                        syntax: Some(item.clone()),
                         provenance: ctx.provenance.clone(),
                     }));
                     effects.push(VmEffect::Register(RegistrationRequest::ContainerMember {
@@ -295,16 +294,28 @@ impl<'a> ComptimeVm<'a, '_> {
     }
 
     pub(super) fn local_struct_display(frame: &ComptimeFrame, binding_name: &str) -> String {
-        if frame.arg_displays.is_empty() {
-            format!("{}::{}", frame.proc_head.name, binding_name)
-        } else {
-            format!(
-                "{}({})::{}",
-                frame.proc_head.name,
-                frame.arg_displays.join(", "),
-                binding_name
-            )
+        let mut display = format!(
+            "{}::{binding_name}",
+            comptime_instantiation_display(&frame.proc_head, &frame.arg_displays)
+        );
+        for (span, iteration) in &frame.loop_path {
+            let _ = write!(display, " [loop {} iteration {iteration}]", span.start);
         }
+        display
+    }
+
+    pub(super) fn local_instantiation_key(frame: &ComptimeFrame) -> InstantiationKey {
+        if frame.loop_path.is_empty() {
+            return InstantiationKey::from_arg_displays(&frame.arg_displays);
+        }
+        let mut displays = frame.arg_displays.clone();
+        displays.extend(
+            frame
+                .loop_path
+                .iter()
+                .map(|(span, iteration)| format!("loop@{}:{iteration}", span.start)),
+        );
+        InstantiationKey::from_arg_displays(&displays)
     }
 
     pub(super) fn call_provenance(&mut self, frame: &ComptimeFrame) -> Option<Provenance> {
@@ -330,16 +341,5 @@ impl<'a> ComptimeVm<'a, '_> {
             origin_container_id: Some(frame.proc_head.container_id),
             instantiation_key: Some(InstantiationKey::from_arg_displays(&frame.arg_displays)),
         })
-    }
-
-    pub(super) fn call_provenance_from_call(call: &ComptimeCall<'a>) -> Provenance {
-        Provenance {
-            origin_module_key: call.declared.module_key.clone(),
-            origin_module_id: call.declared.module_id,
-            origin_span: call.call_span,
-            origin_decl_id: Some(call.proc_head.decl_id),
-            origin_container_id: Some(call.proc_head.container_id),
-            instantiation_key: Some(InstantiationKey::from_arg_displays(&call.arg_displays)),
-        }
     }
 }

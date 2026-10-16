@@ -638,27 +638,19 @@ pub(crate) fn substitute_protocol_self(ty: &Type, actual_ty: &Type) -> Type {
             element,
             zero_terminated,
             mutable,
-            gc_managed,
-            allocator,
         } => Type::Slice {
             element: Arc::new(substitute_protocol_self(element, actual_ty)),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
-            gc_managed: *gc_managed,
-            allocator: *allocator,
         },
         Type::UnknownArray {
             element,
             zero_terminated,
             mutable,
-            gc_managed,
-            allocator,
         } => Type::UnknownArray {
             element: Arc::new(substitute_protocol_self(element, actual_ty)),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
-            gc_managed: *gc_managed,
-            allocator: *allocator,
         },
         Type::FixedArray { element, len } => Type::FixedArray {
             element: Arc::new(substitute_protocol_self(element, actual_ty)),
@@ -669,16 +661,9 @@ pub(crate) fn substitute_protocol_self(ty: &Type, actual_ty: &Type) -> Type {
             error: Arc::new(substitute_protocol_self(error, actual_ty)),
             payload: Arc::new(substitute_protocol_self(payload, actual_ty)),
         },
-        Type::Pointer {
-            pointee,
-            mutable,
-            gc_managed,
-            allocator,
-        } => Type::Pointer {
+        Type::Pointer { pointee, mutable } => Type::Pointer {
             pointee: Arc::new(substitute_protocol_self(pointee, actual_ty)),
             mutable: *mutable,
-            gc_managed: *gc_managed,
-            allocator: *allocator,
         },
         Type::Proc {
             params,

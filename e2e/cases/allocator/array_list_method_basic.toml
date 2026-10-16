@@ -1,1 +1,3 @@
 status = 20
+interpreter = false
+interpreter_reason = "the hosted allocator calls libc through FFI"

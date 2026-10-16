@@ -1,5 +1,49 @@
 Failure :: error { failed }
 
+compile_failure :: comptime proc() Failure!i32 { return Failure.failed }
+
+compile_flow :: comptime proc() Failure!i32 {
+    cleaned : bool = false
+    defer { @assert(cleaned) }
+    errdefer { cleaned = true }
+    for 0..<1 |iteration| { return try compile_failure() }
+    return 0
+}
+
+compile_loop :: comptime proc() i64 {
+    active : bool = true
+    chosen : i64 = 0
+    for :outer 0..<3 |index| {
+        defer { chosen = index }
+        while active {
+            defer { active = false }
+            continue :outer
+        }
+        match index { 1 => { continue } _ => { break :outer } }
+    }
+    return chosen
+}
+
+CompileChecked :: comptime proc() type {
+    value :: compile_flow() catch |failure| {
+        match failure { .failed => { give 17 } }
+    }
+    @assert(value == 17)
+    @assert(compile_loop() == 2)
+    return struct {}
+}
+
+IterationRecord :: comptime proc() type {
+    types : []type = [i32, bool]
+    for types |index, T| {
+        Local :: struct { value: T }
+        match index { 0 => {} _ => { return Local } }
+    }
+    return struct { value: bool }
+}
+
+Verified :: struct { value: CompileChecked() }
+
 record :: proc(trace: ^mut i32, digit: i32) void {
     trace^ = trace^ * 10 + digit
 }
@@ -40,6 +84,8 @@ normal_exits :: proc(trace: ^mut i32) void {
 }
 
 main :: proc() i32 {
+    iteration_record :: IterationRecord().{ value: true }
+    @assert(iteration_record.value)
     mode : i32 = 0
     while mode < 5 {
         trace : mut i32 = 0

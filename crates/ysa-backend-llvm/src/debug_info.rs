@@ -153,8 +153,6 @@ pub(super) fn debug_type_for<'ctx>(
         | Type::ErrorUnion { .. }
         | Type::String
         | Type::Slice { .. }
-        | Type::Allocator
-        | Type::Gc
         | Type::Proc { .. }
         | Type::DynamicProtocol(_) => debug_builtin_composite_type(module, ty),
         Type::Unit => debug_basic_type(module, "void", 0, DW_ATE_ADDRESS),
@@ -265,17 +263,11 @@ fn debug_builtin_composite_type<'ctx>(
                 Type::Pointer {
                     pointee: Arc::new(Type::U8),
                     mutable: false,
-                    gc_managed: false,
-                    allocator: None,
                 },
             ],
         ),
         Type::Slice {
-            element,
-            gc_managed,
-            allocator,
-            mutable,
-            ..
+            element, mutable, ..
         } => (
             debug_type_name(ty),
             vec![String::from("len"), String::from("ptr")],
@@ -284,26 +276,6 @@ fn debug_builtin_composite_type<'ctx>(
                 Type::Pointer {
                     pointee: Arc::clone(element),
                     mutable: *mutable,
-                    gc_managed: *gc_managed,
-                    allocator: *allocator,
-                },
-            ],
-        ),
-        Type::Allocator | Type::Gc => (
-            if matches!(ty, Type::Allocator) {
-                "Allocator"
-            } else {
-                "GC"
-            }
-            .to_string(),
-            vec![String::from("kind"), String::from("state")],
-            vec![
-                Type::U8,
-                Type::Pointer {
-                    pointee: Arc::new(Type::U8),
-                    mutable: true,
-                    gc_managed: false,
-                    allocator: None,
                 },
             ],
         ),
@@ -311,8 +283,6 @@ fn debug_builtin_composite_type<'ctx>(
             let raw_pointer = Type::Pointer {
                 pointee: Arc::new(Type::U8),
                 mutable: false,
-                gc_managed: false,
-                allocator: None,
             };
             (
                 debug_type_name(ty),
@@ -324,8 +294,6 @@ fn debug_builtin_composite_type<'ctx>(
             let raw_pointer = Type::Pointer {
                 pointee: Arc::new(Type::U8),
                 mutable: false,
-                gc_managed: false,
-                allocator: None,
             };
             (
                 debug_type_name(ty),
@@ -583,8 +551,6 @@ pub(super) fn debug_type_name(ty: &Type) -> String {
         }
         Type::Atomic(inner) => format!("@atomic({})", debug_type_name(inner)),
         Type::Type => "type".to_string(),
-        Type::Allocator => "Allocator".to_string(),
-        Type::Gc => "GC".to_string(),
         Type::Abi => "Abi".to_string(),
         Type::Link => "Link".to_string(),
         Type::LinkSet => "LinkSet".to_string(),

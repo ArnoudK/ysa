@@ -1143,9 +1143,8 @@ test "DNS hostname strings retain length and label boundaries" {
     @assert(valid_hostname("example..com") == false)
     @assert(valid_hostname("example\0.com") == false)
     @assert(valid_hostname("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com") == false)
-    alloc :: @createAlloc(.c_alloc)
-    packet :: alloc.alloc(u8, 32)
-    @memSet(packet, 85)
+    packet_array : mut [32]u8 = @splat([32]u8, 85)
+    packet :: @sliceFromPtr(@ptrCast([*]mut u8, ^packet_array[0]), 32)
     end :: write_question(packet, "Example.com")
     @assert(end == 29)
     @assert(packet[11] == 85)
@@ -1157,8 +1156,8 @@ test "DNS hostname strings retain length and label boundaries" {
     @assert(be16(packet, 25) == TYPE_A)
     @assert(be16(packet, 27) == CLASS_IN)
     @assert(packet[29] == 85)
-    trailing :: alloc.alloc(u8, 32)
-    @memSet(trailing, 85)
+    trailing_array : mut [32]u8 = @splat([32]u8, 85)
+    trailing :: @sliceFromPtr(@ptrCast([*]mut u8, ^trailing_array[0]), 32)
     trailing_end :: write_question(trailing, "Example.com.")
     @assert(trailing_end == end)
     index : u64 = 0
@@ -1166,14 +1165,12 @@ test "DNS hostname strings retain length and label boundaries" {
         @assert(packet[index] == trailing[index])
         index = index + 1
     }
-    alloc.free(trailing)
-    alloc.free(packet)
 }
 
 test "DNS hosts matching compares complete hostname strings" {
-    alloc :: @createAlloc(.c_alloc)
     source :: "127.0.0.1 Example.com\n"
-    lines :: alloc.alloc(u8, source.len)
+    lines_array : mut [22]u8 = @splat([22]u8, 0)
+    lines :: @sliceFromPtr(@ptrCast([*]mut u8, ^lines_array[0]), 22)
     index : u64 = 0
     while index < source.len {
         lines[index] = source.ptr[index]
@@ -1191,12 +1188,11 @@ test "DNS hosts matching compares complete hostname strings" {
         Some(_) => { @assert(false) }
         None => {}
     }
-    alloc.free(lines)
 }
 
 test "DNS responses require the expected transaction and question" {
-    alloc :: @createAlloc(.c_alloc)
-    question : mut []mut u8 = alloc.alloc(u8, 25)
+    question_array : mut [25]u8 = @splat([25]u8, 0)
+    question :: @sliceFromPtr(@ptrCast([*]mut u8, ^question_array[0]), 25)
     question[0] = 18
     question[1] = 52
     question[2] = 1
@@ -1211,7 +1207,8 @@ test "DNS responses require the expected transaction and question" {
     question[19] = 101
     question[22] = 1
     question[24] = 1
-    response : mut []mut u8 = alloc.alloc(u8, 41)
+    response_array : mut [41]u8 = @splat([41]u8, 0)
+    response :: @sliceFromPtr(@ptrCast([*]mut u8, ^response_array[0]), 41)
     response[0] = 18
     response[1] = 52
     response[2] = 129
@@ -1333,6 +1330,4 @@ test "DNS responses require the expected transaction and question" {
             @assert(false)
         }
     }
-    alloc.free(question)
-    alloc.free(response)
 }

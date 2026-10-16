@@ -92,6 +92,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         let pointer = self.lower_atomic_pointer(pointer)?;
         let value = self.lower_atomic_storage_operand(value, ty)?;
+        if let Type::Pointer { .. } = ty {
+            self.publish_gc_edge(pointer, value.into_pointer_value())?;
+        }
         self.builder
             .build_store(pointer, value)
             .map_err(|error| BackendError::Llvm(error.to_string()))?
@@ -111,6 +114,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         let pointer = self.lower_atomic_pointer(pointer)?;
         let value = self.lower_atomic_storage_operand(value, ty)?;
         if matches!(ty, Type::Pointer { .. }) {
+            self.publish_gc_edge(pointer, value.into_pointer_value())?;
             return self.lower_atomic_pointer_exchange(pointer, op, value, order);
         }
         let previous = self
@@ -137,6 +141,11 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         let pointer = self.lower_atomic_pointer(pointer)?;
         let expected = self.lower_atomic_storage_operand(expected, ty)?;
         let desired = self.lower_atomic_storage_operand(desired, ty)?;
+        if let Type::Pointer { .. } = ty {
+            // Publish before the CAS can expose the edge. A failed CAS can retain
+            // the desired allocation until the current collection completes.
+            self.publish_gc_edge(pointer, desired.into_pointer_value())?;
+        }
         let result = self
             .builder
             .build_cmpxchg(
@@ -284,11 +293,15 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .builder
             .build_load(storage_ty, pointer, "volatile_load")
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        loaded
-            .as_instruction_value()
-            .ok_or_else(|| {
-                BackendError::Llvm("volatile load did not produce an instruction".into())
-            })?
+        let instruction = loaded.as_instruction_value().ok_or_else(|| {
+            BackendError::Llvm("volatile load did not produce an instruction".into())
+        })?;
+        if self.module.module_uses_gc() && matches!(ty, Type::Pointer { .. }) {
+            instruction
+                .set_atomic_ordering(AtomicOrdering::Acquire)
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        }
+        instruction
             .set_volatile(true)
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
         Ok(loaded)
@@ -303,10 +316,18 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
         let pointer = self.lower_atomic_pointer(pointer)?;
         let value = self.lower_operand_with_type(value, Some(ty))?;
+        if let Type::Pointer { .. } = ty {
+            self.publish_gc_edge(pointer, value.into_pointer_value())?;
+        }
         let store = self
             .builder
             .build_store(pointer, value)
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        if self.module.module_uses_gc() && matches!(ty, Type::Pointer { .. }) {
+            store
+                .set_atomic_ordering(AtomicOrdering::Release)
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        }
         store
             .set_volatile(true)
             .map_err(|error| BackendError::Llvm(error.to_string()))?;

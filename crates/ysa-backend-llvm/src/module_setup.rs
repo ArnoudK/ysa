@@ -14,10 +14,10 @@ use inkwell::{
 };
 
 use super::{
-    AddressSpace, AggregateType, AllocatorKind, BackendError, BasicMetadataTypeEnum, BasicType,
-    Builder, CallTarget, Constant, Context, FunctionId, FunctionLowerer, FunctionValue, HashMap,
-    MirAggregateKind, MirFunction, MirModule, Module, ModuleLowerer, Operand, RefCell, Rvalue,
-    Statement, StructType, Target, TargetData, create_debug_info, function_uses_gc, llvm_index,
+    AddressSpace, AggregateType, BackendError, BasicMetadataTypeEnum, BasicType, Builder,
+    CallTarget, Context, FunctionId, FunctionLowerer, FunctionValue, HashMap, MirAggregateKind,
+    MirFunction, MirModule, Module, ModuleLowerer, RefCell, Rvalue, Statement, StructType, Target,
+    TargetData, create_debug_info, llvm_index,
 };
 
 impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
@@ -59,7 +59,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         reason = "this query belongs to the module-lowering policy interface"
     )]
     pub(super) fn function_uses_gc_hidden_param(&self, function: &MirFunction) -> bool {
-        function_uses_gc(function)
+        function.gc_enabled
     }
 
     pub(super) fn function_id_uses_gc_hidden_param(
@@ -68,7 +68,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
     ) -> Result<bool, BackendError> {
         self.mir
             .function(id)
-            .map(function_uses_gc)
+            .map(|function| function.gc_enabled)
             .ok_or_else(|| BackendError::InvalidMir(format!("unknown MIR function `{id:?}`")))
     }
 
@@ -98,7 +98,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
     ) -> Result<FunctionValue<'ctx>, BackendError> {
         match target {
             CallTarget::Function(id) => self.mir_function_value(*id),
-            CallTarget::Extern(symbol) => self
+            CallTarget::Extern { symbol, .. } => self
                 .symbol_function_values
                 .get(symbol)
                 .copied()
@@ -134,7 +134,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                 .ok_or_else(|| {
                     BackendError::InvalidMir(format!("unknown MIR function target `{id:?}`"))
                 }),
-            CallTarget::Extern(symbol) => Ok(symbol.clone()),
+            CallTarget::Extern { symbol, .. } => Ok(symbol.clone()),
         }
     }
 
@@ -144,7 +144,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
     ) -> Result<bool, BackendError> {
         match target {
             CallTarget::Function(id) => self.function_id_uses_gc_hidden_param(*id),
-            CallTarget::Extern(_) => Ok(false),
+            CallTarget::Extern { .. } => Ok(false),
         }
     }
 
@@ -160,43 +160,6 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
                     else {
                         continue;
                     };
-                    if let Rvalue::Alloc {
-                        allocator_value,
-                        ty,
-                        ..
-                    } = value
-                    {
-                        if ty.uses_gc_managed_refs()
-                            || matches!(
-                                allocator_value,
-                                Operand::Const(Constant::Allocator(AllocatorKind::Gc))
-                            )
-                        {
-                            self.declare_gc_alloc_wrapper()?;
-                        }
-                        match allocator_value {
-                            Operand::Const(Constant::Allocator(AllocatorKind::C)) => {
-                                self.declare_libc_calloc()?;
-                            }
-                            Operand::Const(Constant::Allocator(AllocatorKind::Arena)) => {
-                                self.declare_runtime_arena_alloc_raw()?;
-                            }
-                            Operand::Const(Constant::Allocator(
-                                AllocatorKind::Stack | AllocatorKind::Gc,
-                            )) => {}
-                            _ => {
-                                self.declare_runtime_arena_alloc_raw()?;
-                                self.declare_libc_calloc()?;
-                            }
-                        }
-                    }
-                    if let Rvalue::Realloc { .. } = value {
-                        self.declare_gc_realloc_wrapper()?;
-                        self.declare_runtime_c_realloc_raw()?;
-                    }
-                    if let Rvalue::Free { .. } = value {
-                        self.declare_libc_free();
-                    }
                     if matches!(value, Rvalue::GcSpawn { .. }) {
                         self.declare_runtime_gc_spawn_thread();
                     }
@@ -295,7 +258,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         {
             self.configure_export_symbol(export, llvm_function)?;
         }
-        let requires_gc = function_requires_gc_statepoints(function) || function_uses_gc(function);
+        let requires_gc = function_requires_gc_statepoints(function);
         let has_inline_asm = function_contains_inline_asm(function);
         if self.module_uses_gc() || requires_gc {
             llvm_function.set_gc("statepoint-example");
@@ -437,29 +400,25 @@ fn function_contains_inline_asm(function: &ysa_mir::MirFunction) -> bool {
 }
 
 fn function_requires_gc_statepoints(function: &ysa_mir::MirFunction) -> bool {
-    function.return_type.uses_gc_managed_refs()
-        || function
-            .locals
-            .iter()
-            .any(|local| local.ty.uses_gc_managed_refs())
+    function.gc_enabled
         || function.blocks.iter().any(|block| {
             block.statements.iter().any(|statement| {
-                let value = match statement {
-                    Statement::Assign { value, .. } | Statement::Eval { value, .. } => value,
-                    Statement::Asm { .. } => return false,
-                };
-                value.result_type().uses_gc_managed_refs()
-                    || matches!(
-                        value,
-                        Rvalue::GcEnable { .. }
-                            | Rvalue::InitGc { .. }
-                            | Rvalue::GcSpawn { .. }
-                            | Rvalue::GcJoin { .. }
-                            | Rvalue::Call {
-                                safepoint: true,
-                                ..
-                            }
-                    )
+                matches!(
+                    statement,
+                    Statement::Assign {
+                        value: Rvalue::Call {
+                            safepoint: true,
+                            ..
+                        },
+                        ..
+                    } | Statement::Eval {
+                        value: Rvalue::Call {
+                            safepoint: true,
+                            ..
+                        },
+                        ..
+                    }
+                )
             })
         })
 }

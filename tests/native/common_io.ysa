@@ -1,9 +1,9 @@
 std :: @import("std")
 
 main :: proc() u8 {
-    alloc :: @createAlloc(.c_alloc)
     io :: std.io.sync()
-    buffer :: alloc.alloc(u8, 258)
+    buffer_array : mut [258]u8 = @splat([258]u8, 0)
+    buffer :: @sliceFromPtr(@ptrCast([*]mut u8, ^buffer_array[0]), 258)
     @memSet(buffer, 17)
     std.random.fill(io, buffer[1..257]) catch |_| { return 1 }
     match buffer[0] == 17 { true => {} false => { return 2 } }
@@ -44,6 +44,5 @@ main :: proc() u8 {
     match rejected { .err |err| => { match err { .invalid_argument => {} _ => { return 26 } } } .ok |_| => { return 27 } }
     append.close(io) catch |_| { return 28 }
     dir.remove_file(io, "positioned.bin") catch |_| { return 29 }
-    alloc.free(buffer)
     return 0
 }

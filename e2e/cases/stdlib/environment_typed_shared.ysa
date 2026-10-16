@@ -100,7 +100,6 @@ environment_worker :: proc(argument: ^mut u8) ^mut u8 {
 
 pub run :: proc(alloc: std.mem.Allocator) i32 {
     io_value :: std.io.sync()
-    state_alloc :: @createAlloc(.c_alloc)
     name :: "YSA_TYPED_ENVIRONMENT_TEST"
     inherited := std.env.get(io_value, alloc, "PATH") catch |_| {
     return 27
@@ -261,7 +260,8 @@ pub run :: proc(alloc: std.mem.Allocator) i32 {
     std.env.unset(io_value, "YSA_TYPED_ENVIRONMENT_CONCURRENT") catch |_| {
     return 30
 }
-    state : mut ^mut EnvironmentWorkerState = state_alloc.create(EnvironmentWorkerState)
+    state_storage :: alloc.alloc(EnvironmentWorkerState, 1) catch |_| { return 31 }
+    state : ^mut EnvironmentWorkerState = ^state_storage[0]
     state^ = EnvironmentWorkerState.{
     ready: @atomicInit(bool, false),
     start: @atomicInit(bool, false),
@@ -274,7 +274,7 @@ pub run :: proc(alloc: std.mem.Allocator) i32 {
         true => {
         }
         false => {
-            state_alloc.free(state)
+            alloc.free(EnvironmentWorkerState, state_storage)
             return 31
         }
     }
@@ -323,11 +323,11 @@ pub run :: proc(alloc: std.mem.Allocator) i32 {
     std.thread.join(io_value, std.thread.Handle.{
     id: handle,
 }) catch |_| {
-    state_alloc.free(state)
+    alloc.free(EnvironmentWorkerState, state_storage)
     return 32
 }
     failed :: @atomicLoad(^state^.failed, .acquire)
-    state_alloc.free(state)
+    alloc.free(EnvironmentWorkerState, state_storage)
     std.env.unset(io_value, "YSA_TYPED_ENVIRONMENT_CONCURRENT") catch |_| {
     return 33
 }

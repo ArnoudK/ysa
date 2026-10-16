@@ -1,0 +1,10 @@
+main :: proc() i32 {
+    for 0..<128 |iteration| {
+        storage : mut [131072]u8 = @splat([131072]u8, 0)
+        bytes :: @sliceFromPtr(@ptrCast([*]mut u8, ^storage[0]), 131072)
+        bytes[131071] = @truncate(u8, iteration)
+        @assert(bytes[0] == 0)
+        @assert(bytes[131071] == @truncate(u8, iteration))
+    }
+    return 0
+}

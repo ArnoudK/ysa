@@ -1,0 +1,32 @@
+Result :: comptime proc() type {
+    value : u8 = 250
+    step : u8 = 10
+    narrow :: value +| step
+    one : u64 = 1
+    high :: one bShl @intCast(u64, 63)
+    lower :: high - 1
+    highest :: lower + high
+    @assert(one bRotL highest == high)
+    return struct {
+        wide_limit :: highest
+        narrow_value :: proc() u8 { return narrow }
+        wide_value :: proc() u64 { return highest }
+    }
+}
+
+Computed :: Result()
+
+pub main :: proc() i32 {
+    narrow :: Result().narrow_value()
+    highest :: Result().wide_value()
+    @assert(narrow == 255)
+    @assert(highest > 9223372036854775807)
+    @assert(Computed.wide_limit == highest)
+    @assert(@truncate(u8, highest) == 255)
+    one : u64 = 1
+    @assert(highest +% one == 0)
+    @assert(highest +| one == highest)
+    high :: one bShl @intCast(u64, 63)
+    @assert(one bRotL highest == high)
+    return 0
+}

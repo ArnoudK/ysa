@@ -72,54 +72,6 @@ impl Diagnostic {
         )
     }
 
-    /// Creates a structured diagnostic for struct field stack allocated reference.
-    #[must_use]
-    /// Creates a structured diagnostic for struct field stack allocated reference.
-    pub fn struct_field_stack_allocated_reference(
-        allocator: impl Into<String>,
-        span: Option<Span>,
-    ) -> Self {
-        Self::from_kind(
-            Severity::Error,
-            DiagnosticKind::StructFieldStackAllocatedReference {
-                allocator: allocator.into(),
-            },
-            span,
-        )
-    }
-
-    /// Creates a structured diagnostic for proc return stack allocated reference.
-    #[must_use]
-    /// Creates a structured diagnostic for proc return stack allocated reference.
-    pub fn proc_return_stack_allocated_reference(
-        allocator: impl Into<String>,
-        span: Option<Span>,
-    ) -> Self {
-        Self::from_kind(
-            Severity::Error,
-            DiagnosticKind::ProcReturnStackAllocatedReference {
-                allocator: allocator.into(),
-            },
-            span,
-        )
-    }
-
-    /// Creates a structured diagnostic for proc param stack allocated reference.
-    #[must_use]
-    /// Creates a structured diagnostic for proc param stack allocated reference.
-    pub fn proc_param_stack_allocated_reference(
-        allocator: impl Into<String>,
-        span: Option<Span>,
-    ) -> Self {
-        Self::from_kind(
-            Severity::Error,
-            DiagnosticKind::ProcParamStackAllocatedReference {
-                allocator: allocator.into(),
-            },
-            span,
-        )
-    }
-
     /// Creates a structured diagnostic for expected proc head at index.
     #[must_use]
     /// Creates a structured diagnostic for expected proc head at index.

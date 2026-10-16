@@ -288,11 +288,21 @@ fn rejects_comptime_top_level_main_proc() {
 }
 #[test]
 fn comptime_type_calls_feed_elaboration_without_hidden_runtime_filtering() {
-    let source = r"
+    let source = r#"
             Make :: comptime proc(T: type) type {
                 return struct {
                     value: T,
                 }
+            }
+
+            Forward :: comptime proc(T: type) type {
+                chosen :: T
+                return Make(chosen)
+            }
+
+            unused :: comptime proc(value: i32) Make(i32) {
+                @compileError("collection must not execute value procedures")
+                return Make(i32).{ value: value }
             }
 
             main :: proc() i64 {
@@ -301,7 +311,7 @@ fn comptime_type_calls_feed_elaboration_without_hidden_runtime_filtering() {
                 }
                 return 1
             }
-        ";
+        "#;
 
     let parsed = parse(source);
     let module_key = ModuleKey::SourcePath("src/generated.ysa".to_string().into());
@@ -324,9 +334,9 @@ fn comptime_type_calls_feed_elaboration_without_hidden_runtime_filtering() {
         "{:?}",
         analyzed.diagnostics
     );
-    assert_eq!(analyzed.module.decls.len(), 3);
+    assert_eq!(analyzed.module.decls.len(), 5);
 
-    let Decl::Proc(main) = &analyzed.module.decls[1] else {
+    let Decl::Proc(main) = &analyzed.module.decls[3] else {
         panic!("expected main proc");
     };
     assert_eq!(main.body.statements.len(), 2);
@@ -335,7 +345,7 @@ fn comptime_type_calls_feed_elaboration_without_hidden_runtime_filtering() {
             .module
             .decls
             .iter()
-            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == "Make(i32)"))
+            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == r#"source:"src/generated.ysa"::Make(i32)"#))
     );
 }
 #[test]
@@ -368,50 +378,13 @@ fn comptime_proc_type_calls_accept_mixed_type_and_value_arguments() {
             .module
             .decls
             .iter()
-            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == "Array(i32, 4)"))
+            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == r#"source:"src/generated.ysa"::Array(i32, 4)"#))
     );
     let Decl::Proc(main) = &analyzed.module.decls[1] else {
         panic!("expected proc");
     };
     assert!(
-        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == "Array(i32, 4)")
-    );
-}
-#[test]
-fn comptime_proc_type_calls_accept_allocator_arguments() {
-    let source = r"
-            ArrayList :: comptime proc(T: type, A: Allocator) type {
-                return struct {
-                    items: []T,
-                    len: u64,
-                }
-            }
-
-            main :: proc(list: ArrayList(i32, .c_alloc)) u64 {
-                return list.len
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/generated.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-    assert!(
-        analyzed.module.decls.iter().any(
-            |decl| matches!(decl, Decl::Struct(item) if item.name == "ArrayList(i32, .c_alloc)")
-        )
-    );
-    let Decl::Proc(main) = &analyzed.module.decls[1] else {
-        panic!("expected proc");
-    };
-    assert!(
-        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == "ArrayList(i32, .c_alloc)")
+        matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == r#"source:"src/generated.ysa"::Array(i32, 4)"#)
     );
 }
 
@@ -473,7 +446,7 @@ fn comptime_assertion_reports_captured_condition_and_location() {
 }
 
 #[test]
-fn comptime_assertion_rejects_generated_declarations_without_registering_them() {
+fn comptime_assertion_rejects_generation_even_when_the_type_is_cached() {
     let source = "Generated :: comptime proc() type { return struct { value: i32 } }\nProbe :: comptime proc() bool { generated :: Generated() return true }\nCheck :: comptime proc() type { @assert(Probe()) return struct { value: i32 } }\nHolder :: struct { item: Check() }";
     let result = assertion_requests(source);
     let diagnostic = result
@@ -491,7 +464,10 @@ fn comptime_assertion_rejects_generated_declarations_without_registering_them() 
     );
     let span = diagnostic.span.required();
     assert_eq!(&source[span.start..span.end], "Probe()");
-    assert!(result.requests.is_empty(), "{:?}", result.requests);
+    assert_eq!(result.requests.len(), 1, "{:?}", result.requests);
+    assert!(
+        matches!(&result.requests[0], RegistrationRequest::Struct { head, .. } if head.name.as_str() == r#"source:"assert-comptime.ysa"::Generated()"#)
+    );
 
     let allowed = "Generated :: comptime proc() type { return struct { value: i32 } }\nCheck :: comptime proc() type { generated :: Generated() @assert(true) return generated }\nHolder :: struct { item: Check() }";
     let result = assertion_requests(allowed);

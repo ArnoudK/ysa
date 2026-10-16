@@ -1,6 +1,6 @@
 use super::{
-    ComptimeExprIr, ComptimeFrame, ComptimeValue, ComptimeVm, Diagnostic, Span, VmEffect,
-    display_comptime_value,
+    ComptimeExprIr, ComptimeFrame, ComptimeLoopSourceIr, ComptimeStmtIr, ComptimeValue, ComptimeVm,
+    Diagnostic, Span, VmEffect, VmExit, VmResult, display_comptime_value,
 };
 use std::fmt::Write;
 use ysa_diagnostics::SourceLocation;
@@ -24,10 +24,13 @@ fn collect_captures(
 ) -> Result<(), Span> {
     match expr {
         ComptimeExprIr::Field { base, .. }
-        | ComptimeExprIr::Neg(base)
+        | ComptimeExprIr::Neg(base, _)
         | ComptimeExprIr::Not(base)
-        | ComptimeExprIr::OptionSome(base, _) => collect_captures(base, captures)?,
-        ComptimeExprIr::Compare(lhs, _, rhs, _) | ComptimeExprIr::OrElse(lhs, rhs, _) => {
+        | ComptimeExprIr::OptionSome(base, _)
+        | ComptimeExprIr::Try(base, _) => collect_captures(base, captures)?,
+        ComptimeExprIr::Compare(lhs, _, rhs, _)
+        | ComptimeExprIr::Binary(lhs, _, rhs, _)
+        | ComptimeExprIr::OrElse(lhs, rhs, _) => {
             collect_captures(lhs, captures)?;
             collect_captures(rhs, captures)?;
         }
@@ -38,15 +41,21 @@ fn collect_captures(
                 collect_captures(value, captures)?;
             }
         }
-        ComptimeExprIr::StructValue(fields, _) => {
+        ComptimeExprIr::StructValue(_, fields, _) => {
             for (_, value) in fields {
                 collect_captures(value, captures)?;
             }
         }
-        ComptimeExprIr::Variant {
-            payload: Some(value),
-            ..
-        } => collect_captures(value, captures)?,
+        ComptimeExprIr::Variant { owner, payload, .. } => {
+            collect_captures(owner, captures)?;
+            if let Some(value) = payload {
+                collect_captures(value, captures)?;
+            }
+        }
+        ComptimeExprIr::Catch { value, block, .. } => {
+            collect_captures(value, captures)?;
+            collect_block_captures(block, captures)?;
+        }
         ComptimeExprIr::Assert { .. }
         | ComptimeExprIr::StructType { .. }
         | ComptimeExprIr::Type(_)
@@ -54,14 +63,56 @@ fn collect_captures(
         | ComptimeExprIr::Bool(_)
         | ComptimeExprIr::String(_)
         | ComptimeExprIr::OptionNone(_)
-        | ComptimeExprIr::Name(..)
-        | ComptimeExprIr::Variant { payload: None, .. } => {}
+        | ComptimeExprIr::Name(..) => {}
     }
     if let Some(span) = capture_span(expr) {
         if captures.len() == ASSERT_CAPTURE_LIMIT {
             return Err(span);
         }
         captures.push((span, None));
+    }
+    Ok(())
+}
+
+fn collect_block_captures(
+    block: &[ComptimeStmtIr],
+    captures: &mut Vec<(Span, Option<ComptimeValue>)>,
+) -> Result<(), Span> {
+    for statement in block {
+        match statement {
+            ComptimeStmtIr::Assign { value, .. }
+            | ComptimeStmtIr::Bind { value, .. }
+            | ComptimeStmtIr::Expr(value)
+            | ComptimeStmtIr::Give(value) => collect_captures(value, captures)?,
+            ComptimeStmtIr::Return(value) => {
+                if let Some(value) = value {
+                    collect_captures(value, captures)?;
+                }
+            }
+            ComptimeStmtIr::Defer { block, .. } => collect_block_captures(block, captures)?,
+            ComptimeStmtIr::Loop(statement) => {
+                match &statement.source {
+                    ComptimeLoopSourceIr::While(expr) | ComptimeLoopSourceIr::Values(expr) => {
+                        collect_captures(expr, captures)?;
+                    }
+                    ComptimeLoopSourceIr::Range { start, end, .. } => {
+                        collect_captures(start, captures)?;
+                        collect_captures(end, captures)?;
+                    }
+                }
+                collect_block_captures(&statement.body, captures)?;
+            }
+            ComptimeStmtIr::Break { .. } | ComptimeStmtIr::Continue { .. } => {}
+            ComptimeStmtIr::Match { value, arms, .. } => {
+                collect_captures(value, captures)?;
+                for arm in arms {
+                    if let Some((guard, _)) = &arm.guard {
+                        collect_captures(guard, captures)?;
+                    }
+                    collect_block_captures(&arm.block, captures)?;
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -73,9 +124,9 @@ impl ComptimeVm<'_, '_> {
         condition_span: Span,
         message: Option<&ComptimeExprIr>,
         span: Span,
-        frame: &ComptimeFrame,
+        frame: &mut ComptimeFrame,
         effects: &mut Vec<VmEffect>,
-    ) -> Option<ComptimeValue> {
+    ) -> VmResult<ComptimeValue> {
         let mut captures = Vec::new();
         if let Err(span) = collect_captures(condition, &mut captures) {
             self.diagnostics.push(
@@ -86,22 +137,25 @@ impl ComptimeVm<'_, '_> {
                 )
                 .with_source_path(frame.scope_module.display()),
             );
-            return None;
+            return Err(VmExit::Abort);
         }
         let instantiations = self.seen_instantiations.clone();
         let next_decl_id = *self.next_decl_id;
         let next_container_id = *self.next_container_id;
         let effect_count = effects.len();
         let previous = self.assertion_captures.replace(captures);
+        let previous_generation = std::mem::replace(&mut self.generated_declaration, false);
         let result = self.eval_expr(condition, frame, effects);
+        let generated_declaration = self.generated_declaration;
+        self.generated_declaration |= previous_generation;
         let captures = self.assertion_captures.take();
         self.assertion_captures = previous;
-        if effects.len() != effect_count {
+        if generated_declaration {
             *self.seen_instantiations = instantiations;
             *self.next_decl_id = next_decl_id;
             *self.next_container_id = next_container_id;
             effects.truncate(effect_count);
-            if result.is_some() {
+            if !matches!(result, Err(VmExit::Abort)) {
                 self.diagnostics.push(
                     Diagnostic::invalid_builtin_use(
                         "assert",
@@ -111,15 +165,16 @@ impl ComptimeVm<'_, '_> {
                     .with_source_path(frame.scope_module.display()),
                 );
             }
-            return None;
+            return Err(VmExit::Abort);
         }
         let Some(captures) = captures else {
             self.diagnostics.push(
                 Diagnostic::compile_error("assertion capture state is missing", Some(span))
                     .with_source_path(frame.scope_module.display()),
             );
-            return None;
+            return Err(VmExit::Abort);
         };
+        let value = result?;
         let message = match message {
             Some(message) => {
                 let ComptimeValue::String(message) = self.eval_expr(message, frame, effects)?
@@ -130,14 +185,14 @@ impl ComptimeVm<'_, '_> {
                             "a compile-time string message",
                             Some(span),
                         ));
-                    return None;
+                    return Err(VmExit::Abort);
                 };
                 Some(message)
             }
             None => None,
         };
-        match result? {
-            ComptimeValue::Bool(true) => Some(ComptimeValue::Unit),
+        match value {
+            ComptimeValue::Bool(true) => Ok(ComptimeValue::Unit),
             ComptimeValue::Bool(false) => {
                 let report = match self.assertion_report(
                     condition_span,
@@ -153,7 +208,7 @@ impl ComptimeVm<'_, '_> {
                     Diagnostic::compile_error(report, Some(span))
                         .with_source_path(frame.scope_module.display()),
                 );
-                None
+                Err(VmExit::Abort)
             }
             _ => {
                 self.diagnostics
@@ -162,7 +217,7 @@ impl ComptimeVm<'_, '_> {
                         "a boolean condition",
                         Some(span),
                     ));
-                None
+                Err(VmExit::Abort)
             }
         }
     }
@@ -289,8 +344,16 @@ fn format_capture(value: &ComptimeValue, depth: usize) -> String {
             result
         }
         ComptimeValue::OptionSome(value) => format!("Some({})", format_capture(value, depth + 1)),
-        ComptimeValue::ErrorOk(value) => format!("ok({})", format_capture(value, depth + 1)),
-        ComptimeValue::ErrorErr(value) => format!("error({})", format_capture(value, depth + 1)),
+        ComptimeValue::ErrorUnion {
+            is_error: false,
+            value,
+            ..
+        } => format!("ok({})", format_capture(value, depth + 1)),
+        ComptimeValue::ErrorUnion {
+            is_error: true,
+            value,
+            ..
+        } => format!("error({})", format_capture(value, depth + 1)),
         ComptimeValue::Variant {
             name,
             payload: Some(value),

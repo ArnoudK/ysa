@@ -333,8 +333,6 @@ fn line_column(source: &SourceFile, offset: usize) -> LineColumn {
 pub(crate) fn display_type(ty: &Type) -> String {
     match ty {
         Type::Type => "type".to_string(),
-        Type::Allocator => "RawAllocator".to_string(),
-        Type::Gc => "GC".to_string(),
         Type::Abi => "Abi".to_string(),
         Type::Link => "Link".to_string(),
         Type::LinkSet => "LinkSet".to_string(),
@@ -415,6 +413,47 @@ pub(crate) fn display_type(ty: &Type) -> String {
     }
 }
 
+/// Renders an `@extern` declaration with its GC, recursion, and callback options.
+fn display_extern_proc(
+    abi: ysa_sema::AbiKind,
+    gc_mode: ysa_sema::ExternGcMode,
+    contract: ysa_sema::RecursionContract,
+    callback_bindings: &[ysa_sema::ExternCallbackBinding],
+    symbol: &str,
+    ty: &ysa_sema::Type,
+) -> String {
+    let gc_suffix = match gc_mode {
+        ysa_sema::ExternGcMode::Safe => "",
+        ysa_sema::ExternGcMode::UnsafeBorrow => ", .gc_unsafe",
+    };
+    let contract_suffix = match contract {
+        ysa_sema::RecursionContract::Unknown => "",
+        ysa_sema::RecursionContract::NonRecursive => ", .non_recursive",
+    };
+    let callback_suffix = callback_bindings
+        .iter()
+        .map(|binding| match (&binding.mode, &binding.userdata_param) {
+            (ysa_sema::ExternCallbackMode::Borrowed, _) => {
+                format!(", @callbackBorrowed({:?})", binding.callback_param)
+            }
+            (ysa_sema::ExternCallbackMode::Retained, Some(userdata)) => {
+                format!(
+                    ", @callbackRetained({:?}, {userdata:?})",
+                    binding.callback_param
+                )
+            }
+            (ysa_sema::ExternCallbackMode::Retained, None) => {
+                format!(", @callbackRetained({:?})", binding.callback_param)
+            }
+        })
+        .collect::<String>();
+    format!(
+        "@extern({}, {symbol:?}, {}{gc_suffix}{contract_suffix}{callback_suffix})",
+        abi.display(),
+        display_type(ty)
+    )
+}
+
 pub(crate) fn display_value(value: &Value) -> String {
     match value {
         Value::Int(value) => value.to_string(),
@@ -449,7 +488,6 @@ pub(crate) fn display_value(value: &Value) -> String {
             Some(value) => format!(".{name}({})", display_value(value)),
             None => format!(".{name}"),
         },
-        Value::Allocator(value) => value.display().to_string(),
         Value::Null(ty) => format!("@null({})", display_type(ty)),
         Value::Abi(value) => value.display().to_string(),
         Value::MemoryOrder(value) => value.display().to_string(),
@@ -459,37 +497,19 @@ pub(crate) fn display_value(value: &Value) -> String {
         Value::ExternProc {
             abi,
             gc_mode,
+            contract,
             callback_bindings,
             symbol,
             ty,
-        } => {
-            let gc_suffix = match gc_mode {
-                ysa_sema::ExternGcMode::Safe => "",
-                ysa_sema::ExternGcMode::UnsafeBorrow => ", .gc_unsafe",
-            };
-            let callback_suffix = callback_bindings
-                .iter()
-                .map(|binding| match (&binding.mode, &binding.userdata_param) {
-                    (ysa_sema::ExternCallbackMode::Borrowed, _) => {
-                        format!(", @callbackBorrowed({:?})", binding.callback_param)
-                    }
-                    (ysa_sema::ExternCallbackMode::Retained, Some(userdata)) => format!(
-                        ", @callbackRetained({:?}, {userdata:?})",
-                        binding.callback_param
-                    ),
-                    (ysa_sema::ExternCallbackMode::Retained, None) => {
-                        format!(", @callbackRetained({:?})", binding.callback_param)
-                    }
-                })
-                .collect::<String>();
-            format!(
-                "@extern({}, {symbol:?}, {}{gc_suffix}{callback_suffix})",
-                abi.display(),
-                display_type(ty)
-            )
-        }
+        } => display_extern_proc(*abi, *gc_mode, *contract, callback_bindings, symbol, ty),
         Value::ExternGcMode(ysa_sema::ExternGcMode::Safe) => ".gc_safe".to_string(),
         Value::ExternGcMode(ysa_sema::ExternGcMode::UnsafeBorrow) => ".gc_unsafe".to_string(),
+        Value::RecursionContract(ysa_sema::RecursionContract::Unknown) => {
+            ".uncontracted".to_string()
+        }
+        Value::RecursionContract(ysa_sema::RecursionContract::NonRecursive) => {
+            ".non_recursive".to_string()
+        }
         Value::ExternCallbackBinding(binding) => match (&binding.mode, &binding.userdata_param) {
             (ysa_sema::ExternCallbackMode::Borrowed, _) => {
                 format!("@callbackBorrowed({:?})", binding.callback_param)

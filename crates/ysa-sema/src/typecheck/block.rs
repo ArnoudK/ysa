@@ -1,9 +1,9 @@
 use super::{
-    AllocatorKind, Analyzer, Binding, Block, BodyAnalysisCtx, Diagnostic, ForSource, ForStmt,
-    HashSet, MatchArm, MatchPattern, PatternCoverage, ScopeStack, Span, Stmt, Type, WhileStmt,
-    analyze_match_pattern, expr_is_place, expr_place_is_mutable, lower_type_in_scope_with_module,
-    module_type_contains_allocator, resolve_for_range_type, statement_guarantees_exit, syntax,
-    syntax_expr_span, syntax_type_span, type_mismatch_guidance, types_compatible_with_value,
+    Analyzer, Binding, Block, BodyAnalysisCtx, Diagnostic, ForSource, ForStmt, HashSet, MatchArm,
+    MatchPattern, PatternCoverage, ScopeStack, Span, Stmt, Type, WhileStmt, analyze_match_pattern,
+    expr_is_place, expr_place_is_mutable, lower_type_in_scope_with_module, resolve_for_range_type,
+    statement_guarantees_exit, syntax, syntax_expr_span, syntax_type_span, type_mismatch_guidance,
+    types_compatible_with_value,
 };
 use crate::{AsmDirection, AsmOperand, AsmStmt};
 
@@ -139,7 +139,7 @@ impl Analyzer {
             self.diagnostics
                 .push(Diagnostic::builtin_argument_expectation_mismatch(
                     "@atomic",
-                    "an integer, boolean, or non-GC pointer type",
+                    "an integer, boolean, or pointer type",
                     statement.ty.as_ref().map(syntax_type_span),
                 ));
         }
@@ -474,6 +474,7 @@ impl Analyzer {
             operands,
             clobbers: asm.clobbers.iter().map(|(name, _)| name.clone()).collect(),
             noreturn: asm.noreturn,
+            contract: asm.contract,
             span: asm.span,
         }))
     }
@@ -569,13 +570,6 @@ impl Analyzer {
     }
 
     fn validate_return_value(&mut self, expr: &super::Expr, ctx: &BodyAnalysisCtx<'_>) {
-        if module_type_contains_allocator(&expr.ty, AllocatorKind::Stack) {
-            self.diagnostics
-                .push(Diagnostic::return_stack_allocated_reference(
-                    AllocatorKind::Stack.display(),
-                    Some(expr.span),
-                ));
-        }
         self.diagnose_runtime_only_value_use(
             &expr.ty,
             expr.span,

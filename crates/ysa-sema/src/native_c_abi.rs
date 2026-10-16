@@ -257,62 +257,6 @@ where
     }
 }
 
-/// Returns whether an extern signature recursively exposes GC-managed storage.
-pub fn native_c_extern_proc_uses_gc<'a, F>(ty: &Type, lookup_fields: F) -> bool
-where
-    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
-{
-    let Type::Proc {
-        params,
-        return_type,
-        ..
-    } = ty
-    else {
-        return false;
-    };
-    params
-        .iter()
-        .any(|param| native_c_extern_type_uses_gc(&param.ty, lookup_fields))
-        || native_c_extern_type_uses_gc(return_type, lookup_fields)
-}
-
-fn native_c_extern_type_uses_gc<'a, F>(ty: &Type, lookup_fields: F) -> bool
-where
-    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
-{
-    match ty {
-        Type::Pointer {
-            pointee,
-            gc_managed,
-            ..
-        } => *gc_managed || native_c_extern_type_uses_gc(pointee, lookup_fields),
-        Type::Slice {
-            element,
-            gc_managed,
-            ..
-        }
-        | Type::UnknownArray {
-            element,
-            gc_managed,
-            ..
-        } => *gc_managed || native_c_extern_type_uses_gc(element, lookup_fields),
-        Type::FixedArray { element, .. } | Type::Option(element) => {
-            native_c_extern_type_uses_gc(element, lookup_fields)
-        }
-        Type::ErrorUnion { error, payload } => {
-            native_c_extern_type_uses_gc(error, lookup_fields)
-                || native_c_extern_type_uses_gc(payload, lookup_fields)
-        }
-        Type::Aggregate(aggregate) => lookup_fields(aggregate).is_none_or(|fields| {
-            fields
-                .iter()
-                .any(|field| native_c_extern_type_uses_gc(field, lookup_fields))
-        }),
-        Type::Proc { .. } => native_c_extern_proc_uses_gc(ty, lookup_fields),
-        _ => false,
-    }
-}
-
 /// Validates native C ABI support for one semantic type.
 ///
 /// # Errors

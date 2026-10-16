@@ -1,31 +1,28 @@
-mod allocation;
 mod assertion;
 mod atomic;
 mod calls;
 mod casts;
 mod gc_threads;
 mod locals;
+mod memory;
 mod protocol;
 mod rvalue;
 mod slices;
 mod value_types;
 mod variant;
 
-pub(crate) use allocation::display_type;
 pub(crate) use locals::{local_value, local_value_mut, set_local_value};
+pub(crate) use memory::display_type;
 use rvalue::eval_rvalue;
 pub(crate) use slices::eval_operand;
 use slices::runtime_value_matches_constant;
 use value_types::runtime_effective_type;
-use ysa_mir::{
-    BasicBlockId, FunctionId, FunctionLiveness, LocalId, MirFunction, MirModule, Statement,
-    Terminator,
-};
+use ysa_mir::{BasicBlockId, FunctionId, LocalId, MirFunction, MirModule, Statement, Terminator};
 use ysa_sema::ModuleKey;
 
 use crate::{
-    heap::{RuntimeLocals, RuntimeState},
     place::{AssignContext, assign_place, coerce_runtime_value, statement_span},
+    state::{RuntimeLocals, RuntimeState},
     types::{RuntimeError, RuntimeValue},
 };
 
@@ -65,12 +62,7 @@ pub fn run_main(module: &MirModule) -> Result<RuntimeValue, RuntimeError> {
             None,
         )
     })?;
-    let liveness = module
-        .functions
-        .iter()
-        .map(FunctionLiveness::analyze)
-        .collect();
-    let mut state = RuntimeState::new(liveness);
+    let mut state = RuntimeState::default();
     execute_function(module, FunctionId(function_index), Vec::new(), &mut state)
 }
 
@@ -96,7 +88,7 @@ fn execute_function(
         ModuleKey::Builtin(_) | ModuleKey::Synthetic(_) => module.source_path.as_deref(),
     };
     let locals = initialize_function_locals(module, function, args)?;
-    let frame = state.push_frame(locals, function.gc_enabled, function_id)?;
+    let frame = state.push_frame(locals, function_id)?;
     let mut current = BasicBlockId(0);
 
     let result = loop {
@@ -107,8 +99,7 @@ fn execute_function(
                 None,
             )
         })?;
-        for (statement_index, statement) in block.statements.iter().enumerate() {
-            state.set_statement_liveness(frame, current.0 as usize, statement_index)?;
+        for statement in &block.statements {
             if let Some(frame) = state.frame_mut(frame) {
                 frame.current_span = Some(statement_span(statement));
             }
@@ -158,7 +149,6 @@ fn execute_function(
             }
         }
 
-        state.set_terminator_liveness(frame, current.0 as usize)?;
         match &block.terminator {
             Terminator::Unreachable { source } => {
                 break Err(RuntimeError::message(
@@ -206,11 +196,7 @@ fn execute_function(
             }
         }
     };
-    if let Some(frame) = state.pop_frame(frame) {
-        for allocation in frame.allocations {
-            state.heap.free_allocation(allocation);
-        }
-    }
+    state.pop_frame(frame);
     result
 }
 

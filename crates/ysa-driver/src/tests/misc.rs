@@ -78,107 +78,6 @@ fn links_gc_runtime_for_gc_enabled_procs_without_allocations() {
     assert!(module_uses_alloc_runtime(&module));
 }
 #[test]
-fn links_alloc_runtime_for_realloc() {
-    let source = SourceInfo {
-        span: Span::new(0, 0),
-    };
-    let module = MirModule {
-        source_path: Some("demo.ysa".to_string()),
-        line_starts: vec![0],
-        structs: ysa_mir::MirStructTable::new(),
-        functions: vec![MirFunction {
-            name: "main".to_string(),
-            canonical_path: function_path("demo.ysa::main"),
-            source: None,
-            export: None,
-            gc_enabled: false,
-            param_count: 0,
-            locals: vec![],
-            blocks: vec![BasicBlock {
-                id: BasicBlockId(0),
-                statements: vec![Statement::Eval {
-                    source,
-                    value: Rvalue::Realloc {
-                        source,
-                        allocator_value: Operand::Const(Constant::Allocator(AllocatorKind::C)),
-                        ty: Type::Slice {
-                            element: Arc::new(Type::U8),
-                            zero_terminated: false,
-                            mutable: true,
-                            gc_managed: false,
-                            allocator: Some(AllocatorKind::C),
-                        },
-                        value: Operand::Const(Constant::Int(0)),
-                        count: Operand::Const(Constant::Int(2)),
-                    },
-                }],
-                terminator: Terminator::Return {
-                    source: None,
-                    value: Some(Operand::Const(Constant::Int(0))),
-                },
-            }],
-            return_type: Type::I32,
-        }],
-        global_asm: Vec::new(),
-    };
-
-    assert!(module_uses_alloc_runtime(&module));
-}
-#[test]
-fn links_alloc_runtime_for_runtime_allocator_values() {
-    let source = SourceInfo {
-        span: Span::new(0, 0),
-    };
-    let module = MirModule {
-        source_path: Some("demo.ysa".to_string()),
-        line_starts: vec![0],
-        structs: ysa_mir::MirStructTable::new(),
-        functions: vec![MirFunction {
-            name: "main".to_string(),
-            canonical_path: function_path("demo.ysa::main"),
-            source: None,
-            export: None,
-            gc_enabled: false,
-            param_count: 0,
-            locals: vec![ysa_mir::Local {
-                name: "alloc".to_string(),
-                definition_span: Some(Span::new(0, 0)),
-                ty: Type::Allocator,
-                mutable: false,
-            }],
-            blocks: vec![BasicBlock {
-                id: BasicBlockId(0),
-                statements: vec![Statement::Eval {
-                    source,
-                    value: Rvalue::Alloc {
-                        source,
-                        allocator_value: Operand::Copy(ysa_mir::Place {
-                            local: ysa_mir::LocalId(0),
-                            projections: ysa_mir::PlaceProjections::new(),
-                        }),
-                        ty: Type::Pointer {
-                            pointee: Arc::new(Type::U8),
-                            mutable: true,
-                            gc_managed: false,
-                            allocator: None,
-                        },
-                        element_ty: Type::U8,
-                        count: Operand::Const(Constant::Int(1)),
-                    },
-                }],
-                terminator: Terminator::Return {
-                    source: None,
-                    value: Some(Operand::Const(Constant::Int(0))),
-                },
-            }],
-            return_type: Type::I32,
-        }],
-        global_asm: Vec::new(),
-    };
-
-    assert!(module_uses_alloc_runtime(&module));
-}
-#[test]
 fn loads_nearest_project_runtime_config() {
     let temp_dir = unique_temp_dir("ysa-driver-config-test").required();
     let project_dir = temp_dir.join("project");
@@ -1192,14 +1091,13 @@ fn dynamic_protocol_object_dispatches_through_an_immutable_native_table() {
                     return self^.value
                 }
             }
-            main :: proc() i32 {
-                alloc :: @createAlloc(.c_alloc)
-                counter :: alloc.create(Counter)
-                counter^.value = 40
+            invoke :: proc(counter: ^mut Counter) i32 {
                 adder : AnyAdder = @protocol(Adder, counter)
-                result :: adder.add(2)
-                alloc.free(counter)
-                return result
+                return adder.add(2)
+            }
+            main :: proc() i32 {
+                counter : mut Counter = Counter.{ value: 40 }
+                return invoke(^counter)
             }
         ",
     )
@@ -1619,8 +1517,8 @@ fn try_error_path_runs_defer_before_propagating() {
                 }
 
                 main :: proc() i32 {
-                    alloc :: @createAlloc(.c_alloc)
-                    values :: alloc.alloc(i32, 1)
+                    values_storage : mut [1]i32 = @splat([1]i32, 0)
+                    values :: @sliceFromPtr(@ptrCast([*]mut i32, ^values_storage[0]), 1)
                     values[0] = 0
                     run(values) catch |err| {
                         return values[0]
@@ -1747,10 +1645,12 @@ fn builds_and_runs_imported_std_io_helper_cancellation() {
                 }
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    data :: alloc.alloc(u8, 3)
-                    out :: alloc.alloc(u8, 3)
-                    scratch :: alloc.alloc(u8, 3)
+                    data_storage : mut [3]u8 = @splat([3]u8, 0)
+                    data :: @sliceFromPtr(@ptrCast([*]mut u8, ^data_storage[0]), 3)
+                    out_storage : mut [3]u8 = @splat([3]u8, 0)
+                    out :: @sliceFromPtr(@ptrCast([*]mut u8, ^out_storage[0]), 3)
+                    scratch_storage : mut [3]u8 = @splat([3]u8, 0)
+                    scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^scratch_storage[0]), 3)
                     backing :: std.mem.CBytesAllocator.{}
                     io_value : std.io.Io = std.io.Io.{
                         mode: std.io.Mode.sync{},
@@ -1844,8 +1744,8 @@ fn builds_and_runs_imported_std_file_stat_flags_and_errors() {
                 std :: @import("std")
 
                 main :: proc() u8 {{
-                    alloc :: @createAlloc(.c_alloc)
-                    data :: alloc.alloc(u8, 4)
+                    data_storage : mut [4]u8 = @splat([4]u8, 0)
+                    data :: @sliceFromPtr(@ptrCast([*]mut u8, ^data_storage[0]), 4)
                     data[0] = 1
                     data[1] = 2
                     data[2] = 3
@@ -2024,10 +1924,12 @@ fn builds_and_runs_imported_std_file_directory_iteration() {
                 }}
 
                 main :: proc() u8 {{
-                    alloc :: @createAlloc(.c_alloc)
-                    buffer :: alloc.alloc(u8, 512)
-                    scratch :: alloc.alloc(u8, 64)
-                    tiny_scratch :: alloc.alloc(u8, 1)
+                    buffer_storage : mut [512]u8 = @splat([512]u8, 0)
+                    buffer :: @sliceFromPtr(@ptrCast([*]mut u8, ^buffer_storage[0]), 512)
+                    scratch_storage : mut [64]u8 = @splat([64]u8, 0)
+                    scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^scratch_storage[0]), 64)
+                    tiny_scratch_storage : mut [1]u8 = @splat([1]u8, 0)
+                    tiny_scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^tiny_scratch_storage[0]), 1)
                     io_value :: std.io.sync()
                     cwd : mut std.file.Dir = std.file.cwd()
                     dir : mut std.file.Dir = cwd.open_dir(io_value, "{}") catch |err| {{
@@ -2167,14 +2069,15 @@ fn builds_and_runs_kernel_direct_allocation() {
                     @assert(mapped[1] == 17)
                     @assert(mapped[4] == 0)
                     mmap_alloc.free(mapped, 1)
-                    alloc :: @createAlloc(.c_alloc)
-                    scratch := alloc.alloc(u8, 8192)
+                    alloc :: mmap_alloc.allocator()
+                    scratch : mut []mut u8 = alloc.alloc(u8, 8192) catch |_| { return 1 }
                     scratch[0] = 91
-                    scratch = alloc.realloc(scratch, 1)
+                    scratch = alloc.realloc(u8, scratch, 1) catch |_| { alloc.free(u8, scratch) return 1 }
                     match scratch[0] == 91 {
                         true => {}
                         false => { return 4 }
                     }
+                    alloc.free(u8, scratch)
                     out : mut std.buffer.Buffer = std.buffer.init()
                     values : mut std.vec.Vec(u64) = std.vec.Vec(u64).init()
                     index : u64 = 0
@@ -2251,7 +2154,6 @@ fn builds_and_runs_kernel_direct_threaded_io() {
                         true => {}
                         false => { return 4 }
                     }
-                    alloc :: @createAlloc(.c_alloc)
                     backing :: std.platform.linux.memory.MmapBytesAllocator.{}
                     io_value :: std.io.threaded(backing.allocator())
                     future : mut std.io.Future(u8) = std.io.concurrent_value(io_value, u8, produce) catch |err| {
@@ -2353,7 +2255,6 @@ fn builds_and_runs_kernel_direct_tcp_echo() {
                 net :: std.net
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
                     io_value :: std.io.sync()
                     listener : mut net.TcpListener = net.listen_tcp(io_value, net.loopback_ipv4, 0, 4) catch {
                         return 1
@@ -2378,7 +2279,8 @@ fn builds_and_runs_kernel_direct_tcp_echo() {
                         true => {}
                         false => { return 6 }
                     }
-                    scratch : []mut u8 = alloc.alloc(u8, 64)
+                    scratch_storage : mut [64]u8 = @splat([64]u8, 0)
+                    scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^scratch_storage[0]), 64)
                     received : u64 = accepted.read(io_value, scratch) catch {
                         return 7
                     }
@@ -2646,7 +2548,6 @@ fn builds_and_runs_kernel_direct_main_with_arguments() {
                 format :: std.format
 
                 main :: proc(arguments: []string) u8 {
-                    alloc :: @createAlloc(.c_alloc)
                     backing :: std.platform.linux.memory.MmapBytesAllocator.{}
                     out : mut std.buffer.Buffer = std.buffer.init()
                     format.append_u64(^out, backing.allocator(), @intCast(u64, arguments.len)) catch |_| { return 1 }

@@ -36,9 +36,9 @@ fn main() -> io::Result<()> {
 }
 
 fn hash_llvm_installation(hash: &mut u64) -> io::Result<()> {
-    println!("cargo::rerun-if-env-changed=LLVM_SYS_221_PREFIX");
+    println!("cargo::rerun-if-env-changed=LLVM_SYS_231_PREFIX");
     println!("cargo::rerun-if-env-changed=PATH");
-    let llvm_config = env::var_os("LLVM_SYS_221_PREFIX").map_or_else(
+    let llvm_config = env::var_os("LLVM_SYS_231_PREFIX").map_or_else(
         || PathBuf::from("llvm-config"),
         |prefix| PathBuf::from(prefix).join("bin/llvm-config"),
     );

@@ -1,12 +1,13 @@
 std :: @import("std")
 
 main :: proc() u8 {
-    alloc :: @createAlloc(.c_alloc)
-    out :: alloc.alloc(u8, 3)
+    out_array : mut [3]u8 = @splat([3]u8, 0)
+    out :: @sliceFromPtr(@ptrCast([*]mut u8, ^out_array[0]), 3)
     out[0] = 10
     out[1] = 20
     out[2] = 30
-    input :: alloc.alloc(u8, 3)
+    input_array : mut [3]u8 = @splat([3]u8, 0)
+    input :: @sliceFromPtr(@ptrCast([*]mut u8, ^input_array[0]), 3)
     io_value :: std.io.sync()
     dir : mut std.file.Dir = std.file.cwd()
     created : mut std.file.File = dir.create(io_value, "ysa-windows-file.txt", std.file.create_write_truncate()) catch |err| {

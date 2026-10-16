@@ -1,0 +1,34 @@
+Reader :: protocol { read :: proc(self: ^Self) i32 }
+AnyReader :: @protocol(Reader)
+State :: struct {
+    value: i32,
+    read :: proc(self: ^State) i32 { return self^.value }
+}
+Callbacks :: struct { identity: proc(value: i32) i32, captured: proc() i32 }
+
+identity :: proc(value: i32) i32 { return value }
+read_environment :: proc(environment: ^State) i32 { return environment^.value }
+make_callbacks :: proc(environment: ^State) Callbacks {
+    return Callbacks.{identity: identity, captured: @closure(read_environment, environment)}
+}
+erase :: proc(environment: ^State) AnyReader { return @protocol(Reader, environment) }
+forward :: proc(callback: proc(value: i32) i32) proc(value: i32) i32 { return callback }
+invoke :: proc(callback: proc(value: i32) i32, value: i32) i32 { return callback(value) }
+
+pub main :: proc() i32 {
+    state :: State.{value: 42}
+    callbacks :: make_callbacks(^state)
+    callback :: forward(callbacks.identity)
+    reader :: erase(^state)
+    @assert(invoke(callback, 42) == 42)
+    @assert(callbacks.captured() == 42)
+    @assert(reader.read() == 42)
+    table : mut [2]proc(value: i32) i32 = [identity, identity]
+    table[1] = callback
+    @assert(invoke(table[1], 42) == 42)
+    captured_table :: @splat([2]proc() i32, callbacks.captured)
+    @assert(captured_table[0]() == 42)
+    readers :: [reader, reader]
+    @assert(readers[1].read() == 42)
+    return 0
+}

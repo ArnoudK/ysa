@@ -11,9 +11,10 @@ fn builds_and_runs_imported_std_io_buffer_reader() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    src :: alloc.alloc(u8, 3)
-                    dst :: alloc.alloc(u8, 2)
+                    src_storage : mut [3]u8 = @splat([3]u8, 0)
+                    src :: @sliceFromPtr(@ptrCast([*]mut u8, ^src_storage[0]), 3)
+                    dst_storage : mut [2]u8 = @splat([2]u8, 0)
+                    dst :: @sliceFromPtr(@ptrCast([*]mut u8, ^dst_storage[0]), 2)
                     src[0] = 4
                     src[1] = 5
                     src[2] = 9
@@ -63,9 +64,10 @@ fn builds_and_runs_imported_std_io_buffer_writer() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    src :: alloc.alloc(u8, 3)
-                    dst :: alloc.alloc(u8, 2)
+                    src_storage : mut [3]u8 = @splat([3]u8, 0)
+                    src :: @sliceFromPtr(@ptrCast([*]mut u8, ^src_storage[0]), 3)
+                    dst_storage : mut [2]u8 = @splat([2]u8, 0)
+                    dst :: @sliceFromPtr(@ptrCast([*]mut u8, ^dst_storage[0]), 2)
                     src[0] = 6
                     src[1] = 7
                     src[2] = 9
@@ -115,10 +117,12 @@ fn builds_and_runs_imported_std_io_buffered_reader_adapter() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    src :: alloc.alloc(u8, 4)
-                    scratch :: alloc.alloc(u8, 2)
-                    dst :: alloc.alloc(u8, 4)
+                    src_storage : mut [4]u8 = @splat([4]u8, 0)
+                    src :: @sliceFromPtr(@ptrCast([*]mut u8, ^src_storage[0]), 4)
+                    scratch_storage : mut [2]u8 = @splat([2]u8, 0)
+                    scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^scratch_storage[0]), 2)
+                    dst_storage : mut [4]u8 = @splat([4]u8, 0)
+                    dst :: @sliceFromPtr(@ptrCast([*]mut u8, ^dst_storage[0]), 4)
                     src[0] = 2
                     src[1] = 3
                     src[2] = 5
@@ -177,10 +181,12 @@ fn builds_and_runs_imported_std_io_buffered_writer_adapter() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    src :: alloc.alloc(u8, 5)
-                    scratch :: alloc.alloc(u8, 2)
-                    dst :: alloc.alloc(u8, 5)
+                    src_storage : mut [5]u8 = @splat([5]u8, 0)
+                    src :: @sliceFromPtr(@ptrCast([*]mut u8, ^src_storage[0]), 5)
+                    scratch_storage : mut [2]u8 = @splat([2]u8, 0)
+                    scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^scratch_storage[0]), 2)
+                    dst_storage : mut [5]u8 = @splat([5]u8, 0)
+                    dst :: @sliceFromPtr(@ptrCast([*]mut u8, ^dst_storage[0]), 5)
                     src[0] = 1
                     src[1] = 2
                     src[2] = 3
@@ -256,10 +262,12 @@ fn buffered_writer_preserves_short_writes() {
                 }
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    src :: alloc.alloc(u8, 5)
-                    scratch :: alloc.alloc(u8, 2)
-                    dst :: alloc.alloc(u8, 5)
+                    src_storage : mut [5]u8 = @splat([5]u8, 0)
+                    src :: @sliceFromPtr(@ptrCast([*]mut u8, ^src_storage[0]), 5)
+                    scratch_storage : mut [2]u8 = @splat([2]u8, 0)
+                    scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^scratch_storage[0]), 2)
+                    dst_storage : mut [5]u8 = @splat([5]u8, 0)
+                    dst :: @sliceFromPtr(@ptrCast([*]mut u8, ^dst_storage[0]), 5)
                     src[0] = 1
                     src[1] = 2
                     src[2] = 3
@@ -343,10 +351,10 @@ fn io_helpers_reject_invalid_protocol_progress() {
                 }
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
                     io_value :: std.io.sync()
                     reader : mut BadReader = BadReader.{}
-                    out :: alloc.alloc(u8, 1)
+                    out_storage : mut [1]u8 = @splat([1]u8, 0)
+                    out :: @sliceFromPtr(@ptrCast([*]mut u8, ^out_storage[0]), 1)
                     match rejects_bad_count(io_value, ^reader, out) {
                         true => {}
                         false => { return 1 }
@@ -389,9 +397,10 @@ fn builds_and_runs_imported_std_io_read_exact() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    src :: alloc.alloc(u8, 3)
-                    dst :: alloc.alloc(u8, 3)
+                    src_storage : mut [3]u8 = @splat([3]u8, 0)
+                    src :: @sliceFromPtr(@ptrCast([*]mut u8, ^src_storage[0]), 3)
+                    dst_storage : mut [3]u8 = @splat([3]u8, 0)
+                    dst :: @sliceFromPtr(@ptrCast([*]mut u8, ^dst_storage[0]), 3)
                     src[0] = 2
                     src[1] = 3
                     src[2] = 4
@@ -435,9 +444,10 @@ fn builds_and_runs_imported_std_io_write_exact() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    src :: alloc.alloc(u8, 3)
-                    dst :: alloc.alloc(u8, 3)
+                    src_storage : mut [3]u8 = @splat([3]u8, 0)
+                    src :: @sliceFromPtr(@ptrCast([*]mut u8, ^src_storage[0]), 3)
+                    dst_storage : mut [3]u8 = @splat([3]u8, 0)
+                    dst :: @sliceFromPtr(@ptrCast([*]mut u8, ^dst_storage[0]), 3)
                     src[0] = 5
                     src[1] = 6
                     src[2] = 7
@@ -481,8 +491,8 @@ fn builds_and_runs_imported_std_io_flush_protocol() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    dst :: alloc.alloc(u8, 1)
+                    dst_storage : mut [1]u8 = @splat([1]u8, 0)
+                    dst :: @sliceFromPtr(@ptrCast([*]mut u8, ^dst_storage[0]), 1)
                     io_value :: std.io.sync()
                     writer : mut std.io.buffers.BufferWriter = std.io.buffer_writer(dst)
                     std.io.transfers.flush(std.io.buffers.BufferWriter, io_value, ^writer) catch |err| {
@@ -522,10 +532,12 @@ fn builds_and_runs_imported_std_io_copy() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    src :: alloc.alloc(u8, 5)
-                    dst :: alloc.alloc(u8, 5)
-                    scratch :: alloc.alloc(u8, 2)
+                    src_storage : mut [5]u8 = @splat([5]u8, 0)
+                    src :: @sliceFromPtr(@ptrCast([*]mut u8, ^src_storage[0]), 5)
+                    dst_storage : mut [5]u8 = @splat([5]u8, 0)
+                    dst :: @sliceFromPtr(@ptrCast([*]mut u8, ^dst_storage[0]), 5)
+                    scratch_storage : mut [2]u8 = @splat([2]u8, 0)
+                    scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^scratch_storage[0]), 2)
                     src[0] = 1
                     src[1] = 2
                     src[2] = 3
@@ -578,9 +590,10 @@ fn builds_and_runs_imported_std_io_discard() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    src :: alloc.alloc(u8, 4)
-                    scratch :: alloc.alloc(u8, 3)
+                    src_storage : mut [4]u8 = @splat([4]u8, 0)
+                    src :: @sliceFromPtr(@ptrCast([*]mut u8, ^src_storage[0]), 4)
+                    scratch_storage : mut [3]u8 = @splat([3]u8, 0)
+                    scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^scratch_storage[0]), 3)
                     src[0] = 9
                     src[1] = 8
                     src[2] = 7
@@ -631,8 +644,8 @@ fn builds_and_runs_imported_std_io_read_all_alloc() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    src :: alloc.alloc(u8, 5)
+                    src_storage : mut [5]u8 = @splat([5]u8, 0)
+                    src :: @sliceFromPtr(@ptrCast([*]mut u8, ^src_storage[0]), 5)
                     src[0] = 2
                     src[1] = 4
                     src[2] = 6
@@ -685,8 +698,8 @@ fn builds_and_runs_imported_std_io_limit_helpers() {
                 std :: @import("std")
 
                 main :: proc() u8 {
-                    alloc :: @createAlloc(.c_alloc)
-                    bytes :: alloc.alloc(u8, 5)
+                    bytes_storage : mut [5]u8 = @splat([5]u8, 0)
+                    bytes :: @sliceFromPtr(@ptrCast([*]mut u8, ^bytes_storage[0]), 5)
                     bytes[0] = 1
                     bytes[1] = 2
                     bytes[2] = 3

@@ -86,6 +86,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 ty, lhs, op, rhs, ..
             } => self.lower_compare(ty, *op, lhs, rhs),
             Rvalue::AggregateStruct { ty, fields, .. } => self.lower_aggregate(ty, fields),
+            Rvalue::ArraySplat { .. } => Err(BackendError::InvalidMir(
+                "array splat requires destination storage".into(),
+            )),
             Rvalue::Variant {
                 ty,
                 variant_index,
@@ -103,28 +106,9 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             Rvalue::GcEnable { .. } => Err(BackendError::InvalidMir(
                 "GC enable cannot appear in a value position".to_string(),
             )),
-            Rvalue::InitGc { ty, .. } => self.lower_gc_allocator_value(ty),
+            Rvalue::InitGc { ty, .. } => self.lower_gc_value(ty),
             Rvalue::GcSpawn { .. } | Rvalue::GcJoin { .. } => self.lower_gc_thread_rvalue(rvalue),
-            Rvalue::Realloc {
-                allocator_value,
-                ty,
-                value,
-                count,
-                ..
-            } => self.lower_realloc(allocator_value, ty, value, count),
-            Rvalue::Free {
-                allocator_value,
-                value,
-                ..
-            } => self.lower_free(allocator_value, value),
             Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => self.lower_memory_rvalue(rvalue),
-            Rvalue::Alloc {
-                allocator_value,
-                ty,
-                element_ty,
-                count,
-                ..
-            } => self.lower_alloc(allocator_value, ty, element_ty, count),
             Rvalue::Call {
                 source,
                 ty,
@@ -835,12 +819,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 })
                 .collect::<Result<Vec<BasicMetadataValueEnum<'ctx>>, _>>()?;
             if self.module.call_target_uses_gc_hidden_param(callee)? {
-                let gc_allocator = self.gc_allocator.ok_or_else(|| {
+                let gc_context = self.gc_context.ok_or_else(|| {
                     BackendError::InvalidMir(format!(
                         "call to `{callee_symbol}` requires a hidden GC allocator param"
                     ))
                 })?;
-                llvm_args.push(gc_allocator.into());
+                llvm_args.push(gc_context.into());
             }
             return Ok(llvm_args);
         }
@@ -903,14 +887,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .map(Into::into)
     }
 
-    fn lower_gc_allocator_value(&self, ty: &Type) -> Result<BasicValueEnum<'ctx>, BackendError> {
-        let gc_allocator = self.gc_allocator.ok_or_else(|| {
-            BackendError::InvalidMir("GC init requires a hidden allocator param".to_string())
+    fn lower_gc_value(&self, ty: &Type) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let gc_context = self.gc_context.ok_or_else(|| {
+            BackendError::InvalidMir("GC init requires a hidden collector parameter".to_string())
         })?;
-        let allocator_ty = self.module.lower_basic_type(ty)?.into_struct_type();
+        let gc_ty = self.module.lower_basic_type(ty)?.into_struct_type();
         let value = self
             .builder
-            .build_insert_value(allocator_ty.get_undef(), gc_allocator, 0, "gc_state")
+            .build_insert_value(gc_ty.get_undef(), gc_context, 0, "gc_state")
             .map_err(|error| BackendError::Llvm(error.to_string()))?
             .into_struct_value();
         Ok(value.into())

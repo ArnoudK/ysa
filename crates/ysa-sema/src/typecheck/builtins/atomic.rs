@@ -47,7 +47,7 @@ pub(crate) fn evaluate_atomic_init(
     if !atomic_value_type_supported(inner) {
         atomic_expectation(
             "@atomicInit",
-            "an integer, boolean, or non-GC pointer type",
+            "an integer, boolean, or pointer type",
             &args[0],
             diagnostics,
         );

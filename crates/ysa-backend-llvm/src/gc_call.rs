@@ -77,19 +77,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         let result_type = function.get_type().get_return_type().ok_or_else(|| {
             BackendError::InvalidMir("GC aggregate call has no return type".into())
         })?;
-        let entry = self.llvm_function.get_first_basic_block().ok_or_else(|| {
-            BackendError::InvalidMir("GC aggregate caller has no entry block".into())
-        })?;
-        let storage_builder = self.context().create_builder();
-        if let Some(first) = entry.get_first_instruction() {
-            storage_builder.position_before(&first);
-        } else {
-            storage_builder.position_at_end(entry);
-        }
-        // One result slot per call site, including calls inside loops.
-        let output = storage_builder
-            .build_alloca(result_type, "gc_call_result")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let output = self.entry_alloca(result_type, "gc_call_result")?;
         arguments.push(output.into());
         let adapter = self.module.gc_result_adapter(function)?;
         let call = self

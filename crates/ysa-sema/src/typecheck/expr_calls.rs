@@ -2,8 +2,7 @@
 use super::expr::unknown_expr;
 use super::{
     Analyzer, Expr, ExprAnalysisCtx, ExprKind, ParamMode, ProcHead, ScopeStack, Type, Value,
-    allocator_kind_for_member, evaluate_builtin_call, find_called_proc_head, proc_value_type,
-    resolve_direct_call,
+    evaluate_builtin_call, find_called_proc_head, proc_value_type, resolve_direct_call,
 };
 use std::sync::Arc;
 use ysa_diagnostics::Diagnostic;
@@ -129,6 +128,7 @@ impl Analyzer {
                             | syntax::BuiltinKind::PtrCast
                             | syntax::BuiltinKind::Null
                             | syntax::BuiltinKind::AtomicInit
+                            | syntax::BuiltinKind::Splat
                             | syntax::BuiltinKind::SizeOf
                             | syntax::BuiltinKind::TypeTrace
                             | syntax::BuiltinKind::AlignOf
@@ -150,24 +150,6 @@ impl Analyzer {
         {
             return expr;
         }
-        if index == 0
-            && matches!(
-                callee.kind,
-                ExprKind::Builtin(syntax::BuiltinKind::CreateAlloc)
-            )
-            && let syntax::ExprSyntax::InferredMember(member) = syntax
-            && let Some(allocator) = allocator_kind_for_member(&member.name)
-        {
-            let expr_id = self.alloc_expr_id();
-            return self.finish_expr(Expr {
-                expr_id,
-                span: member.span,
-                kind: ExprKind::InferredMember(member.name.clone()),
-                ty: Type::Allocator,
-                const_value: Some(Value::Allocator(allocator)),
-                resolved_to: None,
-            });
-        }
         self.analyze_expr(syntax, ctx, env)
     }
 
@@ -178,6 +160,13 @@ impl Analyzer {
         args: &mut [Expr],
         proc: Option<&ProcHead>,
     ) {
+        if matches!(callee.kind, ExprKind::Builtin(syntax::BuiltinKind::Splat))
+            && let [array, value] = args
+            && let Some(Value::Type(Type::FixedArray { element, .. })) = &array.const_value
+        {
+            let expr = std::mem::replace(value, unknown_expr(expr_id, value.span));
+            *value = self.contextualize_expr_type(expr, element);
+        }
         if let Some(proc) = proc {
             for (arg, param) in args.iter_mut().zip(&proc.params) {
                 let expr = std::mem::replace(arg, unknown_expr(expr_id, arg.span));
@@ -185,9 +174,7 @@ impl Analyzer {
             }
         } else if let Some(Type::Proc { params, .. }) = proc_value_type(callee) {
             if let Some(Value::ExternProc {
-                gc_mode,
-                callback_bindings,
-                ..
+                callback_bindings, ..
             }) = callee.const_value.as_ref()
             {
                 self.diagnose_capturing_c_callbacks(args, params);
@@ -195,7 +182,6 @@ impl Analyzer {
                     args,
                     params,
                     callback_bindings,
-                    *gc_mode,
                     &mut self.diagnostics,
                 );
             }

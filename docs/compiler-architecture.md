@@ -61,8 +61,48 @@ Separate modules handle type syntax, type paths and aliases, procedure headers,
 module orchestration, declaration checks, and body analysis.
 
 The compile-time interpreter lives in `ysa-sema/src/comptime/vm/`.
-Its modules separate execution, expression evaluation, builtins, value operations,
-type evaluation, and generated declarations.
+Its modules separate calls, lexical control flow and cleanup, loop execution,
+constant evaluation, expression evaluation, builtins, value operations, type
+evaluation, and generated
+declarations. Constants use the same expression evaluator as procedure bodies,
+in their declaring scope. Cyclic constant references produce located diagnostics.
+Tag values retain resolved declaration identity through semantic and compile-time
+evaluation. Error-union wrapping uses that identity rather than the tag's name.
+Error unions retain their complete types for reassignment and nested payloads.
+Expression and statement evaluation carry explicit return, `give`, and compiler
+failure outcomes. Only language exits unwind cleanup. Calls from type expressions
+and value expressions use one evaluator. Generated definitions are cached with
+their field types; assertion rollback restores this cache along with registrations.
+The registration collector uses the shared syntax visitor and tracks lexical
+bindings. It collects concrete type calls in all procedure signatures and bodies.
+Calls that depend on procedure-local values wait for specialization or execution.
+A shared loop executor handles conditions, integer ranges, and slice captures.
+Loop exits carry their labels through the same cleanup path as returns and `give`.
+Iterations commit changes to enclosing bindings and discard iteration-local names.
+Local generated-type identities include the complete factory namespace and nested
+iteration path. Factories with the same procedure and local binding names retain
+separate field types. Later iterations retain their own field types.
+The environment module associates source constants and procedures with declaration
+headers and resolves lexical callees. The type-export module publishes local
+structs and module aliases. Type and value calls share path and provenance helpers.
+The shared generated-name formatter qualifies every factory by origin module,
+including its kind. Local calls and imported calls use the same name. Generic
+signatures retain this name through specialization. Import aliases do not affect
+identity. Published declarations have caller-owned paths; their nominal
+identities retain the factory's origin.
+Generic substitution changes argument identifiers only. It preserves quoted
+module paths and string arguments.
+Source operators lower through one shared operator map. Constant folding, the
+compile-time interpreter, and the MIR interpreter share integer arithmetic,
+comparison, and conversion rules. Compile-time integer values retain semantic
+types through aggregate fields and tag payloads. Generated integer expressions
+preserve the type and full unsigned range through ordinary checked syntax.
+Struct expressions capture local values in member syntax during evaluation,
+before the factory's lexical scope is unwound. Registration uses that captured
+syntax without repeating substitution.
+Imported parser diagnostics remain part of header and body query results.
+The VM shares its iteration budget across nested loops and calls. A call-depth
+limit prevents recursive procedures from exhausting the host stack.
 
 MIR lowering lives in `ysa-mir/src/lower/`.
 Input collection, constant operands, aggregate layouts, and GC inference have separate modules.
@@ -118,19 +158,36 @@ Source edits, imported code, target changes, and test selection invalidate depen
 Each procedure has direct effect sites, resolved calls, and a transitive effect set.
 Effects include allocation, deallocation, collection, writes through references,
 volatile reads, synchronization, threads, and assertion failures.
-Native calls, unresolved procedure pointers, dynamic dispatch, and inline assembly
+Callable target analysis follows named procedures, closures, and protocol tables
+through by-value assignments, struct fields, fixed arrays, arguments, and returns. It merges
+assignments across reachable branches and loops before computing effects.
+Resolved indirect calls contribute ordinary call edges and source witnesses.
+Known native callback arguments also add call edges. Callback lifetime contracts
+do not prove a separate call stack, so callback edges can contribute recursion.
+Native calls, unresolved procedure pointers and protocol tables, and inline assembly
 retain explicit unknown effects. Global assembly has a separate unknown flag.
+A trusted `.non_recursive` contract does not change these unknown effects.
+Each procedure also records the boundaries that leave recursion unproven, with a
+cause for each. A trusted contract omits its boundary from that list.
 The analysis does not infer effects from procedure or allocator names.
 Runtime assertion diagnostics use these summaries to reject effects within a
 condition or any resolved callee. Unknown call targets also fail this check.
 The compile-time VM has no external I/O or shared mutable YSA values. It
 rejects generated declarations in assertion conditions and rolls back their
-registration state before reporting the error.
+registration state before reporting the error. Cached type generation has the
+same assertion effect as a new declaration.
 
-Known stack allocation remains separate from dynamic allocation.
-A runtime-selected allocator contributes every possible backing strategy.
-Bounds on stack requests still need proof. Local array updates do not count
-as writes through references. The analysis excludes unreachable control-flow blocks.
+Allocator operations use ordinary calls and the same target analysis.
+Fixed arrays share one element target set, including nested arrays and splats.
+Reads and writes merge all element targets, even for constant indices.
+The analysis does not allocate one entry per array element.
+Native effects still need external contracts. Dereferenced, slice-backed, or aliased
+callable storage remains unknown. Exported and externally exposed callable
+inputs also remain unknown. The analysis does not track reference aliases or
+exclude assignments based on their order within a reachable procedure. GC construction contributes
+allocation and collection effects. Bounds on stack storage still need proof.
+Local array updates do not count as writes through references. The analysis
+excludes unreachable control-flow blocks.
 
 Resolved worker entries propagate effects across thread boundaries.
 Synchronous call cycles form separate recursion groups. Unknown callbacks and
@@ -159,6 +216,10 @@ The shared syntax visitor belongs to `ysa-syntax`, so parser validation and late
 `std.build.Graph.checks.forbid_recursion` selects the first semantic build restriction.
 The database stores `BuildChecks` as an incremental input for each output root.
 Changing this input invalidates policy diagnostics without recomputing unchanged runtime effects.
+A declared `.non_recursive` contract travels from the syntax tree through the semantic
+`ExternProc` value and inline-assembly statement into the MIR call target and assembly
+statement. The effect analysis records a boundary's unresolved call stack separately from
+its unresolved effects, so one contract settles recursion without resolving other effects.
 Both MIR diagnostics and full editor diagnostics include the policy result.
 Source-check queries operate on original syntax, independently of semantic analysis.
 The parser preserves procedure body spans; a separate raw parse query retains tests before entry selection.

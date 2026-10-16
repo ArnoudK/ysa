@@ -1,6 +1,6 @@
 use crate::{
-    AbiKind, AggregateKey, AllocatorKind, CanonicalPath, DeclId, ExternCallbackMode, ExternGcMode,
-    FlagsRepr, MemoryOrder, ModuleId, ModuleKey,
+    AbiKind, AggregateKey, CanonicalPath, DeclId, ExternCallbackMode, ExternGcMode, FlagsRepr,
+    MemoryOrder, ModuleId, ModuleKey, RecursionContract,
 };
 use std::sync::Arc;
 use ysa_syntax as syntax;
@@ -10,10 +10,6 @@ use ysa_syntax as syntax;
 pub enum Type {
     /// Represents the type semantic form.
     Type,
-    /// Represents the allocator semantic form.
-    Allocator,
-    /// Represents the gc semantic form.
-    Gc,
     /// Represents the abi semantic form.
     Abi,
     /// Represents the link semantic form.
@@ -58,10 +54,6 @@ pub enum Type {
         zero_terminated: bool,
         /// The `mutable` component of this semantic form.
         mutable: bool,
-        /// The `gc_managed` component of this semantic form.
-        gc_managed: bool,
-        /// The `allocator` component of this semantic form.
-        allocator: Option<AllocatorKind>,
     },
     /// Represents the unknown array semantic form.
     UnknownArray {
@@ -71,10 +63,6 @@ pub enum Type {
         zero_terminated: bool,
         /// The `mutable` component of this semantic form.
         mutable: bool,
-        /// The `gc_managed` component of this semantic form.
-        gc_managed: bool,
-        /// The `allocator` component of this semantic form.
-        allocator: Option<AllocatorKind>,
     },
     /// Represents the fixed array semantic form.
     FixedArray {
@@ -100,10 +88,6 @@ pub enum Type {
         pointee: Arc<Type>,
         /// The `mutable` component of this semantic form.
         mutable: bool,
-        /// The `gc_managed` component of this semantic form.
-        gc_managed: bool,
-        /// The `allocator` component of this semantic form.
-        allocator: Option<AllocatorKind>,
     },
     /// Represents the proc semantic form.
     Proc {
@@ -199,21 +183,21 @@ pub enum Value {
     Array(Vec<Value>),
     /// Represents a tag variant semantic form.
     Variant {
-        /// Declared tag type name.
-        type_name: String,
+        /// Resolved identity of the declaring tag.
+        tag: AggregateType,
         /// Selected variant name.
         name: String,
         /// Compile-time payload, when present.
         payload: Option<Box<Value>>,
     },
-    /// Represents the allocator semantic form.
-    Allocator(AllocatorKind),
     /// Represents the null semantic form.
     Null(Type),
     /// Represents the abi semantic form.
     Abi(AbiKind),
     /// Represents an extern GC policy marker.
     ExternGcMode(ExternGcMode),
+    /// Represents an external or assembly recursion contract marker.
+    RecursionContract(RecursionContract),
     /// Represents a named extern callback-lifetime binding.
     ExternCallbackBinding(ExternCallbackBinding),
     /// Represents an atomic memory ordering.
@@ -230,6 +214,8 @@ pub enum Value {
         abi: AbiKind,
         /// GC interaction policy for this extern.
         gc_mode: ExternGcMode,
+        /// Declared recursion contract for this extern boundary.
+        contract: RecursionContract,
         /// Callback lifetime contracts for this extern.
         callback_bindings: Arc<[ExternCallbackBinding]>,
         /// The `symbol` component of this semantic form.
@@ -258,8 +244,6 @@ impl Type {
     pub fn display(&self) -> String {
         match self {
             Type::Type => "type".to_string(),
-            Type::Allocator => "RawAllocator".to_string(),
-            Type::Gc => "GC".to_string(),
             Type::Abi => "Abi".to_string(),
             Type::Link => "Link".to_string(),
             Type::LinkSet => "LinkSet".to_string(),
@@ -282,25 +266,21 @@ impl Type {
                 element,
                 zero_terminated,
                 mutable,
-                allocator,
                 ..
             } => display_sequence_type(
                 if *zero_terminated { "[:0]" } else { "[]" },
                 element,
                 *mutable,
-                *allocator,
             ),
             Type::UnknownArray {
                 element,
                 zero_terminated,
                 mutable,
-                allocator,
                 ..
             } => display_sequence_type(
                 if *zero_terminated { "[*:0]" } else { "[*]" },
                 element,
                 *mutable,
-                *allocator,
             ),
             Type::FixedArray { element, len } => {
                 format!("[{len}]{}", element.display())
@@ -310,18 +290,6 @@ impl Type {
                 format!("{}!{}", error.display(), payload.display())
             }
             Type::Atomic(inner) => format!("@atomic({})", inner.display()),
-            Type::Pointer {
-                pointee,
-                mutable,
-                allocator: Some(allocator),
-                ..
-            } => {
-                if *mutable {
-                    format!("^mut ({}){}", allocator.display(), pointee.display())
-                } else {
-                    format!("^({}){}", allocator.display(), pointee.display())
-                }
-            }
             Type::Pointer {
                 pointee, mutable, ..
             } => {
@@ -348,15 +316,9 @@ impl Type {
     }
 }
 
-fn display_sequence_type(
-    prefix: &str,
-    element: &Type,
-    mutable: bool,
-    allocator: Option<AllocatorKind>,
-) -> String {
-    let allocator = allocator.map_or_else(String::new, |kind| format!("({})", kind.display()));
+fn display_sequence_type(prefix: &str, element: &Type, mutable: bool) -> String {
     let mutability = if mutable { "mut " } else { "" };
-    format!("{prefix}{allocator}{mutability}{}", element.display())
+    format!("{prefix}{mutability}{}", element.display())
 }
 
 fn display_proc_type(params: &[ProcTypeParam], return_type: &Type) -> String {
@@ -433,11 +395,14 @@ impl Type {
                 | Type::USize
                 | Type::ISize
                 | Type::Flags { .. }
-                | Type::Pointer {
-                    gc_managed: false,
-                    ..
-                }
+                | Type::Pointer { .. }
         )
+    }
+
+    /// Returns whether a volatile access can use one scalar instruction.
+    #[must_use]
+    pub fn supports_volatile_storage(&self) -> bool {
+        self.supports_atomic_storage() || matches!(self, Type::F32 | Type::F64)
     }
 
     /// Returns whether this type contains an invalid atomic storage declaration.
@@ -464,45 +429,6 @@ impl Type {
                     || return_type.contains_invalid_atomic_storage()
             }
             _ => false,
-        }
-    }
-
-    /// Performs the `uses_gc_managed_refs` operation for this semantic value.
-    #[must_use]
-    pub fn uses_gc_managed_refs(&self) -> bool {
-        match self {
-            Type::Slice {
-                element,
-                gc_managed,
-                ..
-            }
-            | Type::UnknownArray {
-                element,
-                gc_managed,
-                ..
-            } => *gc_managed || element.uses_gc_managed_refs(),
-            Type::FixedArray { element, .. } => element.uses_gc_managed_refs(),
-            Type::Option(inner) | Type::Atomic(inner) => inner.uses_gc_managed_refs(),
-            Type::ErrorUnion { error, payload } => {
-                error.uses_gc_managed_refs() || payload.uses_gc_managed_refs()
-            }
-            Type::Pointer {
-                pointee,
-                gc_managed,
-                ..
-            } => *gc_managed || pointee.uses_gc_managed_refs(),
-            _ => false,
-        }
-    }
-
-    /// Performs the `allocator_kind` operation for this semantic value.
-    #[must_use]
-    pub fn allocator_kind(&self) -> Option<AllocatorKind> {
-        match self {
-            Type::Slice { allocator, .. }
-            | Type::UnknownArray { allocator, .. }
-            | Type::Pointer { allocator, .. } => *allocator,
-            _ => None,
         }
     }
 }

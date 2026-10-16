@@ -3,9 +3,8 @@ event :: std.platform.event
 
 pub run :: proc() i32 {
     ignored :: event.Event.{fd: -1, events: event.POLLIN, returned_events: 99}
-    alloc :: @createAlloc(.stack)
-    descriptors :: alloc.alloc(event.Event, 1)
-    descriptors[0] = ignored
+    descriptor_array : mut [1]event.Event = [ignored]
+    descriptors :: @sliceFromPtr(@ptrCast([*]mut event.Event, ^descriptor_array[0]), 1)
     iteration : mut u64 = 0
     while iteration < 3 {
         empty := event.poll(descriptors[0..0], 0) catch |_| { return 1 }

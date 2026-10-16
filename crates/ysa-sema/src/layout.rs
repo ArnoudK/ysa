@@ -245,7 +245,7 @@ pub fn layout_of_type(
                 align: element.align,
             })
         }
-        Type::Slice { .. } | Type::String | Type::Allocator | Type::Gc => Some(TypeLayout {
+        Type::Slice { .. } | Type::String => Some(TypeLayout {
             size: 16,
             align: target.pointer_align.max(8),
         }),

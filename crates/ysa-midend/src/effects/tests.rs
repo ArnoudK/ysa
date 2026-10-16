@@ -3,10 +3,10 @@ use std::sync::Arc;
 use ysa_mir::PlaceProjections;
 use ysa_mir::{
     BasicBlock, BasicBlockId, CallAbi, CallTarget, Constant, Local, LocalId, MirFunction,
-    MirStructTable, Operand, Place, PlaceIndex, Projection, Rvalue, SourceInfo, Statement,
-    Terminator,
+    MirGlobalAsm, MirStructTable, Operand, Place, PlaceIndex, Projection, Rvalue, SourceInfo,
+    Statement, Terminator,
 };
-use ysa_sema::{AllocatorKind, CanonicalPath, ModuleKey, Type};
+use ysa_sema::{CanonicalPath, ModuleKey, RecursionContract, Type};
 
 fn source(offset: usize) -> SourceInfo {
     SourceInfo {
@@ -33,13 +33,54 @@ fn call(target: u32, offset: usize) -> Statement {
     })
 }
 
+fn extern_call(symbol: &str, contract: RecursionContract, offset: usize) -> Statement {
+    eval(Rvalue::Call {
+        source: source(offset),
+        ty: Type::Unit,
+        callee: CallTarget::Extern {
+            symbol: symbol.into(),
+            contract,
+        },
+        abi: CallAbi::NativeC,
+        safepoint: false,
+        args: Box::default(),
+        params: Vec::new().into(),
+    })
+}
+
+fn global_asm(text: &str, contract: RecursionContract) -> MirGlobalAsm {
+    MirGlobalAsm {
+        text: text.into(),
+        contract,
+    }
+}
+
+fn asm(offset: usize, contract: RecursionContract) -> Statement {
+    Statement::Asm {
+        source: source(offset),
+        template: "syscall".into(),
+        operands: Vec::new(),
+        clobbers: vec!["memory".into()],
+        noreturn: false,
+        contract,
+    }
+}
+
 fn function(name: &str, statements: Vec<Statement>) -> MirFunction {
     MirFunction {
         name: name.into(),
         canonical_path: CanonicalPath::new(ModuleKey::SourcePath("effects.ysa".into())).child(name),
         source: None,
         export: None,
-        gc_enabled: false,
+        gc_enabled: statements.iter().any(|statement| {
+            matches!(
+                statement,
+                Statement::Eval {
+                    value: Rvalue::GcEnable { .. },
+                    ..
+                }
+            )
+        }),
         param_count: 0,
         locals: Vec::new(),
         return_type: Type::Unit,
@@ -71,18 +112,9 @@ fn analyze(module: &MirModule) -> RuntimeEffects {
     }
 }
 
-fn allocation(offset: usize) -> Statement {
-    eval(Rvalue::Alloc {
+fn collection(offset: usize) -> Statement {
+    eval(Rvalue::GcEnable {
         source: source(offset),
-        allocator_value: Operand::Const(Constant::Allocator(AllocatorKind::C)),
-        ty: Type::Pointer {
-            pointee: Type::U8.into(),
-            mutable: true,
-            gc_managed: false,
-            allocator: Some(AllocatorKind::C),
-        },
-        element_ty: Type::U8,
-        count: Operand::Const(Constant::Int(1)),
     })
 }
 
@@ -92,7 +124,7 @@ fn effects_propagate_through_cycles_with_shortest_located_witnesses() {
         function("main", vec![call(1, 10), call(3, 11)]),
         function("cycle_a", vec![call(2, 20)]),
         function("cycle_b", vec![call(1, 30), call(3, 31)]),
-        function("allocate", vec![allocation(40)]),
+        function("collect", vec![collection(40)]),
     ]);
     let effects = analyze(&mir);
     assert_eq!(
@@ -103,9 +135,9 @@ fn effects_propagate_through_cycles_with_shortest_located_witnesses() {
         effects
             .functions
             .iter()
-            .all(|function| function.transitive.contains(RuntimeEffect::Allocation))
+            .all(|function| function.transitive.contains(RuntimeEffect::Collection))
     );
-    let Some(trace) = effects.trace(FunctionId(0), RuntimeEffect::Allocation) else {
+    let Some(trace) = effects.trace(FunctionId(0), RuntimeEffect::Collection) else {
         panic!("missing witness");
     };
     assert_eq!(trace.calls.len(), 1);
@@ -119,7 +151,7 @@ fn effects_propagate_through_cycles_with_shortest_located_witnesses() {
     );
     assert!(
         effects
-            .trace(FunctionId(99), RuntimeEffect::Allocation)
+            .trace(FunctionId(99), RuntimeEffect::Collection)
             .is_none()
     );
 }
@@ -149,40 +181,110 @@ fn effects_preserve_unknown_native_and_indirect_boundaries() {
         return_type: Type::Unit,
         args: Box::default(),
     }));
-    let native = eval(Rvalue::Call {
-        source: source(20),
-        ty: Type::Unit,
-        callee: CallTarget::Extern("application_allocator".into()),
-        abi: CallAbi::NativeC,
-        safepoint: false,
-        args: Box::default(),
-        params: Vec::new().into(),
-    });
+    let native = extern_call("application_allocator", RecursionContract::Unknown, 20);
     let effects = analyze(&module(vec![caller, function("native", vec![native])]));
     let effects = effects.functions[0].transitive;
     assert!(effects.has_unknown_effects());
     assert!(effects.contains(RuntimeEffect::ExternalCall));
     assert!(effects.contains(RuntimeEffect::IndirectCall));
-    assert!(!effects.contains(RuntimeEffect::Allocation));
+    assert!(!effects.contains(RuntimeEffect::Collection));
+}
+
+#[test]
+fn trusted_recursion_contracts_settle_only_the_call_stack_question() {
+    let mut root = function(
+        "main",
+        vec![
+            extern_call("ysa_mmap", RecursionContract::NonRecursive, 5),
+            asm(7, RecursionContract::NonRecursive),
+        ],
+    );
+    root.blocks.push(BasicBlock {
+        id: BasicBlockId(1),
+        statements: Vec::new(),
+        terminator: Terminator::Return {
+            source: Some(source(8)),
+            value: None,
+        },
+    });
+    let mut mir = module(vec![root]);
+    mir.global_asm
+        .push(global_asm(".text", RecursionContract::NonRecursive));
+    let effects = analyze(&mir);
+    let summary = &effects.functions[0];
+
+    assert!(summary.recursion_sites.is_empty());
+    assert!(!effects.has_uncontracted_global_asm);
+    // The boundary's other effects stay unknown.
+    assert!(summary.transitive.has_unknown_effects());
+    assert!(summary.transitive.contains(RuntimeEffect::ExternalCall));
+    assert!(summary.transitive.contains(RuntimeEffect::Assembly));
+}
+
+#[test]
+fn uncontracted_boundaries_record_their_recursion_cause() {
+    let mut root = function(
+        "main",
+        vec![
+            extern_call("ysa_mmap", RecursionContract::Unknown, 5),
+            asm(7, RecursionContract::Unknown),
+        ],
+    );
+    root.blocks.push(BasicBlock {
+        id: BasicBlockId(1),
+        statements: Vec::new(),
+        terminator: Terminator::Return {
+            source: Some(source(8)),
+            value: None,
+        },
+    });
+    let mut mir = module(vec![root]);
+    mir.global_asm
+        .push(global_asm(".text", RecursionContract::Unknown));
+    let effects = analyze(&mir);
+    let causes = effects.functions[0]
+        .recursion_sites
+        .iter()
+        .map(|site| site.cause)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        causes,
+        [RecursionCause::NativeCall, RecursionCause::Assembly]
+    );
+    assert!(effects.has_uncontracted_global_asm);
+    // A pointer call has no declaration site for a contract.
+    assert!(
+        RecursionCause::UnresolvedProcedurePointer
+            .explanation()
+            .contains("procedure-pointer")
+    );
+    assert!(
+        RecursionCause::UnresolvedProtocolCall
+            .explanation()
+            .contains("protocol call")
+    );
 }
 
 #[test]
 fn effects_ignore_unreachable_blocks_but_keep_global_assembly_unknown() {
     let mut root = function("main", Vec::new());
+    root.gc_enabled = true;
     root.blocks.push(BasicBlock {
         id: BasicBlockId(1),
-        statements: vec![allocation(20), call(0, 21)],
+        statements: vec![collection(20), call(0, 21)],
         terminator: Terminator::Return {
             source: Some(source(22)),
             value: None,
         },
     });
     let mut mir = module(vec![root]);
-    mir.global_asm.push(".text".into());
+    mir.global_asm
+        .push(global_asm(".text", RecursionContract::Unknown));
     let effects = analyze(&mir);
     assert!(effects.functions[0].transitive.iter().next().is_none());
     assert!(effects.recursive_components.is_empty());
-    assert!(effects.has_global_assembly);
+    assert!(effects.has_uncontracted_global_asm);
 }
 
 #[test]
@@ -206,8 +308,6 @@ fn effects_distinguish_local_array_updates_from_reference_writes() {
             ty: Type::Pointer {
                 pointee: Type::U8.into(),
                 mutable: true,
-                gc_managed: false,
-                allocator: None,
             },
         },
     ];
@@ -255,9 +355,9 @@ fn effects_do_not_follow_worker_entries_as_call_stack_recursion() {
         span: source(2).span,
         kind: EffectCallKind::Call,
     });
-    functions[1].transitive.insert(RuntimeEffect::Allocation);
+    functions[1].transitive.insert(RuntimeEffect::Collection);
     graph::propagate(&mut functions);
-    assert!(functions[0].transitive.contains(RuntimeEffect::Allocation));
+    assert!(functions[0].transitive.contains(RuntimeEffect::Collection));
     assert!(graph::recursive_components(&functions).is_empty());
 }
 
@@ -269,7 +369,7 @@ fn effects_handle_deep_call_graphs_without_recursive_compiler_calls() {
         functions.push(function(
             &format!("f{index}"),
             if index + 1 == count {
-                vec![allocation(20)]
+                vec![collection(20)]
             } else {
                 vec![call(index + 1, 10)]
             },
@@ -279,7 +379,7 @@ fn effects_handle_deep_call_graphs_without_recursive_compiler_calls() {
     assert!(
         effects.functions[0]
             .transitive
-            .contains(RuntimeEffect::Allocation)
+            .contains(RuntimeEffect::Collection)
     );
     assert!(effects.recursive_components.is_empty());
 }
@@ -292,61 +392,4 @@ fn effects_reject_invalid_call_targets_with_source_spans() {
     };
     assert_eq!(error.span, Some(source(10).span));
     assert_eq!(error.source_path.as_deref(), Some("effects.ysa"));
-}
-
-#[test]
-fn effects_distinguish_stack_storage_and_runtime_allocator_choices() {
-    let mut stack = allocation(10);
-    let Statement::Eval {
-        value: Rvalue::Alloc {
-            allocator_value,
-            ty,
-            ..
-        },
-        ..
-    } = &mut stack
-    else {
-        panic!("allocation expected");
-    };
-    *allocator_value = Operand::Const(Constant::Allocator(AllocatorKind::Stack));
-    *ty = Type::Pointer {
-        pointee: Type::U8.into(),
-        mutable: true,
-        gc_managed: false,
-        allocator: Some(AllocatorKind::Stack),
-    };
-    let mut dynamic = allocation(20);
-    let Statement::Eval {
-        value: Rvalue::Alloc {
-            allocator_value, ..
-        },
-        ..
-    } = &mut dynamic
-    else {
-        panic!("allocation expected");
-    };
-    *allocator_value = Operand::Copy(Place {
-        local: LocalId(0),
-        projections: PlaceProjections::default(),
-    });
-    let mut dynamic = function("dynamic", vec![dynamic]);
-    dynamic.param_count = 1;
-    dynamic.locals.push(Local {
-        name: "allocator".into(),
-        definition_span: Some(source(1).span),
-        ty: Type::Allocator,
-        mutable: false,
-    });
-    let effects = analyze(&module(vec![function("stack", vec![stack]), dynamic]));
-    assert_eq!(
-        effects.functions[0].transitive.iter().collect::<Vec<_>>(),
-        vec![RuntimeEffect::StackAllocation]
-    );
-    for effect in [
-        RuntimeEffect::StackAllocation,
-        RuntimeEffect::Allocation,
-        RuntimeEffect::Collection,
-    ] {
-        assert!(effects.functions[1].transitive.contains(effect));
-    }
 }

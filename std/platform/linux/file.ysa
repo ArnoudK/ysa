@@ -74,7 +74,8 @@ pub openat :: proc(
     flags: i32,
     mode: i32,
 ) i32 {
-    storage :: @createAlloc(.stack).alloc(u8, 4096)
+    storage_array : mut [4096]u8 = @splat([4096]u8, 0)
+    storage :: @sliceFromPtr(@ptrCast([*]mut u8, ^storage_array[0]), 4096)
     status :: pathname.encode(path, storage)
     match status < 0 { true => { return status } false => {} }
     return sys.openat(dirfd, storage.ptr, flags, mode)
@@ -165,7 +166,8 @@ pub fstatat :: proc(
     buf: ^mut StatBuffer,
     flags: i32,
 ) i32 {
-    storage :: @createAlloc(.stack).alloc(u8, 4096)
+    storage_array : mut [4096]u8 = @splat([4096]u8, 0)
+    storage :: @sliceFromPtr(@ptrCast([*]mut u8, ^storage_array[0]), 4096)
     status :: pathname.encode(path, storage)
     match status < 0 { true => { return status } false => {} }
     return sys.fstatat(dirfd, storage.ptr, buf, flags)
@@ -176,7 +178,8 @@ pub mkdirat :: proc(
     path: string,
     mode: i32,
 ) i32 {
-    storage :: @createAlloc(.stack).alloc(u8, 4096)
+    storage_array : mut [4096]u8 = @splat([4096]u8, 0)
+    storage :: @sliceFromPtr(@ptrCast([*]mut u8, ^storage_array[0]), 4096)
     status :: pathname.encode(path, storage)
     match status < 0 { true => { return status } false => {} }
     return sys.mkdirat(dirfd, storage.ptr, mode)
@@ -187,7 +190,8 @@ pub unlinkat :: proc(
     path: string,
     flags: i32,
 ) i32 {
-    storage :: @createAlloc(.stack).alloc(u8, 4096)
+    storage_array : mut [4096]u8 = @splat([4096]u8, 0)
+    storage :: @sliceFromPtr(@ptrCast([*]mut u8, ^storage_array[0]), 4096)
     status :: pathname.encode(path, storage)
     match status < 0 { true => { return status } false => {} }
     return sys.unlinkat(dirfd, storage.ptr, flags)
@@ -199,8 +203,10 @@ pub renameat :: proc(
     new_dirfd: i32,
     new_path: string,
 ) i32 {
-    old_storage :: @createAlloc(.stack).alloc(u8, 4096)
-    new_storage :: @createAlloc(.stack).alloc(u8, 4096)
+    old_storage_array : mut [4096]u8 = @splat([4096]u8, 0)
+    old_storage :: @sliceFromPtr(@ptrCast([*]mut u8, ^old_storage_array[0]), 4096)
+    new_storage_array : mut [4096]u8 = @splat([4096]u8, 0)
+    new_storage :: @sliceFromPtr(@ptrCast([*]mut u8, ^new_storage_array[0]), 4096)
     old_status :: pathname.encode(old_path, old_storage)
     match old_status < 0 { true => { return old_status } false => {} }
     new_status :: pathname.encode(new_path, new_storage)

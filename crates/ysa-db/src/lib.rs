@@ -371,6 +371,7 @@ fn typed_module_query(db: &dyn Db, source: SourceProgram) -> Arc<TypedModule> {
     );
     let semantic_diagnostics = validate_semantic_module(&typed.module);
     let diagnostics = merged_diagnostics([
+        parsed.diagnostics.as_slice(),
         elaborated.diagnostics.as_slice(),
         typed.diagnostics.as_slice(),
         semantic_diagnostics.as_slice(),
@@ -392,6 +393,7 @@ fn full_typed_module_query(db: &dyn Db, source: SourceProgram) -> Arc<TypedModul
     );
     let semantic_diagnostics = validate_semantic_module(&typed.module);
     let diagnostics = merged_diagnostics([
+        parsed.diagnostics.as_slice(),
         elaborated.diagnostics.as_slice(),
         typed.diagnostics.as_slice(),
         semantic_diagnostics.as_slice(),

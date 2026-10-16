@@ -34,7 +34,9 @@ writer :: AnyWriter = @protocol(Writer, file_pointer)
 
 The dynamic value contains an object pointer and an immutable method-table
 pointer. The caller owns the object and must keep it alive for every use.
-The compiler rejects stack and GC-managed object pointers.
+The compiler rejects direct addresses into the current stack frame.
+GC-owned objects participate in typed root tracking. Manual storage must remain
+live until the dynamic value is no longer used.
 
 ## IO Modules
 

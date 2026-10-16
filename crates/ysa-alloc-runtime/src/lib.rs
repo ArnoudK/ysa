@@ -103,11 +103,6 @@ pub struct RootFrame {
     count: usize,
 }
 
-unsafe extern "C" {
-    fn calloc(count: usize, size: usize) -> *mut c_void;
-    fn free(ptr: *mut c_void);
-}
-
 struct CollectorMarkState {
     allocations: HashMap<usize, AllocationRecord>,
     address_index: AllocationAddressIndex,

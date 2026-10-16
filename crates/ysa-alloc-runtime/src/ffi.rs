@@ -13,12 +13,11 @@ use std::{
 
 use super::{
     AllocationRecord, CollectorMarkState, GcRuntime, ROOT_FRAME, RegisteredThread, RootFrame,
-    SafepointContext, ThreadRecord, TraceFn, active_safepoint_epoch, calloc,
-    capture_registered_roots, collect_concurrently, current_thread, current_thread_id,
-    current_thread_runtime, free, mark_edge, maybe_trigger_background_collection,
-    runtime_from_handle, set_current_thread, shade_active_edge, start_background_worker,
-    stop_background_worker, with_allocations, with_allocations_mut, with_live_ranges,
-    with_threads_mut,
+    SafepointContext, ThreadRecord, TraceFn, active_safepoint_epoch, capture_registered_roots,
+    collect_concurrently, current_thread, current_thread_id, current_thread_runtime, mark_edge,
+    maybe_trigger_background_collection, runtime_from_handle, set_current_thread,
+    shade_active_edge, start_background_worker, stop_background_worker, with_allocations,
+    with_allocations_mut, with_live_ranges, with_threads_mut,
 };
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -320,53 +319,6 @@ pub extern "C" fn ysa_gc_realloc_raw(
         }
     }
     new_ptr
-}
-
-#[unsafe(no_mangle)]
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-/// Reallocates C-owned storage while preserving the shared byte prefix.
-///
-/// Returns null when allocation fails. The old pointer must satisfy the C allocator contract.
-#[must_use]
-pub extern "C" fn ysa_c_realloc_raw(
-    old_ptr: *mut c_void,
-    old_size: usize,
-    new_size: usize,
-    _align: usize,
-) -> *mut c_void {
-    let alloc_size = new_size.max(1);
-    // SAFETY: calling libc `calloc` with validated sizes is the allocator contract for `.c_alloc`.
-    let new_ptr = unsafe { calloc(1, alloc_size) };
-    if new_ptr.is_null() {
-        return std::ptr::null_mut();
-    }
-    if !old_ptr.is_null() {
-        let copy_size = old_size.min(new_size);
-        // SAFETY: both pointers are valid for at least `copy_size` bytes for the purpose of
-        // reallocation, and the destination is freshly allocated and therefore non-overlapping.
-        unsafe {
-            ptr::copy_nonoverlapping(old_ptr.cast::<u8>(), new_ptr.cast::<u8>(), copy_size);
-            free(old_ptr);
-        }
-    }
-    new_ptr
-}
-
-#[unsafe(no_mangle)]
-/// Allocates zeroed process-lifetime arena storage.
-///
-/// Returns null when the requested layout is invalid or allocation fails.
-#[must_use]
-pub extern "C" fn ysa_arena_alloc_raw(size: usize, align: usize) -> *mut c_void {
-    let align = align.max(1).next_power_of_two();
-    let Ok(layout) = Layout::from_size_align(size.max(1), align) else {
-        return std::ptr::null_mut();
-    };
-    // SAFETY: arena allocation uses a validated layout and intentionally never deallocates.
-    // The current arena policy is process-lifetime storage, so leaking these blocks is the
-    // implementation of the policy rather than an accidental leak.
-    let raw = unsafe { alloc_zeroed(layout) };
-    raw.cast()
 }
 
 #[unsafe(no_mangle)]

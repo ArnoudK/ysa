@@ -4,7 +4,6 @@ pub(crate) fn builtin_completions(prefix: &str) -> Vec<CompletionItem> {
     [
         "This",
         "assert",
-        "createAlloc",
         "createGC",
         "closure",
         "protocol",

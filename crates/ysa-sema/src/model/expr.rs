@@ -1,4 +1,7 @@
-use crate::{BinaryOp, CanonicalPath, CompareOp, DeclId, ExprId, ModuleId, ModuleKey, Type, Value};
+use crate::{
+    BinaryOp, CanonicalPath, CompareOp, DeclId, ExprId, ModuleId, ModuleKey, RecursionContract,
+    Type, Value,
+};
 use smallvec::SmallVec;
 use std::sync::Arc;
 use ysa_diagnostics::Span;
@@ -348,6 +351,8 @@ pub struct AsmStmt {
     pub clobbers: Vec<String>,
     /// Whether control never returns from this assembly.
     pub noreturn: bool,
+    /// Declared recursion contract for this assembly boundary.
+    pub contract: RecursionContract,
     /// Full span of the statement.
     pub span: Span,
 }

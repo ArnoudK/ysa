@@ -1,6 +1,10 @@
-pub(crate) mod allocator;
 pub(crate) mod binding;
+pub(crate) mod builtins;
 pub(crate) mod comptime;
+pub(crate) mod comptime_cleanup;
+pub(crate) mod comptime_generated;
+pub(crate) mod comptime_integer;
+pub(crate) mod comptime_loops;
 pub(crate) mod control_flow;
 pub(crate) mod declaration;
 pub(crate) mod elaboration;

@@ -1,9 +1,11 @@
+std :: @import("std")
+
 pub main :: proc() i32 {
-    alloc :: @createAlloc(.c_alloc)
-    items := alloc.alloc(i32, 2)
+    alloc :: std.mem.default_allocator()
+    items := alloc.alloc(i32, 2) catch |_| { return 1 }
+    defer { alloc.free(i32, items) }
     items[0] = 5
-    items = alloc.realloc(items, 4)
+    items = alloc.realloc(i32, items, 4) catch |_| { return 1 }
     result :: items[0] + 4
-    alloc.free(items)
     return result
 }

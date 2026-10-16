@@ -11,7 +11,7 @@ use crate::{
 use salsa::Setter;
 use std::sync::Arc;
 use ysa_diagnostics::{Diagnostic, DiagnosticKind, Severity, Span};
-use ysa_midend::effects::{EffectCallKind, RuntimeEffect};
+use ysa_midend::effects::EffectCallKind;
 
 /// Dependency, source, and runtime restrictions selected by `std.build.Graph.checks`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -125,27 +125,24 @@ fn check_diagnostics_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<Diagno
         }
     }
     for summary in &effects.functions {
-        for site in &summary.direct {
-            let boundary = match site.effect {
-                RuntimeEffect::ExternalCall => "a native call without a recursion contract",
-                RuntimeEffect::IndirectCall => "an unresolved procedure-pointer call",
-                RuntimeEffect::DynamicDispatch => "an unresolved protocol call",
-                RuntimeEffect::Assembly => "inline assembly without a recursion contract",
-                _ => continue,
-            };
+        for site in &summary.recursion_sites {
             report(
                 site.function,
                 site.span,
                 format!(
-                    "checks.forbid_recursion: cannot prove absence of recursion across {boundary}"
+                    "checks.forbid_recursion: cannot prove absence of recursion across {}",
+                    site.cause.explanation()
                 ),
             );
         }
     }
-    if effects.has_global_assembly {
+    if effects.has_uncontracted_global_asm {
         // Assembly text in MIR has no spans. Use the original directives.
         for module in &graph.modules {
             for line in &module.typed.module.global_asm {
+                if line.contract.trusted() {
+                    continue;
+                }
                 diagnostics.push(violation(module.source.origin_path(db), line.span, "checks.forbid_recursion: cannot prove absence of recursion across global assembly".into()));
             }
         }

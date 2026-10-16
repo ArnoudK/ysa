@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax::{BuiltinKind, ExprSyntax, ItemSyntax, ModuleSyntax};
 
-use crate::{AbiKind, DeclHead, DeclId, ExportAlias, ExportDecl, GlobalAsmLine, ParamMode};
+use crate::{
+    AbiKind, DeclHead, DeclId, ExportAlias, ExportDecl, GlobalAsmLine, ParamMode, RecursionContract,
+};
 
 #[derive(Default)]
 struct ExportOptions {
@@ -295,10 +297,10 @@ pub fn collect_global_asm(module: &ModuleSyntax) -> (Vec<GlobalAsmLine>, Vec<Dia
         if !matches!(builtin.kind, BuiltinKind::GlobalAsm) {
             continue;
         }
-        if args.len() != 1 {
+        if args.is_empty() || args.len() > 2 {
             diagnostics.push(Diagnostic::invalid_builtin_use(
                 "@globalAsm",
-                "expects one array of assembly-line strings",
+                "expects an array of assembly-line strings plus an optional option array",
                 Some(builtin.span),
             ));
             continue;
@@ -311,6 +313,12 @@ pub fn collect_global_asm(module: &ModuleSyntax) -> (Vec<GlobalAsmLine>, Vec<Dia
             ));
             continue;
         };
+        let mut contract = RecursionContract::Unknown;
+        if let Some(options) = args.get(1)
+            && !collect_global_asm_options(options, &mut contract, &mut diagnostics)
+        {
+            continue;
+        }
         for element in elements {
             let ExprSyntax::String(text, span) = element else {
                 diagnostics.push(Diagnostic::invalid_builtin_use(
@@ -323,8 +331,57 @@ pub fn collect_global_asm(module: &ModuleSyntax) -> (Vec<GlobalAsmLine>, Vec<Dia
             lines.push(GlobalAsmLine {
                 text: text.clone(),
                 span: *span,
+                contract,
             });
         }
     }
     (lines, diagnostics)
+}
+
+/// Reads the optional `@globalAsm` option array and reports whether it is valid.
+fn collect_global_asm_options(
+    options: &ExprSyntax,
+    contract: &mut RecursionContract,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> bool {
+    let expected = "an option array of `.non_recursive`";
+    let ExprSyntax::ArrayValue(elements, _) = options else {
+        diagnostics.push(Diagnostic::invalid_builtin_use(
+            "@globalAsm",
+            expected,
+            Some(expr_span(options)),
+        ));
+        return false;
+    };
+    for element in elements {
+        let name = match element {
+            ExprSyntax::InferredMember(name) | ExprSyntax::Name(name) => name.name.as_str(),
+            _ => {
+                diagnostics.push(Diagnostic::invalid_builtin_use(
+                    "@globalAsm",
+                    expected,
+                    Some(expr_span(element)),
+                ));
+                return false;
+            }
+        };
+        if name != "non_recursive" {
+            diagnostics.push(Diagnostic::invalid_builtin_use(
+                "@globalAsm",
+                format!("unknown option `.{name}`; expected {expected}"),
+                Some(expr_span(element)),
+            ));
+            return false;
+        }
+        if contract.trusted() {
+            diagnostics.push(Diagnostic::invalid_builtin_use(
+                "@globalAsm",
+                format!("duplicate `.{name}` option"),
+                Some(expr_span(element)),
+            ));
+            return false;
+        }
+        *contract = RecursionContract::NonRecursive;
+    }
+    true
 }

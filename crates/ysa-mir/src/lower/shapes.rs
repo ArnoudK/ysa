@@ -20,8 +20,6 @@ pub(super) fn current_field_type(
         Type::Slice {
             element,
             zero_terminated: _,
-            gc_managed,
-            allocator,
             mutable,
         } => match field {
             "len" => Ok(Type::U64),
@@ -29,8 +27,6 @@ pub(super) fn current_field_type(
                 element: Arc::clone(element),
                 zero_terminated: false,
                 mutable: *mutable,
-                gc_managed: *gc_managed,
-                allocator: *allocator,
             }),
             _ => Err(format!(
                 "field `{field}` has no lowered type on `{}`",
@@ -43,8 +39,6 @@ pub(super) fn current_field_type(
                 element: Arc::new(Type::U8),
                 zero_terminated: false,
                 mutable: false,
-                gc_managed: false,
-                allocator: None,
             }),
             _ => Err(format!(
                 "field `{field}` has no lowered type on `{}`",

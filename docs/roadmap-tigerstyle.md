@@ -20,7 +20,7 @@ YSA values. It rejects and rolls back generated declarations created while
 evaluating an assertion condition. Full native stack unwinding and compile-time
 value types remain open.
 Native checked-operation failures report a source location and reason for
-bounds, arithmetic, cast, and allocator-kind failures.
+bounds, arithmetic, and cast failures.
 Native traces currently identify the assertion frame and caller return address,
 with an explicit partial-trace message. All three execution modes include
 each expression's source line and column, including skipped expressions.
@@ -34,15 +34,18 @@ Bounded deep copies of mutable string contents remain a separate design question
 
 Shared runtime effect analysis is available through `Database::runtime_effects`.
 It records direct operations, transitive effects, source witnesses, and known
-synchronous recursion groups. It keeps native, indirect, protocol, and assembly
-effects unknown. Worker entries propagate effects on separate call stacks.
+synchronous recursion groups. Callable targets now propagate through by-value
+assignments, struct fields, fixed arrays, parameters, returns, closures, and protocol tables.
+Known indirect targets become ordinary graph edges. Native calls, unresolved
+indirect and protocol targets, and assembly keep unknown effects. Worker entries propagate effects on separate call stacks.
 The [compiler architecture](compiler-architecture.md#runtime-effect-analysis)
 describes the analysis and its limits.
 
 The first build policy is available as `std.build.Graph.checks.forbid_recursion`.
 The CLI and LSP share project evaluation, source loading, and recursion diagnostics.
 Checks apply to runtime code, including imports, generated methods, and selected tests.
-Unresolved procedure pointers, protocol calls, native calls, and assembly prevent acceptance.
+Unresolved procedure pointers and protocol tables, native calls, and assembly
+prevent acceptance.
 Build-script edits invalidate editor diagnostics. Native caches include the effective checks.
 The [project guide](projects-and-packages.md#semantic-checks) defines current behavior and limits.
 
@@ -196,11 +199,11 @@ Concurrent users must finish initialization before sealing.
 
 The ordinary library value now owns the name `std.mem.Allocator` and exposes
 fallible typed `alloc(T, count)` and `realloc(T, values, count)` operations.
-The compiler's old primitive is temporarily named `RawAllocator`. Production
-STD code no longer calls byte-level panic adapters, and the public
-`std.mem.c_allocator` raw value has been removed. Remaining legacy allocations
-in the environment table, file path scratch buffers, and test fixtures must
-move before the primitive and allocator-specific MIR operations can be removed.
+STD, compiler tests, system examples, and native runtime fixtures use the shared
+API or fixed arrays. The old allocator primitive and its dedicated MIR
+instructions are removed. Allocator methods use normal type checking and calls.
+Linux environment snapshots use an ordinary allocator and release replaced
+storage. Fixed-size pathname buffers and DNS data use local arrays.
 Typed allocation supports user-defined aggregates across module
 boundaries. Generated syntax retains the resolved type identity and source span.
 Layout queries do not resolve these types again by their short names.
@@ -208,8 +211,7 @@ The target removes all compiler special cases for allocator types and method nam
 `@createGC()` now returns the built-in `Gc` struct. Its ordinary `allocator()`
 method returns the shared `Allocator` value, with the owning collector handle as
 context. GC-backed `free` defers reclamation to collection. Reallocation copies
-into new storage and keeps old references valid. The old `RawAllocator` primitive
-and its specialized operations still need removal. The
+into new storage and keeps old references valid. The
 [standard-library design](std-design.md#compiler-boundary) records the contract.
 
 Generated heap tracers visit typed reference fields through a supplied callback.
@@ -217,7 +219,10 @@ Native code registers live typed root slots in stack-owned frames. The collector
 retains only addresses in its own allocations; it does not scan integers or byte
 buffers. Shared allocation requests carry the element count and `Layout`,
 including its generated trace entry point. Forwarding allocators preserve this
-metadata. The old semantic GC-pointer distinction still needs removal.
+metadata. Pointer and slice types contain no allocator or GC ownership flags.
+Explicit atomic pointer writes use the same publication barrier as ordinary
+assignments. Pointer volatile accesses also use atomic loads and stores while
+the collector is enabled.
 
 Environment lookups, allocating reads, and threaded task construction report
 allocation failure. Allocating reads release storage on read, growth, and shrink
@@ -247,7 +252,7 @@ restriction. Compiler-generated code and assertion reporting also participate.
 
 An allocation violation identifies the configured root, the call chain, and
 the offending operation. Each step retains its source location. Reuse the
-existing program graph and MIR allocation operations for this analysis.
+existing program graph and shared runtime effect summaries for this analysis.
 
 The [manual-memory roadmap](roadmap-raw-and-nogc.md) covers GC runtime removal.
 An absent GC runtime does not prove the absence of other dynamic allocation.
@@ -261,9 +266,20 @@ An enabled check rejects a program when the required property remains unknown.
 
 Implemented: detect known cycles after generic specialization and call-target resolution.
 Dependency code and generated methods participate. Diagnostics identify each call within a recursive group.
-Unresolved calls, native calls, and assembly produce errors while the check is enabled.
-Complete target sets for dynamic dispatch and callbacks remain planned.
-Trusted external recursion contracts also remain planned.
+A trusted external recursion contract settles a native call, an `@asm` statement, or a
+`@globalAsm` directive that declares `.non_recursive`. Without the option each boundary
+produces an error while the check is enabled, and the diagnostic names the missing option.
+A contract resolves recursion only. The boundary's other effects stay unknown, so an
+assertion condition still rejects the call. A procedure-pointer call and a protocol
+call have no declaration site for a contract. Known target sets now participate
+in recursion and effect analysis, including bound closure code and protocol slots.
+Known native callback arguments also add edges; `.non_recursive`
+does not suppress recursion through those YSA targets. Callback lifetime contracts
+do not establish a separate call stack. External callback stack contracts remain planned.
+Fixed arrays, including nested arrays and splats, merge all element targets.
+Constant indices do not narrow the set. Element writes retain earlier targets.
+Unknown inputs, reference aliases, slices, and unknown-length views remain errors.
+Analysis across reference aliases and additional value representations remains planned.
 
 ### Loop bounds
 
@@ -346,10 +362,53 @@ an unconditional `defer`. Direct error returns and `try` use the same cleanup
 rules in native code and the MIR interpreter.
 
 Control-transfer statements are rejected inside cleanup blocks. Caught errors
-do not trigger `errdefer` unless another error leaves the scope. Assertions and panic exits do
-not unwind cleanup. Compile-time interpretation of cleanup statements remains
-unsupported. The [language reference](reference.md#control-flow-and-cleanup)
-defines the runtime behavior.
+do not trigger `errdefer` unless another error leaves the scope. Assertions and
+panic exits do not unwind cleanup.
+
+Compile-time cleanup supports fallthrough, direct returns, `try` propagation,
+and `give` from `catch` blocks. Match-arm and catch-block changes remain visible
+to outer cleanup. Caught errors do not run enclosing `errdefer`. Error
+classification uses resolved tag identities, including imported tags with the
+same name. Return values are retained before cleanup in every execution mode.
+The [language reference](reference.md#control-flow-and-cleanup) defines these rules.
+
+Compile-time error unions retain their types through parameters, returns, local
+and field assignments, and nested payloads. Type and value calls share one
+procedure-call evaluator. Cached generated definitions preserve field types
+when an interpreter call reuses a generated struct. Local type identities retain
+the complete factory namespace, so same-named factories cannot share field types.
+Every factory retains its origin module in generated names. Local calls, imported
+calls, and specialized generic signatures use the same name. Published paths
+retain this origin namespace. Same-named factories in different modules remain
+distinct. Multiple import aliases for the same factory share one type. Nominal
+identity remains in the origin module when a caller publishes a generated
+declaration. Generic substitution preserves module paths and quoted arguments.
+
+Compile-time control flow supports `while`, ranges, slice iteration, and labeled
+or unlabeled `break` and `continue`. Loop exits use the same lexical cleanup path
+as returns and `give`. Local generated types include iteration context in their
+identities, so different iterations preserve their own field types. An interpreter
+run permits 100,000 loop body iterations across nested loops and callees, with at
+most 32 active procedure calls. Limit
+failures produce located compiler errors without unwinding cleanup. Runtime
+loop-bound proofs and configurable execution budgets remain roadmap work.
+
+Concrete generated types in compile-time procedure signatures and bodies are
+collected before type checking. They require no separate declaration to supply
+their layouts. Calls that depend on parameters or local bindings wait for an
+execution frame. Collection does not execute value-returning procedures.
+
+Compile-time integer arithmetic retains width and signedness through parameters,
+returns, fields, tag payloads, and sequence captures. It shares evaluation with
+semantic constant folding and the MIR interpreter. Checked, wrapping,
+saturating, bitwise, rotation, comparison, and integer-cast operations include
+the full unsigned 64-bit range. Build scripts can compute check settings with
+typed arithmetic and loops. Floating-point value execution remains open.
+Generated struct methods and constants retain the factory's local values.
+Their captured integer expressions preserve width and signedness in native code
+and the MIR interpreter.
+TODO: resolve generated constants directly on factory-call expressions such as
+`Factory().value`. Access through a named generated type is supported.
 
 ### Standard-library allocator migration
 
@@ -374,7 +433,8 @@ partial allocation rollback and preservation of existing contents.
    is complete; the gaps in the implementation status remain open.
 3. Define the build lifecycle boundary and shared effect summaries. Initial
    summaries and known recursion groups are implemented. Lifecycle boundaries,
-   external contracts, and indirect target refinement remain open.
+   external contracts, and target refinement across reference aliases remain open.
+   By-value indirect target propagation is implemented.
 4. Add typed build settings, shared database inputs, and CLI/LSP enforcement
    together with the corresponding analysis. The six implemented settings include CLI and LSP enforcement.
    Do not accept ineffective options.

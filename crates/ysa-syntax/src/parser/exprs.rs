@@ -427,6 +427,7 @@ impl Parser<'_> {
                                     | BuiltinKind::PtrCast
                                     | BuiltinKind::Null
                                     | BuiltinKind::AtomicInit
+                                    | BuiltinKind::Splat
                                     | BuiltinKind::SizeOf
                                     | BuiltinKind::TypeTrace
                                     | BuiltinKind::AlignOf,

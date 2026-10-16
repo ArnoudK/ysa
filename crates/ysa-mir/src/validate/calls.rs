@@ -153,3 +153,48 @@ pub(crate) fn validate_call_signature(
     }
     Ok(())
 }
+
+/// Checks the signature attached to a code reference before analyses use it.
+pub(super) fn validate_proc_reference(
+    module: &MirModule,
+    function: &MirFunction,
+    block: BasicBlockId,
+    target: crate::FunctionId,
+    ty: &Type,
+    span: Option<Span>,
+) -> Result<(), MirValidationError> {
+    validate_function_target(module, function, block, target.0, span)?;
+    let code = &module.functions[target.0 as usize];
+    let valid = if let Type::Proc {
+        params,
+        return_type,
+    } = ty
+    {
+        params.len() == code.param_count
+            && params
+                .iter()
+                .zip(&code.locals[..code.param_count])
+                .all(|(param, local)| {
+                    mir_types_compatible(&param.ty, &local.ty)
+                        && mir_types_compatible(&local.ty, &param.ty)
+                })
+            && mir_types_compatible(return_type, &code.return_type)
+            && mir_types_compatible(&code.return_type, return_type)
+    } else {
+        false
+    };
+    if valid {
+        return Ok(());
+    }
+    Err(block_error(
+        module,
+        function,
+        block,
+        span,
+        format!(
+            "procedure reference type `{}` disagrees with code procedure `{}`",
+            ty.display(),
+            code.name
+        ),
+    ))
+}

@@ -1,0 +1,5 @@
+status = 0
+stdout = ""
+stderr = ""
+interpreter = false
+interpreter_reason = "native code-generation and stack-storage regression; array and slice semantics have separate interpreter conformance cases"

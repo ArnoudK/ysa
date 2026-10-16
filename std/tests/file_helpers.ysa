@@ -1,3 +1,5 @@
+mem :: @import("../mem.ysa")
+
 dirent :: @import("../file/linux_dirent.ysa")
 
 file :: @import("../file.ysa")
@@ -31,17 +33,12 @@ test "std.file classifies stat and directory entry kinds" {
 }
 
 test "std.file linux dirent helpers decode records" {
-    alloc :: @createAlloc(.c_alloc)
-    record :: alloc.alloc(u8, 24)
-    index : u64 = 0
-    while index < record.len {
-        record[index] = 0
-        index = index + 1
-    }
+    alloc :: mem.default_allocator()
+    record :: alloc.alloc(u8, 24) catch |_| { @assert(false, "allocation failed") return }
+    defer { alloc.free(u8, record) }
     record[16] = 24
     record[19] = 46
     @assert(dirent.record_length(record, 0) == 24)
     @assert(dirent.name_end(record, 19, 24) == 20)
     @assert(dirent.is_dot_name(record, 19, 1))
-    alloc.free(record)
 }

@@ -82,92 +82,12 @@ pub(crate) fn validate_memory_rvalue(
             };
             validate_operand_has_type(module, function, block, value, &element, span)
         }
-        Rvalue::Alloc { .. } | Rvalue::Realloc { .. } | Rvalue::Free { .. } => {
-            validate_allocation_rvalue(module, function, block, value, span)
-        }
         _ => Err(block_error(
             module,
             function,
             block,
             span,
             "non-memory rvalue reached memory validation",
-        )),
-    }
-}
-
-pub(crate) fn validate_allocation_rvalue(
-    module: &MirModule,
-    function: &MirFunction,
-    block: BasicBlockId,
-    value: &Rvalue,
-    span: Option<Span>,
-) -> Result<(), MirValidationError> {
-    match value {
-        Rvalue::Alloc {
-            allocator_value,
-            ty,
-            element_ty,
-            count,
-            ..
-        } => {
-            validate_operands(module, function, block, &[allocator_value, count], span)?;
-            validate_operand_has_type(
-                module,
-                function,
-                block,
-                allocator_value,
-                &Type::Allocator,
-                span,
-            )?;
-            validate_integer_operand(module, function, block, count, "allocation count", span)?;
-            validate_allocation_result_type(module, function, block, ty, element_ty, span)
-        }
-        Rvalue::Realloc {
-            allocator_value,
-            ty,
-            value,
-            count,
-            ..
-        } => {
-            validate_operands(
-                module,
-                function,
-                block,
-                &[allocator_value, value, count],
-                span,
-            )?;
-            validate_operand_has_type(
-                module,
-                function,
-                block,
-                allocator_value,
-                &Type::Allocator,
-                span,
-            )?;
-            validate_operand_has_type(module, function, block, value, ty, span)?;
-            validate_integer_operand(module, function, block, count, "reallocation count", span)
-        }
-        Rvalue::Free {
-            allocator_value,
-            value,
-            ..
-        } => {
-            validate_operands(module, function, block, &[allocator_value, value], span)?;
-            validate_operand_has_type(
-                module,
-                function,
-                block,
-                allocator_value,
-                &Type::Allocator,
-                span,
-            )
-        }
-        _ => Err(block_error(
-            module,
-            function,
-            block,
-            span,
-            "non-allocation rvalue reached allocation validation",
         )),
     }
 }
@@ -213,8 +133,6 @@ pub(crate) fn validate_mem_copy_operands(
         element: dst_element,
         zero_terminated: dst_zero,
         mutable: true,
-        gc_managed: dst_gc,
-        allocator: dst_allocator,
     } = &dst_ty
     else {
         return Err(block_error(
@@ -231,8 +149,6 @@ pub(crate) fn validate_mem_copy_operands(
     let Type::Slice {
         element: src_element,
         zero_terminated: src_zero,
-        gc_managed: src_gc,
-        allocator: src_allocator,
         ..
     } = &src_ty
     else {
@@ -247,11 +163,7 @@ pub(crate) fn validate_mem_copy_operands(
             ),
         ));
     };
-    if dst_element != src_element
-        || dst_zero != src_zero
-        || dst_gc != src_gc
-        || dst_allocator != src_allocator
-    {
+    if dst_element != src_element || dst_zero != src_zero {
         return Err(block_error(
             module,
             function,
@@ -309,48 +221,6 @@ pub(crate) fn validate_slice_element(
         format!(
             "sequence index element type `{}` disagrees with source element `{}`",
             expected_element.display(),
-            actual_element.display()
-        ),
-    ))
-}
-
-pub(crate) fn validate_allocation_result_type(
-    module: &MirModule,
-    function: &MirFunction,
-    block: BasicBlockId,
-    result_ty: &Type,
-    element_ty: &Type,
-    span: Option<Span>,
-) -> Result<(), MirValidationError> {
-    let actual_element = match result_ty {
-        Type::Pointer { pointee, .. } => pointee.as_ref(),
-        Type::Slice { element, .. } => element.as_ref(),
-        _ => {
-            return Err(block_error(
-                module,
-                function,
-                block,
-                span,
-                format!(
-                    "allocation result must be a pointer or slice, found `{}`",
-                    result_ty.display()
-                ),
-            ));
-        }
-    };
-    if mir_types_compatible(element_ty, actual_element)
-        && mir_types_compatible(actual_element, element_ty)
-    {
-        return Ok(());
-    }
-    Err(block_error(
-        module,
-        function,
-        block,
-        span,
-        format!(
-            "allocation element type `{}` disagrees with result element `{}`",
-            element_ty.display(),
             actual_element.display()
         ),
     ))
@@ -419,22 +289,13 @@ fn validate_slice_from_ptr(
                 element: pointer_element,
                 zero_terminated: false,
                 mutable: pointer_mutable,
-                gc_managed: pointer_gc,
-                allocator: pointer_allocator,
             },
             Type::Slice {
                 element: slice_element,
                 zero_terminated: false,
                 mutable: slice_mutable,
-                gc_managed: slice_gc,
-                allocator: slice_allocator,
             },
-        ) => {
-            pointer_element == slice_element
-                && pointer_mutable == slice_mutable
-                && pointer_gc == slice_gc
-                && pointer_allocator == slice_allocator
-        }
+        ) => pointer_element == slice_element && pointer_mutable == slice_mutable,
         _ => false,
     };
     if !valid {

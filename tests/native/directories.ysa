@@ -1,7 +1,6 @@
 std :: @import("std")
 
 main :: proc() i32 {
-    alloc :: @createAlloc(.c_alloc)
     io :: std.io.sync()
     cwd : mut std.file.Dir = std.file.cwd()
     cwd.make_dir(io, "directory") catch |_| {
@@ -10,7 +9,8 @@ main :: proc() i32 {
     file : mut std.file.File = cwd.create(io, "directory/héllo.txt", std.file.create_write_truncate()) catch |_| {
     return 3
 }
-    bytes :: alloc.alloc(u8, 1)
+    bytes_array : mut [1]u8 = @splat([1]u8, 0)
+    bytes :: @sliceFromPtr(@ptrCast([*]mut u8, ^bytes_array[0]), 1)
     bytes[0] = 42
     _ = file.write(io, bytes) catch |_| {
     return 4
@@ -31,8 +31,10 @@ main :: proc() i32 {
     dir : mut std.file.Dir = cwd.open_dir(io, "directory") catch |_| {
     return 2
 }
-    buffer :: alloc.alloc(u8, 128)
-    scratch :: alloc.alloc(u8, 64)
+    buffer_array : mut [128]u8 = @splat([128]u8, 0)
+    buffer :: @sliceFromPtr(@ptrCast([*]mut u8, ^buffer_array[0]), 128)
+    scratch_array : mut [64]u8 = @splat([64]u8, 0)
+    scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^scratch_array[0]), 64)
     iterator : mut std.file.DirIterator = dir.iterate(buffer)
     entry := iterator.next(io, scratch) catch |_| {
     return 8

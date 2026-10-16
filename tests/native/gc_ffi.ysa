@@ -19,7 +19,7 @@ native_helper :: proc(value: i32) Result {
 main :: proc() i32 {
     @withGC()
     gc :: @createGC()
-    live :: gc.allocator().alloc(i32, 128)
+    live :: gc.allocator().alloc(i32, 128) catch |_| { return 1 }
     iteration : mut i32 = 0
     while iteration < 128 {
         live[64] = 42

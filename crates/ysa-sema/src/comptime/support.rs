@@ -4,8 +4,7 @@ use ysa_syntax as syntax;
 
 use crate::typecheck::format_type_syntax;
 use crate::{
-    AggregateType, AllocatorKind, DeclHead, DeclaredModule, InstantiationKey, ParamMode, ProcHead,
-    Provenance, RegistrationRequest, Type, display_path_segments,
+    CanonicalPath, InstantiationKey, ParamMode, ProcHead, Provenance, RegistrationRequest, Type,
 };
 
 use super::{ComptimeCall, ComptimeValue, VmEffect};
@@ -14,11 +13,27 @@ pub(super) fn comptime_instantiation_display(
     proc_head: &ProcHead,
     arg_displays: &[String],
 ) -> String {
-    format!(
-        "{}({})",
-        display_path_segments(&proc_head.canonical_path.segments, "."),
-        arg_displays.join(", ")
-    )
+    crate::generated_names::type_name(&proc_head.canonical_path, arg_displays)
+}
+
+pub(super) fn origin_comptime_type_path(call: &ComptimeCall<'_>) -> CanonicalPath {
+    call.proc_head
+        .canonical_path
+        .with_instantiation(InstantiationKey::from_arg_displays(&call.arg_displays).as_str())
+}
+
+pub(super) fn publish_generated_path(
+    mut path: CanonicalPath,
+    module: &crate::ModuleKey,
+) -> CanonicalPath {
+    if path.module != *module {
+        path.segments.insert(
+            0,
+            crate::generated_names::module_namespace(&path.module).into(),
+        );
+        path.module = module.clone();
+    }
+    path
 }
 
 pub(super) fn vm_effects_to_requests(effects: Vec<VmEffect>) -> Vec<RegistrationRequest> {
@@ -261,33 +276,8 @@ fn format_struct_value_fields(fields: &[syntax::StructValueFieldSyntax]) -> Stri
     formatted
 }
 
-pub(super) fn resolve_named_comptime_value(
-    name: &str,
-    declared: &DeclaredModule,
-) -> Option<ComptimeValue> {
-    if let Some(value) = builtin_named_comptime_value(name) {
-        return Some(value);
-    }
-    declared.source_heads.iter().find_map(|head| match head {
-        DeclHead::Struct(item) if item.name == name => {
-            Some(ComptimeValue::Type(Type::Aggregate(AggregateType {
-                decl_id: item.decl_id,
-                module_key: Some(item.canonical_path.module.clone()),
-                generated_identity: item.generated_identity.clone(),
-                name: item.name.clone().into(),
-            })))
-        }
-        DeclHead::Protocol(_) | DeclHead::Const(_) | DeclHead::Proc(_) | DeclHead::Struct(_) => {
-            None
-        }
-    })
-}
-
 pub(super) fn builtin_named_comptime_value(name: &str) -> Option<ComptimeValue> {
     match name {
-        ".c_alloc" => return Some(ComptimeValue::Allocator(AllocatorKind::C)),
-        ".arena_alloc" => return Some(ComptimeValue::Allocator(AllocatorKind::Arena)),
-        ".stack" => return Some(ComptimeValue::Allocator(AllocatorKind::Stack)),
         ".native" => return Some(ComptimeValue::Enum("native".to_string())),
         ".javascript" => return Some(ComptimeValue::Enum("javascript".to_string())),
         ".none" => return Some(ComptimeValue::Enum("none".to_string())),
@@ -299,8 +289,6 @@ pub(super) fn builtin_named_comptime_value(name: &str) -> Option<ComptimeValue> 
     }
     Some(ComptimeValue::Type(match name {
         "type" => Type::Type,
-        "RawAllocator" => Type::Allocator,
-        "GC" => Type::Gc,
         "Abi" => Type::Abi,
         "Link" => Type::Link,
         "LinkSet" => Type::LinkSet,

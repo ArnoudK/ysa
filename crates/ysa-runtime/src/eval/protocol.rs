@@ -2,8 +2,8 @@ use ysa_mir::{MirModule, Rvalue};
 use ysa_sema::Type;
 
 use crate::{
-    heap::RuntimeState,
     place::coerce_runtime_value,
+    state::RuntimeState,
     types::{RuntimeError, RuntimeFrameId, RuntimeValue},
 };
 

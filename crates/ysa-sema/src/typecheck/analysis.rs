@@ -190,9 +190,7 @@ impl Analyzer {
             && let Type::Slice {
                 element,
                 mutable: false,
-                gc_managed: false,
                 zero_terminated: false,
-                allocator: None,
             } = expected
             && let ExprKind::ArrayValueLiteral(values) = &mut expr.kind
         {
@@ -332,58 +330,40 @@ fn contextualized_compatible_type(expected: &Type, actual: &Type) -> Type {
                 element,
                 zero_terminated,
                 mutable,
-                gc_managed,
-                allocator,
             },
             Type::Slice {
                 element: actual_element,
-                allocator: actual_allocator,
                 ..
             },
         ) => Type::Slice {
             element: Arc::new(contextualized_compatible_type(element, actual_element)),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
-            gc_managed: *gc_managed,
-            allocator: allocator.or(*actual_allocator),
         },
         (
             Type::UnknownArray {
                 element,
                 zero_terminated,
                 mutable,
-                gc_managed,
-                allocator,
             },
             Type::UnknownArray {
                 element: actual_element,
-                allocator: actual_allocator,
                 ..
             },
         ) => Type::UnknownArray {
             element: Arc::new(contextualized_compatible_type(element, actual_element)),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
-            gc_managed: *gc_managed,
-            allocator: allocator.or(*actual_allocator),
         },
         (
-            Type::Pointer {
-                pointee,
-                mutable,
-                gc_managed,
-                allocator,
-            },
+            Type::Pointer { pointee, mutable },
             Type::Pointer {
                 pointee: actual_pointee,
-                allocator: actual_allocator,
                 ..
             },
         ) => Type::Pointer {
             pointee: Arc::new(contextualized_compatible_type(pointee, actual_pointee)),
             mutable: *mutable,
-            gc_managed: *gc_managed,
-            allocator: allocator.or(*actual_allocator),
         },
         (Type::Option(inner), Type::Option(actual_inner)) => Type::Option(Arc::new(
             contextualized_compatible_type(inner, actual_inner),

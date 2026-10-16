@@ -77,6 +77,8 @@ pub fn instantiate_proc_syntax_with_type_args(
         scope_container_id: proc_head.container_id,
         locals,
         local_type_syntaxes,
+        give_type: None,
+        loop_path: Vec::new(),
         arg_displays,
         call_span,
     };
@@ -120,6 +122,7 @@ pub(super) fn instantiate_stmt_syntax(
                 .collect(),
             clobbers: asm.clobbers.clone(),
             noreturn: asm.noreturn,
+            contract: asm.contract,
             span: asm.span,
         }),
         syntax::StmtSyntax::Binding(binding) => {
@@ -283,29 +286,17 @@ pub(super) fn instantiate_type_syntax(
         } => instantiate_builtin_type_call(builtin, args, *span, frame),
         syntax::TypeSyntax::Slice {
             span,
-            allocator,
             zero_terminated,
             mutable,
             element,
-        } => instantiate_slice_type(
-            *span,
-            allocator.as_deref(),
-            *zero_terminated,
-            *mutable,
-            element,
-            frame,
-        ),
+        } => instantiate_slice_type(*span, *zero_terminated, *mutable, element, frame),
         syntax::TypeSyntax::UnknownArray {
             span,
-            allocator,
             zero_terminated,
             mutable,
             element,
         } => syntax::TypeSyntax::UnknownArray {
             span: *span,
-            allocator: allocator
-                .as_ref()
-                .map(|expr| Box::new(instantiate_expr_syntax(expr, frame))),
             zero_terminated: *zero_terminated,
             mutable: *mutable,
             element: Box::new(instantiate_type_syntax(element, frame)),
@@ -325,14 +316,10 @@ pub(super) fn instantiate_type_syntax(
         },
         syntax::TypeSyntax::Pointer {
             span,
-            allocator,
             mutable,
             pointee,
         } => syntax::TypeSyntax::Pointer {
             span: *span,
-            allocator: allocator
-                .as_ref()
-                .map(|expr| Box::new(instantiate_expr_syntax(expr, frame))),
             mutable: *mutable,
             pointee: Box::new(instantiate_type_syntax(pointee, frame)),
         },
@@ -377,7 +364,6 @@ fn instantiate_fixed_array_type(
 
 fn instantiate_slice_type(
     span: Span,
-    allocator: Option<&syntax::ExprSyntax>,
     zero_terminated: bool,
     mutable: bool,
     element: &syntax::TypeSyntax,
@@ -385,7 +371,6 @@ fn instantiate_slice_type(
 ) -> syntax::TypeSyntax {
     syntax::TypeSyntax::Slice {
         span,
-        allocator: allocator.map(|expr| Box::new(instantiate_expr_syntax(expr, frame))),
         zero_terminated,
         mutable,
         element: Box::new(instantiate_type_syntax(element, frame)),
@@ -596,12 +581,31 @@ fn instantiate_struct_type_expr(
                     })
                 }
                 syntax::StructMemberSyntax::Item(item) => {
-                    syntax::StructMemberSyntax::Item(item.clone())
+                    syntax::StructMemberSyntax::Item(instantiate_item_syntax(item, frame))
                 }
             })
             .collect(),
         span,
     )
+}
+
+pub(super) fn instantiate_item_syntax(
+    item: &syntax::ItemSyntax,
+    frame: &ComptimeFrame,
+) -> syntax::ItemSyntax {
+    match item {
+        syntax::ItemSyntax::Proc(proc) => {
+            syntax::ItemSyntax::Proc(instantiate_proc_syntax(proc, frame))
+        }
+        syntax::ItemSyntax::Const(item) => {
+            syntax::ItemSyntax::Const(instantiate_const_syntax(item, frame))
+        }
+        syntax::ItemSyntax::Public { item, span } => syntax::ItemSyntax::Public {
+            item: Box::new(instantiate_item_syntax(item, frame)),
+            span: *span,
+        },
+        _ => item.clone(),
+    }
 }
 
 fn instantiate_struct_value_expr(
@@ -629,19 +633,13 @@ pub(super) fn comptime_value_to_expr_syntax(
     span: Span,
 ) -> Option<syntax::ExprSyntax> {
     match value {
-        ComptimeValue::Allocator(allocator) => {
-            Some(syntax::ExprSyntax::InferredMember(syntax::NameExprSyntax {
-                name: allocator.display().trim_start_matches('.').to_string(),
-                span,
-            }))
-        }
         ComptimeValue::Enum(value) => {
             Some(syntax::ExprSyntax::InferredMember(syntax::NameExprSyntax {
                 name: value.clone(),
                 span,
             }))
         }
-        ComptimeValue::Int(value) => Some(syntax::ExprSyntax::Int(*value, span)),
+        ComptimeValue::Int { value, ty } => integer_expr_syntax(*value, ty, span),
         ComptimeValue::Bool(value) => Some(syntax::ExprSyntax::Bool(*value, span)),
         ComptimeValue::String(value) => Some(syntax::ExprSyntax::String(value.clone(), span)),
         ComptimeValue::Array(values) => Some(syntax::ExprSyntax::ArrayValue(
@@ -663,9 +661,7 @@ pub(super) fn comptime_value_to_expr_syntax(
             vec![comptime_value_to_expr_syntax(value, span)?],
             span,
         )),
-        ComptimeValue::ErrorOk(value) | ComptimeValue::ErrorErr(value) => {
-            comptime_value_to_expr_syntax(value, span)
-        }
+        ComptimeValue::ErrorUnion { value, .. } => comptime_value_to_expr_syntax(value, span),
         ComptimeValue::Variant {
             name,
             payload: None,
@@ -810,4 +806,38 @@ pub(super) fn display_comptime_arg_syntax_list(args: &[syntax::ExprSyntax]) -> S
         display.push_str(&format_comptime_arg_syntax(arg));
     }
     display
+}
+
+// Generated integer expressions retain their type and the full unsigned range.
+fn integer_expr_syntax(value: i64, ty: &Type, span: Span) -> Option<syntax::ExprSyntax> {
+    if ty == &Type::ConstInt {
+        return Some(syntax::ExprSyntax::Int(value, span));
+    }
+    let type_expr = syntax::ExprSyntax::Type(type_syntax_from_semantic_type(ty, span)?);
+    let cast = |value| {
+        syntax::ExprSyntax::Call(
+            Box::new(syntax::ExprSyntax::Builtin(syntax::BuiltinExprSyntax {
+                name: "intCast".into(),
+                kind: syntax::BuiltinKind::IntCast,
+                span,
+            })),
+            vec![type_expr.clone(), syntax::ExprSyntax::Int(value, span)],
+            span,
+        )
+    };
+    if value < 0 && matches!(ty, Type::U64 | Type::USize) {
+        let high = syntax::ExprSyntax::Binary(
+            Box::new(cast(1)),
+            syntax::BinaryOpSyntax::BitShl,
+            Box::new(cast(63)),
+            span,
+        );
+        return Some(syntax::ExprSyntax::Binary(
+            Box::new(high),
+            syntax::BinaryOpSyntax::BitOr,
+            Box::new(cast(value & i64::MAX)),
+            span,
+        ));
+    }
+    Some(cast(value))
 }

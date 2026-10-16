@@ -219,15 +219,14 @@ fn run_main_executes_checked_integer_arithmetic() {
 }
 
 #[test]
-fn run_main_resolves_address_of_allocated_slice_index() {
+fn run_main_resolves_address_of_borrowed_slice_index() {
     let source = r"
         main :: proc() i32 {
-            alloc :: @createAlloc(.c_alloc)
-            items :: alloc.alloc(i32, 2)
+            items_storage : mut [2]i32 = @splat([2]i32, 0)
+            items :: @sliceFromPtr(@ptrCast([*]mut i32, ^items_storage[0]), 2)
             first : ^mut i32 = ^items[0]
             first^ = 41
             value :: items[0]
-            alloc.free(items)
             return value
         }
     ";
@@ -314,8 +313,8 @@ fn run_main_executes_ptr_cast_slice_to_unknown_length_array() {
         }
 
         main :: proc() i32 {
-            alloc :: @createAlloc(.c_alloc)
-            items :: alloc.alloc(i32, 2)
+            items_storage : mut [2]i32 = @splat([2]i32, 0)
+            items :: @sliceFromPtr(@ptrCast([*]mut i32, ^items_storage[0]), 2)
             write_first(@ptrCast([*]mut i32, items))
             return items[0]
         }
@@ -334,45 +333,50 @@ fn run_main_executes_ptr_cast_slice_to_unknown_length_array() {
 
 #[test]
 fn run_main_executes_explicit_integer_conversions() {
-    let source = r"
-        main :: proc() i32 {
-            value : u64 = 258
-            low : u8 = @truncate(u8, value)
-            widened : u64 = @intCast(u64, low)
-            return @intCast(i32, widened)
-        }
-    ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
+    for (body, expected) in [
+        (
+            "value : u64 = 258
+             low : u8 = @truncate(u8, value)
+             widened : u64 = @intCast(u64, low)
+             return @intCast(i32, widened)",
+            2,
+        ),
+        (
+            "value : u64 = 255
+             low : i8 = @truncate(i8, value)
+             return @intCast(i32, low)",
+            -1,
+        ),
+    ] {
+        let source = format!("main :: proc() i32 {{ {body} }}");
+        let analysis = analyze(&parse(&source).module);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let mir = lower_to_mir(&analysis.module).required();
+        assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(expected)));
+    }
+
+    let source = "main :: proc() i64 {
+        one : u64 = 1
+        high :: one bShl @intCast(u64, 63)
+        return @intCast(i64, high)
+    }";
+    let analysis = analyze(&parse(source).module);
     assert!(
         analysis.diagnostics.is_empty(),
         "{:?}",
         analysis.diagnostics
     );
     let mir = lower_to_mir(&analysis.module).required();
-
-    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(2)));
-}
-
-#[test]
-fn run_main_executes_signed_truncate() {
-    let source = r"
-        main :: proc() i32 {
-            value : u64 = 255
-            low : i8 = @truncate(i8, value)
-            return @intCast(i32, low)
-        }
-    ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
+    let error = run_main(&mir).required_error();
     assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
+        error.render(None).contains("@intCast value out of range"),
+        "{error:?}"
     );
-    let mir = lower_to_mir(&analysis.module).required();
-
-    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(-1)));
+    assert!(error.span.is_some());
 }
 
 #[test]
@@ -388,8 +392,8 @@ fn run_main_executes_defers_in_lifo_order() {
         }
 
         main :: proc() i32 {
-            alloc :: @createAlloc(.c_alloc)
-            values :: alloc.alloc(i32, 1)
+            values_storage : mut [1]i32 = @splat([1]i32, 0)
+            values :: @sliceFromPtr(@ptrCast([*]mut i32, ^values_storage[0]), 1)
             values[0] = 1
             cleanup(values)
             return values[0]
@@ -469,8 +473,8 @@ fn run_main_executes_break_and_continue() {
 fn run_main_executes_loop_defers_before_continue() {
     let source = r"
         main :: proc() i32 {
-            alloc :: @createAlloc(.c_alloc)
-            values :: alloc.alloc(i32, 1)
+            values_storage : mut [1]i32 = @splat([1]i32, 0)
+            values :: @sliceFromPtr(@ptrCast([*]mut i32, ^values_storage[0]), 1)
             values[0] = 0
             for 0..<1 |index| {
                 defer {
@@ -497,9 +501,10 @@ fn run_main_executes_loop_defers_before_continue() {
 fn run_main_executes_mem_copy_for_matching_slices() {
     let source = r"
         main :: proc() i32 {
-            alloc :: @createAlloc(.c_alloc)
-            src :: alloc.alloc(i32, 2)
-            dst :: alloc.alloc(i32, 2)
+            src_storage : mut [2]i32 = @splat([2]i32, 0)
+            src :: @sliceFromPtr(@ptrCast([*]mut i32, ^src_storage[0]), 2)
+            dst_storage : mut [2]i32 = @splat([2]i32, 0)
+            dst :: @sliceFromPtr(@ptrCast([*]mut i32, ^dst_storage[0]), 2)
             src[0] = 4
             src[1] = 8
             @memCopy(dst, src)
@@ -522,9 +527,10 @@ fn run_main_executes_mem_copy_for_matching_slices() {
 fn run_main_executes_mem_copy_into_larger_buffer() {
     let source = r"
         main :: proc() i32 {
-            alloc :: @createAlloc(.c_alloc)
-            src :: alloc.alloc(i32, 2)
-            dst :: alloc.alloc(i32, 4)
+            src_storage : mut [2]i32 = @splat([2]i32, 0)
+            src :: @sliceFromPtr(@ptrCast([*]mut i32, ^src_storage[0]), 2)
+            dst_storage : mut [4]i32 = @splat([4]i32, 0)
+            dst :: @sliceFromPtr(@ptrCast([*]mut i32, ^dst_storage[0]), 4)
             src[0] = 5
             src[1] = 7
             dst[2] = 99
@@ -548,9 +554,10 @@ fn run_main_executes_mem_copy_into_larger_buffer() {
 fn run_main_executes_mem_copy_n_from_left() {
     let source = r"
         main :: proc() i32 {
-            alloc :: @createAlloc(.c_alloc)
-            src :: alloc.alloc(i32, 4)
-            dst :: alloc.alloc(i32, 4)
+            src_storage : mut [4]i32 = @splat([4]i32, 0)
+            src :: @sliceFromPtr(@ptrCast([*]mut i32, ^src_storage[0]), 4)
+            dst_storage : mut [4]i32 = @splat([4]i32, 0)
+            dst :: @sliceFromPtr(@ptrCast([*]mut i32, ^dst_storage[0]), 4)
             src[0] = 2
             src[1] = 3
             src[2] = 50
@@ -575,8 +582,8 @@ fn run_main_executes_mem_copy_n_from_left() {
 fn run_main_executes_slice_ranges() {
     let source = r"
         main :: proc() i32 {
-            alloc :: @createAlloc(.c_alloc)
-            items :: alloc.alloc(i32, 4)
+            items_storage : mut [4]i32 = @splat([4]i32, 0)
+            items :: @sliceFromPtr(@ptrCast([*]mut i32, ^items_storage[0]), 4)
             items[0] = 1
             items[1] = 2
             items[2] = 3
@@ -602,8 +609,8 @@ fn run_main_executes_slice_ranges() {
 fn run_main_executes_mem_set() {
     let source = r"
         main :: proc() i32 {
-            alloc :: @createAlloc(.c_alloc)
-            values :: alloc.alloc(i32, 3)
+            values_storage : mut [3]i32 = @splat([3]i32, 0)
+            values :: @sliceFromPtr(@ptrCast([*]mut i32, ^values_storage[0]), 3)
             @memSet(values, 4)
             return values[0] + values[1] + values[2]
         }
@@ -624,9 +631,10 @@ fn run_main_executes_mem_set() {
 fn run_main_copies_slice_range_into_buffer() {
     let source = r"
         main :: proc() i32 {
-            alloc :: @createAlloc(.c_alloc)
-            src :: alloc.alloc(i32, 4)
-            dst :: alloc.alloc(i32, 3)
+            src_storage : mut [4]i32 = @splat([4]i32, 0)
+            src :: @sliceFromPtr(@ptrCast([*]mut i32, ^src_storage[0]), 4)
+            dst_storage : mut [3]i32 = @splat([3]i32, 0)
+            dst :: @sliceFromPtr(@ptrCast([*]mut i32, ^dst_storage[0]), 3)
             src[0] = 10
             src[1] = 4
             src[2] = 5
@@ -864,85 +872,6 @@ fn run_main_executes_direct_proc_calls() {
 }
 
 #[test]
-fn run_main_executes_allocator_methods_on_values() {
-    let source = r#"
-            std :: @import("std")
-
-            main :: proc() i32 {
-                c_alloc :: @createAlloc(.c_alloc)
-                raw :: c_alloc.alloc(i32, 2)
-                raw[0] = 3
-                single :: c_alloc.create(i32)
-                single^ = 7
-
-                return single^ + raw[0]
-            }
-        "#;
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-
-    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(10)));
-}
-
-#[test]
-fn run_main_reports_allocator_kind_mismatch_for_runtime_allocator_value() {
-    let module = MirModule {
-        source_path: Some("allocator-mismatch.ysa".to_string()),
-        line_starts: vec![0],
-        structs: MirStructTable::new(),
-        functions: vec![MirFunction {
-            name: "main".to_string(),
-            canonical_path: function_path("allocator-mismatch.ysa::main"),
-            source: None,
-            export: None,
-            gc_enabled: false,
-            param_count: 0,
-            locals: vec![],
-            blocks: vec![BasicBlock {
-                id: BasicBlockId(0),
-                statements: vec![Statement::Eval {
-                    source: SourceInfo {
-                        span: Span::new(0, 0),
-                    },
-                    value: Rvalue::Alloc {
-                        source: SourceInfo {
-                            span: Span::new(0, 0),
-                        },
-                        allocator_value: Operand::Const(Constant::Allocator(
-                            ysa_sema::AllocatorKind::C,
-                        )),
-                        ty: Type::Pointer {
-                            pointee: Arc::new(Type::I32),
-                            mutable: true,
-                            gc_managed: true,
-                            allocator: Some(ysa_sema::AllocatorKind::Gc),
-                        },
-                        element_ty: Type::I32,
-                        count: Operand::Const(Constant::Int(1)),
-                    },
-                }],
-                terminator: Terminator::Return {
-                    source: None,
-                    value: Some(Operand::Const(Constant::Int(0))),
-                },
-            }],
-            return_type: Type::I32,
-        }],
-        global_asm: Vec::new(),
-    };
-
-    let error = run_main(&module).required_error();
-    assert!(
-        error
-            .render(None)
-            .contains("allocator `.c_alloc` cannot produce result type `pointer`"),
-        "{}",
-        error.render(None)
-    );
-}
-
-#[test]
 fn executes_an_explicit_environment_callable() {
     let parsed = parse(
         r"
@@ -950,14 +879,13 @@ fn executes_an_explicit_environment_callable() {
             add_offset :: proc(environment: ^mut Environment, value: i32) i32 {
                 return environment^.offset + value
             }
-            main :: proc() i32 {
-                alloc :: @createAlloc(.c_alloc)
-                environment : mut ^mut Environment = alloc.create(Environment)
-                environment^.offset = 40
+            invoke :: proc(environment: ^mut Environment) i32 {
                 callback : proc(value: i32) i32 = @closure(add_offset, environment)
-                result :: callback(2)
-                alloc.free(environment)
-                return result
+                return callback(2)
+            }
+            main :: proc() i32 {
+                environment_storage : mut Environment = Environment.{ offset: 40 }
+                return invoke(^environment_storage)
             }
         ",
     );
@@ -986,14 +914,13 @@ fn executes_an_explicit_dynamic_protocol_object() {
                     return self^.value
                 }
             }
-            main :: proc() i32 {
-                alloc :: @createAlloc(.c_alloc)
-                counter :: alloc.create(Counter)
-                counter^.value = 40
+            invoke :: proc(counter: ^mut Counter) i32 {
                 adder : AnyAdder = @protocol(Adder, counter)
-                result :: adder.add(2)
-                alloc.free(counter)
-                return result
+                return adder.add(2)
+            }
+            main :: proc() i32 {
+                counter : mut Counter = Counter.{ value: 40 }
+                return invoke(^counter)
             }
         ",
     );
@@ -1042,7 +969,10 @@ fn run_main_errors_on_extern_call() {
                             span: Span::new(0, 0),
                         },
                         ty: Type::I32,
-                        callee: CallTarget::Extern("runtime_foreign".to_string()),
+                        callee: CallTarget::Extern {
+                            symbol: "runtime_foreign".to_string(),
+                            contract: ysa_sema::RecursionContract::Unknown,
+                        },
                         abi: ysa_mir::CallAbi::NativeC,
                         args: Box::new(ysa_mir::CallOperands::new()),
                         safepoint: false,
@@ -1068,73 +998,6 @@ fn run_main_errors_on_extern_call() {
             .contains("runtime cannot execute extern function `runtime_foreign`"),
         "{}",
         error.render(None)
-    );
-}
-
-#[test]
-fn run_main_executes_c_alloc_free() {
-    let source = r#"
-            std :: @import("std")
-
-            main :: proc() i32 {
-                c_alloc :: @createAlloc(.c_alloc)
-                single :: c_alloc.create(i32)
-                single^ = 11
-                c_alloc.free(single)
-                return 11
-            }
-        "#;
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-
-    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(11)));
-}
-
-#[test]
-fn run_main_executes_c_alloc_realloc() {
-    let source = r#"
-            std :: @import("std")
-
-            main :: proc() i32 {
-                c_alloc :: @createAlloc(.c_alloc)
-                items := c_alloc.alloc(i32, 2)
-                head :: items.ptr
-                head[0] = 5
-                items = c_alloc.realloc(items, 4)
-                grown_head :: items.ptr
-                return grown_head[0] + 4
-            }
-        "#;
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-
-    assert_eq!(run_main(&mir), Ok(RuntimeValue::Int(9)));
-}
-
-#[test]
-fn run_main_reports_use_after_free_for_c_alloc_pointer() {
-    let source = r#"
-            std :: @import("std")
-
-            main :: proc() i32 {
-                c_alloc :: @createAlloc(.c_alloc)
-                single :: c_alloc.create(i32)
-                single^ = 11
-                c_alloc.free(single)
-                return single^
-            }
-        "#;
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-
-    let error = run_main(&mir).required_error();
-    assert!(
-        error
-            .render(None)
-            .contains("runtime heap element not found (possibly freed)")
     );
 }
 
@@ -1419,10 +1282,19 @@ fn assertion_formats_bounded_values_in_the_interpreter() {
 }
 
 #[test]
-fn pointer_backed_slice_checks_known_heap_bounds() {
-    for (length, expected) in [(2, None), (3, Some("slice length exceeds its allocation"))] {
+fn pointer_backed_views_check_borrowed_storage_bounds_at_the_source() {
+    for (storage, pointer, length) in [
+        (
+            "data : mut [2]u8 = @splat([2]u8, 0)",
+            "@ptrCast([*]mut u8, ^data[0])",
+            3,
+        ),
+        ("data : mut u8 = 0", "@ptrCast([*]mut u8, ^data)", 2),
+        ("data :: \"ysa\"", "@ptrCast([*]u8, data.ptr)", 4),
+        ("", "@null([*]u8)", 1),
+    ] {
         let source = format!(
-            "main :: proc() i32 {{\n    allocator :: @createAlloc(.c_alloc)\n    bytes : mut []mut u8 = allocator.alloc(u8, 2)\n    bytes[1] = 27\n    view :: @sliceFromPtr(bytes.ptr, {length})\n    return @intCast(i32, view[1])\n}}\n"
+            "main :: proc() i32 {{ {storage} _ = @sliceFromPtr({pointer}, {length}) return 0 }}"
         );
         let parsed = parse(&source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
@@ -1433,12 +1305,13 @@ fn pointer_backed_slice_checks_known_heap_bounds() {
             analysis.diagnostics
         );
         let mir = lower_to_mir(&analysis.module).required();
-        match expected {
-            Some(message) => {
-                let error = run_main(&mir).required_error();
-                assert!(error.render(None).contains(message), "{error:?}");
-            }
-            None => assert_eq!(run_main(&mir).required(), RuntimeValue::Int(27)),
-        }
+        let error = run_main(&mir).required_error();
+        assert!(error.span.is_some(), "{pointer}: {error:?}");
+        assert!(
+            error
+                .render(None)
+                .contains("slice length exceeds its allocation"),
+            "{pointer}: {error:?}"
+        );
     }
 }

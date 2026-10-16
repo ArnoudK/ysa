@@ -1,3 +1,5 @@
 status = 15
 stdout = ""
 stderr = ""
+interpreter = false
+interpreter_reason = "the hosted allocator calls libc through FFI"

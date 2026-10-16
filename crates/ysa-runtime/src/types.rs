@@ -1,6 +1,5 @@
 use ysa_diagnostics::{SourceFile, Span};
 use ysa_mir::{LocalId, Projection};
-use ysa_sema::AllocatorKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Runtime representation of `RuntimeConfig`.
@@ -48,6 +47,15 @@ pub struct RuntimeError {
 }
 
 impl RuntimeError {
+    pub(crate) fn at_source(mut self, path: Option<&str>, span: Span) -> Self {
+        if self.span.is_none() {
+            self.span = Some(span);
+            self.source_path = path.map(str::to_owned);
+        } else if self.source_path.is_none() {
+            self.source_path = path.map(str::to_owned);
+        }
+        self
+    }
     /// Performs the runtime `overflow` operation.
     #[must_use]
     pub fn overflow(op: &'static str, source_path: Option<String>, span: Option<Span>) -> Self {
@@ -119,8 +127,6 @@ pub enum RuntimeValue {
     Bool(bool),
     /// The `String` alternative.
     String(String),
-    /// The `Allocator` alternative.
-    Allocator(AllocatorKind),
     /// The `Null` alternative.
     Null,
     /// The `ProcRef` alternative.
@@ -139,8 +145,6 @@ pub enum RuntimeValue {
         /// Concrete method identities in protocol declaration order.
         methods: Vec<ysa_mir::FunctionId>,
     },
-    /// The `Gc` alternative.
-    Gc,
     /// The `Struct` alternative.
     Struct(Vec<RuntimeValue>),
     /// Untagged-union storage: the overlapping scalar members as one
@@ -161,10 +165,6 @@ pub enum RuntimeValue {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-/// Runtime representation of `RuntimeAllocationId`.
-pub struct RuntimeAllocationId(pub u64);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 /// Stable identity of one interpreter call frame.
 pub struct RuntimeFrameId {
     /// Dense call-stack slot occupied by the frame.
@@ -174,11 +174,10 @@ pub struct RuntimeFrameId {
 }
 
 impl RuntimePointer {
-    /// Returns the projections carried by frame and heap pointers.
+    /// Returns the projections carried by frame pointers.
     pub(crate) fn projections(&self) -> &[Projection] {
         match self {
-            RuntimePointer::Frame { projections, .. }
-            | RuntimePointer::Heap { projections, .. } => projections,
+            RuntimePointer::Frame { projections, .. } => projections,
             _ => &[],
         }
     }
@@ -187,10 +186,8 @@ impl RuntimePointer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Runtime representation of `RuntimeSlice`.
 pub struct RuntimeSlice {
-    /// The `allocation` component.
-    pub allocation: Option<RuntimeAllocationId>,
-    /// The `offset` component.
-    pub offset: usize,
+    /// Pointer to the first element, retaining the storage identity.
+    pub pointer: RuntimePointer,
     /// The `len` component.
     pub len: usize,
 }
@@ -198,6 +195,13 @@ pub struct RuntimeSlice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Runtime alternatives for `RuntimePointer`.
 pub enum RuntimePointer {
+    /// An element offset within the original pointer's storage region.
+    Offset {
+        /// Original storage pointer.
+        base: Box<RuntimePointer>,
+        /// Offset in elements, including a one-past-end position.
+        offset: usize,
+    },
     /// Opaque entry point for a type's reference visitor. It has no readable data bytes.
     TypeTrace(std::sync::Arc<ysa_sema::Type>),
     /// The `Dangling` alternative.
@@ -215,15 +219,6 @@ pub enum RuntimePointer {
         frame: RuntimeFrameId,
         /// The `local` operand.
         local: LocalId,
-        /// The `projections` operand.
-        projections: Vec<Projection>,
-    },
-    /// The `Heap` alternative.
-    Heap {
-        /// The `allocation` operand.
-        allocation: RuntimeAllocationId,
-        /// The `element_index` operand.
-        element_index: usize,
         /// The `projections` operand.
         projections: Vec<Projection>,
     },

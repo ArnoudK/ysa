@@ -1,12 +1,12 @@
 //! variant evaluation.
 use super::aggregate_shape;
 use super::{display_type, eval_operand};
-use crate::heap::RuntimeState;
 use crate::place::coerce_runtime_value;
+use crate::state::RuntimeState;
 use crate::types::{RuntimeError, RuntimeFrameId, RuntimePointer, RuntimeSlice, RuntimeValue};
 use ysa_diagnostics::Span;
 use ysa_mir::{MirModule, Operand};
-use ysa_sema::{AllocatorKind, Type};
+use ysa_sema::Type;
 pub(super) fn eval_variant_rvalue(
     module: &MirModule,
     span: Span,
@@ -162,11 +162,8 @@ pub(super) fn default_runtime_value_for_type(
         | Type::Flags { .. }
         | Type::ConstInt => Ok(RuntimeValue::Int(0)),
         Type::String => Ok(RuntimeValue::String(String::new())),
-        Type::Allocator => Ok(RuntimeValue::Allocator(AllocatorKind::C)),
-        Type::Gc => Ok(RuntimeValue::Gc),
         Type::Slice { .. } => Ok(RuntimeValue::Slice(RuntimeSlice {
-            allocation: None,
-            offset: 0,
+            pointer: RuntimePointer::Dangling,
             len: 0,
         })),
         Type::Pointer { .. } | Type::UnknownArray { .. } => {

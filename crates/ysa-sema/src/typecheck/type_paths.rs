@@ -1,7 +1,6 @@
 use super::{
     AggregateType, Arc, CanonicalPath, ContainerId, DeclId, DeclInfo, DeclTable, HashSet,
-    ModuleKey, ModuleRegistry, Type, Value, display_path_segments, format_comptime_arg_syntax,
-    syntax,
+    ModuleKey, ModuleRegistry, Type, Value, format_comptime_arg_syntax, syntax,
 };
 
 pub(super) fn expr_type_path_segments(
@@ -33,28 +32,18 @@ pub(super) fn resolve_type_call_display(
     local_module: &ModuleKey,
     module_registry: &ModuleRegistry,
 ) -> String {
-    let callee_name = display_name_segments(callee);
-    let proc_name = resolve_proc_canonical_path_from_segments(
+    let name = resolve_proc_canonical_path_from_segments(
         callee,
         container_id,
         decl_table,
         local_module,
         module_registry,
     )
-    .map_or(callee_name, |path| {
-        display_path_segments(&path.segments, ".")
-    });
-    let mut display = String::new();
-    display.push_str(&proc_name);
-    display.push('(');
-    for (index, arg) in args.iter().enumerate() {
-        if index > 0 {
-            display.push_str(", ");
-        }
-        display.push_str(&format_comptime_arg_syntax(arg));
-    }
-    display.push(')');
-    display
+    .map_or_else(
+        || display_name_segments(callee),
+        |path| crate::generated_names::factory_name(&path),
+    );
+    crate::generated_names::call_name(&name, args.iter().map(format_comptime_arg_syntax))
 }
 
 pub(super) trait TypePathSegment {
@@ -318,7 +307,11 @@ fn resolve_aggregate_alias(
     let Type::Aggregate(aggregate) = ty else {
         return;
     };
-    if let Some(segments) = split_top_level_qualified_name(&aggregate.name) {
+    if decl_table
+        .resolve_in_scope(container_id, &aggregate.name)
+        .is_none()
+        && let Some(segments) = split_top_level_qualified_name(&aggregate.name)
+    {
         let mut replacement = lower_qualified_type_path(
             &segments,
             container_id,
@@ -408,14 +401,8 @@ fn canonicalize_unresolved_type_call_name(
     local_module: &ModuleKey,
     module_registry: &ModuleRegistry,
 ) -> Option<String> {
-    let open = name.find('(')?;
-    let close = name.rfind(')')?;
-    if close < open {
-        return None;
-    }
-    let callee = &name[..open];
-    let args = &name[open + 1..close];
-    let segments = split_top_level_qualified_name(callee)?;
+    let (callee, args) = crate::generated_names::call_parts(name)?;
+    let segments = callee.split('.').map(String::from).collect::<Vec<_>>();
     let canonical = resolve_proc_canonical_path_from_segments(
         &segments,
         container_id,
@@ -425,7 +412,7 @@ fn canonicalize_unresolved_type_call_name(
     )?;
     Some(format!(
         "{}({args})",
-        display_path_segments(&canonical.segments, ".")
+        crate::generated_names::factory_name(&canonical)
     ))
 }
 
@@ -436,15 +423,7 @@ pub(super) fn resolve_type_call_alias(
     local_module: &ModuleKey,
     module_registry: &ModuleRegistry,
 ) -> Option<Type> {
-    let canonical = canonicalize_unresolved_type_call_name(
-        display,
-        container_id,
-        decl_table,
-        local_module,
-        module_registry,
-    )
-    .unwrap_or_else(|| display.to_string());
-    let decl = decl_table.resolve_in_scope(container_id, &canonical)?;
+    let decl = decl_table.resolve_in_scope(container_id, display)?;
     let mut resolved = match decl.const_value.as_ref() {
         Some(Value::Type(ty)) => ty.clone(),
         _ => match &decl.ty {

@@ -1,27 +1,23 @@
 use super::{
-    AbiKind, AggregateKind, AggregateType, AllocatorKind, Arc, CanonicalPath, ContainerId,
-    DeclHead, Diagnostic, Expr, ExprAnalysisCtx, ExprKind, MemoryOrder, ResolvedKind, ResolvedName,
-    Span, Type, Value, resolve_import_target, syntax, types_compatible_with_value,
+    AbiKind, AggregateKind, AggregateType, Arc, CanonicalPath, ContainerId, DeclHead, Diagnostic,
+    Expr, ExprAnalysisCtx, ExprKind, MemoryOrder, ResolvedKind, ResolvedName, Span, Type, Value,
+    resolve_import_target, syntax, types_compatible_with_value,
 };
-mod alloc;
 mod atomic;
 mod cast;
 mod ffi;
+mod memory;
 mod misc;
 mod volatile;
 
-pub(crate) use alloc::*;
 pub(crate) use atomic::*;
 pub(crate) use cast::*;
 pub(crate) use ffi::*;
+pub(crate) use memory::*;
 pub(crate) use misc::*;
 use syntax::BuiltinKind;
 pub(crate) use volatile::*;
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "builtin dispatch remains exhaustive in one place"
-)]
 pub(crate) fn evaluate_builtin_call(
     callee: &Expr,
     args: &[Expr],
@@ -49,9 +45,6 @@ pub(crate) fn evaluate_builtin_call(
             };
             evaluate_no_arg_builtin("@createGC", gc_type, callee.span, args, diagnostics)
         }
-        ExprKind::Builtin(BuiltinKind::CreateAlloc) => {
-            evaluate_create_alloc_builtin(callee.span, args, diagnostics)
-        }
         ExprKind::Builtin(BuiltinKind::SliceFromPtr) => {
             evaluate_slice_from_ptr_builtin(callee.span, args, diagnostics)
         }
@@ -73,23 +66,14 @@ pub(crate) fn evaluate_builtin_call(
         ExprKind::Builtin(BuiltinKind::MemSet) => {
             evaluate_mem_set_builtin(callee.span, args, diagnostics)
         }
-        ExprKind::Builtin(BuiltinKind::AllocatorCreate) => {
-            evaluate_allocator_create(callee.span, args, diagnostics)
-        }
-        ExprKind::Builtin(BuiltinKind::AllocatorAlloc) => {
-            evaluate_allocator_alloc(callee.span, args, diagnostics)
+        ExprKind::Builtin(BuiltinKind::Splat) => {
+            evaluate_splat_builtin(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::GcSpawn) => {
             super::gc_threads::evaluate_gc_spawn(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(BuiltinKind::GcJoin) => {
             super::gc_threads::evaluate_gc_join(callee.span, args, diagnostics)
-        }
-        ExprKind::Builtin(BuiltinKind::AllocatorRealloc) => {
-            evaluate_allocator_realloc(callee.span, args, diagnostics)
-        }
-        ExprKind::Builtin(BuiltinKind::AllocatorFree) => {
-            evaluate_allocator_free(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(
             kind @ (BuiltinKind::Extern
@@ -156,36 +140,6 @@ fn evaluate_no_arg_builtin(
     (result, None, None)
 }
 
-fn evaluate_create_alloc_builtin(
-    callee_span: Span,
-    args: &[Expr],
-    diagnostics: &mut Vec<Diagnostic>,
-) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
-    if args.len() != 1 {
-        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
-            "@createAlloc",
-            "1 argument",
-            Some(callee_span),
-        ));
-        return (Type::Unknown, None, None);
-    }
-    let Some(Value::Allocator(allocator)) = args[0].const_value.as_ref() else {
-        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
-            "@createAlloc",
-            "an allocator policy",
-            Some(args[0].span),
-        ));
-        return (Type::Unknown, None, None);
-    };
-    if matches!(allocator, AllocatorKind::Gc) {
-        diagnostics.push(Diagnostic::create_alloc_cannot_create_gc_allocator(Some(
-            args[0].span,
-        )));
-        return (Type::Unknown, None, None);
-    }
-    (Type::Allocator, Some(Value::Allocator(*allocator)), None)
-}
-
 fn evaluate_null_builtin(
     callee_span: Span,
     args: &[Expr],
@@ -248,62 +202,6 @@ fn evaluate_compile_error_builtin(
     (Type::Unknown, None, None)
 }
 
-pub(crate) fn builtin_allocator_argument<'a>(
-    builtin_name: &str,
-    builtin_span: Span,
-    args: &'a [Expr],
-    explicit_len: usize,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<&'a Expr> {
-    if args.len() != explicit_len {
-        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
-            builtin_name,
-            format!("{explicit_len} arguments"),
-            Some(builtin_span),
-        ));
-        return None;
-    }
-    let allocator_value = &args[0];
-    if allocator_value.ty != Type::Allocator {
-        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
-            builtin_name,
-            "an `Allocator` as its first argument",
-            Some(allocator_value.span),
-        ));
-        return None;
-    }
-    Some(allocator_value)
-}
-
-pub(crate) fn builtin_method_name_for_receiver(
-    ty: &Type,
-    name: &str,
-) -> Option<syntax::BuiltinKind> {
-    match (ty, name) {
-        (Type::Allocator, "create") => Some(syntax::BuiltinKind::AllocatorCreate),
-        (Type::Allocator, "alloc") => Some(syntax::BuiltinKind::AllocatorAlloc),
-        (Type::Allocator, "realloc") => Some(syntax::BuiltinKind::AllocatorRealloc),
-        (Type::Allocator, "free") => Some(syntax::BuiltinKind::AllocatorFree),
-        _ => None,
-    }
-}
-
-fn allocator_kind_from_value(expr: &Expr) -> Option<AllocatorKind> {
-    match expr.const_value.as_ref() {
-        Some(Value::Allocator(allocator)) => Some(*allocator),
-        _ => None,
-    }
-}
-
-pub(crate) fn allocator_kind_for_member(name: &str) -> Option<AllocatorKind> {
-    match name {
-        "c_alloc" => Some(AllocatorKind::C),
-        "arena_alloc" => Some(AllocatorKind::Arena),
-        "stack" => Some(AllocatorKind::Stack),
-        _ => None,
-    }
-}
-
 pub(crate) fn abi_kind_for_member(name: &str) -> Option<AbiKind> {
     match name {
         "c" => Some(AbiKind::C),
@@ -323,10 +221,6 @@ pub(crate) fn proc_value_type(callee: &Expr) -> Option<&Type> {
         Type::Proc { .. } => Some(&callee.ty),
         _ => extern_proc_type(callee),
     }
-}
-
-pub(crate) fn gc_allocatable_type(ty: &Type) -> bool {
-    !super::types::is_compile_time_only_type(ty) && !matches!(ty, Type::Unknown)
 }
 
 pub(crate) fn integer_argument_valid(expr: &Expr) -> bool {
@@ -350,8 +244,6 @@ fn evaluate_slice_from_ptr_builtin(
         element,
         zero_terminated: false,
         mutable,
-        gc_managed,
-        allocator,
     } = &args[0].ty
     else {
         diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
@@ -376,8 +268,6 @@ fn evaluate_slice_from_ptr_builtin(
             element: Arc::clone(element),
             zero_terminated: false,
             mutable: *mutable,
-            gc_managed: *gc_managed,
-            allocator: *allocator,
         },
         None,
         None,

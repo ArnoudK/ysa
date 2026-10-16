@@ -2,8 +2,8 @@ std :: @import("std")
 
 main :: proc() u8 {
     io :: std.io.sync()
-    alloc :: @createAlloc(.c_alloc)
-    buffer :: alloc.alloc(u8, 1)
+    buffer_array : mut [1]u8 = @splat([1]u8, 0)
+    buffer :: @sliceFromPtr(@ptrCast([*]mut u8, ^buffer_array[0]), 1)
     listener : mut std.net.TcpListener = std.net.listen_tcp(io, std.net.loopback_ipv4, 0, 1) catch |_| { return 1 }
     port :: listener.local_port(io) catch |_| { return 2 }
     client : mut std.net.TcpStream = std.net.connect_tcp(io, std.net.loopback_ipv4, port) catch |_| { return 3 }
@@ -32,6 +32,5 @@ main :: proc() u8 {
     broadcast :: udp.broadcast(io) catch |_| { return 25 }
     match broadcast { true => {} false => { return 26 } }
     udp.close(io) catch |_| { return 27 }
-    alloc.free(buffer)
     return 0
 }

@@ -1,13 +1,24 @@
 use ysa_syntax as syntax;
 
 use crate::typecheck::syntax_expr_span;
-use crate::{ContainerId, DeclHead, ParamMode, Type};
+use crate::{ContainerId, DeclHead, Type};
+use syntax::syntax_visit::{self, SyntaxVisitor};
 
-use super::{ComptimeCollectionCtx, RegistrationRequestCollector, lower_comptime_callee};
+use super::{ComptimeCollectionCtx, lower_comptime_callee};
+
+pub(super) struct RegistrationRequestCollector<'a, 'b> {
+    container_id: ContainerId,
+    locals: Vec<String>,
+    ctx: &'a mut ComptimeCollectionCtx<'a, 'b>,
+}
 
 impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
     pub(super) fn new(ctx: &'a mut ComptimeCollectionCtx<'a, 'b>) -> Self {
-        Self { ctx }
+        Self {
+            container_id: ctx.current_declared.root_container,
+            ctx,
+            locals: Vec::new(),
+        }
     }
 
     pub(super) fn collect_module(&mut self, module: &syntax::ModuleSyntax) {
@@ -19,15 +30,18 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
         proc: &syntax::ProcSyntax,
         container_id: ContainerId,
     ) {
+        let previous_container = std::mem::replace(&mut self.container_id, container_id);
+        let scope_start = self.locals.len();
         for param in &proc.params {
-            self.collect_type(&param.ty, container_id);
+            self.visit_type(&param.ty);
+            self.locals.push(param.name.clone());
         }
-        if let Some(return_type) = &proc.return_type {
-            self.collect_type(return_type, container_id);
+        if let Some(ty) = &proc.return_type {
+            self.visit_type(ty);
         }
-        for statement in &proc.body.statements {
-            self.collect_stmt(statement, container_id);
-        }
+        self.collect_block(&proc.body);
+        self.locals.truncate(scope_start);
+        self.container_id = previous_container;
     }
 
     fn collect_items(&mut self, items: &[syntax::ItemSyntax], container_id: ContainerId) {
@@ -40,7 +54,7 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
         match item {
             syntax::ItemSyntax::Public { item, .. } => self.collect_item(item, container_id),
             syntax::ItemSyntax::Struct(item) => self.collect_struct(item, container_id),
-            syntax::ItemSyntax::Const(item) => self.collect_expr(&item.value, container_id),
+            syntax::ItemSyntax::Const(item) => self.visit_expr(&item.value),
             syntax::ItemSyntax::Directive(_)
             | syntax::ItemSyntax::Test(_)
             | syntax::ItemSyntax::Tag(_)
@@ -74,16 +88,19 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
         else {
             return;
         };
+        let previous_container =
+            std::mem::replace(&mut self.container_id, struct_head.container_id);
         for member in &item.members {
             match member {
                 syntax::StructMemberSyntax::Field(field) => {
-                    self.collect_type(&field.ty, struct_head.container_id);
+                    self.visit_type(&field.ty);
                 }
                 syntax::StructMemberSyntax::Item(item) => {
                     self.collect_item(item, struct_head.container_id);
                 }
             }
         }
+        self.container_id = previous_container;
     }
 
     fn collect_proc(&mut self, proc: &syntax::ProcSyntax, container_id: ContainerId) {
@@ -106,216 +123,198 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
         else {
             return;
         };
-        if proc.comptime
-            || proc_head
-                .params
-                .iter()
-                .any(|param| param.mode == ParamMode::Comptime)
-        {
-            return;
-        }
         self.collect_proc_body(proc, proc_head.container_id);
     }
 
-    fn collect_block(&mut self, block: &syntax::BlockSyntax, container_id: ContainerId) {
-        for statement in &block.statements {
-            self.collect_stmt(statement, container_id);
+    fn call_is_concrete(&self, callee_root: Option<&str>, args: &[syntax::ExprSyntax]) -> bool {
+        let mut dependency = LocalDependency {
+            locals: &self.locals,
+            found: false,
+        };
+        if let Some(name) = callee_root {
+            dependency.check(name);
+        }
+        for arg in args {
+            dependency.visit_expr(arg);
+        }
+        !dependency.found
+    }
+
+    fn collect_pattern_bindings(&mut self, pattern: &syntax::MatchPatternSyntax) {
+        use syntax::MatchPatternSyntax;
+        match pattern {
+            MatchPatternSyntax::Binding(name, _) => self.locals.push(name.clone()),
+            MatchPatternSyntax::TagVariant {
+                payload: Some(payload),
+                ..
+            }
+            | MatchPatternSyntax::OptionSome { payload, .. } => {
+                self.collect_pattern_bindings(payload);
+            }
+            MatchPatternSyntax::Struct { fields, .. } => {
+                for field in fields {
+                    self.collect_pattern_bindings(&field.pattern);
+                }
+            }
+            _ => {}
         }
     }
 
-    fn collect_stmt(&mut self, statement: &syntax::StmtSyntax, container_id: ContainerId) {
+    fn collect_block(&mut self, block: &syntax::BlockSyntax) {
+        let scope_start = self.locals.len();
+        syntax_visit::walk_block(self, block);
+        self.locals.truncate(scope_start);
+    }
+}
+
+impl<'s> SyntaxVisitor<'s> for RegistrationRequestCollector<'_, '_> {
+    fn visit_item(&mut self, item: &'s syntax::ItemSyntax) {
+        self.collect_item(item, self.container_id);
+    }
+
+    fn visit_stmt(&mut self, statement: &'s syntax::StmtSyntax) {
         match statement {
             syntax::StmtSyntax::Binding(binding) => {
-                if let Some(ty) = &binding.ty {
-                    self.collect_type(ty, container_id);
-                }
-                self.collect_expr(&binding.value, container_id);
+                syntax_visit::walk_stmt(self, statement);
+                self.locals.push(binding.name.clone());
             }
-            syntax::StmtSyntax::Assign(assign) => self.collect_expr(&assign.value, container_id),
-            syntax::StmtSyntax::Give(value) | syntax::StmtSyntax::Discard { value, .. } => {
-                self.collect_expr(value, container_id);
-            }
-            syntax::StmtSyntax::Match(match_stmt) => {
-                self.collect_expr(&match_stmt.value, container_id);
-                for arm in &match_stmt.arms {
+            syntax::StmtSyntax::Match(stmt) => {
+                self.visit_expr(&stmt.value);
+                for arm in &stmt.arms {
+                    let scope_start = self.locals.len();
+                    self.collect_pattern_bindings(&arm.pattern);
                     if let Some(guard) = &arm.guard {
-                        self.collect_expr(guard, container_id);
+                        self.visit_expr(guard);
                     }
-                    self.collect_block(&arm.block, container_id);
+                    self.collect_block(&arm.block);
+                    self.locals.truncate(scope_start);
                 }
             }
-            syntax::StmtSyntax::For(for_stmt) => {
-                match &for_stmt.source {
-                    syntax::ForSourceSyntax::Expr(expr) => self.collect_expr(expr, container_id),
+            syntax::StmtSyntax::For(stmt) => {
+                match &stmt.source {
+                    syntax::ForSourceSyntax::Expr(expr) => self.visit_expr(expr),
                     syntax::ForSourceSyntax::Range { start, end, .. } => {
-                        self.collect_expr(start, container_id);
-                        self.collect_expr(end, container_id);
+                        self.visit_expr(start);
+                        self.visit_expr(end);
                     }
                 }
-                self.collect_block(&for_stmt.body, container_id);
+                let scope_start = self.locals.len();
+                self.locals
+                    .extend(stmt.bindings.iter().map(|binding| binding.name.clone()));
+                self.collect_block(&stmt.body);
+                self.locals.truncate(scope_start);
             }
-            syntax::StmtSyntax::While(while_stmt) => {
-                self.collect_expr(&while_stmt.condition, container_id);
-                self.collect_block(&while_stmt.body, container_id);
+            syntax::StmtSyntax::While(stmt) => {
+                self.visit_expr(&stmt.condition);
+                self.collect_block(&stmt.body);
             }
-            syntax::StmtSyntax::Defer { block, .. } => self.collect_block(block, container_id),
-            syntax::StmtSyntax::Return { value, .. } => {
-                if let Some(value) = value {
-                    self.collect_expr(value, container_id);
-                }
-            }
-            syntax::StmtSyntax::Expr(expr) => self.collect_expr(expr, container_id),
-            syntax::StmtSyntax::Asm(_)
-            | syntax::StmtSyntax::Break { .. }
-            | syntax::StmtSyntax::Continue { .. } => {}
+            syntax::StmtSyntax::Defer { block, .. } => self.collect_block(block),
+            _ => syntax_visit::walk_stmt(self, statement),
         }
     }
 
-    fn collect_type(&mut self, ty: &syntax::TypeSyntax, container_id: ContainerId) {
-        match ty {
-            syntax::TypeSyntax::Call {
-                callee, args, span, ..
-            } => {
-                for arg in args {
-                    self.collect_expr(arg, container_id);
-                }
-                let callee = callee
-                    .iter()
-                    .map(|segment| segment.name.clone())
-                    .collect::<Vec<_>>();
-                super::collect_comptime_call(&callee, container_id, args, *span, self.ctx);
-            }
-            syntax::TypeSyntax::BuiltinCall { args, .. } => {
-                for arg in args {
-                    self.collect_expr(arg, container_id);
-                }
-            }
-            syntax::TypeSyntax::Slice { element, .. }
-            | syntax::TypeSyntax::UnknownArray { element, .. }
-            | syntax::TypeSyntax::FixedArray { element, .. } => {
-                self.collect_type(element, container_id);
-            }
-            syntax::TypeSyntax::Option { inner, .. } => self.collect_type(inner, container_id),
-            syntax::TypeSyntax::ErrorUnion { error, payload, .. } => {
-                self.collect_type(error, container_id);
-                self.collect_type(payload, container_id);
-            }
-            syntax::TypeSyntax::Pointer { pointee, .. } => self.collect_type(pointee, container_id),
-            syntax::TypeSyntax::Proc {
-                params,
-                return_type,
-                ..
-            } => {
-                for param in params {
-                    self.collect_type(&param.ty, container_id);
-                }
-                if let Some(return_type) = return_type {
-                    self.collect_type(return_type, container_id);
-                }
-            }
-            syntax::TypeSyntax::Builtin { .. }
-            | syntax::TypeSyntax::Resolved { .. }
-            | syntax::TypeSyntax::Invalid { .. }
-            | syntax::TypeSyntax::Named { .. }
-            | syntax::TypeSyntax::Path { .. } => {}
+    fn visit_type(&mut self, ty: &'s syntax::TypeSyntax) {
+        syntax_visit::walk_type(self, ty);
+        if let syntax::TypeSyntax::Call {
+            callee, args, span, ..
+        } = ty
+            && self.call_is_concrete(callee.first().map(|segment| segment.name.as_str()), args)
+        {
+            let callee = callee
+                .iter()
+                .map(|segment| segment.name.clone())
+                .collect::<Vec<_>>();
+            super::collect_comptime_call(&callee, self.container_id, args, *span, self.ctx);
         }
     }
 
-    fn collect_expr(&mut self, expr: &syntax::ExprSyntax, container_id: ContainerId) {
+    fn visit_expr(&mut self, expr: &'s syntax::ExprSyntax) {
         match expr {
             syntax::ExprSyntax::StructType(members, _) => {
+                // Generated member bodies are collected after specialization supplies their container.
                 for member in members {
                     if let syntax::StructMemberSyntax::Field(field) = member {
-                        self.collect_type(&field.ty, container_id);
+                        self.visit_type(&field.ty);
                     }
                 }
-            }
-            syntax::ExprSyntax::Type(ty) | syntax::ExprSyntax::FlagsValue(ty, _, _) => {
-                self.collect_type(ty, container_id);
-            }
-            syntax::ExprSyntax::StructValue(ty, fields, _) => {
-                self.collect_type(ty, container_id);
-                for field in fields {
-                    self.collect_expr(&field.value, container_id);
-                }
-            }
-            syntax::ExprSyntax::ArrayValue(values, _) => {
-                for value in values {
-                    self.collect_expr(value, container_id);
-                }
-            }
-            syntax::ExprSyntax::Call(callee, args, _) => {
-                for arg in args {
-                    self.collect_expr(arg, container_id);
-                }
-                if let Some(callee) = lower_comptime_callee(callee)
-                    && super::resolve_comptime_proc(
-                        self.ctx.module_envs,
-                        &self.ctx.current_declared.module_key,
-                        container_id,
-                        &callee,
-                    )
-                    .is_some_and(|target| target.proc_head.return_type == Type::Type)
-                {
-                    super::collect_comptime_call(
-                        &callee,
-                        container_id,
-                        args,
-                        syntax_expr_span(expr),
-                        self.ctx,
-                    );
-                }
-            }
-            syntax::ExprSyntax::TagValue(callee, value, _) => {
-                self.collect_expr(callee, container_id);
-                if let Some(value) = value {
-                    self.collect_expr(value, container_id);
-                }
-            }
-            syntax::ExprSyntax::Index(base, index, _) => {
-                self.collect_expr(base, container_id);
-                self.collect_expr(index, container_id);
-            }
-            syntax::ExprSyntax::SliceRange {
-                base, start, end, ..
-            } => {
-                self.collect_expr(base, container_id);
-                self.collect_expr(start, container_id);
-                if let Some(end) = end {
-                    self.collect_expr(end, container_id);
-                }
-            }
-            syntax::ExprSyntax::Try(inner, _)
-            | syntax::ExprSyntax::AddressOf(inner, _)
-            | syntax::ExprSyntax::Deref(inner, _)
-            | syntax::ExprSyntax::Field(inner, _) => self.collect_expr(inner, container_id),
-            syntax::ExprSyntax::OrElse(inner, fallback, _) => {
-                self.collect_expr(inner, container_id);
-                self.collect_expr(fallback, container_id);
             }
             syntax::ExprSyntax::Catch {
                 expr,
-                binding: _,
+                binding,
                 block,
                 ..
             } => {
-                self.collect_expr(expr, container_id);
-                self.collect_block(block, container_id);
+                self.visit_expr(expr);
+                let scope_start = self.locals.len();
+                if let Some(syntax::OptionPatternBindingSyntax::Name(name, _)) = binding {
+                    self.locals.push(name.clone());
+                }
+                self.collect_block(block);
+                self.locals.truncate(scope_start);
             }
-            syntax::ExprSyntax::Neg(inner, _) | syntax::ExprSyntax::Not(inner, _) => {
-                self.collect_expr(inner, container_id);
-            }
-            syntax::ExprSyntax::Binary(lhs, _, rhs, _) => {
-                self.collect_expr(lhs, container_id);
-                self.collect_expr(rhs, container_id);
-            }
-            syntax::ExprSyntax::Int(_, _)
-            | syntax::ExprSyntax::Float(_, _)
-            | syntax::ExprSyntax::Bool(_, _)
-            | syntax::ExprSyntax::String(_, _)
-            | syntax::ExprSyntax::Name(_)
-            | syntax::ExprSyntax::InferredMember(_)
-            | syntax::ExprSyntax::Builtin(_) => {}
+            _ => syntax_visit::walk_expr(self, expr),
         }
+        if let syntax::ExprSyntax::Call(callee, args, _) = expr
+            && let Some(callee) = lower_comptime_callee(callee)
+            && self.call_is_concrete(callee.first().map(String::as_str), args)
+            && super::resolve_comptime_proc(
+                self.ctx.module_envs,
+                &self.ctx.current_declared.module_key,
+                self.container_id,
+                &callee,
+            )
+            .is_some_and(|target| target.proc_head.return_type == Type::Type)
+        {
+            super::collect_comptime_call(
+                &callee,
+                self.container_id,
+                args,
+                syntax_expr_span(expr),
+                self.ctx,
+            );
+        }
+    }
+}
+
+/// Calls that use procedure-local values need an execution frame before evaluation.
+struct LocalDependency<'a> {
+    locals: &'a [String],
+    found: bool,
+}
+
+impl LocalDependency<'_> {
+    fn check(&mut self, name: &str) {
+        self.found |= self.locals.iter().any(|local| local == name);
+    }
+}
+
+impl<'a> SyntaxVisitor<'a> for LocalDependency<'_> {
+    fn visit_expr(&mut self, expr: &'a syntax::ExprSyntax) {
+        if self.found {
+            return;
+        }
+        if let syntax::ExprSyntax::Name(name) = expr {
+            self.check(&name.name);
+        }
+        syntax_visit::walk_expr(self, expr);
+    }
+
+    fn visit_type(&mut self, ty: &'a syntax::TypeSyntax) {
+        if self.found {
+            return;
+        }
+        match ty {
+            syntax::TypeSyntax::Named { name, .. } => self.check(name),
+            syntax::TypeSyntax::Path { segments, .. }
+            | syntax::TypeSyntax::Call {
+                callee: segments, ..
+            } => {
+                if let Some(root) = segments.first() {
+                    self.check(&root.name);
+                }
+            }
+            _ => {}
+        }
+        syntax_visit::walk_type(self, ty);
     }
 }

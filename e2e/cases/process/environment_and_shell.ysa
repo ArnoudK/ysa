@@ -11,7 +11,6 @@ pub main :: proc() i32 {
     io :: std.io.sync()
     name : string = "YSA_E2E_ENV"
     value : string = "present"
-    alloc :: @createAlloc(.c_alloc)
     backing :: std.mem.CBytesAllocator.{}
     process_alloc :: backing.allocator()
     std.env.set(io, name, value, true) catch |err| {
@@ -75,16 +74,15 @@ pub main :: proc() i32 {
             return 9
         }
     }
-    arguments :: alloc.alloc(string, 2)
+    arguments_array : mut [2]string = @splat([2]string, "")
+    arguments :: @sliceFromPtr(@ptrCast([*]mut string, ^arguments_array[0]), 2)
     arguments[0] = "-c"
     arguments[1] = "exit 11"
     executable : string = "/bin/sh"
     structured :: std.process.command(executable, arguments)
     structured_result :: structured.run(io, process_alloc) catch |err| {
-    alloc.free(arguments)
     return 10
 }
-    alloc.free(arguments)
     match structured_result.code() {
         Some(code) => {
             match code == 11 {

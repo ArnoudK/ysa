@@ -7,11 +7,27 @@ pub Types :: struct {
     }
 }
 
+Integers :: struct {
+    Make :: comptime proc() type {
+        Local :: struct { value: i32 }
+        return struct { inner: Local }
+    }
+}
+
+Booleans :: struct {
+    Make :: comptime proc() type {
+        Local :: struct { value: bool }
+        return struct { inner: Local }
+    }
+}
+
 pub sum_pair :: proc(pair: Types.Pair(i32)) i32 {
     return pair.left + pair.right
 }
 
 pub main :: proc() i32 {
+    @assert(@sizeOf(Integers.Make()) == 4)
+    @assert(@sizeOf(Booleans.Make()) == 1)
     pair : Types.Pair(i32) = Types.Pair(i32).{
         left: 20,
         right: 22,

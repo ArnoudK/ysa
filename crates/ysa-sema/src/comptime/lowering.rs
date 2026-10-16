@@ -5,8 +5,9 @@ use ysa_syntax as syntax;
 use crate::{StructTable, Type, typecheck::analyze_match_pattern, typecheck::syntax_expr_span};
 
 use super::{
-    ComptimeExprIr, ComptimeFieldIr, ComptimeMatchArmIr, ComptimeStmtIr, ComptimeStructMemberIr,
-    ComptimeTypeIr, Span, display_syntax_path_segments, lower_comptime_callee,
+    ComptimeExprIr, ComptimeFieldIr, ComptimeLoopIr, ComptimeLoopSourceIr, ComptimeMatchArmIr,
+    ComptimeStmtIr, ComptimeStructMemberIr, ComptimeTypeIr, Span, display_syntax_path_segments,
+    lower_comptime_callee,
 };
 
 pub(super) fn lower_comptime_body(body: &syntax::BlockSyntax) -> Option<Vec<ComptimeStmtIr>> {
@@ -33,6 +34,10 @@ fn lower_comptime_stmt(statement: &syntax::StmtSyntax) -> Option<ComptimeStmtIr>
         }),
         syntax::StmtSyntax::Binding(binding) => Some(ComptimeStmtIr::Bind {
             name: binding.name.clone(),
+            ty: match &binding.ty {
+                Some(ty) => Some(lower_comptime_type(ty)?),
+                None => None,
+            },
             value: lower_comptime_expr(&binding.value)?,
         }),
         syntax::StmtSyntax::Expr(expr) | syntax::StmtSyntax::Discard { value: expr, .. } => {
@@ -53,26 +58,82 @@ fn lower_comptime_stmt(statement: &syntax::StmtSyntax) -> Option<ComptimeStmtIr>
                     );
                     Some(ComptimeMatchArmIr {
                         pattern,
-                        guard: arm.guard.as_ref().and_then(|guard| {
-                            Some((lower_comptime_expr(guard)?, syntax_expr_span(guard)))
-                        }),
+                        guard: match &arm.guard {
+                            Some(guard) => {
+                                Some((lower_comptime_expr(guard)?, syntax_expr_span(guard)))
+                            }
+                            None => None,
+                        },
                         block: lower_comptime_body(&arm.block)?,
                     })
                 })
                 .collect::<Option<Vec<_>>>()?,
         }),
-        syntax::StmtSyntax::Return {
-            value: Some(expr), ..
-        } => Some(ComptimeStmtIr::Return(lower_comptime_expr(expr)?)),
-        syntax::StmtSyntax::Return { value: None, .. }
-        | syntax::StmtSyntax::Give(_)
-        | syntax::StmtSyntax::Asm(_)
-        | syntax::StmtSyntax::For(_)
-        | syntax::StmtSyntax::While(_)
-        | syntax::StmtSyntax::Defer { .. }
-        | syntax::StmtSyntax::Break { .. }
-        | syntax::StmtSyntax::Continue { .. } => None,
+        syntax::StmtSyntax::Return { value, .. } => Some(ComptimeStmtIr::Return(match value {
+            Some(expr) => Some(lower_comptime_expr(expr)?),
+            None => None,
+        })),
+        syntax::StmtSyntax::Defer {
+            span,
+            error_only,
+            block,
+        } => Some(ComptimeStmtIr::Defer {
+            span: *span,
+            error_only: *error_only,
+            block: lower_comptime_body(block)?,
+        }),
+        syntax::StmtSyntax::Give(expr) => Some(ComptimeStmtIr::Give(lower_comptime_expr(expr)?)),
+        syntax::StmtSyntax::For(statement) => Some(ComptimeStmtIr::Loop(Box::new(
+            lower_comptime_for(statement)?,
+        ))),
+        syntax::StmtSyntax::While(statement) => {
+            Some(ComptimeStmtIr::Loop(Box::new(ComptimeLoopIr {
+                span: statement.keyword_span,
+                label: statement.label.as_ref().map(|(name, _)| name.clone()),
+                bindings: Vec::new(),
+                source: ComptimeLoopSourceIr::While(Box::new(lower_comptime_expr(
+                    &statement.condition,
+                )?)),
+                body: lower_comptime_body(&statement.body)?,
+            })))
+        }
+        syntax::StmtSyntax::Break { label, span } => Some(ComptimeStmtIr::Break {
+            label: label.as_ref().map(|(name, _)| name.clone()),
+            span: *span,
+        }),
+        syntax::StmtSyntax::Continue { label, span } => Some(ComptimeStmtIr::Continue {
+            label: label.as_ref().map(|(name, _)| name.clone()),
+            span: *span,
+        }),
+        syntax::StmtSyntax::Asm(_) => None,
     }
+}
+
+fn lower_comptime_for(statement: &syntax::ForSyntax) -> Option<ComptimeLoopIr> {
+    Some(ComptimeLoopIr {
+        span: statement.keyword_span,
+        label: statement.label.as_ref().map(|(name, _)| name.clone()),
+        bindings: statement
+            .bindings
+            .iter()
+            .map(|binding| binding.name.clone())
+            .collect(),
+        source: match &statement.source {
+            syntax::ForSourceSyntax::Expr(expr) => {
+                ComptimeLoopSourceIr::Values(Box::new(lower_comptime_expr(expr)?))
+            }
+            syntax::ForSourceSyntax::Range {
+                start,
+                end,
+                inclusive,
+            } => ComptimeLoopSourceIr::Range {
+                start: Box::new(lower_comptime_expr(start)?),
+                end: Box::new(lower_comptime_expr(end)?),
+                inclusive: *inclusive,
+            },
+        },
+        body: lower_comptime_body(&statement.body)?,
+    })
 }
 
 pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeExprIr> {
@@ -81,8 +142,8 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
         syntax::ExprSyntax::Bool(value, _) => Some(ComptimeExprIr::Bool(*value)),
         syntax::ExprSyntax::String(value, _) => Some(ComptimeExprIr::String(value.clone())),
         syntax::ExprSyntax::ArrayValue(values, span) => lower_comptime_array(values, *span),
-        syntax::ExprSyntax::StructValue(_, fields, span) => {
-            lower_comptime_struct_value(fields, *span)
+        syntax::ExprSyntax::StructValue(ty, fields, span) => {
+            lower_comptime_struct_value(ty, fields, *span)
         }
         syntax::ExprSyntax::Type(ty) => Some(ComptimeExprIr::Type(lower_comptime_type(ty)?)),
         syntax::ExprSyntax::Name(name) if name.name == "None" => {
@@ -121,24 +182,22 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
             lower_comptime_tag_value(base, payload.as_deref(), *span)
         }
         syntax::ExprSyntax::Call(callee, args, _) => lower_comptime_call(expr, callee, args),
-        syntax::ExprSyntax::Binary(
-            lhs,
-            op @ (syntax::BinaryOpSyntax::Eq
-            | syntax::BinaryOpSyntax::Lt
-            | syntax::BinaryOpSyntax::Le
-            | syntax::BinaryOpSyntax::Gt
-            | syntax::BinaryOpSyntax::Ge),
-            rhs,
-            span,
-        ) => Some(ComptimeExprIr::Compare(
-            Box::new(lower_comptime_expr(lhs)?),
-            *op,
-            Box::new(lower_comptime_expr(rhs)?),
+        syntax::ExprSyntax::Binary(lhs, op, rhs, span) => {
+            let lhs = Box::new(lower_comptime_expr(lhs)?);
+            let rhs = Box::new(lower_comptime_expr(rhs)?);
+            Some(match crate::lower_binary_syntax(*op) {
+                crate::LoweredBinarySyntax::Binary(op) => {
+                    ComptimeExprIr::Binary(lhs, op, rhs, *span)
+                }
+                crate::LoweredBinarySyntax::Compare(op) => {
+                    ComptimeExprIr::Compare(lhs, op, rhs, *span)
+                }
+            })
+        }
+        syntax::ExprSyntax::Neg(expr, span) => Some(ComptimeExprIr::Neg(
+            Box::new(lower_comptime_expr(expr)?),
             *span,
         )),
-        syntax::ExprSyntax::Neg(expr, _) => {
-            Some(ComptimeExprIr::Neg(Box::new(lower_comptime_expr(expr)?)))
-        }
         syntax::ExprSyntax::Not(expr, _) => {
             Some(ComptimeExprIr::Not(Box::new(lower_comptime_expr(expr)?)))
         }
@@ -147,16 +206,32 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
             Box::new(lower_comptime_expr(fallback)?),
             *span,
         )),
+        syntax::ExprSyntax::Try(value, span) => Some(ComptimeExprIr::Try(
+            Box::new(lower_comptime_expr(value)?),
+            *span,
+        )),
+        syntax::ExprSyntax::Catch {
+            expr,
+            binding,
+            block,
+            span,
+            ..
+        } => Some(ComptimeExprIr::Catch {
+            value: Box::new(lower_comptime_expr(expr)?),
+            binding: match binding {
+                Some(syntax::OptionPatternBindingSyntax::Name(name, _)) => Some(name.clone()),
+                Some(syntax::OptionPatternBindingSyntax::Wildcard(_)) | None => None,
+            },
+            block: lower_comptime_body(block)?,
+            span: *span,
+        }),
         syntax::ExprSyntax::Float(_, _)
         | syntax::ExprSyntax::FlagsValue(_, _, _)
         | syntax::ExprSyntax::Builtin(_)
         | syntax::ExprSyntax::AddressOf(_, _)
         | syntax::ExprSyntax::Deref(_, _)
         | syntax::ExprSyntax::Index(_, _, _)
-        | syntax::ExprSyntax::SliceRange { .. }
-        | syntax::ExprSyntax::Try(_, _)
-        | syntax::ExprSyntax::Catch { .. }
-        | syntax::ExprSyntax::Binary(_, _, _, _) => None,
+        | syntax::ExprSyntax::SliceRange { .. } => None,
     }
 }
 
@@ -171,10 +246,12 @@ fn lower_comptime_array(values: &[syntax::ExprSyntax], span: Span) -> Option<Com
 }
 
 fn lower_comptime_struct_value(
+    ty: &syntax::TypeSyntax,
     fields: &[syntax::StructValueFieldSyntax],
     span: Span,
 ) -> Option<ComptimeExprIr> {
     Some(ComptimeExprIr::StructValue(
+        lower_comptime_type(ty)?,
         fields
             .iter()
             .map(|field| Some((field.name.clone(), lower_comptime_expr(&field.value)?)))
@@ -192,7 +269,7 @@ fn lower_comptime_tag_value(
         return None;
     };
     Some(ComptimeExprIr::Variant {
-        type_name: lower_comptime_callee(owner).map(|segments| segments.join(".")),
+        owner: Box::new(lower_comptime_expr(owner)?),
         name: variant.name.clone(),
         payload: match payload {
             Some(payload) => Some(Box::new(lower_comptime_expr(payload)?)),
@@ -243,10 +320,6 @@ fn lower_comptime_call(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "type syntax is lowered exhaustively in one place"
-)]
 pub(super) fn lower_comptime_type(ty: &syntax::TypeSyntax) -> Option<ComptimeTypeIr> {
     match ty {
         syntax::TypeSyntax::Resolved { binding, .. } => Some(ComptimeTypeIr::Resolved(
@@ -284,31 +357,21 @@ pub(super) fn lower_comptime_type(ty: &syntax::TypeSyntax) -> Option<ComptimeTyp
         }),
         syntax::TypeSyntax::Slice {
             element,
-            allocator,
             zero_terminated,
             mutable,
             ..
         } => Some(ComptimeTypeIr::Slice {
             element: Box::new(lower_comptime_type(element)?),
-            allocator: match allocator {
-                Some(expr) => Some(Box::new(lower_comptime_expr(expr)?)),
-                None => None,
-            },
             zero_terminated: *zero_terminated,
             mutable: *mutable,
         }),
         syntax::TypeSyntax::UnknownArray {
             element,
-            allocator,
             zero_terminated,
             mutable,
             ..
         } => Some(ComptimeTypeIr::UnknownArray {
             element: Box::new(lower_comptime_type(element)?),
-            allocator: match allocator {
-                Some(expr) => Some(Box::new(lower_comptime_expr(expr)?)),
-                None => None,
-            },
             zero_terminated: *zero_terminated,
             mutable: *mutable,
         }),
@@ -324,16 +387,9 @@ pub(super) fn lower_comptime_type(ty: &syntax::TypeSyntax) -> Option<ComptimeTyp
             Box::new(lower_comptime_type(payload)?),
         )),
         syntax::TypeSyntax::Pointer {
-            pointee,
-            allocator,
-            mutable,
-            ..
+            pointee, mutable, ..
         } => Some(ComptimeTypeIr::Pointer {
             pointee: Box::new(lower_comptime_type(pointee)?),
-            allocator: match allocator {
-                Some(expr) => Some(Box::new(lower_comptime_expr(expr)?)),
-                None => None,
-            },
             mutable: *mutable,
         }),
         syntax::TypeSyntax::Proc {

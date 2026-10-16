@@ -178,9 +178,9 @@ fn generated_struct_methods_resolve_receiver_and_binding_types() {
             ArrayList :: comptime proc(T: type) type {
                 return struct {
                     size : u64,
-                    items : []T,
+                    items : []mut T,
 
-                    append :: proc(self: ^mut ArrayList(T), A: Allocator, value: T) void {
+                    append :: proc(self: ^mut ArrayList(T), value: T) void {
                         self^.items.ptr[0] = value
                         self^.size = self^.size + 1
                     }
@@ -188,12 +188,12 @@ fn generated_struct_methods_resolve_receiver_and_binding_types() {
             }
 
             main :: proc() i32 {
-                alloc :: @createAlloc(.c_alloc)
-                list : ArrayList(i32) = ArrayList(i32).{
+                storage : mut [1]i32 = @splat([1]i32, 0)
+                list : mut ArrayList(i32) = ArrayList(i32).{
                     size: 0,
-                    items: alloc.alloc(i32, 1),
+                    items: @sliceFromPtr(@ptrCast([*]mut i32, ^storage[0]), 1),
                 }
-                list.append(alloc, 20)
+                list.append(20)
                 return list.items.ptr[0]
             }
         ";

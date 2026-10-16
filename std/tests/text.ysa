@@ -12,8 +12,9 @@ validation_fails :: proc(input: []u8) bool {
 }
 
 test "std.text validates and iterates UTF-8 scalars" {
-    alloc :: @createAlloc(.c_alloc)
-    encoded :: alloc.alloc(u8, 4)
+    alloc :: mem.default_allocator()
+    encoded :: alloc.alloc(u8, 4) catch |_| { @assert(false, "allocation failed") return }
+    defer { alloc.free(u8, encoded) }
     encoded[0] = 65
     encoded[1] = 226
     encoded[2] = 130
@@ -39,11 +40,10 @@ test "std.text validates and iterates UTF-8 scalars" {
             @assert(false)
         }
     }
-    alloc.free(encoded)
 }
 
 test "std.text builder encodes scalars and rejects invalid UTF-8" {
-    alloc :: @createAlloc(.c_alloc)
+    alloc :: mem.default_allocator()
     backing :: mem.CBytesAllocator.{}
     builder : mut text.builders.Builder = text.builder()
     builder.append_scalar(backing.allocator(), 65) catch |_| {
@@ -55,11 +55,11 @@ test "std.text builder encodes scalars and rejects invalid UTF-8" {
         return
     }
     @assert(bytes.equal(builder.bytes(), "A€"))
-    invalid :: alloc.alloc(u8, 2)
+    invalid :: alloc.alloc(u8, 2) catch |_| { @assert(false, "allocation failed") return }
+    defer { alloc.free(u8, invalid) }
     invalid[0] = 192
     invalid[1] = 128
     @assert(validation_fails(invalid))
-    alloc.free(invalid)
     builder.clear()
     @assert(builder.bytes().len == 0)
     builder.deinit(backing.allocator())

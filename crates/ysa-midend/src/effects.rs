@@ -7,6 +7,11 @@ use ysa_mir::{FunctionId, MirModule, MirValidationError, validate_mir};
 
 mod collect;
 mod graph;
+mod targets;
+#[cfg(test)]
+mod targets_tests;
+mod targets_types;
+mod targets_value;
 #[cfg(test)]
 mod tests;
 
@@ -16,8 +21,6 @@ mod tests;
 pub enum RuntimeEffect {
     /// Requests dynamic storage, including thread or GC initialization.
     Allocation,
-    /// Requests storage from a stack allocator, with bounds still to be proved.
-    StackAllocation,
     /// Releases or replaces dynamic storage.
     Deallocation,
     /// Explicit collection or a call that permits a GC safepoint.
@@ -43,9 +46,8 @@ pub enum RuntimeEffect {
 }
 
 impl RuntimeEffect {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 12] = [
         Self::Allocation,
-        Self::StackAllocation,
         Self::Deallocation,
         Self::Collection,
         Self::ReferenceWrite,
@@ -73,6 +75,7 @@ impl RuntimeEffectSet {
 
     /// Reports unresolved calls or inline assembly.
     /// Module-level assembly is reported separately by [`RuntimeEffects`].
+    /// A trusted recursion contract does not resolve these effects.
     #[must_use]
     pub fn has_unknown_effects(self) -> bool {
         [
@@ -106,7 +109,7 @@ impl RuntimeEffectSet {
 /// The relationship between a procedure and a known runtime target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectCallKind {
-    /// A synchronous call, which contributes to call-stack recursion.
+    /// A possible synchronous call, which contributes to call-stack recursion.
     Call,
     /// A worker entry, which contributes effects but starts a separate stack.
     ThreadEntry,
@@ -136,6 +139,43 @@ pub struct EffectSite {
     pub effect: RuntimeEffect,
 }
 
+/// Why one boundary leaves recursion unproven.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecursionCause {
+    /// A native call whose declaration lacks a `.non_recursive` contract.
+    NativeCall,
+    /// Inline assembly whose option array lacks a `.non_recursive` contract.
+    Assembly,
+    /// A procedure-pointer call without a resolved target.
+    UnresolvedProcedurePointer,
+    /// A protocol call without resolved method targets.
+    UnresolvedProtocolCall,
+}
+
+impl RecursionCause {
+    /// Returns the explanation used in a policy diagnostic.
+    #[must_use]
+    pub const fn explanation(self) -> &'static str {
+        match self {
+            Self::NativeCall => "a native call without a `.non_recursive` contract",
+            Self::Assembly => "inline assembly without a `.non_recursive` contract",
+            Self::UnresolvedProcedurePointer => "an unresolved procedure-pointer call",
+            Self::UnresolvedProtocolCall => "an unresolved protocol call",
+        }
+    }
+}
+
+/// One boundary that prevents a complete recursion proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecursionSite {
+    /// Procedure containing the boundary.
+    pub function: FunctionId,
+    /// Original operation span.
+    pub span: Span,
+    /// Reason recursion remains unproven.
+    pub cause: RecursionCause,
+}
+
 /// Direct operations, outgoing edges, and the transitive effect set for one procedure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FunctionEffects {
@@ -143,6 +183,9 @@ pub struct FunctionEffects {
     pub direct: Vec<EffectSite>,
     /// Resolved calls and worker entries in MIR traversal order.
     pub calls: Vec<EffectCall>,
+    /// Boundaries that leave recursion unproven, in MIR traversal order.
+    /// Empty when a trusted contract or a resolved target settles every site.
+    pub recursion_sites: Vec<RecursionSite>,
     /// Effects of this procedure and all its resolved targets.
     pub transitive: RuntimeEffectSet,
 }
@@ -164,9 +207,9 @@ pub struct RuntimeEffects {
     /// Strongly connected groups containing synchronous recursion.
     /// Members and groups use function-ID order; groups are not ordered call paths.
     pub recursive_components: Vec<Vec<FunctionId>>,
-    /// Global assembly prevents a complete effect or recursion proof.
-    /// MIR currently retains its text without per-directive source spans.
-    pub has_global_assembly: bool,
+    /// Global assembly without a trusted recursion contract. Its other effects
+    /// stay unknown. MIR retains its text without per-directive source spans.
+    pub has_uncontracted_global_asm: bool,
 }
 
 impl RuntimeEffects {
@@ -215,7 +258,7 @@ impl RuntimeEffects {
 }
 
 /// Computes transitive effects, located witnesses, and synchronous recursion groups.
-/// Unknown native, indirect, protocol, and assembly effects remain explicit.
+/// Unresolved native, indirect, protocol, and assembly effects remain explicit.
 ///
 /// # Errors
 /// Returns a located MIR validation error when the input is malformed.
@@ -226,6 +269,9 @@ pub fn analyze_runtime_effects(module: &MirModule) -> Result<RuntimeEffects, Mir
     Ok(RuntimeEffects {
         recursive_components: graph::recursive_components(&functions),
         functions,
-        has_global_assembly: !module.global_asm.is_empty(),
+        has_uncontracted_global_asm: module
+            .global_asm
+            .iter()
+            .any(|line| !line.contract.trusted()),
     })
 }

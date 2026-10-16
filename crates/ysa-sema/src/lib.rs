@@ -8,9 +8,14 @@ mod comptime;
 mod decls;
 mod elaboration;
 mod exports;
+mod generated_names;
+/// Shared checked integer evaluation for semantic constants and interpreters.
+pub mod integer;
 mod layout;
 mod model;
 mod native_c_abi;
+mod operators;
+pub(crate) use operators::{LoweredBinarySyntax, lower_binary_syntax};
 mod reference_borrows;
 mod reference_safety;
 /// Reusable visitors and folders for the typed semantic tree.
@@ -48,8 +53,7 @@ pub use native_c_abi::{
     NativeCAbiRegisterKind, NativeCAggregatePassMode, NativeCAggregateReturnMode,
     classify_native_c_aggregate_fields_pass_mode, classify_native_c_aggregate_fields_return_mode,
     classify_native_c_aggregate_pass_mode, classify_native_c_aggregate_return_mode,
-    native_c_extern_proc_uses_gc, validate_native_c_extern_proc_signature,
-    validate_native_c_extern_type_support,
+    validate_native_c_extern_proc_signature, validate_native_c_extern_type_support,
 };
 pub use reference_safety::validate_reference_safety;
 pub use specialization::{
@@ -209,30 +213,12 @@ fn validate_decl_storage(decl: &Decl, diagnostics: &mut Vec<Diagnostic>) {
         Decl::Struct(item) => {
             for field in &item.fields {
                 diagnose_invalid_atomic_storage(&field.ty, field.definition_span, diagnostics);
-                if type_contains_allocator(&field.ty, AllocatorKind::Stack) {
-                    diagnostics.push(Diagnostic::struct_field_stack_allocated_reference(
-                        AllocatorKind::Stack.display(),
-                        Some(field.definition_span),
-                    ));
-                }
             }
         }
         Decl::Proc(proc) => {
             diagnose_invalid_atomic_storage(&proc.return_type, proc.source_name.span, diagnostics);
-            if type_contains_allocator(&proc.return_type, AllocatorKind::Stack) {
-                diagnostics.push(Diagnostic::proc_return_stack_allocated_reference(
-                    AllocatorKind::Stack.display(),
-                    Some(proc.source_name.span),
-                ));
-            }
             for param in &proc.params {
                 diagnose_invalid_atomic_storage(&param.binding.ty, param.name.span, diagnostics);
-                if type_contains_allocator(&param.binding.ty, AllocatorKind::Stack) {
-                    diagnostics.push(Diagnostic::proc_param_stack_allocated_reference(
-                        AllocatorKind::Stack.display(),
-                        Some(param.name.span),
-                    ));
-                }
             }
         }
         Decl::Const(item) => {
@@ -246,43 +232,9 @@ fn diagnose_invalid_atomic_storage(ty: &Type, span: Span, diagnostics: &mut Vec<
     if ty.contains_invalid_atomic_storage() {
         diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
             "@atomic",
-            "an integer, boolean, or non-GC pointer type",
+            "an integer, boolean, or pointer type",
             Some(span),
         ));
-    }
-}
-
-pub(crate) fn type_contains_allocator(ty: &Type, allocator: AllocatorKind) -> bool {
-    match ty {
-        Type::Slice {
-            element,
-            allocator: Some(found),
-            ..
-        } => *found == allocator || type_contains_allocator(element, allocator),
-        Type::Slice { element, .. }
-        | Type::UnknownArray { element, .. }
-        | Type::FixedArray { element, .. }
-        | Type::Option(element) => type_contains_allocator(element, allocator),
-        Type::Pointer {
-            pointee,
-            allocator: Some(found),
-            ..
-        } => *found == allocator || type_contains_allocator(pointee, allocator),
-        Type::Pointer { pointee, .. } => type_contains_allocator(pointee, allocator),
-        Type::ErrorUnion { error, payload } => {
-            type_contains_allocator(error, allocator) || type_contains_allocator(payload, allocator)
-        }
-        Type::Proc {
-            params,
-            return_type,
-            ..
-        } => {
-            params
-                .iter()
-                .any(|param| type_contains_allocator(&param.ty, allocator))
-                || type_contains_allocator(return_type, allocator)
-        }
-        _ => false,
     }
 }
 

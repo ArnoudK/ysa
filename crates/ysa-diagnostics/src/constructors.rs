@@ -1,7 +1,6 @@
 //! Structured diagnostic constructors grouped by compiler area.
 
 mod aggregates;
-mod allocators;
 mod builtins;
 mod control_flow;
 mod core;

@@ -144,6 +144,48 @@ fn global_assembly_directive_records_located_lines() {
         &source[analyzed.module.global_asm[1].span.start..analyzed.module.global_asm[1].span.end],
         "\"ysa_entry:\""
     );
+    assert!(
+        analyzed
+            .module
+            .global_asm
+            .iter()
+            .all(|line| line.contract == RecursionContract::Unknown)
+    );
+}
+
+#[test]
+fn global_assembly_directive_records_a_declared_recursion_contract() {
+    let contracted = analyze(&parse("@globalAsm([\".text\"], [.non_recursive])").module);
+    assert!(
+        contracted.diagnostics.is_empty(),
+        "{:?}",
+        contracted.diagnostics
+    );
+    assert!(
+        contracted
+            .module
+            .global_asm
+            .iter()
+            .all(|line| line.contract == RecursionContract::NonRecursive)
+    );
+
+    for source in [
+        "@globalAsm([\".text\"], [.unknown])",
+        "@globalAsm([\".text\"], [.non_recursive, .non_recursive])",
+        "@globalAsm([\".text\"], \"non_recursive\")",
+        "@globalAsm([\".text\"], [true])",
+        "@globalAsm([\".text\"], [.non_recursive], [.non_recursive])",
+    ] {
+        let analyzed = analyze(&parse(source).module);
+        assert!(
+            analyzed.diagnostics.iter().any(|diagnostic| {
+                diagnostic.message.contains("non_recursive")
+                    || diagnostic.message.contains("expects an array")
+            }),
+            "{source}: {:?}",
+            analyzed.diagnostics
+        );
+    }
 }
 
 #[test]
@@ -205,7 +247,7 @@ fn extern_builtin_produces_typed_extern_proc_value() {
 }
 
 #[test]
-fn closure_builtin_requires_explicit_non_stack_environment_storage() {
+fn closure_builtin_requires_an_explicit_environment_pointer() {
     let accepted = analyze(
         &parse(
             r"
@@ -213,11 +255,13 @@ fn closure_builtin_requires_explicit_non_stack_environment_storage() {
                 add :: proc(environment: ^mut Environment, value: i32) i32 {
                     return environment^.offset + value
                 }
-                main :: proc() i32 {
-                    alloc :: @createAlloc(.c_alloc)
-                    environment : mut ^mut Environment = alloc.create(Environment)
+                invoke :: proc(environment: ^mut Environment) i32 {
                     callback : proc(value: i32) i32 = @closure(add, environment)
                     return callback(1)
+                }
+                main :: proc() i32 {
+                    environment : mut Environment = Environment.{ offset: 0 }
+                    return invoke(^environment)
                 }
             ",
         )
@@ -265,11 +309,10 @@ fn capturing_callable_c_callback_requires_userdata_and_trampoline() {
                     return environment^.value + value
                 }
                 register :: @extern(.c, "register_callback", proc(callback: proc(value: i32) i32) void, @callbackRetained("callback"))
-                main :: proc() void {
-                    alloc :: @createAlloc(.c_alloc)
-                    environment : mut ^mut Environment = alloc.create(Environment)
+                register_capturing :: proc(environment: ^mut Environment) void {
                     register(@closure(callback_code, environment))
                 }
+                main :: proc() void {}
             "#,
         )
         .module,
@@ -366,6 +409,56 @@ fn extern_builtin_records_explicit_unsafe_gc_borrow() {
         })
     ));
 }
+#[test]
+fn extern_builtin_records_a_declared_recursion_contract() {
+    let analyzed = analyze(
+        &parse(r#"bound :: @extern(.c, "bound", proc(value: i32) i32, .non_recursive)"#).module,
+    );
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let Some(Decl::Const(decl)) = analyzed.module.decls.first() else {
+        panic!("expected extern const declaration");
+    };
+    assert!(matches!(
+        decl.value.const_value,
+        Some(Value::ExternProc {
+            contract: RecursionContract::NonRecursive,
+            ..
+        })
+    ));
+
+    let plain = analyze(&parse(r#"free :: @extern(.c, "free", proc() void)"#).module);
+    let Some(Decl::Const(decl)) = plain.module.decls.first() else {
+        panic!("expected extern const declaration");
+    };
+    assert!(matches!(
+        decl.value.const_value,
+        Some(Value::ExternProc {
+            contract: RecursionContract::Unknown,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn extern_builtin_rejects_a_repeated_recursion_contract() {
+    let analyzed = analyze(
+        &parse(r#"twice :: @extern(.c, "twice", proc() void, .non_recursive, .non_recursive)"#)
+            .module,
+    );
+    assert!(
+        analyzed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("`.non_recursive` at most once")),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
 #[test]
 fn invalid_link_and_import_builtin_diagnostics_are_structured() {
     let source = r#"

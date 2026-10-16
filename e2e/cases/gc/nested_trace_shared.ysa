@@ -1,4 +1,12 @@
-builtin :: @import("builtin")
+std :: @import("std")
+
+Reader :: protocol { read :: proc(self: ^Counter) i32 }
+AnyReader :: @protocol(Reader)
+Counter :: struct {
+    value: i32,
+    read :: proc(self: ^Counter) i32 { return self^.value }
+}
+read_pointer :: proc(value: ^i32) i32 { return value^ }
 
 Choice :: tag { empty: void, pointer: ^mut i32, buffer: []mut i32 }
 
@@ -7,13 +15,21 @@ Box :: struct {
     values : []mut i32,
     edges : [2]^mut i32,
     choice : Choice,
+    callback : proc() i32,
+    reader : AnyReader,
 }
 
-make_boxes :: proc(alloc: builtin.Allocator) builtin.AllocationError![]mut Box {
+make_boxes :: proc(alloc: std.mem.Allocator) std.mem.Error![]mut Box {
     @withGC()
     child :: try alloc.alloc(i32, 1)
     values :: try alloc.alloc(i32, 2)
     boxes :: try alloc.alloc(Box, 2)
+    counters :: try alloc.alloc(Counter, 1)
+    counters[0] = Counter.{value: 43}
+    counter_pointer :: ^counters[0]
+    child_pointer :: ^child[0]
+    callback : proc() i32 = @closure(read_pointer, child_pointer)
+    reader : AnyReader = @protocol(Reader, counter_pointer)
     child[0] = 41
     values[1] = 42
     boxes[0] = Box.{
@@ -21,12 +37,16 @@ make_boxes :: proc(alloc: builtin.Allocator) builtin.AllocationError![]mut Box {
         values: values,
         edges: [^child[0], ^child[0]],
         choice: Choice.pointer{^child[0]},
+        callback: callback,
+        reader: reader,
     }
     boxes[1] = Box.{
         child: ^child[0],
         values: values,
         edges: [^child[0], ^child[0]],
         choice: Choice.buffer{values},
+        callback: callback,
+        reader: reader,
     }
     return boxes
 }
@@ -35,11 +55,18 @@ pub run :: proc() i32 {
     @withGC()
     gc :: @createGC()
     boxes :: make_boxes(gc.allocator()) catch |_| { return 1 }
+    atomic_child : mut @atomic(^mut i32) = @atomicInit(^mut i32, boxes[0].child)
     first_collection :: gc.collect()
     @assert(first_collection == 0)
     @assert(boxes[0].child^ == 41)
     @assert(boxes[1].values[1] == 42)
     @assert(boxes[0].edges[1]^ == 41)
+    callback_result :: boxes[0].callback()
+    reader_result :: boxes[1].reader.read()
+    @assert(callback_result == 41)
+    @assert(reader_result == 43)
+    atomic_pointer :: @atomicLoad(^atomic_child, .acquire)
+    @assert(atomic_pointer^ == 41)
     boxes[0].choice = Choice.empty{}
     second_collection :: gc.collect()
     @assert(second_collection == 0)

@@ -7,10 +7,6 @@ use crate::{
     types::{RuntimeError, RuntimeValue},
 };
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "runtime arithmetic dispatch keeps located errors consistent"
-)]
 pub(crate) fn eval_binary(
     module: &MirModule,
     span: Span,
@@ -19,107 +15,63 @@ pub(crate) fn eval_binary(
     lhs: RuntimeValue,
     rhs: RuntimeValue,
 ) -> Result<RuntimeValue, RuntimeError> {
-    match ty {
-        Type::I8 => match (lhs, rhs) {
-            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_i8(module, span, op, lhs, rhs)
-                    .map(|value| RuntimeValue::Int(i64::from(value)))
-            }
-            _ => Err(invalid_binary_operands(module, span, ty)),
-        },
-        Type::I16 => match (lhs, rhs) {
-            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_i16(module, span, op, lhs, rhs)
-                    .map(|value| RuntimeValue::Int(i64::from(value)))
-            }
-            _ => Err(invalid_binary_operands(module, span, ty)),
-        },
-        Type::I32 => match (lhs, rhs) {
-            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_i32(module, span, op, lhs, rhs)
-                    .map(|value| RuntimeValue::Int(i64::from(value)))
-            }
-            _ => Err(invalid_binary_operands(module, span, ty)),
-        },
-        Type::I64 | Type::ISize | Type::ConstInt => match (lhs, rhs) {
-            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_i64(module, span, op, lhs, rhs).map(RuntimeValue::Int)
-            }
-            _ => Err(invalid_binary_operands(module, span, ty)),
-        },
-        Type::U8 => match (lhs, rhs) {
-            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_u8(module, span, op, lhs, rhs)
-                    .map(|value| RuntimeValue::Int(i64::from(value)))
-            }
-            _ => Err(invalid_binary_operands(module, span, ty)),
-        },
-        Type::U16 => match (lhs, rhs) {
-            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_u16(module, span, op, lhs, rhs)
-                    .map(|value| RuntimeValue::Int(i64::from(value)))
-            }
-            _ => Err(invalid_binary_operands(module, span, ty)),
-        },
-        Type::U32 => match (lhs, rhs) {
-            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_u32(module, span, op, lhs, rhs)
-                    .map(|value| RuntimeValue::Int(i64::from(value)))
-            }
-            _ => Err(invalid_binary_operands(module, span, ty)),
-        },
-        Type::U64 | Type::USize => match (lhs, rhs) {
-            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
-                eval_int_bin_u64(module, span, op, lhs, rhs)
-                    .and_then(|value| {
-                        i64::try_from(value).map_err(|_| overflow_error(module, span, op))
-                    })
-                    .map(RuntimeValue::Int)
-            }
-            _ => Err(invalid_binary_operands(module, span, ty)),
-        },
-        Type::Flags { repr, .. } => match (lhs, rhs, op) {
-            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs), BinaryOp::BitAnd) => {
-                Ok(RuntimeValue::Int(lhs & rhs))
-            }
-            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs), BinaryOp::BitOr) => {
-                Ok(RuntimeValue::Int(lhs | rhs))
-            }
-            (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs), BinaryOp::BitXor) => {
-                let value = lhs ^ rhs;
-                let masked = match repr.bit_width() {
-                    8 => value & 0xff,
-                    16 => value & 0xffff,
-                    32 => value & 0xffff_ffff,
-                    64 => value,
-                    _ => return Err(invalid_binary_operands(module, span, ty)),
-                };
-                Ok(RuntimeValue::Int(masked))
-            }
-            _ => Err(invalid_binary_operands(module, span, ty)),
-        },
-        Type::F32 => match (lhs, rhs) {
-            (RuntimeValue::F32(lhs), RuntimeValue::F32(rhs)) => {
-                eval_float_bin_f32(module, span, op, f32::from_bits(lhs), f32::from_bits(rhs))
-                    .map(|value| RuntimeValue::F32(value.to_bits()))
-            }
-            _ => Err(invalid_binary_operands(module, span, ty)),
-        },
-        Type::F64 => match (lhs, rhs) {
-            (RuntimeValue::F64(lhs), RuntimeValue::F64(rhs)) => {
-                eval_float_bin_f64(module, span, op, f64::from_bits(lhs), f64::from_bits(rhs))
-                    .map(|value| RuntimeValue::F64(value.to_bits()))
-            }
-            _ => Err(invalid_binary_operands(module, span, ty)),
-        },
-        _ => Err(RuntimeError::message(
-            format!(
-                "runtime execution for `{}` is not implemented yet",
-                display_type(ty)
-            ),
+    if ysa_sema::integer::layout(ty).is_some() {
+        let (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) = (lhs, rhs) else {
+            return Err(invalid_binary_operands(module, span, ty));
+        };
+        return ysa_sema::integer::binary(ty, op, lhs, rhs)
+            .map(RuntimeValue::Int)
+            .map_err(|error| integer_error(module, span, op, error));
+    }
+    match (ty, lhs, rhs) {
+        (Type::Flags { repr, .. }, RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
+            let value = match op {
+                BinaryOp::BitAnd => lhs & rhs,
+                BinaryOp::BitOr => lhs | rhs,
+                BinaryOp::BitXor => lhs ^ rhs,
+                _ => return Err(invalid_binary_operands(module, span, ty)),
+            };
+            let mask = match repr.bit_width() {
+                8 => 0xff,
+                16 => 0xffff,
+                32 => 0xffff_ffff,
+                64 => -1,
+                _ => return Err(invalid_binary_operands(module, span, ty)),
+            };
+            Ok(RuntimeValue::Int(value & mask))
+        }
+        (Type::F32, RuntimeValue::F32(lhs), RuntimeValue::F32(rhs)) => {
+            eval_float_bin_f32(module, span, op, f32::from_bits(lhs), f32::from_bits(rhs))
+                .map(|value| RuntimeValue::F32(value.to_bits()))
+        }
+        (Type::F64, RuntimeValue::F64(lhs), RuntimeValue::F64(rhs)) => {
+            eval_float_bin(module, span, op, f64::from_bits(lhs), f64::from_bits(rhs))
+                .map(|value| RuntimeValue::F64(value.to_bits()))
+        }
+        _ => Err(invalid_binary_operands(module, span, ty)),
+    }
+}
+
+fn integer_error(
+    module: &MirModule,
+    span: Span,
+    op: BinaryOp,
+    error: ysa_sema::integer::IntegerError,
+) -> RuntimeError {
+    use ysa_sema::integer::IntegerError;
+    match error {
+        IntegerError::Overflow => overflow_error(module, span, op),
+        IntegerError::DivideByZero => divide_by_zero_error(module, span, op),
+        IntegerError::InvalidShift { count, width } => RuntimeError::message(
+            format!("shift count `{count}` is outside the valid range `0..{width}`"),
             module.source_path.clone(),
             Some(span),
-        )),
+        ),
+        IntegerError::InvalidOperation => RuntimeError::message(
+            "invalid integer operation",
+            module.source_path.clone(),
+            Some(span),
+        ),
     }
 }
 
@@ -170,114 +122,6 @@ fn op_name(op: BinaryOp) -> &'static str {
     }
 }
 
-macro_rules! impl_int_bin {
-    ($name:ident, $ty:ty) => {
-        fn $name(
-            module: &MirModule,
-            span: Span,
-            op: BinaryOp,
-            lhs: i64,
-            rhs: i64,
-        ) -> Result<$ty, RuntimeError> {
-            let lhs = <$ty>::try_from(lhs).map_err(|_| overflow_error(module, span, op))?;
-            let rhs = <$ty>::try_from(rhs).map_err(|_| overflow_error(module, span, op))?;
-            match op {
-                BinaryOp::Add => lhs
-                    .checked_add(rhs)
-                    .ok_or_else(|| overflow_error(module, span, op)),
-                BinaryOp::Sub => lhs
-                    .checked_sub(rhs)
-                    .ok_or_else(|| overflow_error(module, span, op)),
-                BinaryOp::Mul => lhs
-                    .checked_mul(rhs)
-                    .ok_or_else(|| overflow_error(module, span, op)),
-                BinaryOp::Div => {
-                    if rhs == 0 {
-                        Err(divide_by_zero_error(module, span, op))
-                    } else {
-                        lhs.checked_div(rhs)
-                            .ok_or_else(|| overflow_error(module, span, op))
-                    }
-                }
-                BinaryOp::Rem => {
-                    if rhs == 0 {
-                        Err(divide_by_zero_error(module, span, op))
-                    } else {
-                        lhs.checked_rem(rhs)
-                            .ok_or_else(|| overflow_error(module, span, op))
-                    }
-                }
-                BinaryOp::FloatAdd
-                | BinaryOp::FloatSub
-                | BinaryOp::FloatMul
-                | BinaryOp::FloatDiv
-                | BinaryOp::FloatRem => Err(RuntimeError::message(
-                    format!(
-                        "runtime integer binary operation `{}` is not supported",
-                        op_name(op)
-                    ),
-                    module.source_path.clone(),
-                    Some(span),
-                )),
-                BinaryOp::AddWrap => Ok(lhs.wrapping_add(rhs)),
-                BinaryOp::SubWrap => Ok(lhs.wrapping_sub(rhs)),
-                BinaryOp::MulWrap => Ok(lhs.wrapping_mul(rhs)),
-                BinaryOp::AddSat => Ok(lhs.saturating_add(rhs)),
-                BinaryOp::SubSat => Ok(lhs.saturating_sub(rhs)),
-                BinaryOp::MulSat => Ok(lhs.saturating_mul(rhs)),
-                BinaryOp::BitAnd => Ok(lhs & rhs),
-                BinaryOp::BitOr => Ok(lhs | rhs),
-                BinaryOp::BitXor => Ok(lhs ^ rhs),
-                BinaryOp::BitShl => {
-                    let shift = u32::try_from(rhs).map_err(|_| overflow_error(module, span, op))?;
-                    if shift >= <$ty>::BITS {
-                        return Err(RuntimeError::message(
-                            format!(
-                                "shift count `{shift}` is outside the valid range `0..{}`",
-                                <$ty>::BITS
-                            ),
-                            module.source_path.clone(),
-                            Some(span),
-                        ));
-                    }
-                    Ok(lhs << shift)
-                }
-                BinaryOp::BitShr => {
-                    let shift = u32::try_from(rhs).map_err(|_| overflow_error(module, span, op))?;
-                    if shift >= <$ty>::BITS {
-                        return Err(RuntimeError::message(
-                            format!(
-                                "shift count `{shift}` is outside the valid range `0..{}`",
-                                <$ty>::BITS
-                            ),
-                            module.source_path.clone(),
-                            Some(span),
-                        ));
-                    }
-                    Ok(lhs >> shift)
-                }
-                BinaryOp::BitRotL => {
-                    let shift = u32::try_from(rhs).map_err(|_| overflow_error(module, span, op))?;
-                    Ok(lhs.rotate_left(shift))
-                }
-                BinaryOp::BitRotR => {
-                    let shift = u32::try_from(rhs).map_err(|_| overflow_error(module, span, op))?;
-                    Ok(lhs.rotate_right(shift))
-                }
-            }
-        }
-    };
-}
-
-impl_int_bin!(eval_int_bin_i8, i8);
-impl_int_bin!(eval_int_bin_i16, i16);
-impl_int_bin!(eval_int_bin_i32, i32);
-impl_int_bin!(eval_int_bin_i64, i64);
-impl_int_bin!(eval_int_bin_u8, u8);
-impl_int_bin!(eval_int_bin_u16, u16);
-impl_int_bin!(eval_int_bin_u32, u32);
-impl_int_bin!(eval_int_bin_u64, u64);
-
 fn eval_float_bin_f32(
     module: &MirModule,
     span: Span,
@@ -317,16 +161,6 @@ fn eval_float_bin_f32(
             Some(span),
         )),
     }
-}
-
-fn eval_float_bin_f64(
-    module: &MirModule,
-    span: Span,
-    op: BinaryOp,
-    lhs: f64,
-    rhs: f64,
-) -> Result<f64, RuntimeError> {
-    eval_float_bin(module, span, op, lhs, rhs)
 }
 
 fn eval_float_bin(

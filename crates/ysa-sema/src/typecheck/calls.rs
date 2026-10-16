@@ -1,8 +1,7 @@
 use super::{
-    AggregateType, AllocatorKind, Analyzer, Arc, Diagnostic, Expr, ExprAnalysisCtx, ExprId,
-    ExprKind, ParamMode, ProcHead, ResolvedKind, ResolvedName, ScopeStack, Type, Value,
-    analyze_binary_expr, analyze_compare_expr, builtin_method_name_for_receiver,
-    can_resolve_container_member, evaluate_builtin_call, extern_proc_type, find_called_proc_head,
+    AggregateType, Analyzer, Arc, Diagnostic, Expr, ExprAnalysisCtx, ExprId, ExprKind, ParamMode,
+    ProcHead, ResolvedKind, ResolvedName, ScopeStack, Type, Value, analyze_binary_expr,
+    analyze_compare_expr, can_resolve_container_member, extern_proc_type, find_called_proc_head,
     find_method_for_type, find_method_proc_head, find_protocol_by_identity,
     protocol_method_signature_matches, resolve_container_member, resolve_direct_call,
     substitute_protocol_self, syntax, types_compatible_with_value,
@@ -84,24 +83,16 @@ impl Analyzer {
             self.invalid_protocol_argument(protocol_arg);
             return invalid_protocol_expr(expr_id, callee, args);
         };
-        let Type::Pointer {
-            pointee,
-            gc_managed: false,
-            allocator,
-            ..
-        } = &object.ty
-        else {
+        let Type::Pointer { pointee, .. } = &object.ty else {
             self.diagnostics
                 .push(Diagnostic::builtin_argument_expectation_mismatch(
                     "@protocol",
-                    "a non-GC object pointer as its second argument",
+                    "an object pointer as its second argument",
                     Some(object.span),
                 ));
             return invalid_protocol_expr(expr_id, callee, args);
         };
-        if matches!(allocator, Some(AllocatorKind::Stack))
-            || (allocator.is_none() && matches!(object.kind, ExprKind::AddressOf(_)))
-        {
+        if matches!(object.kind, ExprKind::AddressOf(_)) {
             self.diagnostics
                 .push(Diagnostic::builtin_argument_expectation_mismatch(
                     "@protocol",
@@ -265,19 +256,6 @@ impl Analyzer {
                 ctx,
                 env,
             ));
-        }
-        if let Some(builtin_name) = builtin_method_name_for_receiver(&base.ty, &member_name.name) {
-            return self.analyze_builtin_method_call(
-                CallSite {
-                    expr_id,
-                    span: member_name.span,
-                },
-                builtin_name,
-                base,
-                arg_syntaxes,
-                ctx,
-                env,
-            );
         }
         if matches!(base.ty, Type::DynamicProtocol(_)) {
             return self.analyze_dynamic_protocol_method_call(
@@ -616,56 +594,6 @@ impl Analyzer {
         })
     }
 
-    fn analyze_builtin_method_call(
-        &mut self,
-        site: CallSite,
-        builtin: syntax::BuiltinKind,
-        base: Expr,
-        arg_syntaxes: &[syntax::ExprSyntax],
-        ctx: &ExprAnalysisCtx<'_>,
-        env: &ScopeStack,
-    ) -> Option<Expr> {
-        let mut args = Vec::with_capacity(arg_syntaxes.len() + 1);
-        args.push(base);
-        for (index, arg_syntax) in arg_syntaxes.iter().enumerate() {
-            let arg = if matches!(
-                builtin,
-                syntax::BuiltinKind::AllocatorCreate | syntax::BuiltinKind::AllocatorAlloc
-            ) && index == 0
-            {
-                self.analyze_type_argument_expr(
-                    arg_syntax,
-                    ctx.current_container_id,
-                    ctx.heads,
-                    ctx.decl_table,
-                    ctx.local_module,
-                    ctx.module_registry,
-                )?
-            } else {
-                self.analyze_expr(arg_syntax, ctx, env)
-            };
-            args.push(arg);
-        }
-        let callee = Expr {
-            expr_id: site.expr_id,
-            span: site.span,
-            kind: ExprKind::Builtin(builtin.clone()),
-            ty: Type::Unknown,
-            const_value: Some(Value::Builtin(builtin)),
-            resolved_to: None,
-        };
-        let (ty, const_value, resolved_to) =
-            evaluate_builtin_call(&callee, &args, ctx, &mut self.diagnostics);
-        Some(Expr {
-            expr_id: site.expr_id,
-            span: site.span,
-            kind: ExprKind::Call(Box::new(callee), args),
-            ty,
-            const_value,
-            resolved_to,
-        })
-    }
-
     pub(super) fn analyze_container_member_call(
         &mut self,
         expr_id: ExprId,
@@ -841,16 +769,13 @@ impl Analyzer {
         };
         self.diagnose_capturing_c_callbacks(&args, params);
         if let Some(Value::ExternProc {
-            gc_mode,
-            callback_bindings,
-            ..
+            callback_bindings, ..
         }) = callee.const_value.as_ref()
         {
             super::ffi_boundaries::diagnose_callback_call(
                 &args,
                 params,
                 callback_bindings,
-                *gc_mode,
                 &mut self.diagnostics,
             );
         }

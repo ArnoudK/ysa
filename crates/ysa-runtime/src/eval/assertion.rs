@@ -1,6 +1,6 @@
 use super::eval_operand;
 use crate::{
-    heap::RuntimeState,
+    state::RuntimeState,
     types::{RuntimeError, RuntimeErrorKind, RuntimeFrameId, RuntimePointer, RuntimeValue},
 };
 use std::fmt::Write;
@@ -171,6 +171,9 @@ fn format_value(
         }
         RuntimeValue::Struct(values) => format_aggregate(out, module, ty, values, depth),
         RuntimeValue::Pointer(pointer) => match pointer {
+            RuntimePointer::Offset { offset, .. } => {
+                let _ = write!(out, "<pointer, element offset {offset}>");
+            }
             RuntimePointer::TypeTrace(_) => out.push_str("<type visitor>"),
             RuntimePointer::Dangling => out.push_str("<dangling pointer>"),
             RuntimePointer::String { byte_index, .. } => {
@@ -190,26 +193,10 @@ fn format_value(
                     projections.len()
                 );
             }
-            RuntimePointer::Heap {
-                allocation,
-                element_index,
-                projections,
-            } => {
-                let _ = write!(
-                    out,
-                    "<allocation {}, element {element_index}, {} projections>",
-                    allocation.0,
-                    projections.len()
-                );
-            }
         },
         RuntimeValue::Union { .. } => out.push_str("<union storage>"),
         RuntimeValue::Null => out.push_str("null"),
         RuntimeValue::Unit => out.push_str("void"),
-        RuntimeValue::Allocator(kind) => {
-            let _ = write!(out, "{kind:?}");
-        }
-        RuntimeValue::Gc => out.push_str("GC"),
         RuntimeValue::ProcRef(id) | RuntimeValue::Closure { function: id, .. } => {
             if let Some(function) = module.function(*id) {
                 out.push_str(&function.name);

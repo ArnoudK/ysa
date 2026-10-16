@@ -34,7 +34,7 @@ fn evaluate_volatile_load(
     let Some(pointee) = volatile_pointee(&args[0], false) else {
         diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
             "@volatileLoad",
-            "a pointer to a plain-data value",
+            "a pointer to a scalar value",
             Some(args[0].span),
         ));
         return (Type::Unknown, None, None);
@@ -58,7 +58,7 @@ fn evaluate_volatile_store(
     let Some(pointee) = volatile_pointee(&args[0], true) else {
         diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
             "@volatileStore",
-            "a mutable pointer to a plain-data value",
+            "a mutable pointer to a scalar value",
             Some(args[0].span),
         ));
         return (Type::Unknown, None, None);
@@ -79,11 +79,10 @@ fn evaluate_volatile_store(
 fn volatile_pointee(expr: &Expr, require_mutable: bool) -> Option<Type> {
     match &expr.ty {
         Type::Pointer {
-            pointee,
-            mutable,
-            gc_managed: false,
-            ..
-        } if !require_mutable || *mutable => Some(pointee.as_ref().clone()),
+            pointee, mutable, ..
+        } if (!require_mutable || *mutable) && pointee.supports_volatile_storage() => {
+            Some(pointee.as_ref().clone())
+        }
         _ => None,
     }
 }

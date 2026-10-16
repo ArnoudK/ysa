@@ -213,7 +213,6 @@ fn invalid_expression_diagnostics_are_structured() {
                 _neg := -false
                 _not := not 1
                 _array : [2]i32 : [1, false]
-                _allocator := .stack
                 _member := .missing
             }
         ";
@@ -250,15 +249,6 @@ fn invalid_expression_diagnostics_are_structured() {
             &diagnostic.kind,
             DiagnosticKind::ArrayElementTypeMismatch { expected, actual }
                 if expected == "untyped int" && actual == "bool" && diagnostic.span.is_some()
-        )),
-        "{:?}",
-        analyzed.diagnostics
-    );
-    assert!(
-        analyzed.diagnostics.iter().any(|diagnostic| matches!(
-            &diagnostic.kind,
-            DiagnosticKind::AllocatorPolicyNeedsContext { policy }
-                if policy == "stack" && diagnostic.span.is_some()
         )),
         "{:?}",
         analyzed.diagnostics
@@ -395,8 +385,8 @@ fn ptr_cast_converts_slice_to_unknown_length_array() {
             }
 
             main :: proc() i32 {
-                alloc :: @createAlloc(.c_alloc)
-                items :: alloc.alloc(i32, 4)
+                items_storage : mut [4]i32 = @splat([4]i32, 0)
+                items :: @sliceFromPtr(@ptrCast([*]mut i32, ^items_storage[0]), 4)
                 return use_items(@ptrCast([*]mut i32, items))
             }
         ";
@@ -420,8 +410,8 @@ fn rejects_implicit_slice_to_unknown_length_array() {
             }
 
             main :: proc() i32 {
-                alloc :: @createAlloc(.c_alloc)
-                items :: alloc.alloc(i32, 4)
+                items_storage : mut [4]i32 = @splat([4]i32, 0)
+                items :: @sliceFromPtr(@ptrCast([*]mut i32, ^items_storage[0]), 4)
                 return use_items(items)
             }
         ";
@@ -434,7 +424,7 @@ fn rejects_implicit_slice_to_unknown_length_array() {
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| diagnostic
             .message
-            .contains("expects `[*]mut i32` but got `[](.c_alloc)mut i32`")),
+            .contains("expects `[*]mut i32` but got `[]mut i32`")),
         "{:?}",
         analyzed.diagnostics
     );
@@ -737,4 +727,31 @@ fn readonly_slice_views_reject_index_assignment() {
         "{:?}",
         analyzed.diagnostics
     );
+}
+
+#[test]
+fn array_splat_rejects_invalid_arguments_at_their_source() {
+    for expression in [
+        "@splat([2]u8)",
+        "@splat(u8, 0)",
+        "@splat([2]u8, false)",
+        "@splat([2]u8, 256)",
+    ] {
+        let source = format!("main :: proc() {{ _ = {expression} }}");
+        let parsed = parse(&source);
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "{expression}: {:?}",
+            parsed.diagnostics
+        );
+        let analyzed = analyze(&parsed.module);
+        assert!(
+            analyzed
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.span.is_some()),
+            "{expression}: {:?}",
+            analyzed.diagnostics
+        );
+    }
 }

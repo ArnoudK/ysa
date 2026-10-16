@@ -261,27 +261,6 @@ fn invalid_block_value_diagnostics_are_structured() {
         give_analyzed.diagnostics
     );
 
-    let return_source = r"
-            main :: proc() []i32 {
-                alloc :: @createAlloc(.stack)
-                items := alloc.alloc(i32, 2)
-                return items
-            }
-        ";
-    let return_analyzed = analyze(&parse(return_source).module);
-    assert!(
-        return_analyzed
-            .diagnostics
-            .iter()
-            .any(|diagnostic| matches!(
-                &diagnostic.kind,
-                DiagnosticKind::ReturnStackAllocatedReference { allocator }
-                    if allocator == ".stack" && diagnostic.span.is_some()
-            )),
-        "{:?}",
-        return_analyzed.diagnostics
-    );
-
     let unhandled_source = r"
             MyError :: error {
                 not_found,

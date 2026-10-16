@@ -7,25 +7,24 @@ use ysa_diagnostics::{Diagnostic, Span, TypeMismatchGuidance};
 use ysa_syntax as syntax;
 
 use crate::{
-    AbiKind, AggregateKind, AggregateType, AllocatorKind, BinaryOp, Binding, Block, CanonicalPath,
-    CompareOp, ConstDecl, ConstHead, ContainerId, Decl, DeclHead, DeclId, DeclInfo, DeclTable,
+    AbiKind, AggregateKind, AggregateType, BinaryOp, Binding, Block, CanonicalPath, CompareOp,
+    ConstDecl, ConstHead, ContainerId, Decl, DeclHead, DeclId, DeclInfo, DeclTable,
     ElaboratedModule, Expr, ExprFact, ExprId, ExprKind, FieldDecl, FieldValueExpr, ForSource,
-    ForStmt, MatchArm, MatchPattern, MemoryOrder, ModuleId, ModuleKey, ModuleRegistry, Name,
-    ParamMode, Place, PlaceProjection, PlaceProjections, ProcBodyResult, ProcDecl, ProcHead,
-    ProcParam, ProcTypeParam, ProtocolConstraint, ProtocolDecl, ResolvedKind, ResolvedName,
-    SemanticModule, SpecializationUse, Stmt, StructTable, Symbol, SymbolInterner, Type,
-    TypeReference, TypedModule, Value, WhileStmt, builtin_module_registry,
+    ForStmt, LoweredBinarySyntax, MatchArm, MatchPattern, MemoryOrder, ModuleId, ModuleKey,
+    ModuleRegistry, Name, ParamMode, Place, PlaceProjection, PlaceProjections, ProcBodyResult,
+    ProcDecl, ProcHead, ProcParam, ProcTypeParam, ProtocolConstraint, ProtocolDecl, ResolvedKind,
+    ResolvedName, SemanticModule, SpecializationUse, Stmt, StructTable, Symbol, SymbolInterner,
+    Type, TypeReference, TypedModule, Value, WhileStmt, builtin_module_registry,
     builtins::resolve_import_target,
     collect_decl_table,
     comptime::format_comptime_arg_syntax,
     decls::resolve_type_in_heads,
-    display_path_segments,
     elaboration::elaborated_containers,
     layout::{
         collect_struct_table_from_heads_with_imports, elaborated_heads,
         validate_struct_layouts_from_heads_with_imports,
     },
-    substitute_type_args,
+    lower_binary_syntax, substitute_type_args,
     typecheck::normalize::{normalize_proc_body_types, normalize_proc_body_types_with_context},
     typecheck::syntax_maps::{
         GeneratedSyntaxMaps, SourceSyntaxMaps, collect_source_syntax_maps,
@@ -60,8 +59,6 @@ mod type_refs;
 mod types;
 
 pub use syntax_maps::ProcBodyAnalysisContext;
-
-use crate::type_contains_allocator as module_type_contains_allocator;
 
 #[derive(Clone, Debug)]
 struct BindingInfo {
@@ -149,8 +146,8 @@ pub(crate) use self::patterns::analyze_match_pattern;
 pub use self::types::format_type_syntax;
 use self::{
     builtins::{
-        abi_kind_for_member, allocator_kind_for_member, builtin_method_name_for_receiver,
-        evaluate_builtin_call, extern_proc_type, integer_argument_valid, proc_value_type,
+        abi_kind_for_member, evaluate_builtin_call, extern_proc_type, integer_argument_valid,
+        proc_value_type,
     },
     patterns::{PatternCoverage, lookup_field_decl, lookup_field_type},
     resolution::{
@@ -161,11 +158,11 @@ use self::{
     },
     scope::{expr_is_place, expr_place_is_mutable},
     types::{
-        LoweredBinarySyntax, analyze_binary_expr, analyze_compare_expr, block_guarantees_exit,
+        analyze_binary_expr, analyze_compare_expr, block_guarantees_exit,
         block_guarantees_give_or_return, current_proc_error_type, integer_bit_width,
-        is_compile_time_only_type, lower_binary_syntax, proc_is_runtime_lowerable,
-        resolve_for_range_type, statement_guarantees_exit, type_mismatch_guidance,
-        types_compatible_with_value, wrap_expr_for_expected_type,
+        is_compile_time_only_type, proc_is_runtime_lowerable, resolve_for_range_type,
+        statement_guarantees_exit, type_mismatch_guidance, types_compatible_with_value,
+        wrap_expr_for_expected_type,
     },
 };
 pub(crate) use self::{
@@ -178,6 +175,5 @@ pub use analysis::{analyze_proc_body, analyze_proc_body_with_context};
 pub use headers::resolve_proc_head_syntax_types;
 pub use module::{typecheck_elaborated_module, typecheck_elaborated_module_headers};
 use type_lowering::{
-    allocator_kind_from_type_expr, lower_builtin_type_syntax, lower_type_in_scope_with_module,
-    resolve_type_in_scope_with_module,
+    lower_builtin_type_syntax, lower_type_in_scope_with_module, resolve_type_in_scope_with_module,
 };

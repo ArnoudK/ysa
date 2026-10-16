@@ -3,12 +3,11 @@ access :: proc(index: u8, signed_index: isize) i32 {
     one :: @sizeOf(u8)
     items[one] = 7
 
-    allocator :: @createAlloc(.c_alloc)
-    values :: allocator.alloc(i32, @sizeOf([256]u8))
+    storage : mut [256]i32 = @splat([256]i32, 0)
+    values :: @sliceFromPtr(@ptrCast([*]mut i32, ^storage[0]), 256)
     values[index] = items[signed_index]
     view :: values[one..@sizeOf([256]u8)]
     result :: view[199]
-    allocator.free(values)
     return result
 }
 

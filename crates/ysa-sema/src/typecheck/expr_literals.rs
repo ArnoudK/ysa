@@ -5,6 +5,17 @@ use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax as syntax;
 
 impl Analyzer {
+    pub(super) fn type_expr(expr_id: super::ExprId, value: Type, span: Span) -> Expr {
+        Expr {
+            expr_id,
+            span,
+            kind: ExprKind::Builtin(syntax::BuiltinKind::InternalTypeExpr),
+            ty: Type::Type,
+            const_value: Some(Value::Type(value)),
+            resolved_to: None,
+        }
+    }
+
     pub(super) fn int_expr(expr_id: super::ExprId, value: i64, span: Span) -> Expr {
         Expr {
             expr_id,

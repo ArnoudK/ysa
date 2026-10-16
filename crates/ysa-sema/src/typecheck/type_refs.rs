@@ -1,7 +1,8 @@
+use super::type_paths::resolve_type_call_display;
 use super::types::format_type_syntax;
 use super::{
-    ContainerId, DeclHead, DeclTable, StructTable, Type, TypeReference, builtin_module_registry,
-    collect_decl_table, syntax,
+    ContainerId, DeclHead, DeclTable, ModuleRegistry, StructTable, Type, TypeReference,
+    builtin_module_registry, collect_decl_table, syntax,
 };
 
 #[derive(Clone, Copy)]
@@ -124,7 +125,16 @@ fn resolve_type_call_reference(
     span: ysa_diagnostics::Span,
     lookup: ReferenceLookup<'_>,
 ) -> Option<TypeReference> {
-    if let Some(info) = lookup.struct_table.get(&format_type_syntax(ty)) {
+    let local_module = &lookup.decl_table.iter().next()?.canonical_path.module;
+    let display = resolve_type_call_display(
+        callee,
+        args,
+        lookup.current_container_id,
+        lookup.decl_table,
+        local_module,
+        &ModuleRegistry::default(),
+    );
+    if let Some(info) = lookup.struct_table.get(&display) {
         return Some(TypeReference {
             span,
             name: format_type_syntax(ty),

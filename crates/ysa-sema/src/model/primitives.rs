@@ -83,29 +83,18 @@ pub enum CompareOp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-/// Semantic allocator kind alternatives.
-pub enum AllocatorKind {
-    /// Represents the c semantic form.
-    C,
-    /// Represents the arena semantic form.
-    Arena,
-    /// Represents the gc semantic form.
-    Gc,
-    /// Represents the stack semantic form.
-    Stack,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 /// Semantic abi kind alternatives.
 pub enum AbiKind {
     /// Represents the c semantic form.
     C,
 }
 
+pub use ysa_syntax::RecursionContract;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 /// GC interaction policy for a native extern declaration.
 pub enum ExternGcMode {
-    /// GC-managed values may not cross the native boundary.
+    /// Native code must not dereference collector-owned storage.
     Safe,
     /// GC-managed values are borrowed for the dynamic duration of the call.
     UnsafeBorrow,

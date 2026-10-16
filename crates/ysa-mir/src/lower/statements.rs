@@ -195,6 +195,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 operands,
                 clobbers: asm.clobbers.clone(),
                 noreturn: asm.noreturn,
+                contract: asm.contract,
             },
         );
         if asm.noreturn {

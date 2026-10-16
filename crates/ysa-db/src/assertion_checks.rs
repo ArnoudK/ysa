@@ -136,7 +136,6 @@ fn forbidden(effect: RuntimeEffect) -> bool {
 fn effect_description(effect: RuntimeEffect) -> &'static str {
     match effect {
         RuntimeEffect::Allocation => "allocates dynamic storage",
-        RuntimeEffect::StackAllocation => "allocates variable-size stack storage",
         RuntimeEffect::Deallocation => "releases dynamic storage",
         RuntimeEffect::Collection => "may collect garbage",
         RuntimeEffect::ReferenceWrite => "writes through a reference",

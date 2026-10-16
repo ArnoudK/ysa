@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use ysa_diagnostics::Span;
 use ysa_sema::{
-    AggregateKey, AggregateKind, AggregateType, AllocatorKind, Block, CompareOp as SemaCompareOp,
-    Expr, ExprKind, ForSource, MatchPattern, ParamMode, SemanticModule, Stmt, Type,
+    AggregateKey, AggregateKind, AggregateType, Block, CompareOp as SemaCompareOp, Expr, ExprKind,
+    ForSource, MatchPattern, ParamMode, SemanticModule, Stmt, Type,
 };
 
 mod assertion;
@@ -163,7 +163,10 @@ pub fn lower_to_mir_with_imports<'a>(
         global_asm: module
             .global_asm
             .iter()
-            .map(|line| line.text.clone())
+            .map(|line| crate::MirGlobalAsm {
+                text: line.text.clone(),
+                contract: line.contract,
+            })
             .collect(),
     })
 }
