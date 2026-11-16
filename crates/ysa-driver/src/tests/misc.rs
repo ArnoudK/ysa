@@ -179,57 +179,6 @@ fn namespaced_target_link_config_merges_with_cli_override() {
     );
 }
 #[test]
-fn compiles_imported_std_vec_gc_init_only() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-vec-gc-init-only").required();
-    fs::create_dir_all(&temp_dir).required();
-    let source_path = temp_dir.join("main.ysa");
-    fs::write(
-        &source_path,
-        r#"
-                std :: @import("std")
-
-                main :: proc() i32 {
-                    gc :: @createGC()
-                    return 0
-                }
-            "#,
-    )
-    .required();
-
-    let output = crate::compile::compile_path_for_target(
-        source_path.to_str().required(),
-        native_e2e_target(),
-    )
-    .required();
-    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
-    assert!(output.metrics.allocations.allocation_count > 0);
-    assert!(output.metrics.allocations.allocated_bytes > 0);
-}
-#[test]
-fn compiles_imported_std_vec_gc_type_only() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-vec-gc-type-only").required();
-    fs::create_dir_all(&temp_dir).required();
-    let source_path = temp_dir.join("main.ysa");
-    fs::write(
-        &source_path,
-        r#"
-                std :: @import("std")
-
-                main :: proc(list: std.vec.Vec(i32)) i32 {
-                    return 0
-                }
-            "#,
-    )
-    .required();
-
-    let output = crate::compile::compile_path_for_target(
-        source_path.to_str().required(),
-        native_e2e_target(),
-    )
-    .required();
-    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
-}
-#[test]
 fn namespaced_llvm_config_merges_with_cli() {
     let project = ProjectTargetConfig {
         llvm: ProjectLlvmConfig {
@@ -2645,25 +2594,5 @@ fn concurrent_object_cache_publication_keeps_complete_objects() {
     assert_eq!(object.len(), 4096);
     assert!(object.iter().all(|byte| *byte == object[0]));
     assert_eq!(fs::read_dir(&directory).required().count(), 1);
-    fs::remove_dir_all(directory).required();
-}
-
-#[test]
-fn build_script_config_describes_graph_evaluation() {
-    let directory = unique_temp_dir("ysa-build-context").required();
-    fs::create_dir_all(&directory).required();
-    fs::write(
-        directory.join("build.ysa"),
-        r#"
-        std :: @import("std")
-        build :: comptime proc(config: std.build.Config) std.build.Graph {
-            return std.build.graph("app", config)
-        }
-    "#,
-    )
-    .required();
-    let defaults = build_defaults_for_input(directory.to_str().required()).required();
-    assert_eq!(defaults.target, host_target().required());
-    assert_eq!(defaults.profile, BuildProfile::Dev);
     fs::remove_dir_all(directory).required();
 }

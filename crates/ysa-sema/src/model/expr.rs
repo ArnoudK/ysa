@@ -491,6 +491,9 @@ pub enum ExprKind {
     },
     /// Represents the binary semantic form.
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
+    /// Short-circuiting `and` / `or` over two `bool` operands. The right operand
+    /// is evaluated only when the left operand does not decide the result.
+    Logical(Box<Expr>, syntax::LogicalOpSyntax, Box<Expr>),
     /// Represents the compare semantic form.
     Compare(Box<Expr>, CompareOp, Box<Expr>),
 }

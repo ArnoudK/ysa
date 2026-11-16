@@ -36,11 +36,7 @@ condition_word :: proc(storage: ^mut ConditionStorage) ^mut types.AtomicU32 {
 
 futex_wait :: proc(word: ^mut types.AtomicU32, expected: u32) Error!void {
     result :: sys.futex(word, FUTEX_WAIT_PRIVATE, expected)
-    match result == -4 {
-        true => { return }
-        false => {}
-    }
-    match result == -11 {
+    match result == -4 or result == -11 {
         true => { return }
         false => {}
     }

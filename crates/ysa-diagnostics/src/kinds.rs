@@ -409,6 +409,14 @@ impl DiagnosticKind {
             Self::LogicalNotRequiresBool { actual } => {
                 format!("logical `not` requires `bool`, got `{actual}`")
             }
+            Self::LogicalOperatorRequiresBool {
+                operator,
+                side,
+                actual,
+            } => format!(
+                "logical `{operator}` requires `bool` operands, but the {side} operand is \
+                 `{actual}`; compare explicitly (for example `value != 0`) to get a `bool`"
+            ),
             Self::ArrayElementTypeMismatch { expected, actual } => {
                 format!("array literal element expects `{expected}` but got `{actual}`")
             }

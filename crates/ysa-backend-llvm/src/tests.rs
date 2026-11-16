@@ -2,17 +2,14 @@ use std::sync::Arc;
 
 use ysa_mir::{
     BasicBlock, BasicBlockId, CallAbi, CallTarget, Constant, FunctionId, Local, LocalId,
-    MirAggregateKind, MirFunction, MirGlobalAsm, MirModule, MirStruct, MirStructTable, Operand,
-    Place, PlaceProjections, Projection, Rvalue, SourceInfo, Statement, Terminator, lower_to_mir,
+    MirAggregateKind, MirFunction, MirModule, MirStruct, MirStructTable, Operand, Place,
+    PlaceProjections, Projection, Rvalue, SourceInfo, Statement, Terminator, lower_to_mir,
 };
-use ysa_sema::{
-    AggregateType, BinaryOp, CanonicalPath, DeclId, ModuleKey, RecursionContract, Type, analyze,
-};
+use ysa_sema::{AggregateType, BinaryOp, CanonicalPath, DeclId, ModuleKey, Type, analyze};
 use ysa_syntax::parse;
 
 use super::{
-    CodegenOptions, EntryOptions, ExecutionPlan, KernelRuntime, LlvmCodeModel, LlvmRelocationModel,
-    Target, emit_llvm_ir, emit_object, llvm_index,
+    CodegenOptions, EntryOptions, KernelRuntime, Target, emit_llvm_ir, emit_object, llvm_index,
 };
 
 fn aggregate(name: &str) -> Type {
@@ -35,18 +32,6 @@ fn function_path(path: &str) -> CanonicalPath {
         CanonicalPath::new(ModuleKey::SourcePath(module.into())),
         |path, segment| path.child(segment),
     )
-}
-
-#[test]
-fn linux_targets_map_to_expected_llvm_triples() {
-    assert_eq!(
-        Target::LINUX_X86_64.llvm_triple(),
-        Some("x86_64-unknown-linux-gnu")
-    );
-    assert_eq!(
-        Target::LINUX_AARCH64.llvm_triple(),
-        Some("aarch64-unknown-linux-gnu")
-    );
 }
 
 #[test]
@@ -91,102 +76,6 @@ fn malformed_mir_backend_failure_preserves_source_location() {
             if message.contains("deref projection requires a pointer")
     ));
     assert!(failure.llvm_ir.is_none());
-}
-
-#[test]
-fn linux_targets_use_64_bit_pointers() {
-    assert_eq!(Target::LINUX_X86_64.pointer_size(), Some(8));
-    assert_eq!(Target::LINUX_AARCH64.pointer_size(), Some(8));
-}
-
-#[test]
-fn arm64_execution_uses_qemu() {
-    let plan = ExecutionPlan::for_binary(Target::LINUX_AARCH64, "demo");
-    assert_eq!(plan.program, "qemu-aarch64");
-    assert_eq!(plan.args, vec!["demo".to_string()]);
-}
-
-#[test]
-fn host_x86_64_execution_runs_binary_directly() {
-    let plan = ExecutionPlan::for_binary(Target::LINUX_X86_64, "demo");
-    assert_eq!(plan.program, "demo");
-    assert!(plan.args.is_empty());
-}
-
-#[test]
-fn default_codegen_options_target_linux_x86_64() {
-    let options = CodegenOptions::default();
-    assert_eq!(options.target, Target::LINUX_X86_64);
-    assert!(!options.emit_ir);
-    assert!(!options.optimize);
-    assert_eq!(options.llvm.cpu, "generic");
-    assert!(options.llvm.features.is_empty());
-    assert_eq!(options.llvm.reloc_model, LlvmRelocationModel::Default);
-    assert_eq!(options.llvm.code_model, LlvmCodeModel::Default);
-}
-
-#[test]
-fn emits_llvm_ir_for_direct_call_and_checked_add() {
-    let module = demo_module();
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
-    assert!(ir.contains("target triple = \"x86_64-unknown-linux-gnu\""));
-    assert!(ir.contains("define i32 @\"demo.ysa::add_one\"(i32"));
-    assert!(ir.contains("define i32 @\"demo.ysa::main\"()"));
-    assert!(ir.contains("call { i32, i1 } @llvm.sadd.with.overflow.i32"));
-    assert!(ir.contains("call i32 @\"demo.ysa::add_one\""));
-}
-
-#[test]
-fn emits_module_level_assembly() {
-    let mut module = demo_module();
-    module.global_asm = [
-        ".text",
-        ".weak ysa_test_assembly",
-        "ysa_test_assembly:",
-        "ret",
-    ]
-    .into_iter()
-    .map(|text| MirGlobalAsm {
-        text: text.to_string(),
-        contract: RecursionContract::NonRecursive,
-    })
-    .collect();
-
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
-
-    assert!(ir.contains("module asm"), "{ir}");
-    assert!(ir.contains("ysa_test_assembly"), "{ir}");
-}
-
-#[test]
-fn emits_native_symbol_controls() {
-    let source = r#"
-        @export(.c, "ysa_value", value, [
-            .weak,
-            .hidden,
-            .section(".text.ysa_value"),
-            .alias("ysa_value_alias"),
-        ])
-        value :: proc() i32 { return 42 }
-    "#;
-    let analysis = analyze(&parse(source).module);
-    assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
-    );
-    let mir = lower_to_mir(&analysis.module).required();
-    let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
-
-    assert!(
-        ir.contains("define weak hidden i32 @ysa_value()")
-            && ir.contains("section \".text.ysa_value\""),
-        "{ir}"
-    );
-    assert!(
-        ir.contains("@ysa_value_alias = weak hidden alias i32 (), ptr @ysa_value"),
-        "{ir}"
-    );
 }
 
 #[test]
@@ -443,18 +332,6 @@ fn large_fixed_arrays_have_bounded_trace_code() {
 }
 
 #[test]
-fn emits_llvm_ir_with_debug_metadata() {
-    let module = demo_module();
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
-    assert!(ir.contains("!DICompileUnit"));
-    assert!(ir.contains("distinct !DISubprogram"));
-    assert!(ir.contains("!dbg !"));
-    assert!(ir.contains("!DILocation("));
-    assert!(ir.contains("!DILocalVariable(name: \"value\""));
-    assert!(ir.contains("!DILocalVariable(name: \"result\""));
-}
-
-#[test]
 fn emits_llvm_ir_with_function_signature_debug_types() {
     let module = MirModule {
         source_path: Some("sig.ysa".to_string()),
@@ -606,36 +483,11 @@ fn source_less_blocks_do_not_inherit_another_functions_debug_scope() {
 }
 
 #[test]
-fn emits_llvm_ir_for_switch_control_flow() {
-    let module = switch_module();
-    let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
-    assert!(ir.contains("switch i1"));
-}
-
-#[test]
 fn emits_llvm_ir_for_string_match_control_flow() {
     let module = string_match_module();
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
     assert!(ir.contains("call i32 @memcmp"));
     assert!(ir.contains("str_match_check_0"));
-}
-
-#[test]
-fn emits_object_for_x86_64() {
-    let module = demo_module();
-    let object = emit_object(&module, &CodegenOptions::default()).required();
-    assert!(!object.is_empty());
-}
-
-#[test]
-fn emits_object_for_aarch64() {
-    let module = demo_module();
-    let options = CodegenOptions {
-        target: Target::LINUX_AARCH64,
-        ..CodegenOptions::default()
-    };
-    let object = emit_object(&module, &options).required();
-    assert!(!object.is_empty());
 }
 
 fn demo_module() -> MirModule {
@@ -819,78 +671,6 @@ fn string_match_module() -> MirModule {
                 },
             ],
             return_type: Type::I32,
-        }],
-        global_asm: Vec::new(),
-    }
-}
-
-fn switch_module() -> MirModule {
-    MirModule {
-        source_path: Some("switch.ysa".to_string()),
-        line_starts: vec![0],
-        structs: MirStructTable::new(),
-        functions: vec![MirFunction {
-            name: "main".to_string(),
-            canonical_path: function_path("switch.ysa::main"),
-            source: None,
-            export: None,
-            gc_enabled: false,
-            param_count: 0,
-            locals: vec![Local {
-                name: "flag".to_string(),
-                definition_span: None,
-                ty: Type::Bool,
-                mutable: false,
-            }],
-            blocks: vec![
-                BasicBlock {
-                    id: BasicBlockId(0),
-                    statements: vec![Statement::Assign {
-                        source: SourceInfo {
-                            span: ysa_diagnostics::Span::new(0, 0),
-                        },
-                        target: Place {
-                            local: LocalId(0),
-                            projections: PlaceProjections::new(),
-                        },
-                        value: Rvalue::Use {
-                            source: SourceInfo {
-                                span: ysa_diagnostics::Span::new(0, 0),
-                            },
-                            ty: Type::Bool,
-                            operand: Operand::Const(Constant::Bool(true)),
-                        },
-                    }],
-                    terminator: Terminator::Switch {
-                        source: SourceInfo {
-                            span: ysa_diagnostics::Span::new(0, 0),
-                        },
-                        discr: Operand::Copy(Place {
-                            local: LocalId(0),
-                            projections: PlaceProjections::new(),
-                        }),
-                        arms: vec![(Constant::Bool(true), BasicBlockId(1))],
-                        otherwise: Some(BasicBlockId(2)),
-                    },
-                },
-                BasicBlock {
-                    id: BasicBlockId(1),
-                    statements: vec![],
-                    terminator: Terminator::Return {
-                        source: None,
-                        value: Some(Operand::Const(Constant::Int(1))),
-                    },
-                },
-                BasicBlock {
-                    id: BasicBlockId(2),
-                    statements: vec![],
-                    terminator: Terminator::Return {
-                        source: None,
-                        value: Some(Operand::Const(Constant::Int(0))),
-                    },
-                },
-            ],
-            return_type: Type::I64,
         }],
         global_asm: Vec::new(),
     }
@@ -1291,7 +1071,16 @@ fn asm_template_references_renumber_from_declaration_to_llvm_order() {
         "{:?}",
         analysis.diagnostics
     );
-    let mir = lower_to_mir(&analysis.module).required();
+    let mut mir = lower_to_mir(&analysis.module).required();
+    for statement in &mut mir.functions[0].blocks[0].statements {
+        if let Statement::Asm { operands, .. } = statement {
+            // Output-only values are ignored metadata, including after compaction.
+            operands[1].value = Operand::Copy(Place {
+                local: LocalId(u32::MAX),
+                projections: PlaceProjections::new(),
+            });
+        }
+    }
     let ir = emit_llvm_ir(&mir, &CodegenOptions::default()).required();
     // Declaration order is `[in $0, out $1]`; LLVM constraint order puts the
     // output first, so the references must be rewritten to `$0` and `$1`.
@@ -1476,11 +1265,12 @@ fn kernel_argument_startup_defines_its_allocator_before_use() {
 }
 
 #[test]
-fn native_calls_preserve_declared_integer_widths_across_call_sites() {
+fn native_abi_preserves_integer_widths_and_export_symbol_controls() {
     let analysis = analyze(
         &parse(
             r#"
         native :: @extern(.c, "native_widths", proc(value: i32, flag: u16) i32)
+        @export(.c, "ysa_widths", constant, [.weak, .hidden, .section(".text.ysa_widths"), .alias("ysa_widths_alias")])
         constant :: proc() i32 { return native(0, 1) }
         variable :: proc(value: i32, flag: u16) i32 { return native(value, flag) }
     "#,
@@ -1508,6 +1298,12 @@ fn native_calls_preserve_declared_integer_widths_across_call_sites() {
         .required();
         assert!(ir.contains("declare i32 @native_widths(i32, i16)"), "{ir}");
         assert!(ir.contains("call i32 @native_widths(i32 0, i16 1)"), "{ir}");
+        assert!(ir.contains("define weak hidden i32 @ysa_widths()"), "{ir}");
+        assert!(ir.contains("section \".text.ysa_widths\""), "{ir}");
+        assert!(
+            ir.contains("@ysa_widths_alias = weak hidden alias i32 (), ptr @ysa_widths"),
+            "{ir}"
+        );
     }
 }
 

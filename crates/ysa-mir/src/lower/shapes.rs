@@ -89,22 +89,23 @@ pub(super) fn field_projection_index(
     }
 }
 
-pub(super) fn build_struct_shapes(struct_info: StructLoweringTable) -> MirStructTable {
+pub(super) fn build_struct_shapes(struct_info: &StructLoweringTable) -> MirStructTable {
     struct_info
-        .into_entries()
-        .into_iter()
+        .entries()
         .map(|(decl_id, info)| {
             let (field_names, field_types, kind) = match info.kind {
-                AggregateKind::Struct => {
-                    (info.field_names, info.field_types, MirAggregateKind::Struct)
-                }
+                AggregateKind::Struct => (
+                    info.field_names.clone(),
+                    info.field_types.clone(),
+                    MirAggregateKind::Struct,
+                ),
                 AggregateKind::Tag => {
                     let mut field_names = vec!["$tag".to_string()];
                     let variant_count = info.field_names.len();
-                    field_names.extend(info.field_names);
+                    field_names.extend(info.field_names.iter().cloned());
                     let mut field_types = Vec::with_capacity(info.field_types.len() + 1);
                     field_types.push(tag_discriminant_type(variant_count));
-                    field_types.extend(info.field_types);
+                    field_types.extend(info.field_types.iter().cloned());
                     (field_names, field_types, MirAggregateKind::Tag)
                 }
                 AggregateKind::Flags(repr) => (
@@ -120,9 +121,9 @@ pub(super) fn build_struct_shapes(struct_info: StructLoweringTable) -> MirStruct
                 AggregateKind::Opaque => (Vec::new(), Vec::new(), MirAggregateKind::Opaque),
             };
             (
-                decl_id,
+                decl_id.clone(),
                 MirStruct {
-                    name: info.name,
+                    name: info.name.clone(),
                     kind,
                     field_names,
                     field_types,

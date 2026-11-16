@@ -4,9 +4,10 @@ use std::{
 };
 
 use ysa_diagnostics::{Diagnostic, ProcSyntaxAction};
+use ysa_sema::sema_visit::{SemaVisitor, walk_expr};
 use ysa_sema::{
     CanonicalPath, ComptimeModuleInput, ContainerId, Decl, DeclId, ElaborationResult,
-    GeneratedDeclSyntax, RegistrationRequest, SemanticModule, Stmt, TypedModule, Value,
+    GeneratedDeclSyntax, RegistrationRequest, SemanticModule, TypedModule, Value,
     collect_registration_requests_for_proc_with_modules, elaborate_declared_module_with_requests,
     resolve_proc_head_syntax_types, specialization_registration_request, substitute_type_args,
 };
@@ -502,7 +503,7 @@ fn module_with_reachable_proc_bodies<'a>(
         match decl {
             Decl::Proc(proc) => {
                 if let Some(body) = bodies.remove(&ProcKey::source_proc(source, proc.decl_id)) {
-                    decls.push(Decl::Proc(Arc::new(proc_decl_from_body(body))));
+                    decls.push(Decl::Proc(Arc::clone(&body.proc)));
                 }
             }
             Decl::Protocol(_) | Decl::Const(_) | Decl::Struct(_) => decls.push(decl.clone()),
@@ -514,7 +515,7 @@ fn module_with_reachable_proc_bodies<'a>(
             .iter()
             .any(|existing| decl_canonical_path(existing) == &body.proc.canonical_path)
         {
-            decls.push(Decl::Proc(Arc::new(proc_decl_from_body(body))));
+            decls.push(Decl::Proc(Arc::clone(&body.proc)));
         }
     }
     for decl in generated_decls {
@@ -537,13 +538,6 @@ fn module_with_reachable_proc_bodies<'a>(
         decls,
         exports: module.exports.clone(),
         global_asm: module.global_asm.clone(),
-    }
-}
-
-fn proc_decl_from_body(body: Arc<ysa_sema::ProcBodyResult>) -> ysa_sema::ProcDecl {
-    match Arc::try_unwrap(body) {
-        Ok(body) => body.proc,
-        Err(body) => body.proc.clone(),
     }
 }
 
@@ -944,197 +938,52 @@ fn collect_called_proc_paths(
     source_by_module_id: &SourceProgramsByModuleId,
     queue: &mut VecDeque<ProcKey>,
 ) {
-    for statement in &block.statements {
-        collect_called_proc_paths_from_stmt(statement, proc_locations, source_by_module_id, queue);
+    CalledProcedures {
+        proc_locations,
+        source_by_module_id,
+        queue,
     }
+    .visit_block(block);
 }
 
-fn collect_called_proc_paths_from_stmt(
-    statement: &Stmt,
-    proc_locations: &ProcLocations<'_>,
-    source_by_module_id: &SourceProgramsByModuleId,
-    queue: &mut VecDeque<ProcKey>,
-) {
-    match statement {
-        Stmt::Bind { value, .. } => {
-            collect_called_proc_paths_from_expr(value, proc_locations, source_by_module_id, queue);
-        }
-        Stmt::Assign { value, .. } | Stmt::Give { value, .. } => {
-            collect_called_proc_paths_from_expr(value, proc_locations, source_by_module_id, queue);
-        }
-        Stmt::Match { value, arms, .. } => {
-            collect_called_proc_paths_from_expr(value, proc_locations, source_by_module_id, queue);
-            for arm in arms {
-                if let Some(guard) = &arm.guard {
-                    collect_called_proc_paths_from_expr(
-                        guard,
-                        proc_locations,
-                        source_by_module_id,
-                        queue,
-                    );
-                }
-                collect_called_proc_paths(&arm.block, proc_locations, source_by_module_id, queue);
-            }
-        }
-        Stmt::For(statement) => {
-            match &statement.source {
-                ysa_sema::ForSource::Slice { value, .. } => {
-                    collect_called_proc_paths_from_expr(
-                        value,
-                        proc_locations,
-                        source_by_module_id,
-                        queue,
-                    );
-                }
-                ysa_sema::ForSource::Range { start, end, .. } => {
-                    collect_called_proc_paths_from_expr(
-                        start,
-                        proc_locations,
-                        source_by_module_id,
-                        queue,
-                    );
-                    collect_called_proc_paths_from_expr(
-                        end,
-                        proc_locations,
-                        source_by_module_id,
-                        queue,
-                    );
-                }
-            }
-            collect_called_proc_paths(&statement.body, proc_locations, source_by_module_id, queue);
-        }
-        Stmt::While(statement) => {
-            collect_called_proc_paths_from_expr(
-                &statement.condition,
-                proc_locations,
-                source_by_module_id,
-                queue,
-            );
-            collect_called_proc_paths(&statement.body, proc_locations, source_by_module_id, queue);
-        }
-        Stmt::Defer { block, .. } => {
-            collect_called_proc_paths(block, proc_locations, source_by_module_id, queue);
-        }
-        Stmt::Return { value, .. } => {
-            if let Some(value) = value {
-                collect_called_proc_paths_from_expr(
-                    value,
-                    proc_locations,
-                    source_by_module_id,
-                    queue,
-                );
-            }
-        }
-        Stmt::Discard(expr) | Stmt::Expr(expr) => {
-            collect_called_proc_paths_from_expr(expr, proc_locations, source_by_module_id, queue);
-        }
-        Stmt::Asm(_) | Stmt::Break { .. } | Stmt::Continue { .. } => {}
-    }
+struct CalledProcedures<'a, 'locations> {
+    proc_locations: &'a ProcLocations<'locations>,
+    source_by_module_id: &'a SourceProgramsByModuleId,
+    queue: &'a mut VecDeque<ProcKey>,
 }
 
-fn collect_called_proc_paths_from_expr(
-    expr: &ysa_sema::Expr,
-    proc_locations: &ProcLocations<'_>,
-    source_by_module_id: &SourceProgramsByModuleId,
-    queue: &mut VecDeque<ProcKey>,
-) {
-    enqueue_proc_ref_value(expr, proc_locations, source_by_module_id, queue);
-    match &expr.kind {
-        ysa_sema::ExprKind::Call(callee, args) => {
-            if let Some(resolved) = expr.resolved_to.as_ref().or(callee.resolved_to.as_ref()) {
-                enqueue_resolved_proc(resolved, proc_locations, source_by_module_id, queue);
+impl<'expr> SemaVisitor<'expr> for CalledProcedures<'_, '_> {
+    fn visit_expr(&mut self, expr: &'expr ysa_sema::Expr) {
+        enqueue_proc_ref_value(
+            expr,
+            self.proc_locations,
+            self.source_by_module_id,
+            self.queue,
+        );
+        match &expr.kind {
+            ysa_sema::ExprKind::Call(callee, _) => {
+                if let Some(resolved) = expr.resolved_to.as_ref().or(callee.resolved_to.as_ref()) {
+                    enqueue_resolved_proc(
+                        resolved,
+                        self.proc_locations,
+                        self.source_by_module_id,
+                        self.queue,
+                    );
+                }
             }
-            collect_called_proc_paths_from_expr(callee, proc_locations, source_by_module_id, queue);
-            for arg in args {
-                collect_called_proc_paths_from_expr(
-                    arg,
-                    proc_locations,
-                    source_by_module_id,
-                    queue,
-                );
+            ysa_sema::ExprKind::ProtocolObject { methods, .. } => {
+                for method in methods {
+                    enqueue_resolved_proc(
+                        method,
+                        self.proc_locations,
+                        self.source_by_module_id,
+                        self.queue,
+                    );
+                }
             }
+            _ => {}
         }
-        ysa_sema::ExprKind::AddressOf(inner)
-        | ysa_sema::ExprKind::Not(inner)
-        | ysa_sema::ExprKind::Deref(inner)
-        | ysa_sema::ExprKind::Try(inner)
-        | ysa_sema::ExprKind::OptionSome(inner)
-        | ysa_sema::ExprKind::ErrorUnionOk(inner)
-        | ysa_sema::ExprKind::ErrorUnionErr(inner)
-        | ysa_sema::ExprKind::Field(inner, _) => {
-            collect_called_proc_paths_from_expr(inner, proc_locations, source_by_module_id, queue);
-        }
-        ysa_sema::ExprKind::ProtocolObject { object, methods } => {
-            for method in methods {
-                enqueue_resolved_proc(method, proc_locations, source_by_module_id, queue);
-            }
-            collect_called_proc_paths_from_expr(object, proc_locations, source_by_module_id, queue);
-        }
-        ysa_sema::ExprKind::ProtocolMethod { object, .. } => {
-            collect_called_proc_paths_from_expr(object, proc_locations, source_by_module_id, queue);
-        }
-        ysa_sema::ExprKind::SliceIndex(lhs, rhs)
-        | ysa_sema::ExprKind::OrElse(lhs, rhs)
-        | ysa_sema::ExprKind::Binary(lhs, _, rhs)
-        | ysa_sema::ExprKind::Compare(lhs, _, rhs) => {
-            collect_called_proc_paths_from_expr(lhs, proc_locations, source_by_module_id, queue);
-            collect_called_proc_paths_from_expr(rhs, proc_locations, source_by_module_id, queue);
-        }
-        ysa_sema::ExprKind::SliceRange { base, start, end } => {
-            collect_called_proc_paths_from_expr(base, proc_locations, source_by_module_id, queue);
-            collect_called_proc_paths_from_expr(start, proc_locations, source_by_module_id, queue);
-            if let Some(end) = end {
-                collect_called_proc_paths_from_expr(
-                    end,
-                    proc_locations,
-                    source_by_module_id,
-                    queue,
-                );
-            }
-        }
-        ysa_sema::ExprKind::Catch { expr, block, .. } => {
-            collect_called_proc_paths_from_expr(expr, proc_locations, source_by_module_id, queue);
-            collect_called_proc_paths(block, proc_locations, source_by_module_id, queue);
-        }
-        ysa_sema::ExprKind::StructValueLiteral(fields) => {
-            for field in fields {
-                collect_called_proc_paths_from_expr(
-                    &field.value,
-                    proc_locations,
-                    source_by_module_id,
-                    queue,
-                );
-            }
-        }
-        ysa_sema::ExprKind::ArrayValueLiteral(values) => {
-            for value in values {
-                collect_called_proc_paths_from_expr(
-                    value,
-                    proc_locations,
-                    source_by_module_id,
-                    queue,
-                );
-            }
-        }
-        ysa_sema::ExprKind::TagValueLiteral { value, .. } => {
-            if let Some(value) = value {
-                collect_called_proc_paths_from_expr(
-                    value,
-                    proc_locations,
-                    source_by_module_id,
-                    queue,
-                );
-            }
-        }
-        ysa_sema::ExprKind::Int(_)
-        | ysa_sema::ExprKind::Float(_)
-        | ysa_sema::ExprKind::Bool(_)
-        | ysa_sema::ExprKind::String(_)
-        | ysa_sema::ExprKind::StructTypeLiteral(_)
-        | ysa_sema::ExprKind::OptionNone
-        | ysa_sema::ExprKind::Name(_)
-        | ysa_sema::ExprKind::InferredMember(_)
-        | ysa_sema::ExprKind::Builtin(_) => {}
+        walk_expr(self, expr);
     }
 }
 

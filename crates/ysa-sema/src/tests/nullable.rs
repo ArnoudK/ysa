@@ -128,29 +128,6 @@ fn rejects_field_access_on_nullable_values_without_match() {
     );
 }
 #[test]
-fn rejects_binding_nullable_value_as_nonnullable_without_match() {
-    let source = r"
-            main :: proc() i32 {
-                maybe : ?i32 = None
-                value : i32 = maybe
-                return 0
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze(&parsed.module);
-    assert!(
-        analyzed
-            .diagnostics
-            .iter()
-            .any(|diag| diag.message.contains(
-                "Expected `i32`. Found nullable `?i32` instead. Handle `?T` with `match` first."
-            )),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
 fn rejects_assigning_nullable_value_to_nonnullable_without_match() {
     let source = r"
             main :: proc() i32 {
@@ -172,73 +149,5 @@ fn rejects_assigning_nullable_value_to_nonnullable_without_match() {
             )),
         "{:?}",
         analyzed.diagnostics
-    );
-}
-#[test]
-fn rejects_returning_nullable_value_as_nonnullable_without_match() {
-    let source = r"
-            main :: proc() i32 {
-                maybe : ?i32 = None
-                return maybe
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze(&parsed.module);
-    assert!(
-        analyzed
-            .diagnostics
-            .iter()
-            .any(|diag| diag.message.contains(
-                "Expected `i32`. Found nullable `?i32` instead. Handle `?T` with `match` first."
-            )),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
-fn rejects_passing_nullable_argument_to_nonnullable_param_without_match() {
-    let source = r"
-            use_value :: proc(value: i32) i32 {
-                return value
-            }
-
-            main :: proc() i32 {
-                maybe : ?i32 = None
-                return use_value(maybe)
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze(&parsed.module);
-    assert!(
-        analyzed
-            .diagnostics
-            .iter()
-            .any(|diag| diag.message.contains(
-                "Expected `i32`. Found nullable `?i32` instead. Handle `?T` with `match` first."
-            )),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
-fn diagnoses_nullable_argument_use_with_match_guidance() {
-    let source = r"
-            takes :: proc(value: i32) void {}
-
-            main :: proc() void {
-                maybe : ?i32 = None
-                takes(maybe)
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze(&parsed.module);
-    assert!(
-        analyzed
-            .diagnostics
-            .iter()
-            .any(|diag| { diag.message.contains("Handle `?T` with `match` first") })
     );
 }

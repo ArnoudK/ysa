@@ -421,6 +421,7 @@ pub(super) fn expected_type_for_inferred_member_in_expr(
             byte_offset,
         ),
         ysa_sema::ExprKind::Binary(left, _, right)
+        | ysa_sema::ExprKind::Logical(left, _, right)
         | ysa_sema::ExprKind::Compare(left, _, right)
         | ysa_sema::ExprKind::OrElse(left, right) => expected_type_for_inferred_member_in_expr(
             left,

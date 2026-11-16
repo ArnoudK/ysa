@@ -164,7 +164,7 @@ pub(crate) fn evaluate_build_graph(
         .iter()
         .map(|source| {
             (
-                crate::parse_query(db, *source).module.clone(),
+                std::sync::Arc::clone(&crate::parse_query(db, *source).module),
                 crate::declared_module_query(db, *source),
             )
         })

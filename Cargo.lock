@@ -719,6 +719,7 @@ version = "0.1.0"
 dependencies = [
  "ysa-diagnostics",
  "ysa-mir",
+ "ysa-runtime",
  "ysa-sema",
  "ysa-syntax",
 ]

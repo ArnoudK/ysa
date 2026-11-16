@@ -667,6 +667,33 @@ pub enum ExprSyntax {
     Neg(Box<ExprSyntax>, Span),
     /// Represents binary syntax.
     Binary(Box<ExprSyntax>, BinaryOpSyntax, Box<ExprSyntax>, Span),
+    /// Short-circuiting boolean `and` / `or`. The span covers both operands.
+    Logical(Box<ExprSyntax>, LogicalOpSyntax, Box<ExprSyntax>, Span),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Short-circuiting boolean operators.
+///
+/// Both operands must be `bool`. The left operand is evaluated first; the right
+/// operand is evaluated only when the left operand does not already decide the
+/// result (`false and _` is `false`, `true or _` is `true`). `and` binds tighter
+/// than `or`, both bind looser than comparisons, and both associate left.
+pub enum LogicalOpSyntax {
+    /// `lhs and rhs`: `rhs` runs only when `lhs` is `true`.
+    And,
+    /// `lhs or rhs`: `rhs` runs only when `lhs` is `false`.
+    Or,
+}
+
+impl LogicalOpSyntax {
+    /// Source keyword for this operator.
+    #[must_use]
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::And => "and",
+            Self::Or => "or",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1225,7 +1252,7 @@ pub struct ResolvedTypeSyntax {
 /// parse result syntax node.
 pub struct ParseResult {
     /// The `module` component of this syntax node.
-    pub module: ModuleSyntax,
+    pub module: std::sync::Arc<ModuleSyntax>,
     /// The `diagnostics` component of this syntax node.
     pub diagnostics: Vec<Diagnostic>,
 }

@@ -348,7 +348,7 @@ pub enum ParamMode {
 /// Semantic proc body result representation.
 pub struct ProcBodyResult {
     /// The `proc` component of this semantic value.
-    pub proc: ProcDecl,
+    pub proc: Arc<ProcDecl>,
     /// The `expr_facts` component of this semantic value.
     pub expr_facts: Vec<ExprFact>,
     /// The `specialization_uses` component of this semantic value.

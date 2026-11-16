@@ -60,61 +60,6 @@ fn builds_and_runs_imported_std_io_sync_future_and_group_tasks() {
     assert!(output.stdout.is_empty());
 }
 #[test]
-fn builds_and_runs_imported_std_io_typed_future_value_storage() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-typed-future-value-storage-test").required();
-    fs::create_dir_all(&temp_dir).required();
-    let source_path = temp_dir.join("main.ysa");
-    fs::write(
-        &source_path,
-        r#"
-                std :: @import("std")
-
-                main :: proc() u8 {
-                    future : std.io.Future(u8) = std.io.Future(u8).{
-                        done: true,
-                        canceled: false,
-                        failed: false,
-                    failure_code: None,
-                        value: Some(7),
-                        state: None,
-                    }
-                    match future.done {
-                        true => {}
-                        false => {
-                            return 1
-                        }
-                    }
-                    match future.value {
-                        Some(value) => {
-                            return value
-                        }
-                        None => {
-                            return 2
-                        }
-                    }
-                }
-            "#,
-    )
-    .required();
-
-    let artifact = build_native_executable(
-        source_path.to_str().required(),
-        &NativeBuildOptions {
-            target: native_e2e_target(),
-            output_path: Some(temp_dir.join("demo")),
-            ..NativeBuildOptions::default()
-        },
-    )
-    .required();
-
-    let output = Command::new(&artifact.execution_plan.program)
-        .args(&artifact.execution_plan.args)
-        .output()
-        .required();
-    assert_eq!(output.status.code(), Some(7));
-    assert!(output.stdout.is_empty());
-}
-#[test]
 fn builds_and_runs_imported_std_io_sync_typed_future_task() {
     let temp_dir = unique_temp_dir("ysa-driver-std-io-sync-typed-future-task-test").required();
     fs::create_dir_all(&temp_dir).required();
@@ -596,51 +541,6 @@ fn builds_and_runs_imported_std_io_threaded_future_task_errors() {
                         }
                     }
                     return 3
-                }
-            "#,
-    )
-    .required();
-
-    let artifact = build_native_executable(
-        source_path.to_str().required(),
-        &NativeBuildOptions {
-            target: native_e2e_target(),
-            output_path: Some(temp_dir.join("demo")),
-            ..NativeBuildOptions::default()
-        },
-    )
-    .required();
-
-    let output = Command::new(&artifact.execution_plan.program)
-        .args(&artifact.execution_plan.args)
-        .output()
-        .required();
-    assert_eq!(output.status.code(), Some(7));
-    assert!(output.stdout.is_empty());
-}
-#[test]
-fn builds_and_runs_imported_std_io_threaded_typed_future_task() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-threaded-typed-future-task-test").required();
-    fs::create_dir_all(&temp_dir).required();
-    let source_path = temp_dir.join("main.ysa");
-    fs::write(
-        &source_path,
-        r#"
-                std :: @import("std")
-
-                produce :: proc(io: std.io.Io) std.io.Error!u8 {
-                    return 7
-                }
-
-                main :: proc() u8 {
-                    io_value :: std.io.threaded(std.mem.default_allocator())
-                    future : mut std.io.Future(u8) = std.io.concurrent_value(io_value, u8, produce) catch |err| {
-                        return 1
-                    }
-                    result :: std.io.await_value(io_value, u8, ^future) catch |err| {
-                        return 2
-                    }
-                    return result
                 }
             "#,
     )

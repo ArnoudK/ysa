@@ -5,14 +5,7 @@ pub Error :: model.Error
 ; Decodes the platform status contract. Linux returns these errno codes directly;
 ; Windows runtime shims translate native failures into the same codes.
 pub from_result :: proc(result: i64) Error {
-    match result >= 0 {
-        true => {
-            return Error.unexpected
-        }
-        false => {
-        }
-    }
-    match result < -4095 {
+    match result >= 0 or result < -4095 {
         true => {
             return Error.unexpected
         }

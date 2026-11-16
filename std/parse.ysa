@@ -17,13 +17,7 @@ pub u64_decimal :: proc(bytes: []u8) Error!u64 {
     index : u64 = 0
     while index < bytes.len {
         byte :: bytes[index]
-        match byte < 48 {
-            true => {
-                return Error.invalid_digit
-            }
-            false => {}
-        }
-        match byte > 57 {
+        match byte < 48 or byte > 57 {
             true => {
                 return Error.invalid_digit
             }
@@ -36,14 +30,9 @@ pub u64_decimal :: proc(bytes: []u8) Error!u64 {
             }
             false => {}
         }
-        match value == limit {
+        match value == limit and digit > last_digit {
             true => {
-                match digit > last_digit {
-                    true => {
-                        return Error.overflow
-                    }
-                    false => {}
-                }
+                return Error.overflow
             }
             false => {}
         }

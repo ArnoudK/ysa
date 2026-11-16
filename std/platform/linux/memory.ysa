@@ -102,14 +102,7 @@ pub Mapping :: struct {
 }
 
 pub map_zeroed :: proc(byte_len: u64) Error!Mapping {
-    match byte_len == 0 {
-        true => {
-            return Error.invalid_argument
-        }
-        false => {
-        }
-    }
-    match byte_len > 9223372036854775807 {
+    match byte_len == 0 or byte_len > 9223372036854775807 {
         true => {
             return Error.invalid_argument
         }
@@ -125,14 +118,7 @@ pub map_shared_file :: proc(
     byte_len: u64,
     offset: u64,
 ) Error!Mapping {
-    match byte_len == 0 {
-        true => {
-            return Error.invalid_argument
-        }
-        false => {
-        }
-    }
-    match byte_len > 9223372036854775807 {
+    match byte_len == 0 or byte_len > 9223372036854775807 {
         true => {
             return Error.invalid_argument
         }
@@ -177,28 +163,14 @@ pub protect_range :: proc(
         false => {
         }
     }
-    match offset % INTERNAL_PAGE_BYTES == 0 {
+    match offset % INTERNAL_PAGE_BYTES == 0 and byte_len % INTERNAL_PAGE_BYTES == 0 {
         true => {
         }
         false => {
             return Error.invalid_argument
         }
     }
-    match byte_len % INTERNAL_PAGE_BYTES == 0 {
-        true => {
-        }
-        false => {
-            return Error.invalid_argument
-        }
-    }
-    match offset > mapping^.byte_len {
-        true => {
-            return Error.invalid_argument
-        }
-        false => {
-        }
-    }
-    match byte_len > mapping^.byte_len - offset {
+    match offset > mapping^.byte_len or byte_len > mapping^.byte_len - offset {
         true => {
             return Error.invalid_argument
         }

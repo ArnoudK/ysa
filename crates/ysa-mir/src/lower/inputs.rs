@@ -53,7 +53,7 @@ pub(super) fn collect_mir_lowering_inputs<'a>(
                 ysa_sema::Decl::Proc(proc) if proc_is_runtime_lowerable(proc) => {
                     procs.push(RuntimeProc {
                         module_id: module.module_id,
-                        proc: proc.as_ref(),
+                        proc,
                         export: if module.module_id == export_module_id {
                             module
                                 .exports
@@ -80,9 +80,9 @@ pub(super) fn collect_function_ids(
     FunctionIds::for_proc_index(procs, source_path)
 }
 
-pub(super) fn collect_runtime_proc_param_types<'a>(
-    procs: &[RuntimeProc<'a>],
-) -> Vec<Vec<&'a Type>> {
+pub(super) fn collect_runtime_proc_param_types(
+    procs: &[RuntimeProc<'_>],
+) -> Vec<std::sync::Arc<[Type]>> {
     procs
         .iter()
         .map(|proc| {
@@ -90,7 +90,7 @@ pub(super) fn collect_runtime_proc_param_types<'a>(
                 .params
                 .iter()
                 .filter(|param| param.mode == ysa_sema::ParamMode::Runtime)
-                .map(|param| &param.binding.ty)
+                .map(|param| param.binding.ty.clone())
                 .collect()
         })
         .collect()

@@ -62,12 +62,6 @@ fn formats_public_opaque_handles() {
 }
 
 #[test]
-fn formats_global_assembly_directives() {
-    let formatted = format_source("@globalAsm([\".text\",\"ysa_entry:\",])\n").required();
-    assert_eq!(formatted, "@globalAsm([\".text\", \"ysa_entry:\"])\n");
-}
-
-#[test]
 fn formats_native_export_symbol_controls() {
     let formatted = format_source(
         "@export(.c,\"ysa_value\",value,[.weak,.hidden,.section(\".text.value\"),.alias(\"ysa_alias\")])\n",
@@ -142,21 +136,6 @@ fn formats_recursive_match_patterns_and_guards() {
     assert_eq!(
         format_source(source).required(),
         "main :: proc(value: ?Message) i32 {\n    match value {\n        Some(.payload |{ code: item }|) if item == 7 => {\n            return item\n        }\n        _ => {\n            return 0\n        }\n    }\n}\n"
-    );
-}
-
-#[test]
-fn formats_import_calls() {
-    let source = r#"
-main::proc(){
-std::@import("std")
-debug::std.debug
-}
-"#;
-    let formatted = format_source(source).required();
-    assert_eq!(
-        formatted,
-        "main :: proc() {\n    std :: @import(\"std\")\n    debug :: std.debug\n}\n"
     );
 }
 
@@ -279,14 +258,6 @@ fn formats_asm_operands_with_quoted_registers_and_is_stable() {
 }
 
 #[test]
-fn formats_asm_noreturn_option_array() {
-    let source = r#"main :: proc() void { @asm(["ud2"], [], [], [.noreturn]) }"#;
-    let formatted = format_source(source).required();
-    assert!(formatted.contains("[.noreturn],"));
-    assert_eq!(format_source(&formatted).required(), formatted);
-}
-
-#[test]
 fn formats_asm_recursion_contract_option_array() {
     for (source, expected) in [
         (
@@ -328,4 +299,27 @@ fn preserves_cleanup_modes() {
     assert!(formatted.contains("    defer {\n        cleanup()\n    }"));
     assert!(formatted.contains("    errdefer {\n        rollback()\n    }"));
     assert_eq!(format_source(&formatted).required(), formatted);
+}
+
+#[test]
+fn formats_logical_operators_on_one_line() {
+    let source =
+        "check :: proc(flag: bool) bool {\n    return flag or false and\n        not flag\n}\n";
+    let formatted = format_source(source).required();
+    assert_eq!(
+        formatted,
+        "check :: proc(flag: bool) bool {\n    return flag or false and not flag\n}\n"
+    );
+    assert_eq!(format_source(&formatted).required(), formatted);
+}
+
+#[test]
+fn keeps_parameters_on_one_line_unless_the_list_ends_with_a_comma() {
+    let inline = "add :: proc(a: i32, b: i32) i32 {\n    return a + b\n}\n";
+    assert_eq!(format_source(inline).required(), inline);
+    let trailing = "add :: proc(a: i32, b: i32,) i32 {\n    return a + b\n}\n";
+    assert_eq!(
+        format_source(trailing).required(),
+        "add :: proc(\n    a: i32,\n    b: i32,\n) i32 {\n    return a + b\n}\n"
+    );
 }

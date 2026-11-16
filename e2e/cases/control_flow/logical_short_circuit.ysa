@@ -1,0 +1,41 @@
+; `and` / `or` evaluate the right operand only when the left one does not decide.
+bump :: proc(calls: ^mut i32, result: bool) bool {
+    calls^ = calls^ + 1
+    return result
+}
+
+main :: proc() i32 {
+    calls : mut i32 = 0
+    and_false : bool = bump(^calls, false) and bump(^calls, true)
+    @assert(not and_false)
+    @assert(calls == 1)
+    or_true : bool = bump(^calls, true) or bump(^calls, false)
+    @assert(or_true)
+    @assert(calls == 2)
+    and_true : bool = bump(^calls, true) and bump(^calls, false)
+    @assert(not and_true)
+    @assert(calls == 4)
+    or_false : bool = bump(^calls, false) or bump(^calls, true)
+    @assert(or_false)
+    @assert(calls == 6)
+    ; `and` binds tighter: true or (false and _) never evaluates either right side.
+    mixed : bool = bump(^calls, true) or bump(^calls, false) and bump(^calls, false)
+    @assert(mixed)
+    @assert(calls == 7)
+    ; A left-associative chain stops at the first deciding operand.
+    chain : bool = bump(^calls, true) and bump(^calls, false) and bump(^calls, true)
+    @assert(not chain)
+    @assert(calls == 9)
+    values : [2]i32 = [1, 2]
+    for 0..<3 |index| {
+        ; Index 2 is out of bounds; the guard must prevent the read.
+        in_range : bool = index < 2 and values[index] > 0
+        @assert(in_range or index == 2)
+    }
+    match calls == 9 and
+        not chain {
+        true => {}
+        false => { return 1 }
+    }
+    return 0
+}

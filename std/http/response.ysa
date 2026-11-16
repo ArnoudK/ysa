@@ -9,13 +9,7 @@ pub Error :: error {
 }
 
 pub append :: proc(out: ^mut buffer.Buffer, alloc: mem.Allocator, status: u16, reason: []u8, content_type: []u8, body: []u8) Error!void {
-    match status < 100 {
-        true => {
-            return Error.invalid_status
-        }
-        false => {}
-    }
-    match status > 999 {
+    match status < 100 or status > 999 {
         true => {
             return Error.invalid_status
         }

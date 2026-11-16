@@ -91,7 +91,7 @@
     },
     {
       "name": "keyword.operator.word.ysa",
-      "match": "\\b(not|bAnd|bOr|bXor|bShl|bShr|bRotL|bRotR)\\b"
+      "match": "\\b(not|and|or|bAnd|bOr|bXor|bShl|bShr|bRotL|bRotR)\\b"
     },
     {
       "name": "constant.language.boolean.ysa",

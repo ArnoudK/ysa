@@ -166,10 +166,10 @@ fn elaboration_rejects_conflicting_generated_structs() {
     )));
 }
 #[test]
-fn elaboration_registers_specialization_as_generated_proc() {
+fn elaboration_registers_and_reuses_a_specialized_runtime_proc() {
     let source = r"
-            identity :: proc(T: type, value: T) T {
-                return value
+            identity :: proc(T: type, value: T) ?T {
+                return Some(value)
             }
         ";
     let parsed = parse(source);
@@ -199,62 +199,10 @@ fn elaboration_registers_specialization_as_generated_proc() {
         DeclId(99),
         source_head.source_name.span,
     );
-    let DeclHead::Proc(specialized_head) = (match &request {
-        RegistrationRequest::Specialization { head, .. } => DeclHead::Proc(Arc::new(head.clone())),
-        _ => panic!("expected specialization request"),
-    }) else {
-        panic!("expected proc head");
+    let RegistrationRequest::Specialization { head, .. } = &request else {
+        panic!("expected specialization request");
     };
-
-    let elaborated = elaborate_declared_module_with_requests(&declared, vec![request]);
-
-    assert!(
-        elaborated.diagnostics.is_empty(),
-        "{:?}",
-        elaborated.diagnostics
-    );
-    assert!(
-        elaborated.module.generated_decls.iter().any(
-            |decl| matches!(&decl.head, DeclHead::Proc(proc)
-                if proc.canonical_path == specialized_head.canonical_path
-                    && proc.params.len() == 1
-                    && proc.params[0].binding.ty == Type::I32
-                    && proc.return_type == Type::I32)
-        ),
-        "{:?}",
-        elaborated.module.generated_decls
-    );
-}
-#[test]
-fn elaboration_reuses_duplicate_specialization_request() {
-    let source = r"
-            identity :: proc(T: type, value: T) T {
-                return value
-            }
-        ";
-    let parsed = parse(source);
-    let module_key = ModuleKey::SourcePath("src/generated.ysa".to_string().into());
-    let declared = build_declared_module(&parsed.module, standalone_source_module_id(), module_key);
-    let DeclHead::Proc(source_head) = &declared.source_heads[0] else {
-        panic!("expected proc head");
-    };
-    let source_syntax = parsed
-        .module
-        .items
-        .iter()
-        .find_map(|item| match item {
-            ysa_syntax::ItemSyntax::Proc(proc) => Some(proc),
-            _ => None,
-        })
-        .required_with("identity proc syntax");
-    let request = specialization_registration_request(
-        source_head,
-        source_syntax,
-        vec![("T".to_string(), Type::I32)],
-        declared.module_id,
-        DeclId(99),
-        source_head.source_name.span,
-    );
+    let specialized_path = head.canonical_path.clone();
 
     let elaborated =
         elaborate_declared_module_with_requests(&declared, vec![request.clone(), request]);
@@ -265,6 +213,19 @@ fn elaboration_reuses_duplicate_specialization_request() {
         elaborated.diagnostics
     );
     assert_eq!(elaborated.module.generated_decls.len(), 1);
+    assert!(
+        elaborated.module.generated_decls.iter().any(
+            |decl| matches!(&decl.head, DeclHead::Proc(proc)
+                if proc.canonical_path == specialized_path
+                    && !proc.comptime
+                    && proc.params.len() == 1
+                    && proc.params[0].binding.name == "value"
+                    && proc.params[0].binding.ty == Type::I32
+                    && proc.return_type == Type::Option(Arc::new(Type::I32)))
+        ),
+        "{:?}",
+        elaborated.module.generated_decls
+    );
 }
 #[test]
 fn elaboration_rejects_unsubstituted_specialization_type_args() {
@@ -314,67 +275,6 @@ fn elaboration_rejects_unsubstituted_specialization_type_args() {
         elaborated.diagnostics
     );
 }
-#[test]
-fn specialization_instantiates_runtime_proc_head() {
-    let span = ysa_diagnostics::Span::new(0, 0);
-    let mut interner = SymbolInterner::new();
-    let module_key = ModuleKey::SourcePath("src/generic.ysa".to_string().into());
-    let path = CanonicalPath::new(module_key).child("box_value");
-    let source_head = ProcHead {
-        decl_id: DeclId(4),
-        origin_decl_id: None,
-        container_id: ContainerId(0),
-        canonical_path: path.clone(),
-        source_name: interner.name("box_value", span),
-        name: "box_value".into(),
-        visibility: Visibility::Private,
-        note: None,
-        comptime: false,
-        params: vec![
-            ProcParam {
-                name: interner.name("T", span),
-                binding: Binding {
-                    name: "T".to_string(),
-                    definition_span: span,
-                    note: None,
-                    ty: Type::Type,
-                    reassignable: false,
-                    mutable: false,
-                },
-                mode: ParamMode::Comptime,
-                constraints: ProtocolConstraints::new(),
-            },
-            ProcParam {
-                name: interner.name("value", span),
-                binding: Binding {
-                    name: "value".to_string(),
-                    definition_span: span,
-                    note: None,
-                    ty: aggregate("T"),
-                    reassignable: false,
-                    mutable: false,
-                },
-                mode: ParamMode::Runtime,
-                constraints: ProtocolConstraints::new(),
-            },
-        ]
-        .into(),
-        return_type: Type::Option(Arc::new(aggregate("T"))),
-    };
-
-    let instantiated = instantiate_proc_head_with_type_args(
-        &source_head,
-        path.with_instantiation("u64"),
-        &[("T".to_string(), Type::U64)],
-    );
-
-    assert!(!instantiated.comptime);
-    assert_eq!(instantiated.params.len(), 1);
-    assert_eq!(instantiated.params[0].binding.name, "value");
-    assert_eq!(instantiated.params[0].binding.ty, Type::U64);
-    assert_eq!(instantiated.return_type, Type::Option(Arc::new(Type::U64)));
-}
-
 #[test]
 fn generic_type_substitution_preserves_paths_members_and_literals() {
     let original = Type::Aggregate(AggregateType::unresolved(
@@ -480,40 +380,6 @@ fn type_functions_generate_structs_for_type_positions() {
     assert_eq!(main.params[0].mode, ParamMode::Runtime);
     assert!(
         matches!(main.params[0].binding.ty, Type::Aggregate(ref aggregate) if aggregate.name.as_ref() == r#"source:"src/generated.ysa"::ArrayList(i32)"#)
-    );
-}
-#[test]
-fn type_functions_can_return_locally_bound_struct_types() {
-    let source = r"
-            ArrayList :: comptime proc(T: type) type {
-                List :: struct {
-                    items: []T,
-                    len: u64,
-                }
-                return List
-            }
-
-            main :: proc(list: ArrayList(i32)) u64 {
-                return list.len
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/generated.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-    assert!(
-        analyzed
-            .module
-            .decls
-            .iter()
-            .any(|decl| matches!(decl, Decl::Struct(item) if item.name == r#"source:"src/generated.ysa"::ArrayList(i32)"#))
     );
 }
 #[test]

@@ -77,6 +77,53 @@ impl Analyzer {
         }
     }
 
+    pub(super) fn analyze_logical_expr(
+        &mut self,
+        expr_id: super::ExprId,
+        (lhs, rhs): (&syntax::ExprSyntax, &syntax::ExprSyntax),
+        op: syntax::LogicalOpSyntax,
+        span: &Span,
+        ctx: &ExprAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> Expr {
+        let lhs = self.analyze_expr(lhs, ctx, env);
+        let rhs = self.analyze_expr(rhs, ctx, env);
+        let mut operands_are_bool = true;
+        for (operand, side) in [(&lhs, "left"), (&rhs, "right")] {
+            if operand.ty != Type::Bool && operand.ty != Type::Unknown {
+                self.diagnostics
+                    .push(Diagnostic::logical_operator_requires_bool(
+                        op.keyword(),
+                        side,
+                        operand.ty.display(),
+                        Some(operand.span),
+                    ));
+                operands_are_bool = false;
+            }
+        }
+        // Folding follows the runtime short-circuit rule: a deciding left operand
+        // fixes the result even when the right operand is not a constant.
+        let const_value = match (op, &lhs.const_value, &rhs.const_value) {
+            _ if !operands_are_bool => None,
+            (syntax::LogicalOpSyntax::And, Some(Value::Bool(false)), _) => Some(Value::Bool(false)),
+            (syntax::LogicalOpSyntax::Or, Some(Value::Bool(true)), _) => Some(Value::Bool(true)),
+            (_, Some(Value::Bool(_)), Some(Value::Bool(right))) => Some(Value::Bool(*right)),
+            _ => None,
+        };
+        Expr {
+            expr_id,
+            span: *span,
+            kind: ExprKind::Logical(Box::new(lhs), op, Box::new(rhs)),
+            ty: if operands_are_bool {
+                Type::Bool
+            } else {
+                Type::Unknown
+            },
+            const_value,
+            resolved_to: None,
+        }
+    }
+
     pub(super) fn analyze_tag_value_expr(
         &mut self,
         expr_id: super::ExprId,

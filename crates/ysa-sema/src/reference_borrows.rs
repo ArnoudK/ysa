@@ -196,6 +196,7 @@ impl<'a> BorrowChecker<'a> {
             ExprKind::Call(callee, args) => self.check_call(expr, callee, args),
             ExprKind::OrElse(left, right)
             | ExprKind::Binary(left, _, right)
+            | ExprKind::Logical(left, _, right)
             | ExprKind::Compare(left, _, right) => {
                 let mut targets = self.check_expr(left);
                 targets.extend(self.check_expr(right));
@@ -490,6 +491,7 @@ fn count_expr_uses(expr: &Expr, counts: &mut HashMap<String, usize>) {
         }
         ExprKind::OrElse(left, right)
         | ExprKind::Binary(left, _, right)
+        | ExprKind::Logical(left, _, right)
         | ExprKind::Compare(left, _, right) => {
             count_expr_uses(left, counts);
             count_expr_uses(right, counts);

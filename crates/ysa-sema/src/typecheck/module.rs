@@ -287,7 +287,7 @@ fn collect_module_decls(
             DeclHead::Proc(head) => {
                 let result = typecheck_module_proc(head, heads, struct_table, decl_table, context);
                 diagnostics.extend(result.diagnostics);
-                decls.push(Decl::Proc(Arc::new(result.proc)));
+                decls.push(Decl::Proc(result.proc));
             }
         }
     }
@@ -321,7 +321,7 @@ fn typecheck_module_proc(
             .any(|param| param.mode == ParamMode::Comptime)
     {
         return ProcBodyResult {
-            proc: empty_proc_decl_from_head(head),
+            proc: Arc::new(empty_proc_decl_from_head(head)),
             expr_facts: Vec::new(),
             specialization_uses: Vec::new(),
             diagnostics: Vec::new(),
@@ -361,7 +361,7 @@ fn typecheck_module_proc(
         },
     );
     normalize_analyzed_proc(
-        &mut result.proc,
+        Arc::make_mut(&mut result.proc),
         origin,
         heads,
         decl_table,
@@ -379,7 +379,7 @@ fn normalized_empty_proc(
     let mut proc = empty_proc_decl_from_head(head);
     normalize_proc_body_types(&mut proc, heads, decl_table, module_registry);
     ProcBodyResult {
-        proc,
+        proc: Arc::new(proc),
         expr_facts: Vec::new(),
         specialization_uses: Vec::new(),
         diagnostics: Vec::new(),

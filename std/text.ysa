@@ -63,13 +63,7 @@ pub validate :: proc(bytes: []u8) Error!Text {
     while cursor < bytes.len {
         first :: bytes[cursor]
         width :: scalar_width(first)
-        match width == 0 {
-            true => {
-                return Error.invalid_utf8
-            }
-            false => {}
-        }
-        match cursor + width > bytes.len {
+        match width == 0 or cursor + width > bytes.len {
             true => {
                 return Error.invalid_utf8
             }
@@ -178,36 +172,21 @@ decode_scalar :: proc(bytes: []u8, width: u64) u32 {
 }
 
 scalar_is_canonical :: proc(value: u32, width: u64) bool {
-    match width == 2 {
+    match width == 2 and value < 128 {
         true => {
-            match value < 128 {
-                true => {
-                    return false
-                }
-                false => {}
-            }
+            return false
         }
         false => {}
     }
-    match width == 3 {
+    match width == 3 and value < 2048 {
         true => {
-            match value < 2048 {
-                true => {
-                    return false
-                }
-                false => {}
-            }
+            return false
         }
         false => {}
     }
-    match width == 4 {
+    match width == 4 and value < 65536 {
         true => {
-            match value < 65536 {
-                true => {
-                    return false
-                }
-                false => {}
-            }
+            return false
         }
         false => {}
     }
@@ -217,12 +196,5 @@ scalar_is_canonical :: proc(value: u32, width: u64) bool {
         }
         false => {}
     }
-    match value < 55296 {
-        true => {
-            return true
-        }
-        false => {
-            return value > 57343
-        }
-    }
+    return value < 55296 or value > 57343
 }

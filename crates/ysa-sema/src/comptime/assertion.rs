@@ -30,7 +30,8 @@ fn collect_captures(
         | ComptimeExprIr::Try(base, _) => collect_captures(base, captures)?,
         ComptimeExprIr::Compare(lhs, _, rhs, _)
         | ComptimeExprIr::Binary(lhs, _, rhs, _)
-        | ComptimeExprIr::OrElse(lhs, rhs, _) => {
+        | ComptimeExprIr::OrElse(lhs, rhs, _)
+        | ComptimeExprIr::Logical(lhs, _, rhs, _) => {
             collect_captures(lhs, captures)?;
             collect_captures(rhs, captures)?;
         }

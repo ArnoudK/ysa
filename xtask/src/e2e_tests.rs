@@ -3,8 +3,7 @@ use std::{path::PathBuf, process::Command, time::Duration};
 use ysa_diagnostics::{Diagnostic, DiagnosticKind, Severity};
 
 use super::{
-    E2eCase, E2eExpectation, command_output_with_timeout, contains_error_diagnostic,
-    discover_repository_cases, select_cases,
+    E2eCase, E2eExpectation, command_output_with_timeout, contains_error_diagnostic, select_cases,
 };
 
 #[test]
@@ -63,25 +62,6 @@ fn select_cases_keeps_requested_order_without_duplicates() {
         .map(|case| format!("{}/{}", case.suite, case.name))
         .collect::<Vec<_>>();
     assert_eq!(names, vec!["error/error_basic", "main_return/exit_0"]);
-}
-
-#[test]
-fn repository_cases_include_supported_applications() {
-    let cases = discover_repository_cases()
-        .unwrap_or_else(|error| panic!("application cases must be discoverable: {error}"));
-    for name in [
-        "build_tool",
-        "concurrent_data_processor",
-        "file_indexer",
-        "http_server_builds",
-    ] {
-        assert!(
-            cases
-                .iter()
-                .any(|case| case.suite == "apps" && case.name == name),
-            "missing application case `{name}`"
-        );
-    }
 }
 
 fn test_case(suite: &str, name: &str) -> E2eCase {

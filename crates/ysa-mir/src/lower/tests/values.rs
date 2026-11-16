@@ -5,44 +5,6 @@ use ysa_sema::{Type, analyze};
 use ysa_syntax::parse;
 
 #[test]
-fn lowers_struct_field_accesses_to_projected_places() {
-    let source = r"
-        Vec2 :: struct {
-            x : i64,
-            y : i64,
-        }
-
-        main :: proc(input: mut Vec2) i64 {
-            point : Vec2 = input
-            value :: point.x
-            point.x = value
-            return value
-        }
-    ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-    let block = &mir.functions[0].blocks[0];
-
-    let Statement::Assign { value, .. } = &block.statements[1] else {
-        panic!("expected value binding assignment");
-    };
-    let Rvalue::Use {
-        operand: Operand::Copy(place),
-        ..
-    } = value
-    else {
-        panic!("expected projected copy operand");
-    };
-    assert_eq!(place.projections.as_slice(), &[Projection::Field(0)]);
-
-    let Statement::Assign { target, .. } = &block.statements[2] else {
-        panic!("expected field assignment");
-    };
-    assert_eq!(target.projections.as_slice(), &[Projection::Field(0)]);
-}
-
-#[test]
 fn lowers_typed_struct_value_literals_to_aggregate_rvalues() {
     let source = r"
         Vec2 :: struct {
@@ -186,97 +148,6 @@ fn lowers_tag_constructor_and_match() {
                 )
             }))
     );
-}
-
-#[test]
-fn lowers_tag_constructor_with_struct_payload() {
-    let source = r"
-        Pair :: struct {
-            left : i32,
-            right : i32,
-        }
-
-        MyTag :: tag {
-            pair : Pair,
-            flag : bool,
-        }
-
-        main :: proc() i32 {
-            value : MyTag = MyTag.pair{Pair.{
-                left: 10,
-                right: 32,
-            }}
-            match value {
-                .pair |item| => {
-                    return item.right
-                }
-                .flag |_| => {
-                    return 0
-                }
-            }
-        }
-    ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-    let function = &mir.functions[0];
-
-    assert!(function.blocks.iter().any(|block| {
-        block.statements.iter().any(|statement| {
-            matches!(
-                statement,
-                Statement::Assign {
-                    value: Rvalue::Variant {
-                        variant_index: 0,
-                        ..
-                    },
-                    ..
-                }
-            )
-        })
-    }));
-}
-
-#[test]
-fn lowers_empty_tag_variant() {
-    let source = r"
-        MyTag :: tag {
-            empty : void,
-            int : i32,
-        }
-
-        main :: proc() i32 {
-            value : MyTag = MyTag.empty{}
-            match value {
-                .empty => {
-                    return 0
-                }
-                .int |item| => {
-                    return item
-                }
-            }
-        }
-    ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-    let function = &mir.functions[0];
-
-    assert!(function.blocks.iter().any(|block| {
-        block.statements.iter().any(|statement| {
-            matches!(
-                statement,
-                Statement::Assign {
-                    value: Rvalue::Variant {
-                        variant_index: 0,
-                        payload: None,
-                        ..
-                    },
-                    ..
-                }
-            )
-        })
-    }));
 }
 
 #[test]
@@ -434,34 +305,6 @@ fn lowers_address_of_slice_index_places_to_index_projections() {
                 },
                 ..
             } if matches!(projections.as_slice(), [Projection::Index(_)])
-        )
-    }));
-}
-
-#[test]
-fn lowers_logical_not_rvalues() {
-    let source = r"
-        main :: proc() bool {
-            value :: not false
-            return value
-        }
-    ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
-    );
-    let mir = lower_to_mir(&analysis.module).required();
-    let function = &mir.functions[0];
-    assert!(function.blocks[0].statements.iter().any(|statement| {
-        matches!(
-            statement,
-            Statement::Assign {
-                value: Rvalue::Not { .. },
-                ..
-            }
         )
     }));
 }

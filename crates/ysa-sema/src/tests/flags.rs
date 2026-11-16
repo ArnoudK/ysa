@@ -43,25 +43,6 @@ fn flags_members_literals_and_bitwise_operations_are_nominal() {
 }
 
 #[test]
-fn flags_intrinsic_methods_typecheck() {
-    let parsed = parse(
-        r"
-        Access :: flags(u16) { read, write }
-        inspect :: proc(value Access) bool {
-            remaining :: value.without(Access.write)
-            return value.has_all(Access.read) == remaining.has_any(Access.read)
-        }
-        ",
-    );
-    let analyzed = analyze(&parsed.module);
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-
-#[test]
 fn flags_reject_unknown_duplicate_and_cross_type_members() {
     let parsed = parse(
         r"

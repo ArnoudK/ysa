@@ -3,6 +3,7 @@ use std::{collections::HashSet, io, sync::Arc};
 
 mod assertion_checks;
 mod checks;
+mod mir_lowering;
 mod mir_source;
 pub mod project;
 pub use checks::BuildChecks;
@@ -14,6 +15,7 @@ mod ide_project;
 mod ide_queries;
 mod module_registry;
 mod program_graph;
+mod semantic_context;
 mod source;
 pub mod source_loading;
 mod test_entry;
@@ -33,11 +35,12 @@ use ide::{display_type, display_value, locate_diagnostic};
 use module_registry::imported_module_registry_query;
 use program_graph::{duplicate_native_export_diagnostics, program_graph_query};
 use salsa::Setter;
+use semantic_context::{module_context_query, procedure_input_query};
 pub use source::{QueryResult, SourceId};
 use source::{SourceCatalog, SourceProgram, SourcePrograms, diagnostic_source_path, parse_query};
 use ysa_diagnostics::{Diagnostic, ProcSyntaxAction, SourceFile, Span};
 use ysa_midend::optimize;
-use ysa_mir::{MirModule, lower_to_mir_with_imports};
+use ysa_mir::MirModule;
 use ysa_sema::sema_visit::SemaVisitor;
 use ysa_sema::{
     BuiltinRuntime, CanonicalPath, ComptimeModuleInput, Decl, DeclHead, DeclaredModule,
@@ -68,7 +71,7 @@ pub struct MirQueryResult {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MirPipelineResult {
-    mir: Option<MirModule>,
+    mir: Option<Arc<MirModule>>,
     diagnostic: Option<Diagnostic>,
 }
 
@@ -132,34 +135,18 @@ fn elaborated_module_query(db: &dyn Db, source: SourceProgram) -> Arc<Elaboratio
 
 #[salsa::tracked]
 fn proc_body_query(db: &dyn Db, source: SourceProgram, proc_index: u32) -> Arc<ProcBodyResult> {
-    let parsed = parse_query(db, source);
-    let elaborated = elaborated_module_query(db, source);
-    let typed = typed_module_query(db, source);
-    let decl_table = source_module_decl_table(&typed.module);
-    let module_registry = imported_module_registry_query(db, source);
-    let mut imported_structs = ysa_sema::StructTable::default();
-    imported_structs.extend_from_module_registry(&module_registry);
-    let mut struct_table =
-        struct_table_from_decls_with_imports(typed.module.decls.iter(), &imported_structs);
-    struct_table.extend_from(&imported_structs);
-    let Some(head) = typed
-        .module
-        .decls
-        .get(proc_index as usize)
-        .and_then(|decl| match decl {
-            Decl::Proc(proc) => Some(ProcHead::from(proc.as_ref())),
-            Decl::Const(_) | Decl::Protocol(_) | Decl::Struct(_) => None,
-        })
-    else {
+    let input = procedure_input_query(db, source, proc_index);
+    let Some(input) = input.as_ref() else {
         return Arc::new(missing_proc_body_result(
             proc_index,
             None,
             Diagnostic::expected_proc_head_at_index(proc_index, None),
         ));
     };
-    let Some(proc_syntax) = proc_syntax_for_head(&parsed.module, &elaborated.module, &head) else {
+    let head = &input.head;
+    let Some(proc_syntax) = input.syntax.as_deref() else {
         return Arc::new(empty_proc_body_for_head(
-            &head,
+            head,
             Diagnostic::proc_syntax_incomplete(
                 ProcSyntaxAction::Analyze,
                 head.name.as_str(),
@@ -175,25 +162,26 @@ fn proc_body_query(db: &dyn Db, source: SourceProgram, proc_index: u32) -> Arc<P
     {
         return Arc::new(ProcBodyResult {
             proc: ysa_sema::ProcDecl::from_head_with_body(
-                &head,
+                head,
                 ysa_sema::Block {
                     statements: Vec::new(),
                 },
-            ),
+            )
+            .into(),
             expr_facts: Vec::new(),
             specialization_uses: Vec::new(),
             diagnostics: Vec::new(),
         });
     }
-    let heads = typed.module.decl_heads();
+    let context = module_context_query(db, source);
     Arc::new(analyze_proc_body(
         proc_syntax,
-        &head,
-        &struct_table,
-        &decl_table,
-        &heads,
-        typed.module.module_id,
-        &module_registry,
+        head,
+        &context.structs,
+        &context.declarations,
+        &context.heads,
+        input.module_id,
+        &context.imports,
     ))
 }
 
@@ -270,12 +258,12 @@ fn generated_proc_body(
         }
     }
     let body = std::mem::replace(
-        &mut analyzed.proc.body,
+        &mut Arc::make_mut(&mut analyzed.proc).body,
         ysa_sema::Block {
             statements: Vec::new(),
         },
     );
-    analyzed.proc = ysa_sema::ProcDecl::from_head_with_body(&emitted_head, body);
+    analyzed.proc = Arc::new(ysa_sema::ProcDecl::from_head_with_body(&emitted_head, body));
     Arc::new(analyzed)
 }
 
@@ -286,7 +274,8 @@ fn empty_proc_body_for_head(head: &ProcHead, diagnostic: Diagnostic) -> ProcBody
             ysa_sema::Block {
                 statements: Vec::new(),
             },
-        ),
+        )
+        .into(),
         expr_facts: Vec::new(),
         specialization_uses: Vec::new(),
         diagnostics: vec![diagnostic],
@@ -328,7 +317,8 @@ fn missing_proc_body_result(
             ysa_sema::Block {
                 statements: Vec::new(),
             },
-        ),
+        )
+        .into(),
         expr_facts: Vec::new(),
         specialization_uses: Vec::new(),
         diagnostics: vec![diagnostic],
@@ -506,29 +496,7 @@ fn type_references_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<TypeRefe
 #[salsa::tracked]
 fn mir_query(db: &dyn Db, source: SourceProgram) -> Arc<MirPipelineResult> {
     let graph = program_graph_query(db, source);
-    let root_module = graph.modules.iter().find(|module| module.source == source);
-    let Some(root_module) = root_module else {
-        let source_path = source.path(db);
-        return Arc::new(MirPipelineResult {
-            mir: None,
-            diagnostic: Some(
-                Diagnostic::invalid_mir(
-                    format!("program graph does not contain its root source `{source_path}`"),
-                    None,
-                )
-                .with_source_path(source_path),
-            ),
-        });
-    };
-    let typed_module = &root_module.typed.module;
-    let mir = lower_to_mir_with_imports(
-        typed_module,
-        graph
-            .modules
-            .iter()
-            .filter(move |module| module.source != source)
-            .map(|module| &module.typed.module),
-    );
+    let mir = mir_lowering::lower_program(db, source);
     let mut mir = match mir {
         Ok(mir) => mir,
         Err(error) => {
@@ -554,7 +522,7 @@ fn mir_query(db: &dyn Db, source: SourceProgram) -> Arc<MirPipelineResult> {
     }
     Arc::new(match optimize(mir) {
         Ok(mir) => MirPipelineResult {
-            mir: Some(mir),
+            mir: Some(Arc::new(mir)),
             diagnostic: None,
         },
         Err(error) => {
@@ -997,7 +965,7 @@ impl Database {
         let source = self.lookup_source(source_id);
         let parsed = parse_query(self, source);
         QueryResult {
-            value: Arc::new(parsed.module.clone()),
+            value: Arc::clone(&parsed.module),
             diagnostics: parsed.diagnostics.clone(),
         }
     }
@@ -1070,7 +1038,7 @@ impl Database {
         let source = self.lookup_source(source_id);
         let pipeline = mir_query(self, source);
         MirQueryResult {
-            value: pipeline.mir.clone().map(Arc::new),
+            value: pipeline.mir.as_ref().map(Arc::clone),
             diagnostics: self.mir_diagnostics(source_id),
         }
     }

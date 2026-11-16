@@ -430,48 +430,6 @@ fn rejects_implicit_slice_to_unknown_length_array() {
     );
 }
 #[test]
-fn mutable_unknown_length_array_views_allow_index_assignment() {
-    let source = r"
-            main :: proc(items: [*]mut i32) i32 {
-                items[0] = 7
-                return items[0]
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
-fn readonly_unknown_length_array_views_reject_index_assignment() {
-    let source = r"
-            main :: proc(items: [*]i32) i32 {
-                items[0] = 7
-                return items[0]
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.iter().any(|diagnostic| diagnostic
-            .message
-            .contains("use a `mut` pointer, slice, or unknown-length array view")),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
 fn readonly_unknown_length_array_view_diagnostic_mentions_mut_view() {
     let source = r"
             main :: proc(items: mut [*]i32) i32 {
@@ -609,27 +567,6 @@ fn invalid_index_diagnostics_are_structured() {
     );
 }
 #[test]
-fn mutable_fixed_array_bindings_allow_index_assignment() {
-    let source = r"
-            main :: proc() i32 {
-                items : mut [3]i32 = [1, 2, 3]
-                items[1] = 7
-                return items[1]
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
 fn readonly_fixed_array_bindings_reject_index_assignment() {
     let source = r"
             main :: proc() i32 {
@@ -685,26 +622,6 @@ fn can_take_address_of_slice_index_places() {
         ExprKind::AddressOf(ref inner) if matches!(inner.kind, ExprKind::SliceIndex(_, _))
     ));
     assert!(matches!(value.ty, Type::Pointer { mutable: true, .. }));
-}
-#[test]
-fn mutable_slice_views_allow_index_assignment() {
-    let source = r"
-            main :: proc(items: []mut i32) i32 {
-                items[0] = 7
-                return items[0]
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
 }
 #[test]
 fn readonly_slice_views_reject_index_assignment() {

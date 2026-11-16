@@ -313,14 +313,7 @@ pub Ring :: struct {
             false => {
             }
         }
-        match self^.pending == 0 {
-            false => {
-                return Error.would_block
-            }
-            true => {
-            }
-        }
-        match self^.queued() == 0 {
+        match self^.pending == 0 and self^.queued() == 0 {
             false => {
                 return Error.would_block
             }
@@ -650,21 +643,7 @@ completion_result :: proc(result: i32) CompletionResult {
 }
 
 setup_error :: proc(result: i32) Error {
-    match result == 0 - 1 {
-        true => {
-            return Error.unsupported
-        }
-        false => {
-        }
-    }
-    match result == 0 - 38 {
-        true => {
-            return Error.unsupported
-        }
-        false => {
-        }
-    }
-    match result == 0 - 95 {
+    match result == 0 - 1 or result == 0 - 38 or result == 0 - 95 {
         true => {
             return Error.unsupported
         }

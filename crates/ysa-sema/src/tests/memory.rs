@@ -58,22 +58,38 @@ fn invalid_memory_builtin_diagnostics_are_structured() {
         ";
 
     let analyzed = analyze(&parse(source).module);
-    assert_invalid_mem_copy_diagnostics(&analyzed.diagnostics);
-    assert_invalid_mem_set_diagnostics(&analyzed.diagnostics);
-}
-#[test]
-fn allows_mem_copy_n_when_known_ranges_are_disjoint() {
-    let source = r"
-            main :: proc(items: []mut i32) void {
-                @memCopyN(items[0..2], items[2..4], 2)
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze(&parsed.module);
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
+    assert_diagnostics(
+        &analyzed.diagnostics,
+        &[
+            DiagnosticKind::MemCopyDestinationRequiresMutableSlice {
+                actual: "untyped int".into(),
+            },
+            DiagnosticKind::MemCopyDestinationRequiresMutable,
+            DiagnosticKind::MemCopySourceRequiresSlice {
+                actual: "untyped int".into(),
+            },
+            DiagnosticKind::MemCopySliceStorageMismatch {
+                builtin: "@memCopy".into(),
+                destination: "[]mut i32".into(),
+                source: "[]mut u8".into(),
+            },
+            DiagnosticKind::BuiltinIntegerArgumentTypeMismatch {
+                builtin: "@memCopyN".into(),
+                argument: "count".into(),
+                actual: "bool".into(),
+            },
+            DiagnosticKind::BuiltinIntegerArgumentNegative {
+                builtin: "@memCopyN".into(),
+                argument: "count".into(),
+            },
+            DiagnosticKind::MemSetDestinationRequiresMutableSlice {
+                actual: "untyped int".into(),
+            },
+            DiagnosticKind::MemSetDestinationRequiresMutable,
+            DiagnosticKind::MemSetValueTypeMismatch {
+                expected: "i32".into(),
+                actual: "bool".into(),
+            },
+        ],
     );
 }

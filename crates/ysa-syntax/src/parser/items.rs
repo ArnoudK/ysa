@@ -509,13 +509,11 @@ impl Parser<'_> {
         proc
     }
 
-    pub(crate) fn parse_proc_signature(
-        &mut self,
-        name: String,
-        name_span: Span,
-        comptime: bool,
-    ) -> ProcSyntax {
-        self.bump();
+    /// Parses `(name: [mut] Type, ...)` for proc declarations and proc types.
+    ///
+    /// The trailing-comma flag is set only when a comma directly precedes `)`
+    /// (newlines allowed), so the formatter keeps `proc(a: T, b: U)` on one line.
+    pub(crate) fn parse_param_list(&mut self) -> (Vec<ParamSyntax>, bool) {
         self.expect(TokenKind::LParen, "expected `(` after `proc`");
 
         let mut params = Vec::new();
@@ -544,13 +542,24 @@ impl Parser<'_> {
 
             if self.at(&TokenKind::Comma) {
                 self.bump();
-                params_trailing_comma = true;
                 self.skip_newlines();
+                params_trailing_comma = self.at(&TokenKind::RParen);
             } else {
                 break;
             }
         }
         self.expect(TokenKind::RParen, "expected `)` after parameters");
+        (params, params_trailing_comma)
+    }
+
+    pub(crate) fn parse_proc_signature(
+        &mut self,
+        name: String,
+        name_span: Span,
+        comptime: bool,
+    ) -> ProcSyntax {
+        self.bump();
+        let (params, params_trailing_comma) = self.parse_param_list();
 
         let return_type = if self.at_type_start() {
             Some(self.parse_type())

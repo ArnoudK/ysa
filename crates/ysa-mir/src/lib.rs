@@ -6,6 +6,7 @@ mod lower;
 mod model;
 mod ops;
 mod validate;
+mod visit;
 
 pub use assertion::*;
 pub use liveness::*;

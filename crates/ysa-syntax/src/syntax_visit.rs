@@ -251,7 +251,9 @@ where
                 visitor.visit_expr(arg);
             }
         }
-        syntax::ExprSyntax::OrElse(lhs, rhs, _) | syntax::ExprSyntax::Binary(lhs, _, rhs, _) => {
+        syntax::ExprSyntax::OrElse(lhs, rhs, _)
+        | syntax::ExprSyntax::Binary(lhs, _, rhs, _)
+        | syntax::ExprSyntax::Logical(lhs, _, rhs, _) => {
             visitor.visit_expr(lhs);
             visitor.visit_expr(rhs);
         }

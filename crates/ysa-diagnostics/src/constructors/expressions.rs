@@ -46,6 +46,25 @@ impl Diagnostic {
         )
     }
 
+    /// Creates a structured diagnostic for a non-`bool` operand of `and` / `or`.
+    #[must_use]
+    pub fn logical_operator_requires_bool(
+        operator: impl Into<String>,
+        side: impl Into<String>,
+        actual: impl Into<String>,
+        span: Option<Span>,
+    ) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::LogicalOperatorRequiresBool {
+                operator: operator.into(),
+                side: side.into(),
+                actual: actual.into(),
+            },
+            span,
+        )
+    }
+
     /// Creates a structured diagnostic for array element type mismatch.
     #[must_use]
     /// Creates a structured diagnostic for array element type mismatch.

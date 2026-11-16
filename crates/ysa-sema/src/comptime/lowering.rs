@@ -136,6 +136,20 @@ fn lower_comptime_for(statement: &syntax::ForSyntax) -> Option<ComptimeLoopIr> {
     })
 }
 
+fn lower_comptime_logical(
+    lhs: &syntax::ExprSyntax,
+    op: syntax::LogicalOpSyntax,
+    rhs: &syntax::ExprSyntax,
+    span: Span,
+) -> Option<ComptimeExprIr> {
+    Some(ComptimeExprIr::Logical(
+        Box::new(lower_comptime_expr(lhs)?),
+        op,
+        Box::new(lower_comptime_expr(rhs)?),
+        span,
+    ))
+}
+
 pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeExprIr> {
     match expr {
         syntax::ExprSyntax::Int(value, _) => Some(ComptimeExprIr::Int(*value)),
@@ -206,6 +220,9 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
             Box::new(lower_comptime_expr(fallback)?),
             *span,
         )),
+        syntax::ExprSyntax::Logical(lhs, op, rhs, span) => {
+            lower_comptime_logical(lhs, *op, rhs, *span)
+        }
         syntax::ExprSyntax::Try(value, span) => Some(ComptimeExprIr::Try(
             Box::new(lower_comptime_expr(value)?),
             *span,

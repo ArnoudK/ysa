@@ -31,14 +31,7 @@ pub is_separator :: proc(byte: u8) bool {
         false => {
         }
     }
-    match options.windows {
-        true => {
-            return byte == 92
-        }
-        false => {
-            return false
-        }
-    }
+    return options.windows and byte == 92
 }
 
 root_length :: proc(path: []u8) u64 {
@@ -51,34 +44,16 @@ root_length :: proc(path: []u8) u64 {
     }
     match options.windows {
         true => {
-            match path.len >= 3 {
+            match path.len >= 3 and drive_prefix(path) and is_separator(path.ptr[2]) {
                 true => {
-                    match drive_prefix(path) {
-                        true => {
-                            match is_separator(path.ptr[2]) {
-                                true => {
-                                    return 3
-                                }
-                                false => {
-                                }
-                            }
-                        }
-                        false => {
-                        }
-                    }
+                    return 3
                 }
                 false => {
                 }
             }
-            match path.len >= 2 {
+            match path.len >= 2 and network_path(path) {
                 true => {
-                    match network_path(path) {
-                        true => {
-                            return unc_root_length(path)
-                        }
-                        false => {
-                        }
-                    }
+                    return unc_root_length(path)
                 }
                 false => {
                 }
@@ -167,14 +142,7 @@ pub is_absolute :: proc(path: []u8) bool {
 
 pub is_root :: proc(path: []u8) bool {
     root :: root_length(path)
-    match root > 0 {
-        true => {
-            return trim_trailing_separators(path).len == root
-        }
-        false => {
-            return false
-        }
-    }
+    return root > 0 and trim_trailing_separators(path).len == root
 }
 
 pub trim_trailing_separators :: proc(path: []u8) []u8 {
@@ -279,40 +247,14 @@ pub join_needs_separator :: proc(
     left: []u8,
     right: []u8,
 ) bool {
-    match options.windows {
-        true => {
-            match left.len == 2 {
-                true => {
-                    match drive_prefix(left) {
-                        true => {
-                            return false
-                        }
-                        false => {
-                        }
-                    }
-                }
-                false => {
-                }
-            }
-        }
-        false => {
-        }
-    }
-    match left.len == 0 {
+    match options.windows and left.len == 2 and drive_prefix(left) {
         true => {
             return false
         }
         false => {
         }
     }
-    match right.len == 0 {
-        true => {
-            return false
-        }
-        false => {
-        }
-    }
-    match is_separator(right.ptr[0]) {
+    match left.len == 0 or right.len == 0 or is_separator(right.ptr[0]) {
         true => {
             return false
         }
@@ -451,35 +393,14 @@ extended_unc :: proc(path: []u8) bool {
         false => {
         }
     }
-    match path.ptr[2] == 63 {
+    match path.ptr[2] == 63 and is_separator(path.ptr[3]) and path.ptr[4] == 85 {
         false => {
             return false
         }
         true => {
         }
     }
-    match is_separator(path.ptr[3]) {
-        false => {
-            return false
-        }
-        true => {
-        }
-    }
-    match path.ptr[4] == 85 {
-        false => {
-            return false
-        }
-        true => {
-        }
-    }
-    match path.ptr[5] == 78 {
-        false => {
-            return false
-        }
-        true => {
-        }
-    }
-    match path.ptr[6] == 67 {
+    match path.ptr[5] == 78 and path.ptr[6] == 67 {
         false => {
             return false
         }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::OnceLock};
 
 use ysa_diagnostics::Span;
 use ysa_syntax as syntax;
@@ -209,6 +209,12 @@ pub(super) enum ComptimeExprIr {
         Span,
     ),
     OrElse(Box<ComptimeExprIr>, Box<ComptimeExprIr>, Span),
+    Logical(
+        Box<ComptimeExprIr>,
+        syntax::LogicalOpSyntax,
+        Box<ComptimeExprIr>,
+        Span,
+    ),
     Try(Box<ComptimeExprIr>, Span),
     Catch {
         value: Box<ComptimeExprIr>,
@@ -302,6 +308,7 @@ pub(super) struct ComptimeCall<'a> {
     pub(super) declared: &'a DeclaredModule,
     pub(super) proc_syntax: &'a syntax::ProcSyntax,
     pub(super) proc_head: &'a ProcHead,
+    pub(super) lowered_body: &'a OnceLock<Option<Vec<ComptimeStmtIr>>>,
     pub(super) caller_module_key: ModuleKey,
     pub(super) args: Vec<ComptimeValue>,
     pub(super) arg_type_syntaxes: Vec<Option<syntax::TypeSyntax>>,
@@ -344,11 +351,12 @@ pub struct ComptimeModuleInput<'a> {
     pub declared: &'a DeclaredModule,
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct ComptimeProcDef<'a> {
     pub(super) proc_syntax: &'a syntax::ProcSyntax,
     pub(super) proc_head: &'a ProcHead,
     pub(super) declared: &'a DeclaredModule,
+    // The environment borrows immutable syntax, so replacing its revision also replaces this cache.
+    pub(super) lowered_body: OnceLock<Option<Vec<ComptimeStmtIr>>>,
 }
 
 pub(super) struct ComptimeModuleEnv<'a> {
@@ -368,7 +376,7 @@ impl<'a> ComptimeProcDefsById<'a> {
     pub(super) fn insert(&mut self, decl_id: DeclId, def: ComptimeProcDef<'a>) {
         let index = decl_id.0 as usize;
         if self.entries.len() <= index {
-            self.entries.resize(index + 1, None);
+            self.entries.resize_with(index + 1, || None);
         }
         assert!(
             self.entries[index].replace(def).is_none(),
@@ -376,8 +384,8 @@ impl<'a> ComptimeProcDefsById<'a> {
         );
     }
 
-    pub(super) fn get(&self, decl_id: DeclId) -> Option<ComptimeProcDef<'a>> {
-        self.entries.get(decl_id.0 as usize).copied().flatten()
+    pub(super) fn get(&self, decl_id: DeclId) -> Option<&ComptimeProcDef<'a>> {
+        self.entries.get(decl_id.0 as usize)?.as_ref()
     }
 }
 

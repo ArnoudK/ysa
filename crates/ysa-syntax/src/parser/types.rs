@@ -1,8 +1,6 @@
 //! Type-syntax parsing.
 
-use crate::ast::{
-    BuiltinExprSyntax, BuiltinKind, ExprSyntax, NameExprSyntax, ParamSyntax, TypeSyntax,
-};
+use crate::ast::{BuiltinExprSyntax, BuiltinKind, ExprSyntax, NameExprSyntax, TypeSyntax};
 use crate::lexer::TokenKind;
 use crate::{Parser, type_span};
 use ysa_diagnostics::Span;
@@ -229,41 +227,7 @@ impl Parser<'_> {
     pub(crate) fn parse_proc_type(&mut self) -> TypeSyntax {
         let start = self.current_span().start;
         self.bump();
-        self.expect(TokenKind::LParen, "expected `(` after `proc`");
-
-        let mut params = Vec::new();
-        let mut params_trailing_comma = false;
-        self.skip_newlines();
-        while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-            let Some((param_name, param_name_span)) =
-                self.expect_ident_with_span("expected parameter name")
-            else {
-                break;
-            };
-            self.expect(TokenKind::Colon, "expected `:` after parameter name");
-            let mutable = if self.at(&TokenKind::Mut) {
-                self.bump();
-                true
-            } else {
-                false
-            };
-            let ty = self.parse_type();
-            params.push(ParamSyntax {
-                mutable,
-                name: param_name,
-                name_span: param_name_span,
-                ty,
-            });
-
-            if self.at(&TokenKind::Comma) {
-                self.bump();
-                params_trailing_comma = true;
-                self.skip_newlines();
-            } else {
-                break;
-            }
-        }
-        self.expect(TokenKind::RParen, "expected `)` after parameters");
+        let (params, params_trailing_comma) = self.parse_param_list();
 
         let return_type = if self.at_type_start() {
             Some(Box::new(self.parse_type()))

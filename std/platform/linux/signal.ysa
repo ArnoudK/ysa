@@ -94,14 +94,7 @@ install_handler_generic :: proc(signal_number: i32, handler: proc(signal: i32) v
 }
 
 pub raise :: proc(signal_number: i32) Error!void {
-    match signal_number > 0 {
-        false => {
-            return Error.invalid_argument
-        }
-        true => {
-        }
-    }
-    match signal_number <= 64 {
+    match signal_number > 0 and signal_number <= 64 {
         false => {
             return Error.invalid_argument
         }

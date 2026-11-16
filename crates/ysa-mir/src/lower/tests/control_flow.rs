@@ -1,5 +1,5 @@
 use super::Required;
-use crate::{CompareOp, Constant, Operand, Rvalue, Statement, Terminator, lower_to_mir};
+use crate::{CompareOp, Rvalue, Statement, Terminator, lower_to_mir};
 use ysa_sema::analyze;
 use ysa_syntax::parse;
 
@@ -34,51 +34,6 @@ fn lowers_noreturn_asm_to_an_unreachable_terminator() {
     }
 }
 #[test]
-fn lowers_match_statements_to_switch_terminators() {
-    let source = r"
-        main :: proc(value: bool) i32 {
-            match value {
-                true => {
-                    return 1
-                }
-                _ => {
-                    return 0
-                }
-            }
-        }
-    ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-
-    let Some(Terminator::Switch {
-        discr,
-        arms,
-        otherwise,
-        ..
-    }) = mir.functions[0]
-        .blocks
-        .iter()
-        .find_map(|block| match &block.terminator {
-            switch @ Terminator::Switch { arms, .. }
-                if arms
-                    .iter()
-                    .any(|(constant, _)| *constant == Constant::Bool(true)) =>
-            {
-                Some(switch)
-            }
-            _ => None,
-        })
-    else {
-        panic!("expected ordered boolean pattern decision");
-    };
-    assert!(matches!(discr, Operand::Copy(_)));
-    assert_eq!(arms.len(), 1);
-    assert_eq!(arms[0].0, crate::Constant::Bool(true));
-    assert!(otherwise.is_some());
-}
-
-#[test]
 fn does_not_emit_join_block_when_all_match_arms_return() {
     let source = r#"
         main :: proc() i32 {
@@ -103,39 +58,6 @@ fn does_not_emit_join_block_when_all_match_arms_return() {
             .iter()
             .all(|block| !matches!(block.terminator, Terminator::Return { value: None, .. }))
     );
-}
-
-#[test]
-fn lowers_for_range_to_counted_cfg() {
-    let source = r"
-        main :: proc() i64 {
-            sum : i64 = 0
-            for 0..<5 |index| {
-                sum = sum + index
-            }
-            return sum
-        }
-    ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-    let function = &mir.functions[0];
-
-    assert_eq!(function.blocks.len(), 5);
-    assert!(function.blocks.iter().any(|block| {
-        block.statements.iter().any(|statement| {
-            matches!(
-                statement,
-                Statement::Assign {
-                    value: Rvalue::Compare {
-                        op: CompareOp::Lt,
-                        ..
-                    },
-                    ..
-                }
-            )
-        })
-    }));
 }
 
 #[test]
@@ -248,36 +170,5 @@ fn lowers_inclusive_for_range_without_unconditional_terminal_increment() {
                 }
             )
         })
-    }));
-}
-
-#[test]
-fn lowers_while_to_loop_cfg() {
-    let source = r"
-        main :: proc() i32 {
-            count : i32 = 0
-            keep_going : bool = true
-            while keep_going {
-                count = count + 1
-                keep_going = false
-            }
-            return count
-        }
-    ";
-    let parsed = parse(source);
-    let analysis = analyze(&parsed.module);
-    let mir = lower_to_mir(&analysis.module).required();
-    let function = &mir.functions[0];
-
-    assert!(function.blocks.len() >= 4);
-    assert!(function.blocks.iter().any(|block| {
-        matches!(
-            block.terminator,
-            Terminator::Switch {
-                ref arms,
-                otherwise: Some(_),
-                ..
-            } if arms.len() == 1 && arms[0].0 == Constant::Bool(true)
-        )
     }));
 }

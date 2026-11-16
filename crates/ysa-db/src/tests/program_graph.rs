@@ -1,38 +1,8 @@
 use ysa_diagnostics::Span;
 
-trait RequiredOption<T> {
-    fn required(self) -> T;
-    fn required_with(self, context: &str) -> T;
-}
-
-impl<T> RequiredOption<T> for Option<T> {
-    fn required(self) -> T {
-        self.required_with("expected test value")
-    }
-
-    fn required_with(self, context: &str) -> T {
-        let Some(value) = self else {
-            panic!("{context}");
-        };
-        value
-    }
-}
-
-impl<T, E: std::fmt::Debug> RequiredOption<T> for Result<T, E> {
-    fn required(self) -> T {
-        self.required_with("expected successful test result")
-    }
-
-    fn required_with(self, context: &str) -> T {
-        match self {
-            Ok(value) => value,
-            Err(error) => panic!("{context}: {error:?}"),
-        }
-    }
-}
 use ysa_sema::{Decl, Type};
 
-use super::{Database, program_graph_query};
+use super::{Database, RequiredOption, program_graph_query};
 
 #[test]
 fn reachable_graph_keeps_multiple_specializations_of_same_proc() {
@@ -75,6 +45,20 @@ fn reachable_graph_keeps_multiple_specializations_of_same_proc() {
     instantiated.sort();
 
     assert_eq!(instantiated, vec!["i32", "u64"]);
+    let mut reified = graph
+        .reified_specializations
+        .iter()
+        .map(|specialization| {
+            assert_eq!(specialization.source.mangle(), "src/main.ysa::identity");
+            specialization
+                .instantiated
+                .instantiation
+                .as_deref()
+                .required()
+        })
+        .collect::<Vec<_>>();
+    reified.sort_unstable();
+    assert_eq!(reified, ["i32", "u64"]);
 }
 
 #[test]
@@ -334,51 +318,6 @@ fn imported_generated_methods_keep_their_lexical_module() {
 }
 
 #[test]
-fn program_graph_records_reified_specializations() {
-    let source = r"
-            pub identity :: proc(T: type, value: T) T {
-                return value
-            }
-
-            main :: proc() i32 {
-                left :: identity(i32, 20)
-                right :: identity(u64, 22)
-                return left + @intCast(i32, right)
-            }
-        ";
-
-    let (db, source_id) = Database::from_source("src/main.ysa", source).required();
-    let diagnostics = db.mir_diagnostics(source_id);
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-
-    let graph = program_graph_query(&db, db.lookup_source(source_id));
-    let mut instantiations = graph
-        .reified_specializations
-        .iter()
-        .map(|specialization| {
-            (
-                specialization.source.mangle(),
-                specialization
-                    .instantiated
-                    .instantiation
-                    .as_ref()
-                    .required()
-                    .to_string(),
-            )
-        })
-        .collect::<Vec<_>>();
-    instantiations.sort();
-
-    assert_eq!(
-        instantiations,
-        vec![
-            ("src/main.ysa::identity".to_string(), "i32".to_string()),
-            ("src/main.ysa::identity".to_string(), "u64".to_string())
-        ]
-    );
-}
-
-#[test]
 fn full_typed_module_uses_program_graph_specializations() {
     let source = r"
             pub identity :: proc(T: type, value: T) T {
@@ -453,32 +392,8 @@ fn specialized_proc_body_diagnostics_point_to_generic_source() {
         Some(Span::new(true_expr, true_expr + "true".len()))
     );
     assert_eq!(diagnostic.range.as_ref().required().start.line, 3);
-}
-
-#[test]
-fn full_diagnostics_include_specialized_proc_body_errors() {
-    let source = r"
-            bad :: proc(T: type, value: T) T {
-                return true
-            }
-
-            main :: proc() i32 {
-                return bad(i32, 1)
-            }
-        ";
-
-    let (db, source_id) = Database::from_source("src/main.ysa", source).required();
-    let diagnostics = db.located_full_diagnostics(source_id);
-    let diagnostic = diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic.message.contains("Return type mismatch."))
-        .unwrap_or_else(|| panic!("expected specialized return diagnostic: {diagnostics:?}"));
-    let true_expr = source.find("true").required();
-
-    assert_eq!(
-        diagnostic.span,
-        Some(Span::new(true_expr, true_expr + "true".len()))
-    );
+    let full = db.located_full_diagnostics(source_id);
+    assert!(full.contains(diagnostic), "{full:?}");
 }
 
 #[test]
@@ -553,36 +468,35 @@ fn hover_reports_slice_and_pointer_types() {
 }
 
 #[test]
-fn mir_query_does_not_panic_on_struct_type_literals_in_proc_bodies() {
-    let source = r"
-            main :: proc() {
-                t :: struct {
-                    x : i32,
-                }
-            }
-        ";
-
-    let (db, source_id) = Database::from_source("src/main.ysa", source).required();
-    let mir = db.mir(source_id).value.required();
-
-    assert_eq!(mir.functions.len(), 1);
-    assert!(!mir.functions[0].blocks.is_empty());
-}
-
-#[test]
-fn mir_query_does_not_panic_on_import_aliases_in_proc_bodies() {
+fn reachable_graph_and_definitions_include_indices_assembly_inputs_and_guards() {
     let source = r#"
-            main :: proc() i32 {
-                std :: @import("std")
-                debug :: std.debug
-                value : i32 = 7
-                return value
+        index :: proc() u64 { return 0 }
+        register_value :: proc() i64 { return 7 }
+        guard :: proc() bool { return true }
+        main :: proc() i32 {
+            items : mut [1]i32 = [0]
+            items[index()] = 42
+            @asm(["nop"], [in ("rax") register_value()], [], [.non_recursive])
+            match items[0] {
+                _ if guard() => { return 42 }
+                _ => { return 0 }
             }
-        "#;
-
+        }
+    "#;
     let (db, source_id) = Database::from_source("src/main.ysa", source).required();
+    let diagnostics = db.mir_diagnostics(source_id);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let mir = db.mir(source_id).value.required();
-
-    assert_eq!(mir.functions.len(), 1);
-    assert!(!mir.functions[0].blocks.is_empty());
+    for name in ["index", "register_value", "guard"] {
+        assert!(
+            mir.functions.iter().any(|function| function.name == name),
+            "missing {name}"
+        );
+        let call = source.find(&format!("{name}()")).required();
+        let definition = db.definition_at(source_id, call).required();
+        assert_eq!(
+            definition.span.start,
+            source.find(&format!("{name} ::")).required()
+        );
+    }
 }

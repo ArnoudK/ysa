@@ -227,7 +227,7 @@ impl<'a> SafetyAnalyzer<'a> {
                     self.check_expr(end);
                 }
             }
-            ExprKind::Binary(lhs, _, rhs) => {
+            ExprKind::Binary(lhs, _, rhs) | ExprKind::Logical(lhs, _, rhs) => {
                 self.check_expr(lhs);
                 self.check_expr(rhs);
             }

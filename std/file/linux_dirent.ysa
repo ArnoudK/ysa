@@ -24,10 +24,7 @@ pub is_dot_name :: proc(buffer: []mut u8, start: u64, len: u64) bool {
     }
     match len == 2 {
         true => {
-            match buffer.ptr[start] == dot {
-                true => { return buffer.ptr[start + 1] == dot }
-                false => { return false }
-            }
+            return buffer.ptr[start] == dot and buffer.ptr[start + 1] == dot
         }
         false => {}
     }

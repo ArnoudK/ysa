@@ -4,7 +4,8 @@ main :: proc() i32 {
     items : mut [4]i32 = @splat([4]i32, 0)
     view :: @sliceFromPtr(@ptrCast([*]mut i32, ^items[0]), 4)
     @memSet(view, 7)
-    view[1] = 27
+    second :: ^view[1]
+    second^ = 27
     @memCopyN(view[2..4], view[0..2], 2)
     @assert(view[2] == 7)
     @assert(view[3] == 27)

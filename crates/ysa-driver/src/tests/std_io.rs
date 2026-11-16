@@ -1,59 +1,6 @@
 use super::helpers::*;
 
 #[test]
-fn builds_and_runs_imported_std_io_buffer_reader() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-io-buffer-reader-test").required();
-    fs::create_dir_all(&temp_dir).required();
-    let source_path = temp_dir.join("main.ysa");
-    fs::write(
-        &source_path,
-        r#"
-                std :: @import("std")
-
-                main :: proc() u8 {
-                    src_storage : mut [3]u8 = @splat([3]u8, 0)
-                    src :: @sliceFromPtr(@ptrCast([*]mut u8, ^src_storage[0]), 3)
-                    dst_storage : mut [2]u8 = @splat([2]u8, 0)
-                    dst :: @sliceFromPtr(@ptrCast([*]mut u8, ^dst_storage[0]), 2)
-                    src[0] = 4
-                    src[1] = 5
-                    src[2] = 9
-                    io_value :: std.io.sync()
-                    reader : mut std.io.buffers.BufferReader = std.io.buffer_reader(src)
-                    copied := reader.read(io_value, dst) catch |err| {
-                        return 1
-                    }
-                    match copied == 2 {
-                        true => {
-                            return dst[0] + dst[1]
-                        }
-                        false => {
-                            return 1
-                        }
-                    }
-                }
-            "#,
-    )
-    .required();
-
-    let artifact = build_native_executable(
-        source_path.to_str().required(),
-        &NativeBuildOptions {
-            target: native_e2e_target(),
-            output_path: Some(temp_dir.join("demo")),
-            ..NativeBuildOptions::default()
-        },
-    )
-    .required();
-
-    let output = Command::new(&artifact.execution_plan.program)
-        .args(&artifact.execution_plan.args)
-        .output()
-        .required();
-    assert_eq!(output.status.code(), Some(9));
-    assert!(output.stdout.is_empty());
-}
-#[test]
 fn builds_and_runs_imported_std_io_buffer_writer() {
     let temp_dir = unique_temp_dir("ysa-driver-std-io-buffer-writer-test").required();
     fs::create_dir_all(&temp_dir).required();

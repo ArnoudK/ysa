@@ -63,13 +63,7 @@ pub parse :: proc(bytes: []u8) Error!Request {
     second_space :: find_byte_checked(bytes, first_space + 1, request_line_end, 32) catch |err| {
         return Error.invalid_request_line
     }
-    match first_space == 0 {
-        true => {
-            return Error.invalid_request_line
-        }
-        false => {}
-    }
-    match second_space == first_space + 1 {
+    match first_space == 0 or second_space == first_space + 1 {
         true => {
             return Error.invalid_request_line
         }
@@ -130,14 +124,9 @@ find_crlf_checked :: proc(bytes: []u8, start: u64) Error!u64 {
     }
     cursor : u64 = start
     while cursor + 1 < bytes.len {
-        match bytes[cursor] == 13 {
+        match bytes[cursor] == 13 and bytes[cursor + 1] == 10 {
             true => {
-                match bytes[cursor + 1] == 10 {
-                    true => {
-                        return cursor
-                    }
-                    false => {}
-                }
+                return cursor
             }
             false => {}
         }
@@ -163,14 +152,9 @@ find_byte_checked :: proc(bytes: []u8, start: u64, end: u64, byte: u8) Error!u64
 find_crlf :: proc(bytes: []u8, start: u64) u64 {
     cursor : u64 = start
     while cursor + 1 < bytes.len {
-        match bytes[cursor] == 13 {
+        match bytes[cursor] == 13 and bytes[cursor + 1] == 10 {
             true => {
-                match bytes[cursor + 1] == 10 {
-                    true => {
-                        return cursor
-                    }
-                    false => {}
-                }
+                return cursor
             }
             false => {}
         }

@@ -82,12 +82,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             }
         }
 
-        let mut llvm_operands: Vec<(MirAsmDirection, String, BasicValueEnum<'ctx>, Option<Place>)> =
+        let mut llvm_operands: Vec<(MirAsmDirection, String, Option<&Place>)> =
             Vec::with_capacity(operands.len());
+        let mut args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
+        let mut tied_args = Vec::new();
         for operand in operands {
             let place = match (&operand.direction, &operand.place) {
-                (MirAsmDirection::In, None) => None,
-                (_, Some(place)) => Some(place.clone()),
+                (MirAsmDirection::In, _) => None,
+                (_, Some(place)) => Some(place),
                 (direction, None) => {
                     return Err(BackendError::InvalidMir(format!(
                         "inline-assembly `{}` operand without a target place",
@@ -98,26 +100,34 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                     )));
                 }
             };
-            let place_ty = match &place {
-                Some(place) => self.place_type(place)?,
-                None => operand_type(self.function, &operand.value, self.module.mir)?,
-            };
-            let raw = self.lower_operand_with_type(&operand.value, Some(&place_ty))?;
-            let reg_value = self.scalar_to_i64_register(raw, &place_ty)?;
+            if operand.direction != MirAsmDirection::Out {
+                let place_ty = match place {
+                    Some(place) => self.place_type(place)?,
+                    None => operand_type(self.function, &operand.value, self.module.mir)?,
+                };
+                let raw = self.lower_operand_with_type(&operand.value, Some(&place_ty))?;
+                let value = self.scalar_to_i64_register(raw, &place_ty)?.into();
+                if operand.direction == MirAsmDirection::In {
+                    args.push(value);
+                } else {
+                    tied_args.push(value);
+                }
+            }
             let register = format!("{{{}}}", operand.register);
-            llvm_operands.push((operand.direction, register, reg_value.into(), place));
+            llvm_operands.push((operand.direction, register, place));
         }
+        args.extend(tied_args);
 
         let outputs: Vec<usize> = llvm_operands
             .iter()
             .enumerate()
-            .filter(|(_, (direction, _, _, _))| !matches!(direction, MirAsmDirection::In))
+            .filter(|(_, (direction, _, _))| !matches!(direction, MirAsmDirection::In))
             .map(|(index, _)| index)
             .collect();
         let inputs: Vec<usize> = llvm_operands
             .iter()
             .enumerate()
-            .filter(|(_, (direction, _, _, _))| matches!(direction, MirAsmDirection::In))
+            .filter(|(_, (direction, _, _))| matches!(direction, MirAsmDirection::In))
             .map(|(index, _)| index)
             .collect();
 
@@ -198,15 +208,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             false,
         );
 
-        let mut args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
-        for &index in &inputs {
-            args.push(llvm_operands[index].2.into());
-        }
-        for &index in &outputs {
-            if matches!(llvm_operands[index].0, MirAsmDirection::InOut) {
-                args.push(llvm_operands[index].2.into());
-            }
-        }
         let call = self
             .builder
             .build_indirect_call(fn_type, asm_fn, &args, "asm")
@@ -249,7 +250,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         }
 
         for (slot, &index) in outputs.iter().enumerate() {
-            let (_, _, _, place) = &llvm_operands[index];
+            let (_, _, place) = &llvm_operands[index];
             let place = place.as_ref().ok_or_else(|| {
                 BackendError::InvalidMir("asm output operand without a target place".into())
             })?;

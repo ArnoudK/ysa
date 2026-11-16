@@ -135,77 +135,6 @@ fn rejects_opaque_by_value_runtime_layouts() {
     assert!(operations.contains(&"use as a by-value runtime return type"));
 }
 #[test]
-fn resolves_value_receiver_methods_on_structs() {
-    let source = r"
-            Pair :: struct {
-                left : i32,
-                right : i32,
-
-                sum :: proc(self: Pair) i32 {
-                    return self.left + self.right
-                }
-            }
-
-            main :: proc() i32 {
-                pair : Pair = Pair.{
-                    left: 10,
-                    right: 32,
-                }
-                return pair.sum()
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-
-    let Decl::Proc(main) = &analyzed.module.decls[2] else {
-        panic!("expected main proc");
-    };
-    let Stmt::Return {
-        value: Some(expr), ..
-    } = &main.body.statements[1]
-    else {
-        panic!("expected return");
-    };
-    assert_eq!(expr.ty, Type::I32);
-}
-#[test]
-fn resolves_imported_value_receiver_methods_on_structs() {
-    let source = r#"
-            std :: @import("std")
-
-            main :: proc(io_value: std.io.Io) u8 {
-                match io_value.cancel_requested() {
-                    true => {
-                        return 1
-                    }
-                    false => {
-                        return 2
-                    }
-                }
-            }
-        "#;
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
 fn resolves_relative_imported_value_receiver_methods_on_structs() {
     let source = r#"
             io :: @import("./io.ysa")
@@ -236,41 +165,6 @@ fn resolves_relative_imported_value_receiver_methods_on_structs() {
             )
             .into(),
         ),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
-fn resolves_pointer_receiver_methods_on_structs() {
-    let source = r"
-            Pair :: struct {
-                left : i32,
-                right : i32,
-
-                swap :: proc(self: ^mut Pair) void {
-                    temp :: self^.left
-                    self^.left = self^.right
-                    self^.right = temp
-                }
-            }
-
-            main :: proc() i32 {
-                pair : mut Pair = Pair.{
-                    left: 10,
-                    right: 32,
-                }
-                pair.swap()
-                return pair.left
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),

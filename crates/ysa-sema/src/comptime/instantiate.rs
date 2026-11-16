@@ -524,6 +524,12 @@ pub(super) fn instantiate_expr_syntax(
             Box::new(instantiate_expr_syntax(rhs, frame)),
             *span,
         ),
+        syntax::ExprSyntax::Logical(lhs, op, rhs, span) => syntax::ExprSyntax::Logical(
+            Box::new(instantiate_expr_syntax(lhs, frame)),
+            *op,
+            Box::new(instantiate_expr_syntax(rhs, frame)),
+            *span,
+        ),
         syntax::ExprSyntax::Catch {
             keyword_span,
             expr,

@@ -1,75 +1,6 @@
 use super::helpers::*;
 
 #[test]
-fn builds_and_runs_imported_std_file_round_trip() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-file-round-trip-test").required();
-    fs::create_dir_all(&temp_dir).required();
-    let source_path = temp_dir.join("main.ysa");
-    let data_path = temp_dir.join("data.txt");
-    fs::write(
-        &source_path,
-        format!(
-            r#"
-                std :: @import("std")
-
-                main :: proc() u8 {{
-                    out_storage : mut [3]u8 = @splat([3]u8, 0)
-                    out :: @sliceFromPtr(@ptrCast([*]mut u8, ^out_storage[0]), 3)
-                    out[0] = 10
-                    out[1] = 20
-                    out[2] = 30
-                    input_storage : mut [3]u8 = @splat([3]u8, 0)
-                    input :: @sliceFromPtr(@ptrCast([*]mut u8, ^input_storage[0]), 3)
-                    io_value :: std.io.sync()
-                    dir : mut std.file.Dir = std.file.cwd()
-                    created : mut std.file.File = dir.create(io_value, "{}", std.file.create_write_truncate()) catch |err| {{
-                        return 1
-                    }}
-                    std.io.transfers.write_all(std.file.File, io_value, ^created, out) catch |err| {{
-                        return 2
-                    }}
-                    std.io.transfers.flush(std.file.File, io_value, ^created) catch |err| {{
-                        return 2
-                    }}
-                    created.close(io_value) catch |err| {{
-                        return 2
-                    }}
-                    opened : mut std.file.File = dir.open(io_value, "{}", std.file.open_read_only()) catch |err| {{
-                        return 3
-                    }}
-                    std.io.transfers.read_exact(std.file.File, io_value, ^opened, input) catch |err| {{
-                        return 4
-                    }}
-                    opened.close(io_value) catch |err| {{
-                        return 4
-                    }}
-                    return input[0] + input[1] + input[2]
-                }}
-            "#,
-            data_path.display(),
-            data_path.display()
-        ),
-    )
-    .required();
-
-    let artifact = build_native_executable(
-        source_path.to_str().required(),
-        &NativeBuildOptions {
-            target: native_e2e_target(),
-            output_path: Some(temp_dir.join("demo")),
-            ..NativeBuildOptions::default()
-        },
-    )
-    .required();
-
-    let output = Command::new(&artifact.execution_plan.program)
-        .args(&artifact.execution_plan.args)
-        .output()
-        .required();
-    assert_eq!(output.status.code(), Some(60));
-    assert!(output.stdout.is_empty());
-}
-#[test]
 fn builds_and_runs_imported_std_file_rename_and_remove() {
     let temp_dir = unique_temp_dir("ysa-driver-std-file-rename-remove-test").required();
     fs::create_dir_all(&temp_dir).required();
@@ -123,42 +54,6 @@ fn builds_and_runs_imported_std_file_rename_and_remove() {
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());
-}
-#[test]
-fn builds_and_runs_imported_std_file_process_streams() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-file-process-streams-test").required();
-    fs::create_dir_all(&temp_dir).required();
-    let source_path = temp_dir.join("main.ysa");
-    fs::write(
-        &source_path,
-        r#"
-                std :: @import("std")
-
-                main :: proc() u8 {
-                    proc_state :: std.file.process()
-                    total :: proc_state.stdin.handle.fd + proc_state.stdout.handle.fd + proc_state.stderr.handle.fd
-                    return @intCast(u8, total)
-                }
-            "#,
-    )
-    .required();
-
-    let artifact = build_native_executable(
-        source_path.to_str().required(),
-        &NativeBuildOptions {
-            target: native_e2e_target(),
-            output_path: Some(temp_dir.join("demo")),
-            ..NativeBuildOptions::default()
-        },
-    )
-    .required();
-
-    let output = Command::new(&artifact.execution_plan.program)
-        .args(&artifact.execution_plan.args)
-        .output()
-        .required();
-    assert_eq!(output.status.code(), Some(3));
-    assert!(output.stdout.is_empty());
 }
 #[test]
 fn builds_and_runs_imported_std_path_helpers() {

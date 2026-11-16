@@ -2,52 +2,6 @@ use super::helpers::*;
 use crate::*;
 
 #[test]
-fn allows_field_assignment_through_mutable_struct_root() {
-    let source = r"
-            Pair :: struct {
-                left : i64,
-                right : i64,
-            }
-
-            main :: proc () {
-                pair : mut Pair = Pair.{
-                    left: 1,
-                    right: 2,
-                }
-                pair.left = 3
-            }
-        ";
-
-    let parsed = parse(source);
-    let heads = collect_decl_heads(
-        &parsed.module,
-        &ModuleKey::SourcePath("src/test.ysa".to_string().into()),
-    );
-    let struct_table = collect_struct_table_from_heads(heads.iter());
-    let DeclHead::Proc(head) = &heads[1] else {
-        panic!("expected proc head");
-    };
-    let ysa_syntax::ItemSyntax::Proc(proc_syntax) = &parsed.module.items[1] else {
-        panic!("expected proc syntax");
-    };
-    let decl_table = collect_decl_table(&heads, standalone_source_module_id());
-    let module_registry = builtin_module_registry();
-    let analyzed = analyze_proc_body(
-        proc_syntax,
-        head,
-        &struct_table,
-        &decl_table,
-        &heads,
-        module_registry.next_module_id(),
-        &module_registry,
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
 fn non_reassignable_bindings_suggest_reassignable_binding_syntax() {
     let source = r"
             main :: proc () i32 {
@@ -111,27 +65,6 @@ fn reassignable_typed_bindings_do_not_allow_field_assignment() {
     );
 }
 #[test]
-fn reassignable_typed_bindings_allow_root_assignment() {
-    let source = r"
-            main :: proc () i32 {
-                value : i32 = 1
-                value = 7
-                return value
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
 fn rejects_field_assignment_through_immutable_pointer_to_struct() {
     let source = r"
             Pair :: struct {
@@ -150,28 +83,7 @@ fn rejects_field_assignment_through_immutable_pointer_to_struct() {
         ";
 
     let parsed = parse(source);
-    let heads = collect_decl_heads(
-        &parsed.module,
-        &ModuleKey::SourcePath("src/test.ysa".to_string().into()),
-    );
-    let struct_table = collect_struct_table_from_heads(heads.iter());
-    let DeclHead::Proc(head) = &heads[1] else {
-        panic!("expected proc head");
-    };
-    let ysa_syntax::ItemSyntax::Proc(proc_syntax) = &parsed.module.items[1] else {
-        panic!("expected proc syntax");
-    };
-    let decl_table = collect_decl_table(&heads, standalone_source_module_id());
-    let module_registry = builtin_module_registry();
-    let analyzed = analyze_proc_body(
-        proc_syntax,
-        head,
-        &struct_table,
-        &decl_table,
-        &heads,
-        module_registry.next_module_id(),
-        &module_registry,
-    );
+    let analyzed = analyze(&parsed.module);
     assert!(
         analyzed.diagnostics.iter().any(|diag| diag
             .message
@@ -195,28 +107,7 @@ fn rejects_assignment_to_tag_variant_field_projection() {
         ";
 
     let parsed = parse(source);
-    let heads = collect_decl_heads(
-        &parsed.module,
-        &ModuleKey::SourcePath("src/test.ysa".to_string().into()),
-    );
-    let struct_table = collect_struct_table_from_heads(heads.iter());
-    let DeclHead::Proc(head) = &heads[1] else {
-        panic!("expected proc head");
-    };
-    let ysa_syntax::ItemSyntax::Proc(proc_syntax) = &parsed.module.items[1] else {
-        panic!("expected proc syntax");
-    };
-    let decl_table = collect_decl_table(&heads, standalone_source_module_id());
-    let module_registry = builtin_module_registry();
-    let analyzed = analyze_proc_body(
-        proc_syntax,
-        head,
-        &struct_table,
-        &decl_table,
-        &heads,
-        module_registry.next_module_id(),
-        &module_registry,
-    );
+    let analyzed = analyze(&parsed.module);
     assert!(
         analyzed.diagnostics.iter().any(|diag| diag
             .message

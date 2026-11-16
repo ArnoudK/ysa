@@ -51,14 +51,7 @@ valid_name :: proc(
     }
     index : u64 = 0
     while index < name_len {
-        match name[index] == 0 {
-            true => {
-                return false
-            }
-            false => {
-            }
-        }
-        match name[index] == 61 {
+        match name[index] == 0 or name[index] == 61 {
             true => {
                 return false
             }
@@ -120,14 +113,7 @@ entry_matches :: proc(
     index : u64 = 0
     while index < name_len {
         entry_byte : u8 = entry[index]
-        match entry_byte == 0 {
-            true => {
-                return false
-            }
-            false => {
-            }
-        }
-        match entry_byte == 61 {
+        match entry_byte == 0 or entry_byte == 61 {
             true => {
                 return false
             }
@@ -406,14 +392,7 @@ pub set :: proc(
     value: string,
     overwrite: bool,
 ) Error!void {
-    match valid_name(name.ptr, name.len) {
-        true => {
-        }
-        false => {
-            return Error.invalid_argument
-        }
-    }
-    match valid_value(value.ptr, value.len) {
+    match valid_name(name.ptr, name.len) and valid_value(value.ptr, value.len) {
         true => {
         }
         false => {

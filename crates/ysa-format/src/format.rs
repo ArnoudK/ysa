@@ -717,6 +717,13 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             out.push_str(" orelse ");
             format_expr(out, fallback);
         }
+        ExprSyntax::Logical(lhs, op, rhs, _) => {
+            format_expr(out, lhs);
+            out.push(' ');
+            out.push_str(op.keyword());
+            out.push(' ');
+            format_expr(out, rhs);
+        }
         ExprSyntax::Catch {
             expr,
             binding,

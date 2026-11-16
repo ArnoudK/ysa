@@ -2,8 +2,8 @@
 
 use crate::ast::{
     BinaryOpSyntax, BuiltinExprSyntax, BuiltinKind, ErrorSyntax, ExprSyntax, FieldSyntax,
-    ItemSyntax, NameExprSyntax, OpaqueSyntax, OptionPatternBindingSyntax, StructMemberSyntax,
-    StructValueFieldSyntax,
+    ItemSyntax, LogicalOpSyntax, NameExprSyntax, OpaqueSyntax, OptionPatternBindingSyntax,
+    StructMemberSyntax, StructValueFieldSyntax,
 };
 use crate::lexer::TokenKind;
 use crate::{BinaryPrecedence, Parser, syntax_expr_span, type_span};
@@ -11,11 +11,47 @@ use ysa_diagnostics::Span;
 
 impl Parser<'_> {
     pub(crate) fn parse_expr(&mut self) -> Option<ExprSyntax> {
-        self.parse_compare_expr(true)
+        self.parse_or_expr(true)
     }
 
     pub(crate) fn parse_expr_without_tag_value(&mut self) -> Option<ExprSyntax> {
-        self.parse_compare_expr(false)
+        self.parse_or_expr(false)
+    }
+
+    fn parse_or_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
+        self.parse_logical_expr(
+            allow_tag_value,
+            (LogicalOpSyntax::Or, TokenKind::Or),
+            Self::parse_and_expr,
+        )
+    }
+
+    fn parse_and_expr(&mut self, allow_tag_value: bool) -> Option<ExprSyntax> {
+        self.parse_logical_expr(
+            allow_tag_value,
+            (LogicalOpSyntax::And, TokenKind::And),
+            Self::parse_compare_expr,
+        )
+    }
+
+    /// Parses a left-associative chain of one logical operator. `or` chains are
+    /// built from `and` chains, which are built from comparisons. A newline may
+    /// follow the operator so long conditions can continue on the next line.
+    fn parse_logical_expr(
+        &mut self,
+        allow_tag_value: bool,
+        (op, token): (LogicalOpSyntax, TokenKind),
+        parse_operand: fn(&mut Self, bool) -> Option<ExprSyntax>,
+    ) -> Option<ExprSyntax> {
+        let mut expr = parse_operand(self, allow_tag_value)?;
+        while self.at(&token) {
+            self.bump();
+            self.skip_newlines();
+            let rhs = parse_operand(self, allow_tag_value)?;
+            let span = Span::new(syntax_expr_span(&expr).start, syntax_expr_span(&rhs).end);
+            expr = ExprSyntax::Logical(Box::new(expr), op, Box::new(rhs), span);
+        }
+        Some(expr)
     }
 
     pub(crate) fn parse_expr_before_block(&mut self) -> Option<ExprSyntax> {

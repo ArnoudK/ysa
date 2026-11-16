@@ -92,6 +92,9 @@ impl<'a> FunctionLowerer<'a, '_> {
                     expr.span, inner, fallback, &expr.ty, current, local_ids,
                 );
             }
+            ExprKind::Logical(lhs, op, rhs) => {
+                return self.lower_logical_operand(expr.span, (lhs, *op, rhs), current, local_ids);
+            }
             ExprKind::Catch {
                 expr: source,
                 binding,

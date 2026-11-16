@@ -435,14 +435,13 @@ impl<'a> FunctionLowerer<'a, '_> {
             return self.lower_indirect_call(expr, callee, args, current, local_ids);
         };
         let params = match &callee_target {
-            CallTarget::Function(function) => self
-                .runtime_proc_param_types
-                .get(function.0 as usize)
-                .ok_or_else(|| self.error(Some(expr.span), "missing direct call parameter types"))?
-                .iter()
-                .map(|ty| (*ty).clone())
-                .collect::<Vec<_>>()
-                .into(),
+            CallTarget::Function(function) => Arc::clone(
+                self.runtime_proc_param_types
+                    .get(function.0 as usize)
+                    .ok_or_else(|| {
+                        self.error(Some(expr.span), "missing direct call parameter types")
+                    })?,
+            ),
             CallTarget::Extern { .. } => {
                 let Type::Proc { params, .. } = &callee.ty else {
                     return Err(self.error(Some(callee.span), "external callee is not a procedure"));

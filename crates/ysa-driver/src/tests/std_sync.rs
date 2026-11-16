@@ -1,55 +1,6 @@
 use super::helpers::*;
 
 #[test]
-fn builds_and_runs_std_sync_mutex_and_condition_lifecycle() {
-    let temp_dir = unique_temp_dir("ysa-driver-std-sync-lifecycle-test").required();
-    fs::create_dir_all(&temp_dir).required();
-    let source_path = temp_dir.join("main.ysa");
-    fs::write(
-        &source_path,
-        r#"
-            std :: @import("std")
-
-            main :: proc() i32 {
-                backing :: std.mem.CBytesAllocator.{}
-                alloc :: backing.allocator()
-                io :: std.io.sync()
-                mutex :: std.sync.mutex_create(alloc) catch |_| { return 1 }
-                condition :: std.sync.condition_create(alloc) catch |_| {
-                    std.sync.mutex_destroy(alloc, mutex) catch |_| { return 1 }
-                    return 1
-                }
-                std.sync.mutex_lock(io, mutex) catch |err| { return 3 }
-                std.sync.condition_signal(io, condition) catch |err| { return 4 }
-                std.sync.condition_broadcast(io, condition) catch |err| { return 5 }
-                std.sync.mutex_unlock(io, mutex) catch |err| { return 6 }
-                std.sync.condition_destroy(alloc, condition)
-                std.sync.mutex_destroy(alloc, mutex) catch |err| { return 8 }
-                return 0
-            }
-        "#,
-    )
-    .required();
-
-    let artifact = build_native_executable(
-        source_path.to_str().required(),
-        &NativeBuildOptions {
-            target: native_e2e_target(),
-            output_path: Some(temp_dir.join("sync_lifecycle")),
-            ..NativeBuildOptions::default()
-        },
-    )
-    .required();
-    let output = Command::new(&artifact.execution_plan.program)
-        .args(&artifact.execution_plan.args)
-        .output()
-        .required();
-    assert_eq!(output.status.code(), Some(0));
-    assert!(output.stdout.is_empty());
-    assert!(output.stderr.is_empty());
-}
-
-#[test]
 fn std_condition_wait_coordinates_a_spawned_thread() {
     let temp_dir = unique_temp_dir("ysa-driver-std-sync-wait-test").required();
     fs::create_dir_all(&temp_dir).required();

@@ -6,7 +6,7 @@ use inkwell::{
     types::{AnyType, StructType},
     values::{BasicValueEnum, PointerValue},
 };
-use ysa_mir::{FunctionLiveness, Rvalue, Statement};
+use ysa_mir::{FunctionLiveness, LiveLocals, Rvalue, Statement};
 
 use super::{BackendError, FunctionLowerer, ModuleLowerer, type_contains_gc_trace_edges};
 
@@ -215,7 +215,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
     fn set_gc_root_liveness(
         &self,
         roots: &GcRoots<'ctx>,
-        live: &[bool],
+        live: LiveLocals<'_>,
     ) -> Result<(), BackendError> {
         let slot_ty = self.context().struct_type(
             &[
@@ -229,7 +229,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             let Some(slot) = slot else {
                 continue;
             };
-            let active = live.get(index).copied().unwrap_or(false) || roots.address_taken[index];
+            let active = live.contains(index) || roots.address_taken[index];
             let active_ptr = self
                 .builder
                 .build_struct_gep(slot_ty, *slot, 2, "gc_root_active_ptr")

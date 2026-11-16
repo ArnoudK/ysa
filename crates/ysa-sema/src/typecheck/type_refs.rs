@@ -231,7 +231,8 @@ pub(crate) fn resolve_type_reference_in_expr(
         }
         syntax::ExprSyntax::OrElse(inner, fallback, _)
         | syntax::ExprSyntax::Index(inner, fallback, _)
-        | syntax::ExprSyntax::Binary(inner, _, fallback, _) => resolve_pair_reference(
+        | syntax::ExprSyntax::Binary(inner, _, fallback, _)
+        | syntax::ExprSyntax::Logical(inner, _, fallback, _) => resolve_pair_reference(
             inner,
             fallback,
             struct_table,

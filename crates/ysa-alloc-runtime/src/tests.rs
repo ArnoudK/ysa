@@ -91,7 +91,7 @@ fn destroy_runtime(runtime: *mut c_void) {
 }
 
 #[test]
-fn allocates_and_tracks_metadata() {
+fn concurrent_allocations_track_size_and_alignment_metadata() {
     let _guard = match test_lock().lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -100,28 +100,12 @@ fn allocates_and_tracks_metadata() {
     let before = ysa_gc_allocation_count(runtime);
     let bytes_before = ysa_gc_total_allocation_bytes(runtime);
     let align_before = ysa_gc_registered_alignment_sum(runtime);
-
-    let ptr = ysa_gc_alloc_raw(runtime, 16, 8, None, 1);
-    assert!(!ptr.is_null());
-    assert_eq!(ysa_gc_allocation_count(runtime), before + 1);
-    assert_eq!(ysa_gc_total_allocation_bytes(runtime), bytes_before + 16);
-    assert_eq!(ysa_gc_registered_alignment_sum(runtime), align_before + 8);
-    destroy_runtime(runtime);
-}
-
-#[test]
-fn alloc_is_thread_safe() {
-    let _guard = match test_lock().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let runtime = create_runtime();
-    let before = ysa_gc_allocation_count(runtime);
     let runtime_addr = runtime as usize;
     let threads = (0..4)
-        .map(|_| {
+        .map(|index| {
             thread::spawn(move || {
-                let ptr = ysa_gc_alloc_raw(runtime_addr as *mut c_void, 8, 8, None, 1);
+                let ptr =
+                    ysa_gc_alloc_raw(runtime_addr as *mut c_void, (index + 1) * 8, 8, None, 1);
                 assert!(!ptr.is_null());
             })
         })
@@ -132,6 +116,8 @@ fn alloc_is_thread_safe() {
             .unwrap_or_else(|_| panic!("allocation worker thread panicked"));
     }
     assert_eq!(ysa_gc_allocation_count(runtime), before + 4);
+    assert_eq!(ysa_gc_total_allocation_bytes(runtime), bytes_before + 80);
+    assert_eq!(ysa_gc_registered_alignment_sum(runtime), align_before + 32);
     destroy_runtime(runtime);
 }
 
@@ -151,31 +137,6 @@ fn registers_and_unregisters_threads() {
     assert_eq!(registered_thread_count(runtime_ref), before + 1);
     ysa_gc_unregister_current_thread(runtime);
     assert_eq!(registered_thread_count(runtime_ref), before);
-    destroy_runtime(runtime);
-}
-
-#[test]
-fn collect_requests_and_releases_a_safepoint() {
-    let _guard = match test_lock().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let runtime = create_runtime();
-    let runtime_ref = super::runtime_from_handle(runtime);
-    ysa_gc_register_current_thread(runtime);
-    let before_epoch = current_safepoint_epoch(runtime_ref);
-    let epoch = request_safepoint(runtime_ref);
-    await_all_threads_parked(
-        runtime_ref,
-        epoch,
-        super::current_thread_id()
-            .unwrap_or_else(|| panic!("test collector thread must be registered")),
-        SafepointContext::default(),
-    );
-    release_safepoint(runtime_ref, epoch);
-    assert_eq!(current_safepoint_epoch(runtime_ref), before_epoch + 1);
-
-    ysa_gc_unregister_current_thread(runtime);
     destroy_runtime(runtime);
 }
 
@@ -205,6 +166,7 @@ fn poll_parks_a_registered_thread_during_collection() {
     });
 
     worker_registered.wait();
+    let before_epoch = current_safepoint_epoch(runtime_ref);
     let epoch = request_safepoint(runtime_ref);
     poll_requested.store(true, Ordering::SeqCst);
     await_all_threads_parked(
@@ -215,6 +177,7 @@ fn poll_parks_a_registered_thread_during_collection() {
         SafepointContext::default(),
     );
     release_safepoint(runtime_ref, epoch);
+    assert_eq!(current_safepoint_epoch(runtime_ref), before_epoch + 1);
     handle
         .join()
         .unwrap_or_else(|_| panic!("safepoint polling worker thread panicked"));
@@ -373,20 +336,6 @@ fn realloc_keeps_the_old_allocation_during_a_concurrent_mark() {
     destroy_runtime(runtime);
 }
 
-unsafe extern "C" fn trace_single_edge(
-    base: *mut c_void,
-    count: usize,
-    context: *mut c_void,
-    visit: TraceVisitFn,
-) {
-    assert_eq!(count, 1);
-    let field = base.cast::<*mut c_void>();
-    // SAFETY: the test allocates the parent block with pointer-sized alignment and stores a
-    // single child pointer in the first word before invoking the tracer.
-    let child = unsafe { *field };
-    visit(context, child);
-}
-
 unsafe extern "C" fn trace_three_edges(
     base: *mut c_void,
     count: usize,
@@ -485,42 +434,4 @@ fn deterministic_randomized_object_graphs_mark_exactly_the_reachable_nodes() {
         drop(marked);
         destroy_runtime(runtime);
     }
-}
-
-#[test]
-fn trace_callbacks_keep_nested_allocations_alive() {
-    let _guard = match test_lock().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let runtime = create_runtime();
-
-    let child = ysa_gc_alloc_raw(runtime, 8, 8, None, 1);
-    assert!(!child.is_null());
-    let parent = ysa_gc_alloc_raw(
-        runtime,
-        std::mem::size_of::<*mut c_void>(),
-        std::mem::align_of::<*mut c_void>(),
-        Some(trace_single_edge),
-        1,
-    );
-    assert!(!parent.is_null());
-    // SAFETY: the parent block is pointer-sized and pointer-aligned.
-    unsafe {
-        *(parent.cast::<*mut c_void>()) = child;
-    }
-
-    let mark_state = super::CollectorMarkState::new(super::with_allocations(
-        super::runtime_from_handle(runtime),
-        Clone::clone,
-    ));
-    super::mark_edge(&mark_state, parent as usize);
-    super::trace_marked_allocations(&mark_state);
-
-    let marked = match mark_state.marked.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    assert_eq!(marked.len(), 2);
-    destroy_runtime(runtime);
 }

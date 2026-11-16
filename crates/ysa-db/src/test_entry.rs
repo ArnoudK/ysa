@@ -1,11 +1,12 @@
 //! Select a test body without rewriting its source text or diagnostic spans.
 
+use std::sync::Arc;
 use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax::{ItemSyntax, ParseResult, ProcSyntax};
 
 pub(super) fn select(parsed: &mut ParseResult, name: &str) {
     let mut found = false;
-    parsed.module.items.retain_mut(|item| {
+    Arc::make_mut(&mut parsed.module).items.retain_mut(|item| {
         let ItemSyntax::Test(test) = item else {
             return true;
         };

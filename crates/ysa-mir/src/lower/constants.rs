@@ -62,7 +62,10 @@ pub(super) fn lower_simple_operand_with_hint(
         | ExprKind::ErrorUnionOk(_) => {
             return Err("variant expression reached simple operand lowering".to_string());
         }
-        ExprKind::Try(_) | ExprKind::OrElse(_, _) | ExprKind::Catch { .. } => {
+        ExprKind::Try(_)
+        | ExprKind::OrElse(_, _)
+        | ExprKind::Logical(..)
+        | ExprKind::Catch { .. } => {
             return Err("control-flow expression reached simple operand lowering".to_string());
         }
         ExprKind::Name(name) => Operand::Copy(Place {

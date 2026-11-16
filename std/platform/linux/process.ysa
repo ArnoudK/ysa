@@ -69,14 +69,7 @@ pub spawn :: proc(
     alloc: mem.Allocator,
     stdio: Stdio,
 ) Error!ProcessId {
-    match contains_nul(executable) {
-        true => {
-            return Error.invalid_argument
-        }
-        false => {
-        }
-    }
-    match executable.len >= 9223372036854775807 {
+    match contains_nul(executable) or executable.len >= 9223372036854775807 {
         true => {
             return Error.invalid_argument
         }
@@ -178,14 +171,7 @@ contains_nul :: proc(value: string) bool {
 }
 
 pub waitpid :: proc(pid: ProcessId, blocking: bool) Error!WaitState {
-    match pid.value == 0 {
-        true => {
-            return Error.invalid_argument
-        }
-        false => {
-        }
-    }
-    match pid.value > 2147483647 {
+    match pid.value == 0 or pid.value > 2147483647 {
         true => {
             return Error.invalid_argument
         }

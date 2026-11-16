@@ -24,3 +24,11 @@ ysa-target.workspace = true
 [[bin]]
 name = "xtask"
 path = "src/main.rs"
+
+[[bench]]
+name = "architecture"
+harness = false
+
+[[bench]]
+name = "generics"
+harness = false

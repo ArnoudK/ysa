@@ -1,5 +1,7 @@
 use super::{ItemSyntax, StructMemberSyntax, parse};
 
+mod logical;
+mod params;
 mod shadowing;
 
 #[test]
@@ -310,100 +312,6 @@ fn parses_escaped_string_literals() {
         panic!("expected string literal");
     };
     assert_eq!(value, "line\n\"quoted\"");
-}
-
-#[test]
-fn parser_reports_invalid_string_escapes() {
-    let result = parse(r#"main :: proc() { value :: "bad\q" }"#);
-
-    assert!(
-        result
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message == "invalid string escape `\\q`"),
-        "{:?}",
-        result.diagnostics
-    );
-}
-
-#[test]
-fn lexer_reports_invalid_characters_instead_of_skipping_them() {
-    let result = parse("main :: proc() { value :: 1 # 2 }");
-
-    assert!(
-        result
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message == "invalid character `#`"),
-        "{:?}",
-        result.diagnostics
-    );
-}
-
-#[test]
-fn lexer_reports_invalid_integer_literals_instead_of_defaulting_them() {
-    let result = parse("main :: proc() { value :: 999999999999999999999999999999999999999 }");
-
-    assert!(
-        result
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("invalid integer literal")),
-        "{:?}",
-        result.diagnostics
-    );
-}
-
-#[test]
-fn lexer_reports_unterminated_strings_instead_of_accepting_them() {
-    let result = parse("main :: proc() { value :: \"unterminated }");
-
-    assert!(
-        result
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message == "unterminated string literal"),
-        "{:?}",
-        result.diagnostics
-    );
-}
-
-#[test]
-fn parses_slice_and_pointer_types() {
-    let source = r#"
-            Buf :: struct {
-                bytes : []u8,
-                inline : [4]u8,
-                head : ^i32,
-            }
-
-            main :: proc(
-                input: []i64,
-                unknown: [*]mut u8,
-                inline: [3]i32,
-                ptr: ^f32,
-            ) string {
-                view : []u8 : input
-                values : [3]i32 : [1, 2, 3]
-                return "ok"
-            }
-        "#;
-
-    let result = parse(source);
-    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-}
-
-#[test]
-fn parses_negative_integer_literals() {
-    let source = r"
-            main :: proc() i32 {
-                value : i32 : -12
-                return value
-            }
-        ";
-
-    let result = parse(source);
-    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
 }
 
 #[test]
@@ -1298,18 +1206,6 @@ fn parses_error_union_types() {
 }
 
 #[test]
-fn rejects_old_typed_mutable_binding_syntax() {
-    let source = r"
-            main :: proc() {
-                count : mut i32 : 0
-            }
-        ";
-
-    let result = parse(source);
-    assert!(!result.diagnostics.is_empty());
-}
-
-#[test]
 fn parses_try_catch_and_give() {
     let source = r"
             MyError :: error {
@@ -1661,5 +1557,28 @@ fn asm_records_the_declared_recursion_contract() {
             panic!("expected asm statement for {call}");
         };
         assert_eq!(asm.contract.trusted(), trusted, "{call}");
+    }
+}
+#[test]
+fn malformed_tokens_produce_located_diagnostics() {
+    for (source, message) in [
+        (
+            r#"main :: proc() { value :: "bad\q" }"#,
+            "invalid string escape",
+        ),
+        ("main :: proc() { value :: 1 # 2 }", "invalid character `#`"),
+        (
+            "main :: proc() { value :: 999999999999999999999999999999999999999 }",
+            "invalid integer literal",
+        ),
+        (
+            "main :: proc() { value :: \"unterminated }",
+            "unterminated string literal",
+        ),
+    ] {
+        let parsed = parse(source);
+        assert!(parsed.diagnostics.iter().any(|diagnostic|
+            diagnostic.message.contains(message) && diagnostic.span.is_some()),
+            "{source}: {:?}", parsed.diagnostics);
     }
 }

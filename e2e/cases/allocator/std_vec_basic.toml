@@ -1,3 +1,0 @@
-status = 22
-interpreter = false
-interpreter_reason = "the hosted C byte allocator calls libc through FFI"

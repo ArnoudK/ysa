@@ -91,14 +91,7 @@ pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
 }
 
 valid_hostname :: proc(hostname: string) bool {
-    match hostname.len == 0 {
-        true => {
-            return false
-        }
-        false => {
-        }
-    }
-    match hostname.len > 253 {
+    match hostname.len == 0 or hostname.len > 253 {
         true => {
             return false
         }
@@ -309,14 +302,7 @@ try_nameserver_line :: proc(
     start: u64,
     end: u64,
 ) ?u32 {
-    match end <= start {
-        true => {
-            return None
-        }
-        false => {
-        }
-    }
-    match end - start < 10 {
+    match end <= start or end - start < 10 {
         true => {
             return None
         }
@@ -573,14 +559,7 @@ parse_ipv4 :: proc(text: []u8) ?u32 {
                 }
             }
         }
-        match digits == 0 {
-            true => {
-                return None
-            }
-            false => {
-            }
-        }
-        match number > 255 {
+        match digits == 0 or number > 255 {
             true => {
                 return None
             }
@@ -823,21 +802,7 @@ first_answer :: proc(
         }
     }
     flags : u32 = be16(message, 2)
-    match flags bAnd 32768 == 32768 {
-        true => {
-        }
-        false => {
-            return Error.temporary_failure
-        }
-    }
-    match flags bAnd 30720 == 0 {
-        true => {
-        }
-        false => {
-            return Error.temporary_failure
-        }
-    }
-    match flags bAnd 512 == 0 {
+    match flags bAnd 32768 == 32768 and flags bAnd 30720 == 0 and flags bAnd 512 == 0 {
         true => {
         }
         false => {
@@ -887,14 +852,7 @@ first_answer :: proc(
     answered : u32 = 0
     while answered < answers {
         cursor = skip_name(message, cursor)
-        match cursor > message.len {
-            true => {
-                return Error.temporary_failure
-            }
-            false => {
-            }
-        }
-        match message.len - cursor < 10 {
+        match cursor > message.len or message.len - cursor < 10 {
             true => {
                 return Error.temporary_failure
             }
@@ -913,37 +871,25 @@ first_answer :: proc(
             }
         }
         matching_address : bool = false
-        match record_type == TYPE_A {
+        match record_type == TYPE_A and record_class == CLASS_IN {
             true => {
-                match record_class == CLASS_IN {
-                    true => {
-                        matching_address = true
-                    }
-                    false => {
-                    }
-                }
+                matching_address = true
             }
             false => {
             }
         }
-        match matching_address {
+        match matching_address and record_length == 4 {
             true => {
-                match record_length == 4 {
-                    true => {
-                        byte0 : u32 = @intCast(u32, message[data])
-                        byte1 : u32 = @intCast(u32, message[data + 1])
-                        byte2 : u32 = @intCast(u32, message[data + 2])
-                        byte3 : u32 = @intCast(u32, message[data + 3])
-                        part0 : u32 = byte0 bShl 24
-                        part1 : u32 = byte1 bShl 16
-                        part2 : u32 = byte2 bShl 8
-                        lower : u32 = part0 bOr part1
-                        upper : u32 = part2 bOr byte3
-                        return lower bOr upper
-                    }
-                    false => {
-                    }
-                }
+                byte0 : u32 = @intCast(u32, message[data])
+                byte1 : u32 = @intCast(u32, message[data + 1])
+                byte2 : u32 = @intCast(u32, message[data + 2])
+                byte3 : u32 = @intCast(u32, message[data + 3])
+                part0 : u32 = byte0 bShl 24
+                part1 : u32 = byte1 bShl 16
+                part2 : u32 = byte2 bShl 8
+                lower : u32 = part0 bOr part1
+                upper : u32 = part2 bOr byte3
+                return lower bOr upper
             }
             false => {
             }

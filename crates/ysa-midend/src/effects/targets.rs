@@ -136,10 +136,14 @@ impl<'a> Targets<'a> {
                         Statement::Eval { value, .. } => value,
                         Statement::Asm { operands, .. } => {
                             for operand in operands {
-                                if let Some(place) = &operand.place {
+                                if operand.direction != ysa_mir::MirAsmDirection::In
+                                    && let Some(place) = &operand.place
+                                {
                                     changed |= self.invalidate(index, place);
                                 }
-                                changed |= self.expose(&self.operand(index, &operand.value));
+                                if operand.direction != ysa_mir::MirAsmDirection::Out {
+                                    changed |= self.expose(&self.operand(index, &operand.value));
+                                }
                             }
                             continue;
                         }

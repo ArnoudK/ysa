@@ -45,6 +45,7 @@ impl ComptimeVm<'_, '_> {
             declared: target.declared,
             proc_syntax: target.proc_syntax,
             proc_head: target.proc_head,
+            lowered_body: &target.lowered_body,
             caller_module_key: frame.scope_module.clone(),
             args: call_args,
             arg_type_syntaxes,

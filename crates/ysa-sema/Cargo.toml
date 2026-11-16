@@ -17,3 +17,11 @@ ysa-target.workspace = true
 [lib]
 path = "src/lib.rs"
 doctest = false
+
+[[bench]]
+name = "specialization"
+harness = false
+
+[[bench]]
+name = "comptime"
+harness = false

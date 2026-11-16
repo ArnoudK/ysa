@@ -99,15 +99,7 @@ pub Io :: struct {
     now :: proc(self: Io, clock: Clock) model.Error!Timestamp {
             try check_canceled(self)
             raw := try time_platform.clock_gettime(clock_id(clock))
-            match raw.seconds < 0 {
-                true => { return Error.unexpected }
-                false => {}
-            }
-            match raw.nanoseconds < 0 {
-                true => { return Error.unexpected }
-                false => {}
-            }
-            match raw.nanoseconds >= 1000000000 {
+            match raw.seconds < 0 or raw.nanoseconds < 0 or raw.nanoseconds >= 1000000000 {
                 true => { return Error.unexpected }
                 false => {}
             }
@@ -115,13 +107,8 @@ pub Io :: struct {
                 true => { return Error.unexpected }
                 false => {}
             }
-            match raw.seconds == 9223372036 {
-                true => {
-                    match raw.nanoseconds > 854775807 {
-                        true => { return Error.unexpected }
-                        false => {}
-                    }
-                }
+            match raw.seconds == 9223372036 and raw.nanoseconds > 854775807 {
+                true => { return Error.unexpected }
                 false => {}
             }
             return Timestamp.{

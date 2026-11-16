@@ -189,6 +189,7 @@ impl<'a> SyntaxVisitor<'a> for ComptimeProcDefCollector<'a, '_> {
                     proc_syntax: item,
                     proc_head,
                     declared: self.input.declared,
+                    lowered_body: std::sync::OnceLock::new(),
                 },
             );
         }
@@ -273,7 +274,7 @@ pub(super) fn resolve_comptime_proc<'a>(
     current_module: &ModuleKey,
     container_id: ContainerId,
     callee: &[String],
-) -> Option<ComptimeProcDef<'a>> {
+) -> Option<&'a ComptimeProcDef<'a>> {
     let first = callee.first()?;
     let current_env = module_envs.get(current_module)?;
     let mut member_decl = current_env
@@ -325,7 +326,7 @@ fn resolve_comptime_proc_decl<'a>(
     module_envs: &'a ComptimeModuleEnvs<'a>,
     owner: &'a ComptimeModuleEnv<'a>,
     decl: &DeclInfo,
-) -> Option<ComptimeProcDef<'a>> {
+) -> Option<&'a ComptimeProcDef<'a>> {
     match decl.const_value.as_ref() {
         Some(Value::ProcRef {
             canonical_path,

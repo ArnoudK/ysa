@@ -113,6 +113,9 @@ impl Analyzer {
             syntax::ExprSyntax::OrElse(inner, fallback, span) => {
                 self.analyze_or_else_expr(expr_id, inner, fallback, span, ctx, env)
             }
+            syntax::ExprSyntax::Logical(lhs, op, rhs, span) => {
+                self.analyze_logical_expr(expr_id, (lhs, rhs), *op, span, ctx, env)
+            }
             syntax::ExprSyntax::Catch {
                 expr,
                 binding,

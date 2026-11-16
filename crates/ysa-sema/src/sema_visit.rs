@@ -12,6 +12,11 @@ pub trait SemaVisitor<'a> {
         walk_stmt(self, statement);
     }
 
+    /// Visits expressions in a place, including assignment indices.
+    fn visit_place(&mut self, place: &'a Place) {
+        walk_place(self, place);
+    }
+
     /// Visits or transforms the `visit_expr` semantic component.
     fn visit_expr(&mut self, expr: &'a Expr) {
         walk_expr(self, expr);
@@ -40,12 +45,16 @@ where
             }
         }
         Stmt::Bind { value, .. } => visitor.visit_expr(value),
-        Stmt::Assign { value, .. } | Stmt::Give { value, .. } => {
+        Stmt::Assign { target, value, .. } => {
+            visitor.visit_place(target);
             visitor.visit_expr(value);
         }
         Stmt::Match { value, arms, .. } => {
             visitor.visit_expr(value);
             for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    visitor.visit_expr(guard);
+                }
                 visitor.visit_block(&arm.block);
             }
         }
@@ -69,8 +78,22 @@ where
                 visitor.visit_expr(value);
             }
         }
-        Stmt::Discard(value) | Stmt::Expr(value) => visitor.visit_expr(value),
+        Stmt::Give { value, .. } | Stmt::Discard(value) | Stmt::Expr(value) => {
+            visitor.visit_expr(value);
+        }
         Stmt::Break { .. } | Stmt::Continue { .. } => {}
+    }
+}
+
+/// Visits expressions used to calculate a place's index projections.
+pub fn walk_place<'a, V>(visitor: &mut V, place: &'a Place)
+where
+    V: SemaVisitor<'a> + ?Sized,
+{
+    for projection in &place.projections {
+        if let PlaceProjection::Index(index) = projection {
+            visitor.visit_expr(index);
+        }
     }
 }
 
@@ -109,6 +132,7 @@ where
         ExprKind::SliceIndex(base, index)
         | ExprKind::OrElse(base, index)
         | ExprKind::Binary(base, _, index)
+        | ExprKind::Logical(base, _, index)
         | ExprKind::Compare(base, _, index) => {
             visitor.visit_expr(base);
             visitor.visit_expr(index);
@@ -194,6 +218,9 @@ where
         Stmt::Match { value, arms, .. } => {
             folder.fold_expr(value);
             for arm in arms {
+                if let Some(guard) = &mut arm.guard {
+                    folder.fold_expr(guard);
+                }
                 folder.fold_block(&mut arm.block);
             }
         }
@@ -271,6 +298,7 @@ where
         ExprKind::SliceIndex(base, index)
         | ExprKind::OrElse(base, index)
         | ExprKind::Binary(base, _, index)
+        | ExprKind::Logical(base, _, index)
         | ExprKind::Compare(base, _, index) => {
             folder.fold_expr(base);
             folder.fold_expr(index);

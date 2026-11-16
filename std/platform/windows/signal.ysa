@@ -17,14 +17,7 @@ pub empty_mask :: proc() Mask {
 }
 
 signal_bit :: proc(signal_number: i32) Error!u64 {
-    match signal_number > 0 {
-        false => {
-            return Error.invalid_argument
-        }
-        true => {
-        }
-    }
-    match signal_number <= 64 {
+    match signal_number > 0 and signal_number <= 64 {
         false => {
             return Error.invalid_argument
         }

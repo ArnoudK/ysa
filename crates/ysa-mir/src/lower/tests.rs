@@ -1,6 +1,7 @@
 mod calls;
 mod control_flow;
 mod errors;
+mod incremental;
 mod values;
 
 trait Required<T> {

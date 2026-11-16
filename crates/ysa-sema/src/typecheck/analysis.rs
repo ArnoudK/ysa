@@ -93,7 +93,7 @@ pub fn analyze_proc_body_with_context(
         ));
     }
     ProcBodyResult {
-        proc: ProcDecl::from_head_with_body(head, body),
+        proc: Arc::new(ProcDecl::from_head_with_body(head, body)),
         expr_facts: analyzer.expr_facts,
         specialization_uses: analyzer.specialization_uses,
         diagnostics: analyzer.diagnostics,

@@ -133,6 +133,56 @@ impl ComptimeVm<'_, '_> {
             ComptimeExprIr::OrElse(inner, fallback, span) => {
                 self.eval_orelse(inner, fallback, *span, frame, effects)
             }
+            ComptimeExprIr::Logical(lhs, op, rhs, span) => {
+                self.eval_logical(lhs, *op, rhs, *span, frame, effects)
+            }
+        }
+    }
+
+    /// Evaluates `and` / `or` with the same short-circuit rule as runtime code:
+    /// the right operand runs only when the left operand does not decide the result.
+    fn eval_logical(
+        &mut self,
+        lhs: &ComptimeExprIr,
+        op: ysa_syntax::LogicalOpSyntax,
+        rhs: &ComptimeExprIr,
+        span: Span,
+        frame: &mut ComptimeFrame,
+        effects: &mut Vec<VmEffect>,
+    ) -> VmResult<ComptimeValue> {
+        let left = self.eval_logical_operand(lhs, op, "left", span, frame, effects)?;
+        match (op, left) {
+            (ysa_syntax::LogicalOpSyntax::And, false) => Ok(ComptimeValue::Bool(false)),
+            (ysa_syntax::LogicalOpSyntax::Or, true) => Ok(ComptimeValue::Bool(true)),
+            _ => self
+                .eval_logical_operand(rhs, op, "right", span, frame, effects)
+                .map(ComptimeValue::Bool),
+        }
+    }
+
+    fn eval_logical_operand(
+        &mut self,
+        operand: &ComptimeExprIr,
+        op: ysa_syntax::LogicalOpSyntax,
+        side: &str,
+        span: Span,
+        frame: &mut ComptimeFrame,
+        effects: &mut Vec<VmEffect>,
+    ) -> VmResult<bool> {
+        match self.eval_expr(operand, frame, effects)? {
+            ComptimeValue::Bool(value) => Ok(value),
+            other => {
+                self.diagnostics.push(
+                    Diagnostic::logical_operator_requires_bool(
+                        op.keyword(),
+                        side,
+                        display_comptime_value(&other),
+                        Some(span),
+                    )
+                    .with_source_path(frame.scope_module.display()),
+                );
+                Err(VmExit::Abort)
+            }
         }
     }
 

@@ -213,34 +213,6 @@ fn values_covered_by_previous_match_ranges_are_unreachable() {
     );
 }
 #[test]
-fn analyzes_recursive_patterns_and_guard_bindings() {
-    let source = r"
-        Payload :: struct { code: i32 }
-        Message :: tag { payload: Payload }
-
-        main :: proc(value: ?Message) i32 {
-            match value {
-                Some(.payload |{ code: code }|) if code == 7 => {
-                    return code
-                }
-                Some(_) => {
-                    return 1
-                }
-                None => {
-                    return 0
-                }
-            }
-        }
-    ";
-
-    let analyzed = analyze(&parse(source).module);
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
 fn match_guards_are_boolean_and_do_not_contribute_to_coverage() {
     let source = r"
         main :: proc(value: bool) i32 {

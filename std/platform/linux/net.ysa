@@ -89,11 +89,7 @@ pub local_address :: proc(fd: i32) Error!Endpoint {
     address : mut SockAddrIn = encode_address(Endpoint.{address: 0, port: 0})
     length : mut u32 = 16
     try linux_result.status(@intCast(i64, sys.getsockname(fd, kernel_mut_address(^address), ^length)))
-    match length == 16 {
-        false => { return Error.unexpected }
-        true => {}
-    }
-    match address.family == @intCast(u16, AF_INET) {
+    match length == 16 and address.family == @intCast(u16, AF_INET) {
         false => { return Error.unexpected }
         true => {}
     }
@@ -141,14 +137,7 @@ pub receive_from :: proc(
             return err
         }
         .ok |count| => {
-            match address_length == 16 {
-                false => {
-                    return Error.unexpected
-                }
-                true => {
-                }
-            }
-            match address.family == @intCast(u16, AF_INET) {
+            match address_length == 16 and address.family == @intCast(u16, AF_INET) {
                 false => {
                     return Error.unexpected
                 }

@@ -10,6 +10,7 @@ pub mod syntax_visit;
 pub use ast::*;
 pub use identity::*;
 use lexer::{LexResult, Lexer, Token, TokenKind};
+use std::sync::Arc;
 use ysa_diagnostics::{Diagnostic, Span};
 
 /// Parses a complete YSA source file and returns its syntax tree and diagnostics.
@@ -21,7 +22,7 @@ pub fn parse(text: &str) -> ParseResult {
     } = Lexer::new(text).lex();
     let mut result = Parser::new(text, tokens).parse_module();
     result.diagnostics.splice(0..0, diagnostics);
-    annotate_notes(text, &mut result.module);
+    annotate_notes(text, Arc::make_mut(&mut result.module));
     shadowing::check(&result.module, text, &mut result.diagnostics);
     result
 }
@@ -74,11 +75,11 @@ impl<'a> Parser<'a> {
         }
 
         ParseResult {
-            module: ModuleSyntax {
+            module: Arc::new(ModuleSyntax {
                 source: self.source.into(),
                 package: None,
                 items,
-            },
+            }),
             diagnostics: self.diagnostics,
         }
     }
@@ -193,6 +194,7 @@ pub fn syntax_expr_span(expr: &ExprSyntax) -> Span {
         | ExprSyntax::Index(_, _, span)
         | ExprSyntax::SliceRange { span, .. }
         | ExprSyntax::OrElse(_, _, span)
+        | ExprSyntax::Logical(_, _, _, span)
         | ExprSyntax::Catch { span, .. }
         | ExprSyntax::Call(_, _, span) => *span,
         ExprSyntax::AddressOf(inner, span)

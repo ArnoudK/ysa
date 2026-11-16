@@ -1,4 +1,5 @@
 pub main :: proc() i64 {
+    unused :: 99
     a : mut i64 = 6
     b : mut i64 = 7
     sum : mut i64 = 0

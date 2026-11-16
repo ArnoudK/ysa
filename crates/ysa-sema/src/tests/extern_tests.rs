@@ -473,6 +473,43 @@ fn invalid_link_and_import_builtin_diagnostics_are_structured() {
         "#;
 
     let analyzed = analyze(&parse(source).module);
-    assert_invalid_extern_builtin_diagnostics(&analyzed.diagnostics);
-    assert_invalid_link_import_builtin_diagnostics(&analyzed.diagnostics);
+    assert_diagnostics(
+        &analyzed.diagnostics,
+        &[
+            DiagnosticKind::BuiltinArgumentCountMismatch {
+                builtin: "@extern".into(),
+                expected:
+                    "3 arguments plus explicit GC and callback-lifetime policies when applicable"
+                        .into(),
+            },
+            DiagnosticKind::BuiltinArgumentExpectationMismatch {
+                builtin: "@extern".into(),
+                expectation: "an `Abi` as its first argument".into(),
+            },
+            DiagnosticKind::BuiltinArgumentExpectationMismatch {
+                builtin: "@extern".into(),
+                expectation: "a string literal as its second argument".into(),
+            },
+            DiagnosticKind::BuiltinArgumentExpectationMismatch {
+                builtin: "@extern".into(),
+                expectation: "a proc type as its third argument".into(),
+            },
+            DiagnosticKind::BuiltinArgumentExpectationMismatch {
+                builtin: "@systemLibrary".into(),
+                expectation: "a string literal".into(),
+            },
+            DiagnosticKind::BuiltinArgumentExpectationMismatch {
+                builtin: "@jsModule".into(),
+                expectation: "a string literal".into(),
+            },
+            DiagnosticKind::BuiltinArgumentExpectationMismatch {
+                builtin: "@linkSet".into(),
+                expectation: "`Link` or `LinkSet` arguments, got `untyped int`".into(),
+            },
+            DiagnosticKind::BuiltinArgumentExpectationMismatch {
+                builtin: "@import".into(),
+                expectation: "a string literal".into(),
+            },
+        ],
+    );
 }

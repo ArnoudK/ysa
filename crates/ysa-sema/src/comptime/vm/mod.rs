@@ -93,7 +93,10 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
             return None;
         }
 
-        let body = lower_comptime_body(&call.proc_syntax.body)?;
+        let body = call
+            .lowered_body
+            .get_or_init(|| lower_comptime_body(&call.proc_syntax.body))
+            .as_deref()?;
 
         let mut frame = ComptimeFrame {
             proc_head: call.proc_head.clone(),
@@ -142,7 +145,7 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 &mut effects,
             )
             .ok()?;
-        let result = self.execute_block(&body, &mut frame, &mut effects);
+        let result = self.execute_block(body, &mut frame, &mut effects);
 
         let value = match result {
             Err(VmExit::Return(value)) => *value,

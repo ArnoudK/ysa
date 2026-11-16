@@ -94,6 +94,17 @@ evaluated.
 Only the selected `match` arm executes. `orelse` evaluates its right operand
 only for `None`. `catch` evaluates its block only for an error.
 
+`and` and `or` are the logical operators. Both operands must be `bool`; any other
+type is a located error, so `value and x` with an integer `value` must be written
+`value != 0 and x`. The left operand is evaluated first. The right operand is
+evaluated only when the left operand does not decide the result: `false and _`
+is `false` and `true or _` is `true` without evaluating `_`. Otherwise the result
+is the right operand. Native code, the MIR interpreter, and the compile-time
+interpreter all follow this rule. `not` binds tightest, then comparisons, then
+`and`, then `or`; `and` and `or` associate left, so `a or b and c` means
+`a or (b and c)`. A line may end after `and` or `or` to continue the condition
+on the next line. YSA branches only with `match`; there is no `if`/`else`.
+
 Procedure calls complete before the surrounding expression continues. YSA has
 no implicit asynchronous execution or hidden exception control flow.
 

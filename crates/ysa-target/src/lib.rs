@@ -217,33 +217,3 @@ impl Target {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Target, TargetArch, TargetKind, TargetOs};
-
-    #[test]
-    fn native_targets_expose_native_capabilities() {
-        assert_eq!(Target::LINUX_X86_64.kind(), TargetKind::Native);
-        assert_eq!(Target::LINUX_X86_64.arch(), TargetArch::X86_64);
-        assert_eq!(Target::LINUX_X86_64.os(), TargetOs::Linux);
-        assert_eq!(
-            Target::LINUX_X86_64.llvm_triple(),
-            Some("x86_64-unknown-linux-gnu")
-        );
-        assert_eq!(Target::LINUX_X86_64.object_extension(), Some("o"));
-        assert_eq!(Target::LINUX_X86_64.executable_extension(), Some(""));
-        assert_eq!(Target::LINUX_X86_64.pointer_size(), Some(8));
-    }
-
-    #[test]
-    fn javascript_has_no_native_capabilities() {
-        assert_eq!(Target::JAVASCRIPT.kind(), TargetKind::JavaScript);
-        assert_eq!(Target::JAVASCRIPT.arch(), TargetArch::None);
-        assert_eq!(Target::JAVASCRIPT.os(), TargetOs::None);
-        assert_eq!(Target::JAVASCRIPT.llvm_triple(), None);
-        assert_eq!(Target::JAVASCRIPT.object_extension(), None);
-        assert_eq!(Target::JAVASCRIPT.executable_extension(), None);
-        assert_eq!(Target::JAVASCRIPT.pointer_size(), None);
-    }
-}

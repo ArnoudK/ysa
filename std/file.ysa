@@ -100,14 +100,10 @@ pub DirIterator :: struct {
                 false => {}
             }
             record_len :: linux_dirent.record_length(self^.buffer, record_start)
-            match record_len < 19 {
+            match record_len < 19 or record_len > self^.end - record_start {
                 true => {
                     return Error.unexpected
                 }
-                false => {}
-            }
-            match record_len > self^.end - record_start {
-                true => { return Error.unexpected }
                 false => {}
             }
             name_start :: record_start + 19

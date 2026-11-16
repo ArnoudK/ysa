@@ -3,7 +3,7 @@ use super::{
     LocalId, MirLowerError, Place, Projection, Span, Statement, Terminator, Type, try_index_u32,
 };
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct FunctionIds {
     by_key: HashMap<FunctionKey, FunctionId>,
 }
@@ -18,7 +18,7 @@ struct FunctionKey {
 #[derive(Clone, Copy)]
 pub(super) struct RuntimeProc<'a> {
     pub(super) module_id: ysa_sema::ModuleId,
-    pub(super) proc: &'a ysa_sema::ProcDecl,
+    pub(super) proc: &'a std::sync::Arc<ysa_sema::ProcDecl>,
     pub(super) export: Option<&'a ysa_sema::ExportDecl>,
 }
 
@@ -140,7 +140,7 @@ pub(super) struct BasicBlockDraft {
     pub(super) terminator: Option<Terminator>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct StructLoweringInfo {
     pub(super) name: String,
     pub(super) kind: AggregateKind,
@@ -149,7 +149,7 @@ pub(super) struct StructLoweringInfo {
     pub(super) field_indices: HashMap<String, u32>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct StructLoweringTable {
     by_key: HashMap<AggregateKey, StructLoweringInfo>,
     generated: HashMap<ysa_sema::CanonicalPath, AggregateKey>,
@@ -191,8 +191,8 @@ impl StructLoweringTable {
         matches.next().is_none().then_some(info)
     }
 
-    pub(super) fn into_entries(self) -> HashMap<AggregateKey, StructLoweringInfo> {
-        self.by_key
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&AggregateKey, &StructLoweringInfo)> {
+        self.by_key.iter()
     }
 }
 
@@ -201,7 +201,7 @@ pub(super) struct FunctionLowerer<'sema, 'context> {
     pub(super) function: &'context str,
     pub(super) struct_info: &'sema StructLoweringTable,
     pub(super) gc_enabled_procs: &'sema [bool],
-    pub(super) runtime_proc_param_types: &'sema [Vec<&'sema Type>],
+    pub(super) runtime_proc_param_types: &'sema [std::sync::Arc<[Type]>],
     pub(super) function_ids: &'sema FunctionIds,
     pub(super) return_type: Type,
     pub(super) locals: Vec<Local>,

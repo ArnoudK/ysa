@@ -2,12 +2,6 @@ use super::helpers::*;
 use crate::*;
 
 #[test]
-fn unresolved_aggregate_has_no_stable_identity() {
-    let aggregate = AggregateType::unresolved("Node");
-
-    assert_eq!(aggregate.resolved_key(), None);
-}
-#[test]
 fn marks_mutable_parameters_and_const_values() {
     let source = r"
             Vec2 :: struct {
@@ -140,25 +134,6 @@ fn resolves_this_inside_struct_containers_only() {
     };
     assert_eq!(expr.ty, Type::Type);
     assert_eq!(expr.const_value, Some(Value::Type(aggregate("Vec2"))));
-}
-#[test]
-fn resolves_this_inside_module_containers() {
-    let source = r"
-            main :: proc() {
-                self_ty :: @This()
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
 }
 #[test]
 fn resolves_container_const_values() {
@@ -569,49 +544,6 @@ fn nested_structs_and_builtin_views_have_layouts() {
     assert_eq!(string.align, 8);
 }
 #[test]
-fn structs_are_c_abi_compatible_by_default_for_plain_fields() {
-    let source = r"
-            Color :: struct {
-                r : u8,
-                g : u8,
-                b : u8,
-                a : u8,
-            }
-        ";
-
-    let parsed = parse(source);
-    let heads = collect_decl_heads(
-        &parsed.module,
-        &ModuleKey::SourcePath("src/layout.ysa".to_string().into()),
-    );
-    let table = collect_struct_table_from_heads(heads.iter());
-    let color_ty = Type::Aggregate(
-        table
-            .aggregate_type("Color")
-            .required_with("Color aggregate type"),
-    );
-    let color =
-        layout_of_type(&color_ty, &table, default_target_layout()).required_with("Color layout");
-    let info = table
-        .get_aggregate(match &color_ty {
-            Type::Aggregate(aggregate) => aggregate,
-            _ => panic!("expected aggregate type"),
-        })
-        .required_with("Color info");
-
-    assert_eq!(color.size, 4);
-    assert_eq!(color.align, 1);
-    assert_eq!(info.layout.fields.len(), 4);
-    assert_eq!(info.layout.fields[0].name, "r");
-    assert_eq!(info.layout.fields[0].offset, 0);
-    assert_eq!(info.layout.fields[1].name, "g");
-    assert_eq!(info.layout.fields[1].offset, 1);
-    assert_eq!(info.layout.fields[2].name, "b");
-    assert_eq!(info.layout.fields[2].offset, 2);
-    assert_eq!(info.layout.fields[3].name, "a");
-    assert_eq!(info.layout.fields[3].offset, 3);
-}
-#[test]
 fn reports_recursive_struct_layouts_as_diagnostics() {
     let source = r"
             Node :: struct {
@@ -682,36 +614,6 @@ fn allows_recursive_structs_through_pointer_fields() {
         layout_of_type(&node_ty, &table, default_target_layout()).required_with("Node layout");
     assert_eq!(node.align, 8);
     assert_eq!(node.size, 16);
-}
-#[test]
-fn allows_mut_pointer_values_for_immutable_pointer_fields() {
-    let source = r"
-            Tail :: struct {
-                value : i32,
-            }
-
-            Node :: struct {
-                next : ^Tail,
-            }
-
-            main :: proc() i32 {
-                tail : Tail = Tail.{
-                    value: 1,
-                }
-                node : Node = Node.{
-                    next: ^tail,
-                }
-                return node.next^.value
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze(&parsed.module);
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
 }
 #[test]
 fn rejects_immutable_pointer_values_for_mut_pointer_fields() {

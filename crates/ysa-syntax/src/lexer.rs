@@ -14,6 +14,8 @@ pub(crate) enum TokenKind {
     Break,
     Continue,
     Not,
+    And,
+    Or,
     Try,
     Orelse,
     Catch,
@@ -118,253 +120,17 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "single-pass token dispatch keeps every consumed byte and token boundary explicit"
-    )]
     pub(crate) fn lex(mut self) -> LexResult {
         let mut tokens = Vec::new();
-
-        while let Some(ch) = self.peek() {
-            match ch {
-                ' ' | '\t' | '\r' => {
-                    self.pos += 1;
-                }
-                '\n' => {
-                    let start = self.pos;
-                    self.pos += 1;
-                    tokens.push(Token {
-                        kind: TokenKind::Newline,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                ';' => self.skip_comment(),
-                '(' => tokens.push(self.simple_token(TokenKind::LParen)),
-                ')' => tokens.push(self.simple_token(TokenKind::RParen)),
-                '{' => tokens.push(self.simple_token(TokenKind::LBrace)),
-                '}' => tokens.push(self.simple_token(TokenKind::RBrace)),
-                '[' => tokens.push(self.simple_token(TokenKind::LBracket)),
-                ']' => tokens.push(self.simple_token(TokenKind::RBracket)),
-                '?' => tokens.push(self.simple_token(TokenKind::Question)),
-                '!' => tokens.push(self.simple_token(TokenKind::Bang)),
-                ',' => tokens.push(self.simple_token(TokenKind::Comma)),
-                '<' if self.peek_next() == Some('=') && self.peek_n(2) == Some('.') => {
-                    let start = self.pos;
-                    self.pos += 3;
-                    tokens.push(Token {
-                        kind: TokenKind::LessEqualDot,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '<' if self.peek_next() == Some('=') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::LessEqual,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '<' if self.peek_next() == Some('.') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::LessDot,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '<' => tokens.push(self.simple_token(TokenKind::Less)),
-                '>' if self.peek_next() == Some('=') && self.peek_n(2) == Some('.') => {
-                    let start = self.pos;
-                    self.pos += 3;
-                    tokens.push(Token {
-                        kind: TokenKind::GreaterEqualDot,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '>' if self.peek_next() == Some('=') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::GreaterEqual,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '>' if self.peek_next() == Some('.') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::GreaterDot,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '>' => tokens.push(self.simple_token(TokenKind::Greater)),
-                '+' if self.peek_next() == Some('.') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::PlusDot,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '+' if self.peek_next() == Some('%') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::PlusWrap,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '+' if self.peek_next() == Some('|') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::PlusSat,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '+' => tokens.push(self.simple_token(TokenKind::Plus)),
-                '*' if self.peek_next() == Some('.') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::StarDot,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '*' if self.peek_next() == Some('%') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::StarWrap,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '*' if self.peek_next() == Some('|') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::StarSat,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '*' => tokens.push(self.simple_token(TokenKind::Star)),
-                '/' if self.peek_next() == Some('.') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::SlashDot,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '/' => tokens.push(self.simple_token(TokenKind::Slash)),
-                '%' if self.peek_next() == Some('.') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::PercentDot,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '%' => tokens.push(self.simple_token(TokenKind::Percent)),
-                '.' if self.peek_next() == Some('.') && self.peek_n(2) == Some('<') => {
-                    let start = self.pos;
-                    self.pos += 3;
-                    tokens.push(Token {
-                        kind: TokenKind::DotDotLt,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '.' if self.peek_next() == Some('.') && self.peek_n(2) == Some('=') => {
-                    let start = self.pos;
-                    self.pos += 3;
-                    tokens.push(Token {
-                        kind: TokenKind::DotDotEqual,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '.' if self.peek_next() == Some('.') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::DotDot,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '.' => tokens.push(self.simple_token(TokenKind::Dot)),
-                '-' if self.peek_next() == Some('%') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::MinusWrap,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '-' if self.peek_next() == Some('|') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::MinusSat,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '-' if self.peek_next() == Some('.') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::MinusDot,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '-' => tokens.push(self.simple_token(TokenKind::Minus)),
-                '^' => tokens.push(self.simple_token(TokenKind::Caret)),
-                '|' => tokens.push(self.simple_token(TokenKind::Pipe)),
-                '=' if self.peek_next() == Some('=') && self.peek_n(2) == Some('.') => {
-                    let start = self.pos;
-                    self.pos += 3;
-                    tokens.push(Token {
-                        kind: TokenKind::EqualEqualDot,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '=' if self.peek_next() == Some('=') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::EqualEqual,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '=' if self.peek_next() == Some('>') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::FatArrow,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                '=' => tokens.push(self.simple_token(TokenKind::Equal)),
-                ':' if self.peek_next() == Some(':') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::DoubleColon,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                ':' if self.peek_next() == Some('=') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    tokens.push(Token {
-                        kind: TokenKind::ColonEqual,
-                        span: Span::new(start, self.pos),
-                    });
-                }
-                ':' => tokens.push(self.simple_token(TokenKind::Colon)),
-                '@' => tokens.push(self.builtin_token()),
-                '"' => tokens.push(self.string_token()),
-                '0'..='9' => tokens.push(self.number_token()),
-                'a'..='z' | 'A'..='Z' | '_' => tokens.push(self.ident_token()),
-                _ => tokens.push(self.invalid_character_token()),
+        while let Some(&byte) = self.input.as_bytes().get(self.pos) {
+            match byte {
+                b' ' | b'\t' | b'\r' => self.pos += 1,
+                b';' => self.skip_comment(),
+                b'@' => tokens.push(self.builtin_token()),
+                b'"' => tokens.push(self.string_token()),
+                b'0'..=b'9' => tokens.push(self.number_token()),
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' => tokens.push(self.ident_token()),
+                _ => tokens.push(self.punctuation_token()),
             }
         }
 
@@ -379,9 +145,59 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn simple_token(&mut self, kind: TokenKind) -> Token {
+    fn punctuation_token(&mut self) -> Token {
+        let (kind, width) = match &self.input.as_bytes()[self.pos..] {
+            [b'\n', ..] => (TokenKind::Newline, 1),
+            [b'(', ..] => (TokenKind::LParen, 1),
+            [b')', ..] => (TokenKind::RParen, 1),
+            [b'{', ..] => (TokenKind::LBrace, 1),
+            [b'}', ..] => (TokenKind::RBrace, 1),
+            [b'[', ..] => (TokenKind::LBracket, 1),
+            [b']', ..] => (TokenKind::RBracket, 1),
+            [b'?', ..] => (TokenKind::Question, 1),
+            [b'!', ..] => (TokenKind::Bang, 1),
+            [b',', ..] => (TokenKind::Comma, 1),
+            [b'<', b'=', b'.', ..] => (TokenKind::LessEqualDot, 3),
+            [b'<', b'=', ..] => (TokenKind::LessEqual, 2),
+            [b'<', b'.', ..] => (TokenKind::LessDot, 2),
+            [b'<', ..] => (TokenKind::Less, 1),
+            [b'>', b'=', b'.', ..] => (TokenKind::GreaterEqualDot, 3),
+            [b'>', b'=', ..] => (TokenKind::GreaterEqual, 2),
+            [b'>', b'.', ..] => (TokenKind::GreaterDot, 2),
+            [b'>', ..] => (TokenKind::Greater, 1),
+            [b'+', b'.', ..] => (TokenKind::PlusDot, 2),
+            [b'+', b'%', ..] => (TokenKind::PlusWrap, 2),
+            [b'+', b'|', ..] => (TokenKind::PlusSat, 2),
+            [b'+', ..] => (TokenKind::Plus, 1),
+            [b'*', b'.', ..] => (TokenKind::StarDot, 2),
+            [b'*', b'%', ..] => (TokenKind::StarWrap, 2),
+            [b'*', b'|', ..] => (TokenKind::StarSat, 2),
+            [b'*', ..] => (TokenKind::Star, 1),
+            [b'/', b'.', ..] => (TokenKind::SlashDot, 2),
+            [b'/', ..] => (TokenKind::Slash, 1),
+            [b'%', b'.', ..] => (TokenKind::PercentDot, 2),
+            [b'%', ..] => (TokenKind::Percent, 1),
+            [b'.', b'.', b'<', ..] => (TokenKind::DotDotLt, 3),
+            [b'.', b'.', b'=', ..] => (TokenKind::DotDotEqual, 3),
+            [b'.', b'.', ..] => (TokenKind::DotDot, 2),
+            [b'.', ..] => (TokenKind::Dot, 1),
+            [b'-', b'%', ..] => (TokenKind::MinusWrap, 2),
+            [b'-', b'|', ..] => (TokenKind::MinusSat, 2),
+            [b'-', b'.', ..] => (TokenKind::MinusDot, 2),
+            [b'-', ..] => (TokenKind::Minus, 1),
+            [b'^', ..] => (TokenKind::Caret, 1),
+            [b'|', ..] => (TokenKind::Pipe, 1),
+            [b'=', b'=', b'.', ..] => (TokenKind::EqualEqualDot, 3),
+            [b'=', b'=', ..] => (TokenKind::EqualEqual, 2),
+            [b'=', b'>', ..] => (TokenKind::FatArrow, 2),
+            [b'=', ..] => (TokenKind::Equal, 1),
+            [b':', b':', ..] => (TokenKind::DoubleColon, 2),
+            [b':', b'=', ..] => (TokenKind::ColonEqual, 2),
+            [b':', ..] => (TokenKind::Colon, 1),
+            _ => return self.invalid_character_token(),
+        };
         let start = self.pos;
-        self.pos += 1;
+        self.pos += width;
         Token {
             kind,
             span: Span::new(start, self.pos),
@@ -390,12 +206,14 @@ impl<'a> Lexer<'a> {
 
     fn number_token(&mut self) -> Token {
         let start = self.pos;
-        while matches!(self.peek(), Some(ch) if ch.is_ascii_digit()) {
+        while self.peek_byte(0).is_some_and(|byte| byte.is_ascii_digit()) {
             self.pos += 1;
         }
-        if self.peek() == Some('.') && self.peek_next().is_some_and(|next| next.is_ascii_digit()) {
+        if self.peek_byte(0) == Some(b'.')
+            && self.peek_byte(1).is_some_and(|byte| byte.is_ascii_digit())
+        {
             self.pos += 1;
-            while matches!(self.peek(), Some(ch) if ch.is_ascii_digit()) {
+            while self.peek_byte(0).is_some_and(|byte| byte.is_ascii_digit()) {
                 self.pos += 1;
             }
             let literal = &self.input[start..self.pos];
@@ -434,7 +252,10 @@ impl<'a> Lexer<'a> {
     fn builtin_token(&mut self) -> Token {
         let start = self.pos;
         self.pos += 1;
-        while matches!(self.peek(), Some(ch) if ch.is_ascii_alphanumeric() || ch == '_') {
+        while self
+            .peek_byte(0)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
             self.pos += 1;
         }
         Token {
@@ -476,7 +297,10 @@ impl<'a> Lexer<'a> {
 
     fn ident_token(&mut self) -> Token {
         let start = self.pos;
-        while matches!(self.peek(), Some(ch) if ch.is_ascii_alphanumeric() || ch == '_') {
+        while self
+            .peek_byte(0)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
             self.pos += 1;
         }
         let kind = match &self.input[start..self.pos] {
@@ -505,6 +329,8 @@ impl<'a> Lexer<'a> {
             "return" => TokenKind::Return,
             "mut" => TokenKind::Mut,
             "not" => TokenKind::Not,
+            "and" => TokenKind::And,
+            "or" => TokenKind::Or,
             "true" => TokenKind::True,
             "false" => TokenKind::False,
             "bAnd" => TokenKind::BAnd,
@@ -523,12 +349,9 @@ impl<'a> Lexer<'a> {
     }
 
     fn skip_comment(&mut self) {
-        while let Some(ch) = self.peek() {
-            if ch == '\n' {
-                break;
-            }
-            self.pos += ch.len_utf8();
-        }
+        self.pos += self.input[self.pos..]
+            .find('\n')
+            .unwrap_or(self.input.len() - self.pos);
     }
 
     fn invalid_character_token(&mut self) -> Token {
@@ -539,7 +362,7 @@ impl<'a> Lexer<'a> {
                 span: Span::new(start, start),
             };
         };
-        self.pos += 1;
+        self.pos += ch.len_utf8();
         let span = Span::new(start, self.pos);
         self.diagnostics.push(Diagnostic::parse_error(
             format!("invalid character `{ch}`"),
@@ -555,11 +378,10 @@ impl<'a> Lexer<'a> {
         self.input.get(self.pos..)?.chars().next()
     }
 
-    fn peek_next(&self) -> Option<char> {
-        self.peek_n(1)
-    }
-
-    fn peek_n(&self, offset: usize) -> Option<char> {
-        self.input.get(self.pos..)?.chars().nth(offset)
+    fn peek_byte(&self, offset: usize) -> Option<u8> {
+        self.input.as_bytes().get(self.pos + offset).copied()
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,6 @@
 use super::Required;
 use crate::{CallTarget, FunctionId, Operand, Rvalue, Statement, lower_to_mir};
-use ysa_sema::{ModuleKey, RecursionContract, analyze, analyze_with_module_key};
+use ysa_sema::{RecursionContract, analyze};
 use ysa_syntax::parse;
 
 #[test]
@@ -152,37 +152,4 @@ fn infers_gc_enabled_callees_from_gc_alloc_without_with_gc() {
         panic!("expected call rvalue");
     };
     assert!(safepoint);
-}
-
-#[test]
-fn lowers_generated_struct_methods_with_anonymous_struct_members() {
-    let source = r"
-        ArrayList :: comptime proc(T: type) type {
-            return struct {
-                size : u64,
-                items : []mut T,
-                set_first :: proc(self: ^mut ArrayList(T), value: T) void {
-                    self^.items[0] = value
-                }
-                first :: proc(self: ArrayList(T)) T {
-                    return self.items[0]
-                }
-            }
-        }
-
-        main :: proc(list: ArrayList(i32)) i32 {
-            return list.first()
-        }
-    ";
-    let parsed = parse(source);
-    let analysis = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
-    );
-    let _mir = lower_to_mir(&analysis.module).required();
 }

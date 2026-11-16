@@ -505,6 +505,68 @@ fn assertion_requests(source: &str) -> RequestCollectionResult {
 }
 
 #[test]
+fn reused_comptime_body_keeps_per_call_effects_arguments_and_diagnostics() {
+    let source = "Make :: comptime proc(size: i32) type { @assert(size > 0, \"positive size\") return struct { value: i32 } }\nHolder :: struct { first: Make(1), second: Make(-1) }";
+    let result = assertion_requests(source);
+    let diagnostic = result
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.message.contains("positive size"))
+        .required();
+    assert_eq!(
+        diagnostic.source_path.as_deref(),
+        Some("assert-comptime.ysa")
+    );
+    assert!(diagnostic.message.contains("size = -1"), "{diagnostic:?}");
+    assert!(
+        diagnostic.message.contains("from assert-comptime.ysa:2:44"),
+        "{diagnostic:?}"
+    );
+    let span = diagnostic.span.required();
+    assert!(source[span.start..span.end].starts_with("@assert("));
+    assert_eq!(result.requests.len(), 1, "{:?}", result.requests);
+}
+
+#[test]
+fn direct_comptime_entry_uses_supplied_revision_and_generated_syntax() {
+    let original = parse("Check :: comptime proc() i32 { return 1 }");
+    let revised = parse("Check :: comptime proc() i32 { return 2 }");
+    let declared = build_declared_module(
+        &original.module,
+        standalone_source_module_id(),
+        ModuleKey::SourcePath("revised-comptime.ysa".into()),
+    );
+    let head = declared
+        .source_heads
+        .iter()
+        .find_map(|head| match head {
+            DeclHead::Proc(proc) => Some(proc.as_ref()),
+            _ => None,
+        })
+        .required();
+    for (module, expected) in [(&original.module, 1), (&revised.module, 2)] {
+        let syntax::ItemSyntax::Proc(proc_syntax) = &module.items[0] else {
+            panic!("expected direct entry syntax");
+        };
+        let result = evaluate_comptime_proc_with_modules(
+            ComptimeModuleInput {
+                module: &original.module,
+                declared: &declared,
+            },
+            &[],
+            proc_syntax,
+            head,
+            vec![],
+        );
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        assert_eq!(
+            result.value.as_ref().and_then(ComptimeValue::as_integer),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn comptime_assertion_capture_budget_includes_skipped_expressions() {
     for count in [64, 65] {
         let values = vec!["value"; count - 1].join(", ");
@@ -529,4 +591,28 @@ fn comptime_assertion_capture_budget_includes_skipped_expressions() {
             );
         }
     }
+}
+
+#[test]
+fn comptime_logical_operators_skip_the_undeciding_right_operand() {
+    let source = "stopped :: comptime proc() bool { @compileError(\"must not execute\") return true }\nChecked :: comptime proc(value: bool) type {\n    skipped := false and stopped()\n    @assert(not skipped)\n    @assert(value or stopped())\n    @assert(value and true)\n    return struct {}\n}\nHolder :: struct { item: Checked(true) }";
+    let result = assertion_requests(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+}
+
+#[test]
+fn comptime_logical_operator_reports_non_bool_operand() {
+    let source = "Checked :: comptime proc(value: i32) type {\n    @assert(value and true)\n    return struct {}\n}\nHolder :: struct { item: Checked(2) }";
+    let result = assertion_requests(source);
+    let diagnostic = result
+        .diagnostics
+        .iter()
+        .find(|diagnostic| {
+            diagnostic
+                .message
+                .contains("logical `and` requires `bool` operands, but the left operand")
+        })
+        .required();
+    let span = diagnostic.span.required();
+    assert_eq!(&source[span.start..span.end], "value and true");
 }

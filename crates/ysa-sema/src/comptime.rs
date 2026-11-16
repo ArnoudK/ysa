@@ -82,10 +82,7 @@ fn collect_comptime_call(
     span: Span,
     ctx: &mut ComptimeCollectionCtx<'_, '_>,
 ) {
-    let arg_displays = args
-        .iter()
-        .map(format_comptime_arg_syntax)
-        .collect::<Vec<_>>();
+    let arg_displays: Vec<_> = args.iter().map(format_comptime_arg_syntax).collect();
     let callee_display = callee.join(".");
     let requested_display = format!("{}({})", callee_display, arg_displays.join(", "));
     let Some(target) = resolve_comptime_proc(
@@ -148,6 +145,7 @@ fn collect_comptime_call(
         declared: target.declared,
         proc_syntax: target.proc_syntax,
         proc_head: target.proc_head,
+        lowered_body: &target.lowered_body,
         caller_module_key: ctx.current_declared.module_key.clone(),
         args: call_args,
         arg_type_syntaxes: vec![None; args.len()],
@@ -537,10 +535,13 @@ pub fn evaluate_comptime_proc_with_modules(
         &mut diagnostics,
     );
 
+    // Direct entries may contain generated syntax distinct from the environment's definition.
+    let lowered_body = std::sync::OnceLock::new();
     let call = ComptimeCall {
         declared: current.declared,
         proc_syntax,
         proc_head,
+        lowered_body: &lowered_body,
         caller_module_key: current.declared.module_key.clone(),
         arg_type_syntaxes: vec![None; args.len()],
         arg_displays: args.iter().map(display_comptime_value).collect(),

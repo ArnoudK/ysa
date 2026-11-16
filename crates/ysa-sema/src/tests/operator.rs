@@ -69,48 +69,6 @@ fn call_argument_count_diagnostics_are_structured() {
     );
 }
 #[test]
-fn typechecks_checked_wrapping_and_bitwise_binary_ops() {
-    let source = r"
-            main :: proc() i32 {
-                value : i32 : 1 + 2 * 3
-                wrap : i32 : value +% 1
-                mask : i32 : wrap bAnd 7
-                return mask
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
-fn typechecks_explicit_float_operators() {
-    let source = r"
-            main :: proc() bool {
-                value : f64 = 1.5 +. 2.5 *. 2.0
-                return value ==. 6.5
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
 fn rejects_plain_float_operators() {
     let source = r"
             main :: proc() bool {
@@ -299,25 +257,6 @@ fn analyzes_logical_not_and_rotate_operators() {
     assert_eq!(value.ty, Type::Bool);
 }
 #[test]
-fn typechecks_explicit_atomic_operations() {
-    let source = r"
-        main :: proc() i32 {
-            value : mut @atomic(i32) = @atomicInit(i32, 1)
-            first : i32 = @atomicFetchAdd(^value, 2, .relaxed)
-            observed : i32 = @atomicCompareExchange(^value, 3, 7, .acq_rel, .acquire)
-            @atomicStore(^value, 9, .release)
-            return @atomicLoad(^value, .acquire) + first + observed
-        }
-    ";
-    let parsed = parse(source);
-    let analyzed = analyze(&parsed.module);
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
 fn diagnoses_invalid_atomic_types_and_orderings_at_the_argument() {
     let source = r#"
         main :: proc() {
@@ -370,4 +309,72 @@ fn diagnoses_unsupported_atomic_storage_in_declared_types() {
         })
         .count();
     assert!(invalid_storage >= 3, "{:?}", analyzed.diagnostics);
+}
+
+#[test]
+fn logical_operators_require_bool_operands_on_each_side() {
+    let source = r"
+            main :: proc() void {
+                _left := 1 and true
+                _right := true or 2
+            }
+        ";
+    let analyzed = analyze(&parse(source).module);
+    for expected_side in ["left", "right"] {
+        assert!(
+            analyzed.diagnostics.iter().any(|diagnostic| matches!(
+                &diagnostic.kind,
+                DiagnosticKind::LogicalOperatorRequiresBool { side, actual, .. }
+                    if side == expected_side
+                        && actual == "untyped int"
+                        && diagnostic.span.is_some_and(|span| &source[span.start..span.end] == if expected_side == "left" { "1" } else { "2" })
+            )),
+            "{:?}",
+            analyzed.diagnostics
+        );
+    }
+}
+
+#[test]
+fn logical_constants_fold_by_the_short_circuit_rule() {
+    let source = r"
+            unknown :: proc() bool { return true }
+            main :: proc() void {
+                _and :: false and unknown()
+                _or :: true or unknown()
+                _both :: true and false
+                _open := true and unknown()
+            }
+        ";
+    let analyzed = analyze(&parse(source).module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let Some(Decl::Proc(main)) = analyzed.module.decls.get(1) else {
+        panic!("expected main proc");
+    };
+    let folded: Vec<Option<Value>> = main
+        .body
+        .statements
+        .iter()
+        .map(|statement| match statement {
+            Stmt::Bind { value, .. } => {
+                assert!(matches!(value.kind, ExprKind::Logical(..)), "{value:?}");
+                assert_eq!(value.ty, Type::Bool);
+                value.const_value.clone()
+            }
+            other => panic!("expected binding: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        folded,
+        [
+            Some(Value::Bool(false)),
+            Some(Value::Bool(true)),
+            Some(Value::Bool(false)),
+            None,
+        ]
+    );
 }

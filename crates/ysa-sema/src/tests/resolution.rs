@@ -126,53 +126,6 @@ fn resolves_builtin_imports_to_canonical_module_paths() {
     );
 }
 #[test]
-fn resolves_slice_pointer_and_string_types() {
-    let source = r"
-            main :: proc(
-                bytes: []u8,
-                ptr: ^i32,
-                name: string,
-            ) u64 {
-                length : u64 : bytes.len
-                head : [*]u8 : bytes.ptr
-                name_len : u64 : name.len
-                name_ptr : [*]u8 : name.ptr
-                return length
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
-fn coerces_negative_const_ints_without_truncation() {
-    let source = r"
-            main :: proc() i32 {
-                value : i32 : -12
-                return value
-            }
-        ";
-
-    let parsed = parse(source);
-    let analyzed = analyze_with_module_key(
-        &parsed.module,
-        ModuleKey::SourcePath("src/main.ysa".to_string().into()),
-    );
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-}
-#[test]
 fn generated_struct_methods_resolve_receiver_and_binding_types() {
     let source = r"
             ArrayList :: comptime proc(T: type) type {

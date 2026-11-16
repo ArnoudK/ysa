@@ -25,6 +25,12 @@ queries and invalidates only the affected results.
 Declaration discovery does not require every procedure body. Body analysis is
 demand-driven for diagnostics, IDE queries, specialization, and reachable MIR.
 
+An immutable module-context query builds declaration and aggregate tables once.
+Procedure-input queries select individual headers and syntax from the module.
+Structural result equality preserves unchanged body queries across source revisions.
+Syntax, analyzed procedures, and final MIR use shared immutable ownership.
+Reading a cached result does not copy its tree.
+
 Compile-time code emits structured registration requests. Elaboration gives
 each generated declaration a canonical identity and source provenance. Imported
 and generated declarations use the same semantic tables.
@@ -32,8 +38,26 @@ and generated declarations use the same semantic tables.
 The program graph resolves imports, generic specializations, entry points, and
 exports. MIR construction analyzes only reachable runtime procedures.
 
+MIR preparation separates shared layouts and call signatures from procedure bodies.
+The lowering context includes ordered function identities and transitive GC classification.
+Each procedure has a tracked lowering query with this context and its own input.
+Body edits can reuse other lowered procedures when these dependencies stay equal.
+Module assembly attaches the current source snapshots after reuse.
+Validation and optimization still operate on the complete assembled module.
+
 MIR validation runs before interpretation and LLVM lowering. Invalid MIR
 becomes a structured error with source information when a source span exists.
+
+MIR place traversal uses one exhaustive operand inventory for analysis and mutation.
+The optimizer marks dependencies from observable uses and removes unobserved assignments.
+Each referenced local activates all its removable definitions, including definitions in other blocks.
+This worklist avoids repeated scans through dead dependency chains and cycles.
+The optimizer preserves effects, checked operations, and projected memory accesses.
+Local compaction rewrites references in place and retains parameter indices.
+
+GC root liveness uses packed bit sets in one snapshot buffer.
+Assembly outputs kill definitions before the analysis adds input uses.
+Output-only assembly operands never evaluate their unused input placeholders.
 
 ## Crates
 
@@ -103,6 +127,10 @@ syntax without repeating substitution.
 Imported parser diagnostics remain part of header and body query results.
 The VM shares its iteration budget across nested loops and calls. A call-depth
 limit prevents recursive procedures from exhausting the host stack.
+Each immutable compile-time procedure definition lazily retains its lowered body.
+Calls share that body within one module environment and create separate argument frames.
+The cache does not retain evaluation results, assertions, or registration effects.
+New environments and directly supplied procedure syntax have separate caches.
 
 MIR lowering lives in `ysa-mir/src/lower/`.
 Input collection, constant operands, aggregate layouts, and GC inference have separate modules.
@@ -267,5 +295,6 @@ The workspace uses unit tests, discovered end-to-end cases, front-end fuzzing,
 MIR fuzzing, sanitizers, benchmark budgets, and repeated threaded-GC stress.
 Native validation runs on Linux x86_64 and AArch64.
 
+See [Compiler Benchmarks](compiler-benchmarks.md) for performance commands and measurements.
 See [LLVM Backend](llvm-backend.md) for native lowering. See
 [Getting Started](getting-started.md) for project commands.

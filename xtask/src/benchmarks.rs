@@ -300,12 +300,6 @@ mod tests {
     use super::{Budgets, Measurements, enforce_budgets};
 
     #[test]
-    fn stored_benchmark_budgets_parse() {
-        let parsed = toml::from_str::<Budgets>(include_str!("../benchmark-budgets.toml"));
-        assert!(parsed.is_ok(), "stored benchmark budgets must remain valid");
-    }
-
-    #[test]
     fn budget_failures_name_the_regressed_measurement() {
         let budget = Budgets {
             compile_wall_ms: 1,

@@ -98,6 +98,12 @@ pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
             format_comptime_arg_syntax(expr),
             format_comptime_arg_syntax(fallback)
         ),
+        syntax::ExprSyntax::Logical(lhs, op, rhs, _) => format!(
+            "{} {} {}",
+            format_comptime_arg_syntax(lhs),
+            op.keyword(),
+            format_comptime_arg_syntax(rhs)
+        ),
         syntax::ExprSyntax::Catch { expr, .. } => {
             format!("{} catch {{ ... }}", format_comptime_arg_syntax(expr))
         }

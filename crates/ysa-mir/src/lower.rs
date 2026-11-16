@@ -24,6 +24,7 @@ mod gc;
 mod gc_threads;
 mod helpers;
 mod inputs;
+mod logical;
 mod operands;
 mod patterns;
 mod payloads;
@@ -110,65 +111,139 @@ fn proc_ref_rvalue(
     })
 }
 
-/// Performs the MIR `lower_to_mir` operation.
+/// Shared lowering dependencies for a reachable program, without procedure bodies.
 ///
-/// # Errors
-///
-/// Returns a structured, source-associated error when semantic input cannot be represented in MIR.
-pub fn lower_to_mir(module: &SemanticModule) -> Result<MirModule, MirLowerError> {
-    lower_to_mir_with_imports(module, std::iter::empty())
+/// Equality includes layout, function ordering, runtime signatures, and transitive
+/// GC classification. A change to any of these invalidates lowered procedures.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MirLoweringContext {
+    source_path: Option<String>,
+    struct_info: StructLoweringTable,
+    function_ids: FunctionIds,
+    gc_enabled_procs: Vec<bool>,
+    runtime_proc_param_types: Vec<Arc<[Type]>>,
 }
 
-/// Performs the MIR `lower_to_mir_with_imports` operation.
+/// One immutable procedure and its export metadata, independent of other bodies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirProcedureInput {
+    /// Module containing this declaration.
+    pub module_id: ysa_sema::ModuleId,
+    /// The checked body, signature, identity, and source locations.
+    pub proc: Arc<ysa_sema::ProcDecl>,
+    /// Native export metadata for a procedure owned by the emitted module.
+    pub export: Option<ysa_sema::ExportDecl>,
+}
+
+impl MirLoweringContext {
+    /// Lowers one procedure against the complete program's shared dependencies.
+    ///
+    /// # Errors
+    /// Returns a located error when the procedure is absent from the context or
+    /// its semantic input cannot be represented in MIR.
+    pub fn lower_procedure(&self, input: &MirProcedureInput) -> Result<MirFunction, MirLowerError> {
+        lower_function_to_mir(
+            RuntimeProc {
+                module_id: input.module_id,
+                proc: &input.proc,
+                export: input.export.as_ref(),
+            },
+            self.source_path.as_deref(),
+            &self.struct_info,
+            &self.gc_enabled_procs,
+            &self.runtime_proc_param_types,
+            &self.function_ids,
+        )
+    }
+
+    /// Assembles functions in their original input order with the emitted module's assembly.
+    /// The caller validates and optimizes the complete module before exposing it.
+    #[must_use]
+    pub fn assemble_module(
+        &self,
+        functions: Vec<MirFunction>,
+        global_asm: &[ysa_sema::GlobalAsmLine],
+    ) -> MirModule {
+        MirModule {
+            source_path: self.source_path.clone(),
+            line_starts: vec![0],
+            structs: build_struct_shapes(&self.struct_info),
+            functions,
+            global_asm: global_asm
+                .iter()
+                .map(|line| crate::MirGlobalAsm {
+                    text: line.text.clone(),
+                    contract: line.contract,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Separates shared lowering dependencies from independently reusable bodies.
+///
+/// Inputs retain the complete reachable procedure order because MIR call targets
+/// use indices in that order. Imported assembly and exports are not emitted.
 ///
 /// # Errors
-///
-/// Returns a structured, source-associated error when any reachable procedure cannot be lowered.
-pub fn lower_to_mir_with_imports<'a>(
+/// Returns a located error for layouts or identifiers that MIR cannot represent.
+pub fn prepare_mir_lowering<'a>(
     module: &'a SemanticModule,
     imported_modules: impl IntoIterator<Item = &'a SemanticModule>,
-) -> Result<MirModule, MirLowerError> {
+) -> Result<(MirLoweringContext, Vec<MirProcedureInput>), MirLowerError> {
     let source_path = match &module.module_key {
         ysa_sema::ModuleKey::SourcePath(path) => Some(path.to_string()),
         _ => None,
     };
-    let imported_module_list: Vec<&SemanticModule> = imported_modules.into_iter().collect();
     let (struct_info, procs) = collect_mir_lowering_inputs(
-        std::iter::once(module).chain(imported_module_list.iter().copied()),
+        std::iter::once(module).chain(imported_modules),
         module.module_id,
     )?;
     let function_ids = collect_function_ids(&procs, source_path.as_deref())?;
     let gc_enabled_procs = collect_gc_enabled_procs(&procs, &function_ids);
     let runtime_proc_param_types = collect_runtime_proc_param_types(&procs);
-    let functions = procs
-        .iter()
-        .map(|proc| {
-            lower_function_to_mir(
-                *proc,
-                source_path.as_deref(),
-                &struct_info,
-                &gc_enabled_procs,
-                &runtime_proc_param_types,
-                &function_ids,
-            )
+    let inputs = procs
+        .into_iter()
+        .map(|proc| MirProcedureInput {
+            module_id: proc.module_id,
+            proc: Arc::clone(proc.proc),
+            export: proc.export.cloned(),
         })
+        .collect();
+    Ok((
+        MirLoweringContext {
+            source_path,
+            struct_info,
+            function_ids,
+            gc_enabled_procs,
+            runtime_proc_param_types,
+        },
+        inputs,
+    ))
+}
+
+/// Lowers a checked semantic module to MIR.
+///
+/// # Errors
+/// Returns a located error when semantic input cannot be represented in MIR.
+pub fn lower_to_mir(module: &SemanticModule) -> Result<MirModule, MirLowerError> {
+    lower_to_mir_with_imports(module, std::iter::empty())
+}
+
+/// Lowers the reachable program, emitting only the root module's assembly and exports.
+///
+/// # Errors
+/// Returns a located error when any reachable procedure cannot be lowered.
+pub fn lower_to_mir_with_imports<'a>(
+    module: &'a SemanticModule,
+    imported_modules: impl IntoIterator<Item = &'a SemanticModule>,
+) -> Result<MirModule, MirLowerError> {
+    let (context, inputs) = prepare_mir_lowering(module, imported_modules)?;
+    let functions = inputs
+        .iter()
+        .map(|input| context.lower_procedure(input))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(MirModule {
-        source_path,
-        line_starts: vec![0],
-        structs: build_struct_shapes(struct_info),
-        functions,
-        // Each source module is emitted as its own object. Copying imported
-        // assembly here would define the same symbols in every object.
-        global_asm: module
-            .global_asm
-            .iter()
-            .map(|line| crate::MirGlobalAsm {
-                text: line.text.clone(),
-                contract: line.contract,
-            })
-            .collect(),
-    })
+    Ok(context.assemble_module(functions, &module.global_asm))
 }
 
 fn lower_function_to_mir(
@@ -176,7 +251,7 @@ fn lower_function_to_mir(
     source_path: Option<&str>,
     struct_info: &StructLoweringTable,
     gc_enabled_procs: &[bool],
-    runtime_proc_param_types: &[Vec<&Type>],
+    runtime_proc_param_types: &[Arc<[Type]>],
     function_ids: &FunctionIds,
 ) -> Result<MirFunction, MirLowerError> {
     let RuntimeProc {

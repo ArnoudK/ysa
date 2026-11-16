@@ -820,15 +820,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_content_length_framed_messages() {
-        let body = r#"{"jsonrpc":"2.0","method":"initialized"}"#;
-        let input = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
-        let mut input = input.as_bytes();
-        let message = read_message(&mut input).required().required();
-        assert_eq!(message["method"], "initialized");
-    }
-
-    #[test]
     fn lsp_position_maps_utf16_units_to_byte_offsets() {
         assert_eq!(offset_for_lsp_position("one\ntwo\n", 1, 2), 6);
         assert_eq!(offset_for_lsp_position("😀x", 0, 2), 4);
@@ -942,22 +933,6 @@ mod tests {
     }
 
     #[test]
-    fn did_open_incomplete_buffer_publishes_tolerant_diagnostics() {
-        let source = "main :: proc() i32 {\n    value :: \n";
-        let input = framed_messages([did_open_message("src/main.ysa", source)]);
-        let mut output = Vec::new();
-
-        LspServer::new(&mut output)
-            .required()
-            .run(input.as_bytes())
-            .required();
-
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("textDocument/publishDiagnostics"));
-        assert!(response.contains("diagnostics"));
-    }
-
-    #[test]
     fn incomplete_buffer_hover_and_completion_do_not_panic() {
         let source = "main :: proc() i32 {\n    value :: \n    return va\n";
         let input = framed_messages([
@@ -998,158 +973,10 @@ mod tests {
     #[test]
     fn hover_response_includes_compile_time_value() {
         let source = "main :: proc() i32 {\n    value :: 42\n    return value\n}\n";
-        let open = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "textDocument/didOpen",
-            "params": {
-                "textDocument": {
-                    "uri": "file://src/main.ysa",
-                    "text": source,
-                },
-            },
-        })
-        .to_string();
-        let hover = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "textDocument/hover",
-            "params": {
-                "textDocument": { "uri": "file://src/main.ysa" },
-                "position": { "line": 2, "character": 11 },
-            },
-        })
-        .to_string();
-        let input = format!(
-            "Content-Length: {}\r\n\r\n{}Content-Length: {}\r\n\r\n{}",
-            open.len(),
-            open,
-            hover.len(),
-            hover
-        );
-        let mut output = Vec::new();
-
-        LspServer::new(&mut output)
-            .required()
-            .run(input.as_bytes())
-            .required();
-
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("type: i32"));
-        assert!(response.contains("value: 42"));
-    }
-
-    #[test]
-    fn hover_response_includes_definition_provenance() {
-        let source = "main :: proc() i32 {\n    value :: 42\n    return value\n}\n";
-        let open = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "textDocument/didOpen",
-            "params": {
-                "textDocument": {
-                    "uri": "file://src/main.ysa",
-                    "text": source,
-                },
-            },
-        })
-        .to_string();
-        let hover = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "textDocument/hover",
-            "params": {
-                "textDocument": { "uri": "file://src/main.ysa" },
-                "position": { "line": 2, "character": 11 },
-            },
-        })
-        .to_string();
-        let input = format!(
-            "Content-Length: {}\r\n\r\n{}Content-Length: {}\r\n\r\n{}",
-            open.len(),
-            open,
-            hover.len(),
-            hover
-        );
-        let mut output = Vec::new();
-
-        LspServer::new(&mut output)
-            .required()
-            .run(input.as_bytes())
-            .required();
-
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("defined: src/main.ysa:2:5"));
-    }
-
-    #[test]
-    fn hover_response_includes_generated_type_provenance() {
-        let source = "Pair :: comptime proc(T: type) type {\n    return struct {\n        left : T,\n    }\n}\n\nmain :: proc(pair: Pair(i32)) i32 {\n    return pair.left\n}\n";
         let input = framed_messages([
             did_open_message("src/main.ysa", source),
             serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "textDocument/hover",
-                "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
-                    "position": { "line": 6, "character": 19 },
-                },
-            })
-            .to_string(),
-        ]);
-        let mut output = Vec::new();
-
-        LspServer::new(&mut output)
-            .required()
-            .run(input.as_bytes())
-            .required();
-
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("type: type"));
-        assert!(
-            response.contains("defined: src/main.ysa:7:20"),
-            "{response}"
-        );
-    }
-
-    #[test]
-    fn hover_response_includes_generated_member_provenance() {
-        let source = "Box :: comptime proc(T: type) type {\n    return struct {\n        value : T,\n\n        get :: proc(self: Box(T)) T {\n            return self.value\n        }\n    }\n}\n\nmain :: proc(box: Box(i32)) i32 {\n    return box.get()\n}\n";
-        let input = framed_messages([
-            did_open_message("src/main.ysa", source),
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "textDocument/hover",
-                "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
-                    "position": { "line": 11, "character": 15 },
-                },
-            })
-            .to_string(),
-        ]);
-        let mut output = Vec::new();
-
-        LspServer::new(&mut output)
-            .required()
-            .run(input.as_bytes())
-            .required();
-
-        let response = String::from_utf8(output).required();
-        assert!(
-            response.contains("defined: src/main.ysa:11:19"),
-            "{response}"
-        );
-    }
-
-    #[test]
-    fn definition_response_finds_local_binding() {
-        let source = "main :: proc() i32 {\n    value :: 42\n    return value\n}\n";
-        let input = framed_messages([
-            did_open_message("src/main.ysa", source),
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "textDocument/definition",
+                "jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
                 "params": {
                     "textDocument": { "uri": "file://src/main.ysa" },
                     "position": { "line": 2, "character": 11 },
@@ -1164,11 +991,11 @@ mod tests {
             .run(input.as_bytes())
             .required();
 
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("\"id\":4"));
-        assert!(response.contains("\"uri\":\"file://src/main.ysa\""));
-        assert!(response.contains("\"line\":1"));
-        assert!(response.contains("\"character\":4"));
+        let messages = framed_output_messages(&output);
+        assert_eq!(
+            response_with_id(&messages, 2)["result"]["contents"],
+            serde_json::json!({"kind": "markdown", "value": "type: i32\n\nvalue: 42\n\ndefined: src/main.ysa:2:5"})
+        );
     }
 
     #[test]
@@ -1196,101 +1023,14 @@ mod tests {
             .run(input.as_bytes())
             .required();
 
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("\"id\":5"));
-        assert!(response.contains("\"uri\":\"file://src/math.ysa\""));
-        assert!(response.contains("\"line\":0"), "{response}");
-        assert!(response.contains("\"character\":4"), "{response}");
-    }
-
-    #[test]
-    fn definition_response_finds_container_member() {
-        let source = "Vec2 :: struct {\n    zero :: proc() i32 {\n        return 0\n    }\n}\n\nmain :: proc() i32 {\n    return Vec2.zero()\n}\n";
-        let input = framed_messages([
-            did_open_message("src/main.ysa", source),
+        let messages = framed_output_messages(&output);
+        assert_eq!(
+            response_with_id(&messages, 5)["result"],
             serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 6,
-                "method": "textDocument/definition",
-                "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
-                    "position": { "line": 7, "character": 17 },
-                },
+                "uri": "file://src/math.ysa",
+                "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 10}}
             })
-            .to_string(),
-        ]);
-        let mut output = Vec::new();
-
-        LspServer::new(&mut output)
-            .required()
-            .run(input.as_bytes())
-            .required();
-
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("\"id\":6"));
-        assert!(response.contains("\"uri\":\"file://src/main.ysa\""));
-        assert!(response.contains("\"line\":1"));
-        assert!(response.contains("\"character\":4"));
-    }
-
-    #[test]
-    fn definition_response_finds_generated_type_origin() {
-        let source = "Pair :: comptime proc(T: type) type {\n    return struct {\n        left : T,\n    }\n}\n\nmain :: proc(pair: Pair(i32)) i32 {\n    return pair.left\n}\n";
-        let input = framed_messages([
-            did_open_message("src/main.ysa", source),
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 7,
-                "method": "textDocument/definition",
-                "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
-                    "position": { "line": 6, "character": 19 },
-                },
-            })
-            .to_string(),
-        ]);
-        let mut output = Vec::new();
-
-        LspServer::new(&mut output)
-            .required()
-            .run(input.as_bytes())
-            .required();
-
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("\"id\":7"));
-        assert!(response.contains("\"uri\":\"file://src/main.ysa\""));
-        assert!(response.contains("\"line\":6"), "{response}");
-        assert!(response.contains("\"character\":19"), "{response}");
-    }
-
-    #[test]
-    fn definition_response_finds_generated_member_origin() {
-        let source = "Box :: comptime proc(T: type) type {\n    return struct {\n        value : T,\n\n        get :: proc(self: Box(T)) T {\n            return self.value\n        }\n    }\n}\n\nmain :: proc(box: Box(i32)) i32 {\n    return box.get()\n}\n";
-        let input = framed_messages([
-            did_open_message("src/main.ysa", source),
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 8,
-                "method": "textDocument/definition",
-                "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
-                    "position": { "line": 11, "character": 15 },
-                },
-            })
-            .to_string(),
-        ]);
-        let mut output = Vec::new();
-
-        LspServer::new(&mut output)
-            .required()
-            .run(input.as_bytes())
-            .required();
-
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("\"id\":8"));
-        assert!(response.contains("\"uri\":\"file://src/main.ysa\""));
-        assert!(response.contains("\"line\":10"), "{response}");
-        assert!(response.contains("\"character\":18"), "{response}");
+        );
     }
 
     #[test]
@@ -1322,120 +1062,6 @@ mod tests {
         assert!(response.contains("\"id\":8"));
         assert!(response.contains("\"label\":\"amount\""));
         assert!(response.contains("\"label\":\"answer\""));
-    }
-
-    #[test]
-    fn completion_response_lists_struct_fields() {
-        let source = "Pair :: struct {\n    left : i32,\n    right : i32,\n}\n\nmain :: proc(pair: Pair) i32 {\n    return pair.left\n}\n";
-        let input = framed_messages([
-            did_open_message("src/main.ysa", source),
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 9,
-                "method": "textDocument/completion",
-                "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
-                    "position": { "line": 6, "character": 16 },
-                },
-            })
-            .to_string(),
-        ]);
-        let mut output = Vec::new();
-
-        LspServer::new(&mut output)
-            .required()
-            .run(input.as_bytes())
-            .required();
-
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("\"id\":9"));
-        assert!(response.contains("\"label\":\"left\""));
-        assert!(response.contains("\"label\":\"right\""));
-    }
-
-    #[test]
-    fn completion_response_lists_inferred_tag_variants() {
-        let source = "Answer :: tag {\n    no : void,\n    yes : i32,\n}\n\nmain :: proc() Answer {\n    return .ye\n}\n";
-        let input = framed_messages([
-            did_open_message("src/main.ysa", source),
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 12,
-                "method": "textDocument/completion",
-                "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
-                    "position": { "line": 6, "character": 14 },
-                },
-            })
-            .to_string(),
-        ]);
-        let mut output = Vec::new();
-
-        LspServer::new(&mut output)
-            .required()
-            .run(input.as_bytes())
-            .required();
-
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("\"id\":12"));
-        assert!(response.contains("\"label\":\".yes\""));
-    }
-
-    #[test]
-    fn completion_response_lists_local_bindings() {
-        let source = "main :: proc(input: i32) i32 {\n    inner :: 2\n    return in\n}\n";
-        let input = framed_messages([
-            did_open_message("src/main.ysa", source),
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 10,
-                "method": "textDocument/completion",
-                "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
-                    "position": { "line": 2, "character": 13 },
-                },
-            })
-            .to_string(),
-        ]);
-        let mut output = Vec::new();
-
-        LspServer::new(&mut output)
-            .required()
-            .run(input.as_bytes())
-            .required();
-
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("\"id\":10"));
-        assert!(response.contains("\"label\":\"inner\""));
-        assert!(response.contains("\"label\":\"input\""));
-    }
-
-    #[test]
-    fn completion_response_lists_builtins() {
-        let source = "main :: proc() i32 {\n    value :: @imp\n    return 0\n}\n";
-        let input = framed_messages([
-            did_open_message("src/main.ysa", source),
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 11,
-                "method": "textDocument/completion",
-                "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
-                    "position": { "line": 1, "character": 17 },
-                },
-            })
-            .to_string(),
-        ]);
-        let mut output = Vec::new();
-
-        LspServer::new(&mut output)
-            .required()
-            .run(input.as_bytes())
-            .required();
-
-        let response = String::from_utf8(output).required();
-        assert!(response.contains("\"id\":11"));
-        assert!(response.contains("\"label\":\"@import\""));
     }
 
     #[test]

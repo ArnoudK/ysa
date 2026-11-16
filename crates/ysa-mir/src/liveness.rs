@@ -1,34 +1,50 @@
-use crate::{
-    MirAsmDirection, MirFunction, Operand, Place, PlaceIndex, Projection, Rvalue, Statement,
-    Terminator,
-};
+use std::ops::Range;
 
-/// Dense live-local sets at each executable point in one MIR function.
+use crate::{LocalId, MirFunction, Statement, Terminator};
+
+/// A borrowed packed set of locals live at one executable point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveLocals<'a>(&'a [u64]);
+
+impl LiveLocals<'_> {
+    /// Reports whether a local index is live. Out-of-range indices are absent.
+    #[must_use]
+    pub fn contains(self, local: usize) -> bool {
+        self.0
+            .get(local / 64)
+            .is_some_and(|word| word & (1 << (local % 64)) != 0)
+    }
+}
+
+/// Packed live-local sets at each executable point in one MIR function.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionLiveness {
-    statement_entries: Vec<Vec<Vec<bool>>>,
-    terminator_entries: Vec<Vec<bool>>,
+    block_statements: Vec<Range<usize>>,
+    entries: Vec<u64>,
+    words_per_entry: usize,
 }
 
 impl FunctionLiveness {
-    /// Computes backward local liveness to a fixed point over the function CFG.
+    /// Computes backward local liveness to a fixed point over validated MIR.
     #[must_use]
     pub fn analyze(function: &MirFunction) -> Self {
-        let local_count = function.locals.len();
-        let mut block_entries = vec![vec![false; local_count]; function.blocks.len()];
-
+        let words = function.locals.len().div_ceil(64);
+        let mut block_entries = vec![0; function.blocks.len() * words];
+        let mut live = vec![0; words];
         loop {
             let mut changed = false;
             for block in function.blocks.iter().rev() {
-                let mut live =
-                    terminator_successor_liveness(&block.terminator, &block_entries, local_count);
-                mark_terminator_uses(&block.terminator, &mut live);
+                successor_liveness(&block.terminator, &block_entries, &mut live);
+                block
+                    .terminator
+                    .visit_locals(|local| set_live(&mut live, local, true));
                 for statement in block.statements.iter().rev() {
                     transfer_statement(statement, &mut live);
                 }
-                let entry = &mut block_entries[block.id.0 as usize];
+                let start = block.id.0 as usize * words;
+                let entry = &mut block_entries[start..start + words];
                 if *entry != live {
-                    *entry = live;
+                    entry.copy_from_slice(&live);
                     changed = true;
                 }
             }
@@ -37,268 +53,112 @@ impl FunctionLiveness {
             }
         }
 
-        let mut statement_entries = Vec::with_capacity(function.blocks.len());
-        let mut terminator_entries = Vec::with_capacity(function.blocks.len());
-        for block in &function.blocks {
-            let mut live =
-                terminator_successor_liveness(&block.terminator, &block_entries, local_count);
-            mark_terminator_uses(&block.terminator, &mut live);
-            terminator_entries.push(live.clone());
-            let mut entries = vec![vec![false; local_count]; block.statements.len()];
+        let mut point_count = 0;
+        let block_statements: Vec<_> = function
+            .blocks
+            .iter()
+            .map(|block| {
+                let start = point_count;
+                point_count += block.statements.len() + 1;
+                start..point_count - 1
+            })
+            .collect();
+        // One allocation holds all statement and terminator snapshots. Each
+        // local costs one bit rather than one byte at every executable point.
+        let mut entries = vec![0; point_count * words];
+        for (block, range) in function.blocks.iter().zip(&block_statements) {
+            successor_liveness(&block.terminator, &block_entries, &mut live);
+            block
+                .terminator
+                .visit_locals(|local| set_live(&mut live, local, true));
+            entries[range.end * words..(range.end + 1) * words].copy_from_slice(&live);
             for (index, statement) in block.statements.iter().enumerate().rev() {
                 transfer_statement(statement, &mut live);
-                entries[index].clone_from(&live);
+                let start = (range.start + index) * words;
+                entries[start..start + words].copy_from_slice(&live);
             }
-            statement_entries.push(entries);
         }
-
         Self {
-            statement_entries,
-            terminator_entries,
+            block_statements,
+            entries,
+            words_per_entry: words,
         }
     }
 
-    /// Returns locals live before a statement.
+    /// Returns locals live before a statement, or `None` for an invalid point.
     #[must_use]
-    pub fn before_statement(&self, block: usize, statement: usize) -> Option<&[bool]> {
-        self.statement_entries
-            .get(block)?
-            .get(statement)
-            .map(Vec::as_slice)
+    pub fn before_statement(&self, block: usize, statement: usize) -> Option<LiveLocals<'_>> {
+        let range = self.block_statements.get(block)?;
+        (statement < range.len()).then(|| self.entry(range.start + statement))
     }
 
-    /// Returns locals live before a block terminator.
+    /// Returns locals live before a block terminator, or `None` for an invalid block.
     #[must_use]
-    pub fn before_terminator(&self, block: usize) -> Option<&[bool]> {
-        self.terminator_entries.get(block).map(Vec::as_slice)
+    pub fn before_terminator(&self, block: usize) -> Option<LiveLocals<'_>> {
+        Some(self.entry(self.block_statements.get(block)?.end))
+    }
+
+    fn entry(&self, point: usize) -> LiveLocals<'_> {
+        let start = point * self.words_per_entry;
+        LiveLocals(&self.entries[start..start + self.words_per_entry])
     }
 }
 
-fn terminator_successor_liveness(
-    terminator: &Terminator,
-    block_entries: &[Vec<bool>],
-    local_count: usize,
-) -> Vec<bool> {
-    let mut live = vec![false; local_count];
+fn successor_liveness(terminator: &Terminator, entries: &[u64], live: &mut [u64]) {
+    live.fill(0);
+    let mut union = |target: crate::BasicBlockId| {
+        let words = live.len();
+        let start = target.0 as usize * words;
+        for (target, source) in live.iter_mut().zip(&entries[start..start + words]) {
+            *target |= *source;
+        }
+    };
     match terminator {
         Terminator::Unreachable { .. } | Terminator::Return { .. } => {}
-        Terminator::Goto { target } => union(&mut live, &block_entries[target.0 as usize]),
+        Terminator::Goto { target } => union(*target),
         Terminator::Switch {
             arms, otherwise, ..
         } => {
             for (_, target) in arms {
-                union(&mut live, &block_entries[target.0 as usize]);
+                union(*target);
             }
             if let Some(target) = otherwise {
-                union(&mut live, &block_entries[target.0 as usize]);
+                union(*target);
             }
         }
     }
-    live
 }
 
-fn transfer_statement(statement: &Statement, live: &mut [bool]) {
+fn transfer_statement(statement: &Statement, live: &mut [u64]) {
     match statement {
-        Statement::Assign { target, value, .. } => {
-            if target.projections.is_empty() {
-                set_live(live, target.local, false);
-            } else {
-                mark_place(target, live);
-            }
-            mark_rvalue_uses(value, live);
+        Statement::Assign { target, .. } if target.projections.is_empty() => {
+            set_live(live, target.local, false);
         }
-        Statement::Eval { value, .. } => mark_rvalue_uses(value, live),
         Statement::Asm { operands, .. } => {
+            // All outputs are simultaneous: kill them before adding input uses.
             for operand in operands {
-                if let Some(place) = &operand.place {
-                    if place.projections.is_empty() {
-                        set_live(live, place.local, false);
-                    } else {
-                        mark_place(place, live);
-                    }
-                }
-                if !matches!(operand.direction, MirAsmDirection::Out) {
-                    mark_operand(&operand.value, live);
+                if operand.direction != crate::MirAsmDirection::In
+                    && let Some(place) = &operand.place
+                    && place.projections.is_empty()
+                {
+                    set_live(live, place.local, false);
                 }
             }
         }
+        Statement::Assign { .. } | Statement::Eval { .. } => {}
+    }
+    statement.visit_local_uses(|local| set_live(live, local, true));
+}
+
+fn set_live(live: &mut [u64], local: LocalId, value: bool) {
+    let index = local.0 as usize;
+    let mask = 1 << (index % 64);
+    if value {
+        live[index / 64] |= mask;
+    } else {
+        live[index / 64] &= !mask;
     }
 }
 
-fn mark_terminator_uses(terminator: &Terminator, live: &mut [bool]) {
-    match terminator {
-        Terminator::Return { value, .. } => {
-            if let Some(value) = value {
-                mark_operand(value, live);
-            }
-        }
-        Terminator::Unreachable { .. } | Terminator::Goto { .. } => {}
-        Terminator::Switch { discr, .. } => mark_operand(discr, live),
-    }
-}
-
-fn mark_volatile_store_uses(value: &Rvalue, live: &mut [bool]) {
-    let Rvalue::VolatileStore { pointer, value, .. } = value else {
-        return;
-    };
-    mark_operand(pointer, live);
-    mark_operand(value, live);
-}
-
-fn mark_memory_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
-    match value {
-        Rvalue::MemCopy {
-            dst, src, count, ..
-        } => {
-            mark_operand(dst, live);
-            mark_operand(src, live);
-            if let Some(count) = count {
-                mark_operand(count, live);
-            }
-        }
-        Rvalue::MemSet { dst, value, .. } => {
-            mark_operand(dst, live);
-            mark_operand(value, live);
-        }
-        _ => {}
-    }
-}
-
-fn mark_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
-    match value {
-        Rvalue::Assert {
-            condition, info, ..
-        } => {
-            mark_operand(condition, live);
-            for capture in &info.captures {
-                mark_operand(&capture.snapshot, live);
-            }
-        }
-        Rvalue::Use { operand, .. }
-        | Rvalue::ArraySplat { value: operand, .. }
-        | Rvalue::AtomicInit { value: operand, .. }
-        | Rvalue::AtomicLoad {
-            pointer: operand, ..
-        }
-        | Rvalue::VolatileLoad {
-            pointer: operand, ..
-        }
-        | Rvalue::Cast { value: operand, .. }
-        | Rvalue::Not { operand, .. }
-        | Rvalue::Closure {
-            environment: operand,
-            ..
-        }
-        | Rvalue::ProtocolObject {
-            object: operand, ..
-        } => mark_operand(operand, live),
-        Rvalue::Binary { lhs, rhs, .. } | Rvalue::Compare { lhs, rhs, .. } => {
-            mark_operand(lhs, live);
-            mark_operand(rhs, live);
-        }
-        Rvalue::GcSpawn { gc, arg, out, .. } => {
-            mark_operand(gc, live);
-            mark_operand(arg, live);
-            mark_operand(out, live);
-        }
-        Rvalue::GcJoin { gc, handle, .. } => {
-            mark_operand(gc, live);
-            mark_operand(handle, live);
-        }
-        Rvalue::AtomicStore { .. }
-        | Rvalue::AtomicRmw { .. }
-        | Rvalue::AtomicCompareExchange { .. } => mark_atomic_rvalue_uses(value, live),
-        Rvalue::VolatileStore { .. } => mark_volatile_store_uses(value, live),
-        Rvalue::AggregateStruct { fields, .. } => {
-            for field in fields {
-                mark_operand(field, live);
-            }
-        }
-        Rvalue::Variant { payload, .. } => {
-            if let Some(payload) = payload {
-                mark_operand(payload, live);
-            }
-        }
-        Rvalue::AddressOf { place, .. } => mark_place(place, live),
-        Rvalue::TypeTrace { .. } | Rvalue::GcEnable { .. } | Rvalue::InitGc { .. } => {}
-        Rvalue::MemCopy { .. } | Rvalue::MemSet { .. } => mark_memory_rvalue_uses(value, live),
-        Rvalue::SliceIndex { slice, index, .. } => {
-            mark_operand(slice, live);
-            mark_operand(index, live);
-        }
-        Rvalue::SliceFromPtr { ptr, len, .. } => {
-            mark_operand(ptr, live);
-            mark_operand(len, live);
-        }
-        Rvalue::SliceRange {
-            slice, start, end, ..
-        } => {
-            mark_operand(slice, live);
-            mark_operand(start, live);
-            if let Some(end) = end {
-                mark_operand(end, live);
-            }
-        }
-        Rvalue::Call { args, .. } => mark_call_operands(None, args, live),
-        Rvalue::CallPtr { callee, args, .. } => mark_call_operands(Some(callee), args, live),
-        Rvalue::ProtocolCall { object, args, .. } => {
-            mark_call_operands(Some(object), args, live);
-        }
-    }
-}
-
-fn mark_call_operands(receiver: Option<&Operand>, args: &[Operand], live: &mut [bool]) {
-    if let Some(receiver) = receiver {
-        mark_operand(receiver, live);
-    }
-    for argument in args {
-        mark_operand(argument, live);
-    }
-}
-
-fn mark_atomic_rvalue_uses(value: &Rvalue, live: &mut [bool]) {
-    match value {
-        Rvalue::AtomicStore { pointer, value, .. } | Rvalue::AtomicRmw { pointer, value, .. } => {
-            mark_operand(pointer, live);
-            mark_operand(value, live);
-        }
-        Rvalue::AtomicCompareExchange {
-            pointer,
-            expected,
-            desired,
-            ..
-        } => {
-            mark_operand(pointer, live);
-            mark_operand(expected, live);
-            mark_operand(desired, live);
-        }
-        _ => {}
-    }
-}
-
-fn mark_operand(operand: &Operand, live: &mut [bool]) {
-    if let Operand::Copy(place) = operand {
-        mark_place(place, live);
-    }
-}
-
-fn mark_place(place: &Place, live: &mut [bool]) {
-    set_live(live, place.local, true);
-    for projection in &place.projections {
-        if let Projection::Index(PlaceIndex::Local(local)) = projection {
-            set_live(live, *local, true);
-        }
-    }
-}
-
-fn set_live(live: &mut [bool], local: crate::LocalId, value: bool) {
-    if let Some(slot) = live.get_mut(local.0 as usize) {
-        *slot = value;
-    }
-}
-
-fn union(target: &mut [bool], source: &[bool]) {
-    for (target, source) in target.iter_mut().zip(source) {
-        *target |= *source;
-    }
-}
+#[cfg(test)]
+mod tests;
