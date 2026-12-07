@@ -4,7 +4,8 @@ use std::sync::Arc;
 use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax::{ItemSyntax, ParseResult, ProcSyntax};
 
-pub(super) fn select(parsed: &mut ParseResult, name: &str) {
+pub(super) fn select(parsed: &ParseResult, name: &str) -> ParseResult {
+    let mut parsed = parsed.clone();
     let mut found = false;
     Arc::make_mut(&mut parsed.module).items.retain_mut(|item| {
         let ItemSyntax::Test(test) = item else {
@@ -40,16 +41,28 @@ pub(super) fn select(parsed: &mut ParseResult, name: &str) {
             Some(Span::new(0, 0)),
         ));
     }
+    parsed
 }
 
-use crate::{Database, SourceId};
-use salsa::Setter;
+use crate::{Database, SourceId, SourceProgram};
 
 impl Database {
     /// Selects one declaration test as the executable entry without changing source spans.
     pub fn set_test_entry(&mut self, source_id: SourceId, name: String) {
-        let source = self.lookup_source(source_id);
-        source.set_test_entry(self).to(Some(name));
+        self.select_unit(source_id, Some(name));
+    }
+
+    /// Restores the plain module as the source's compilation unit.
+    pub fn clear_test_entry(&mut self, source_id: SourceId) {
+        self.select_unit(source_id, None);
+    }
+
+    /// Points `source_id` at the interned unit for `test_entry`. Units are
+    /// interned, so returning to an earlier selection reuses its query results.
+    fn select_unit(&mut self, source_id: SourceId, test_entry: Option<String>) {
+        let input = self.lookup_source(source_id).input(self);
+        let unit = SourceProgram::new(self, input, test_entry);
+        self.source_programs.replace(source_id, unit);
     }
 
     /// Returns the selected test declaration, which is part of the compilation identity.

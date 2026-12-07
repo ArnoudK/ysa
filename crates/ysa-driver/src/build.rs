@@ -11,12 +11,13 @@ use ysa_sema::BuiltinRuntime;
 use ysa_target::Target;
 
 use crate::{
-    compile::compile_path_source_with_target,
+    compile::{RootSource, compile_root, new_database},
     config::{
         merge_link_options, merge_llvm_options, merge_toolchain_options,
-        resolve_llvm_target_options, resolve_project_if_present, target_config_key,
+        resolve_llvm_target_options, target_config_key,
     },
     entry::build_entry_shim,
+    input::{BuildInput, IntoBuildInput},
     native_link::{
         NativeExecutableLink, NativeLinkInputs, archive_static_library,
         build_alloc_runtime_for_output, collect_link_directives, collect_native_link_inputs,
@@ -24,7 +25,8 @@ use crate::{
         link_relocatable_object, link_shared_library,
     },
     native_validation::{
-        persist_backend_failure, validate_native_c_extern_signatures, validated_mir,
+        backend_failure_source, persist_backend_failure, validate_native_c_extern_signatures,
+        validated_mir,
     },
     object_cache::{
         native_build_cache_key, native_object_cache_dir, publish_cached_object, stable_hash_bytes,
@@ -49,10 +51,11 @@ use link_policy::{
 /// # Errors
 ///
 /// Returns an error when project configuration is invalid or the host target is unsupported.
-pub fn build_defaults_for_input(input_path: &str) -> Result<NativeBuildDefaults, NativeBuildError> {
-    let project = resolve_project_if_present(Path::new(input_path))?;
-    let build = project
-        .as_ref()
+pub fn build_defaults_for_input(
+    input: &BuildInput,
+) -> Result<NativeBuildDefaults, NativeBuildError> {
+    let build = input
+        .project()
         .map(|project| &project.build)
         .cloned()
         .unwrap_or_default();
@@ -87,10 +90,10 @@ pub fn build_defaults_for_input(input_path: &str) -> Result<NativeBuildDefaults,
 /// Returns an error for invalid configuration, source diagnostics, unsupported native ABI
 /// constructs, backend failures, I/O failures, or linker failures.
 pub fn build_native_executable(
-    input_path: &str,
+    input: impl IntoBuildInput,
     options: &NativeBuildOptions,
 ) -> Result<NativeBuildArtifact, NativeBuildError> {
-    build_native_executable_impl(input_path, None, options)
+    build_native_executable_impl(&input.into_build_input()?, RootSource::File, options)
 }
 
 /// Builds one declaration test from the original root source file.
@@ -100,17 +103,24 @@ pub fn build_native_executable(
 ///
 /// Returns the same structured failures as [`build_native_executable`].
 pub fn build_native_test_executable(
-    input_path: &str,
+    input: impl IntoBuildInput,
     source: &str,
     test_name: &str,
     options: &NativeBuildOptions,
 ) -> Result<NativeBuildArtifact, NativeBuildError> {
-    build_native_executable_impl(input_path, Some((source, test_name)), options)
+    build_native_executable_impl(
+        &input.into_build_input()?,
+        RootSource::Test {
+            text: source,
+            name: test_name,
+        },
+        options,
+    )
 }
 
 fn build_native_executable_impl(
-    input_path: &str,
-    root_source: Option<(&str, &str)>,
+    input: &BuildInput,
+    root_source: RootSource<'_>,
     options: &NativeBuildOptions,
 ) -> Result<NativeBuildArtifact, NativeBuildError> {
     let PreparedNativeModules {
@@ -119,7 +129,7 @@ fn build_native_executable_impl(
         toolchain,
         link_inputs,
         link,
-    } = prepare_native_modules(input_path, root_source, options)?;
+    } = prepare_native_modules(input, root_source, options)?;
     let main_mir = output.mir.as_ref().ok_or_else(|| {
         NativeBuildError::Unsupported(
             "compilation completed without diagnostics but produced no MIR".to_string(),
@@ -131,7 +141,7 @@ fn build_native_executable_impl(
 
     let mut executable_path = match &options.output_path {
         Some(path) => path.clone(),
-        None => default_output_path(input_path, options.target)?,
+        None => default_output_path(input.path(), options.target)?,
     };
     // MinGW appends `.exe` to extensionless output names. Keep the artifact and
     // runner paths consistent with the file produced by the toolchain.
@@ -167,7 +177,7 @@ fn build_native_executable_impl(
             build_alloc_runtime_for_output(&output, options, kernel_direct)?
         };
         let object_emission_started = Instant::now();
-        let cache_dir = native_object_cache_dir(input_path)?;
+        let cache_dir = native_object_cache_dir(input);
         let (object_paths, object_cache_hits) = emit_native_objects(
             &output,
             options,
@@ -228,15 +238,13 @@ struct PreparedNativeModules {
 }
 
 fn prepare_native_modules(
-    input_path: &str,
-    root_source: Option<(&str, &str)>,
+    input: &BuildInput,
+    root_source: RootSource<'_>,
     options: &NativeBuildOptions,
 ) -> Result<PreparedNativeModules, NativeBuildError> {
-    let project = resolve_project_if_present(Path::new(input_path))?;
+    let project = input.project();
     let target_config_key = target_config_key(options.target)?;
-    let project_target = project
-        .as_ref()
-        .and_then(|project| project.build.targets.get(target_config_key));
+    let project_target = project.and_then(|project| project.build.targets.get(target_config_key));
     if let Some(project_backend) = project_target.and_then(|config| config.backend.as_deref()) {
         let configured = parse_backend_name(project_backend).ok_or_else(|| {
             NativeBuildError::Config(format!(
@@ -264,15 +272,16 @@ fn prepare_native_modules(
         LinkMode::Libc => BuiltinRuntime::Hosted,
         LinkMode::Kernel => BuiltinRuntime::Kernel,
     };
-    let output = compile_path_source_with_target(
-        input_path,
+    let output = compile_root(
+        new_database(options.target, runtime),
+        options.target,
+        input,
         root_source,
-        Some(options.target),
-        runtime,
-        project.as_ref(),
     )?;
     if !output.diagnostics.is_empty() {
-        return Err(NativeBuildError::Diagnostics(output.diagnostics));
+        return Err(NativeBuildError::Diagnostics(
+            output.locate(&output.diagnostics),
+        ));
     }
     output.mir.as_ref().ok_or_else(|| {
         NativeBuildError::Unsupported(
@@ -283,13 +292,14 @@ fn prepare_native_modules(
         validate_native_c_extern_signatures(&output.db, &output.source_ids, options.target);
     if !native_c_extern_signature_diagnostics.is_empty() {
         return Err(NativeBuildError::Diagnostics(
-            native_c_extern_signature_diagnostics,
+            output.locate(&native_c_extern_signature_diagnostics),
         ));
     }
 
     let link_directives = collect_link_directives(&output.db, &output.source_ids)
-        .map_err(NativeBuildError::Diagnostics)?;
-    let link_inputs = collect_native_link_inputs(input_path, &link_directives, project.as_ref())?;
+        .map_err(|diagnostics| NativeBuildError::Diagnostics(output.locate(&diagnostics)))?;
+    let link_inputs = collect_native_link_inputs(&link_directives, project)
+        .map_err(|diagnostics| NativeBuildError::Diagnostics(output.locate(&diagnostics)))?;
 
     Ok(PreparedNativeModules {
         output,
@@ -307,34 +317,36 @@ fn prepare_native_modules(
 /// Returns an error for invalid configuration, source diagnostics, backend failures, I/O
 /// failures, or a failed archiver/linker invocation.
 pub fn build_native_library(
-    input_path: &str,
+    input: impl IntoBuildInput,
     kind: NativeLibraryKind,
     options: &NativeBuildOptions,
 ) -> Result<NativeLibraryArtifact, NativeBuildError> {
     validate_native_library_options(kind, options)?;
+    let input = input.into_build_input()?;
+    let input = &input;
     let PreparedNativeModules {
         output,
         mut llvm,
         toolchain,
         link_inputs,
         link,
-    } = prepare_native_modules(input_path, None, options)?;
+    } = prepare_native_modules(input, RootSource::File, options)?;
     if matches!(kind, NativeLibraryKind::Shared) && llvm.reloc_model.is_none() {
         llvm.reloc_model = Some(LlvmRelocationModel::Pic);
     }
     let output_path = match options.output_path.clone() {
         Some(path) => path,
-        None => default_library_output_path(input_path, kind, options.target)?,
+        None => default_library_output_path(input.path(), kind, options.target)?,
     };
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let soname = resolve_library_soname(input_path, kind, &link, &output_path, options.target)?;
+    let soname = resolve_library_soname(input, kind, &link, &output_path, options.target)?;
     with_unique_temp_dir("ysa-native-library", |temp_dir| {
         let root_object_path =
             temp_dir.join(format!("root.{}", native_object_extension(options.target)?));
         let object_emission_started = Instant::now();
-        let cache_dir = native_object_cache_dir(input_path)?;
+        let cache_dir = native_object_cache_dir(input);
         let (object_paths, object_cache_hits) = emit_native_objects(
             &output,
             options,
@@ -463,7 +475,10 @@ fn emit_native_objects(
                     llvm: resolve_llvm_target_options(llvm),
                 },
             )
-            .map_err(|failure| persist_backend_failure(failure, &object_output_path))?,
+            .map_err(|failure| {
+                let source = backend_failure_source(&output.db, *source_id, &failure);
+                persist_backend_failure(failure, &object_output_path, source)
+            })?,
         };
         if let Some(cache_path) = cache_path {
             publish_cached_object(&cache_path, &object)?;
@@ -517,15 +532,24 @@ fn native_object_extension(target: Target) -> Result<&'static str, NativeBuildEr
 }
 
 pub(crate) fn unique_temp_dir(prefix: &str) -> Result<PathBuf, NativeBuildError> {
-    let mut path = std::env::temp_dir();
+    let parent = std::env::temp_dir();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| {
             NativeBuildError::Config(format!("system clock is before the Unix epoch: {error}"))
         })?
         .as_nanos();
-    path.push(format!("{prefix}-{}-{nanos}", std::process::id()));
-    Ok(path)
+    for attempt in 0..100 {
+        let path = parent.join(format!("{prefix}-{}-{nanos}-{attempt}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(NativeBuildError::Config(
+        "cannot reserve a temporary build directory".to_string(),
+    ))
 }
 
 fn with_unique_temp_dir<T>(
@@ -533,7 +557,6 @@ fn with_unique_temp_dir<T>(
     action: impl FnOnce(&Path) -> Result<T, NativeBuildError>,
 ) -> Result<T, NativeBuildError> {
     let path = unique_temp_dir(prefix)?;
-    fs::create_dir_all(&path)?;
     let result = action(&path);
     let cleanup = fs::remove_dir_all(path);
     match result {

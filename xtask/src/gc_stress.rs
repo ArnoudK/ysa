@@ -1,13 +1,13 @@
 //! Repeated native threaded garbage-collector stress command.
 
-use std::process::Command;
+use std::{process::Command, time::Duration};
 
 use ysa_driver::{
     BuildProfile, NativeBuildOptions, NativeToolchainOptions, build_native_executable, host_target,
     parse_target_name,
 };
 
-use crate::support::{repo_root, unique_temp_dir};
+use crate::support::{TempDir, command_output_with_timeout, repo_root};
 
 pub(super) fn run(args: Vec<String>) -> Result<(), String> {
     let mut iterations = 1_000_u64;
@@ -57,8 +57,9 @@ pub(super) fn run(args: Vec<String>) -> Result<(), String> {
             host_target().map_err(|error| format!("failed to detect host target: {error:?}"))?
         }
     };
-    let source_path = repo_root().join("e2e/cases/gc/concurrent_stress.ysa");
-    let output_path = unique_temp_dir("ysa-gc-stress").join("concurrent-stress");
+    let source_path = repo_root()?.join("e2e/cases/gc/concurrent_stress.ysa");
+    let build_dir = TempDir::new("ysa-gc-stress")?;
+    let output_path = build_dir.path().join("concurrent-stress");
     let artifact = build_native_executable(
         source_path
             .to_str()
@@ -74,10 +75,10 @@ pub(super) fn run(args: Vec<String>) -> Result<(), String> {
     .map_err(|error| format!("failed to build the threaded GC stress workload: {error:?}"))?;
 
     for iteration in 0..iterations {
-        let output = Command::new(&artifact.execution_plan.program)
-            .args(&artifact.execution_plan.args)
-            .output()
-            .map_err(|error| {
+        let mut command = Command::new(&artifact.execution_plan.program);
+        command.args(&artifact.execution_plan.args);
+        let output =
+            command_output_with_timeout(&mut command, Duration::from_mins(1)).map_err(|error| {
                 format!(
                     "GC stress iteration {iteration} failed to execute {}: {error}",
                     artifact.execution_plan.program

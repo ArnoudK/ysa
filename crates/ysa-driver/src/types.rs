@@ -1,16 +1,17 @@
 use std::{fmt, io, path::PathBuf, sync::Arc, time::Duration};
 
-use ysa_backend_llvm::{
-    BackendError, BackendFailure, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel,
-};
+use ysa_backend_llvm::{BackendError, ExecutionPlan, LlvmCodeModel, LlvmRelocationModel};
 use ysa_db::{Database, SourceId};
-use ysa_diagnostics::{Diagnostic, SourceFile, Span};
+use ysa_diagnostics::{Diagnostic, SourceFile};
 use ysa_mir::{MirModule, MirStats};
 use ysa_sema::TypedModule;
 use ysa_syntax::ModuleSyntax;
 use ysa_target::Target;
 
-use crate::alloc_metrics::AllocationMetrics;
+use crate::{
+    alloc_metrics::AllocationMetrics,
+    source_diagnostic::{SourceDiagnostic, locate_in_database, locate_on_disk, render_all},
+};
 
 pub use ysa_db::project::{
     ProjectBuildConfig, ProjectDependency, ProjectDependencySource, ProjectExecutable,
@@ -37,6 +38,14 @@ pub struct CompileOutput {
     pub metrics: CompileMetrics,
     /// The `diagnostics` component.
     pub diagnostics: Vec<Diagnostic>,
+}
+
+impl CompileOutput {
+    /// Pairs diagnostics produced by this compilation with the sources they point into.
+    #[must_use]
+    pub fn locate(&self, diagnostics: &[Diagnostic]) -> Vec<SourceDiagnostic> {
+        locate_in_database(&self.db, self.source_id, diagnostics.to_vec())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -229,16 +238,15 @@ pub enum NativeRunner {
 pub enum NativeBuildError {
     /// The `Io` alternative.
     Io(io::Error),
-    /// The `Diagnostics` alternative.
-    Diagnostics(Vec<Diagnostic>),
+    /// Located compiler, project, or native-validation diagnostics.
+    Diagnostics(Vec<SourceDiagnostic>),
     /// The `Backend` alternative.
     Backend {
         /// The `error` operand.
         error: BackendError,
-        /// Source file associated with the backend failure, when known.
-        source_path: Option<String>,
-        /// Source range associated with the backend failure, when known.
-        span: Option<Span>,
+        /// The construct that failed to lower, when the backend attributed the failure to a
+        /// source file or range.
+        location: Option<Box<SourceDiagnostic>>,
         /// The `llvm_ir_path` operand.
         llvm_ir_path: Option<PathBuf>,
         /// I/O error encountered while preserving failure LLVM IR, when any.
@@ -261,10 +269,16 @@ impl fmt::Display for NativeBuildError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(formatter, "I/O error: {error}"),
-            Self::Diagnostics(diagnostics) => {
-                write!(formatter, "{} compiler diagnostic(s)", diagnostics.len())
-            }
-            Self::Backend { error, .. } => write!(formatter, "backend error: {error:?}"),
+            Self::Diagnostics(diagnostics) => formatter.write_str(&render_all(diagnostics)),
+            Self::Backend {
+                location: Some(location),
+                ..
+            } => formatter.write_str(&location.render()),
+            Self::Backend {
+                error,
+                location: None,
+                ..
+            } => write!(formatter, "backend error: {error:?}"),
             Self::Config(message) => write!(formatter, "configuration error: {message}"),
             Self::Unsupported(message) => formatter.write_str(message),
             Self::LinkFailed { command, stderr } => {
@@ -293,24 +307,14 @@ impl From<io::Error> for NativeBuildError {
     }
 }
 
-impl From<BackendFailure> for NativeBuildError {
-    fn from(value: BackendFailure) -> Self {
-        Self::Backend {
-            error: value.error,
-            source_path: value.source_path,
-            span: value.span,
-            llvm_ir_path: None,
-            llvm_ir_write_error: None,
-        }
-    }
-}
-
 impl From<ysa_db::project::ProjectError> for NativeBuildError {
     fn from(error: ysa_db::project::ProjectError) -> Self {
         use ysa_db::project::ProjectError;
         match error {
             ProjectError::Config(message) => Self::Config(message),
-            ProjectError::Diagnostics(diagnostics) => Self::Diagnostics(diagnostics),
+            ProjectError::Diagnostics(diagnostics) => {
+                Self::Diagnostics(locate_on_disk(diagnostics))
+            }
             ProjectError::Io(error) => Self::Io(error),
             ProjectError::Unsupported(message) => Self::Unsupported(message),
         }

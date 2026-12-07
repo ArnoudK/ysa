@@ -248,7 +248,8 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
         | syntax::ExprSyntax::AddressOf(_, _)
         | syntax::ExprSyntax::Deref(_, _)
         | syntax::ExprSyntax::Index(_, _, _)
-        | syntax::ExprSyntax::SliceRange { .. } => None,
+        | syntax::ExprSyntax::SliceRange { .. }
+        | syntax::ExprSyntax::Invalid(_) => None,
     }
 }
 

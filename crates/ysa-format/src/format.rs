@@ -1,18 +1,19 @@
 use ysa_diagnostics::Diagnostic;
 use ysa_diagnostics::Span;
+use ysa_syntax::syntax_visit::{SyntaxVisitor, walk_expr, walk_type};
 use ysa_syntax::{
     AsmOperandDirection, AsmStatementSyntax, BinaryOpSyntax, BindingSyntax, BlockSyntax,
     ConstSyntax, DirectiveSyntax, ErrorSyntax, ExprSyntax, FieldSyntax, FlagsSyntax,
     ForSourceSyntax, ForSyntax, ItemSyntax, MatchPatternSyntax, MatchSyntax, ModuleSyntax, Note,
     ParamSyntax, PlaceProjectionSyntax, PlaceSyntax, ProcSyntax, ProtocolSyntax, StmtSyntax,
     StructMemberSyntax, StructSyntax, StructValueFieldSyntax, TagSyntax, TypeSyntax, UnionSyntax,
-    WhileSyntax, parse,
+    WhileSyntax, comment_spans, parse,
 };
 
 /// Failure returned when source cannot be formatted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FormatError {
-    /// Parsing failed; contains every source-located parser diagnostic.
+    /// Formatting failed; contains source-located syntax or preservation diagnostics.
     Parse(Vec<Diagnostic>),
 }
 
@@ -20,19 +21,29 @@ pub enum FormatError {
 ///
 /// # Errors
 ///
-/// Returns all parser diagnostics when the source is not syntactically valid.
+/// Returns located diagnostics for invalid syntax or comments that cannot be preserved.
 pub fn format_source(source: &str) -> Result<String, FormatError> {
     let parsed = parse(source);
     if !parsed.diagnostics.is_empty() {
         return Err(FormatError::Parse(parsed.diagnostics));
     }
 
-    Ok(format_module(&parsed.module))
+    format_module(&parsed.module)
 }
 
 /// Canonically formats an already parsed syntax module.
-#[must_use]
-pub fn format_module(module: &ModuleSyntax) -> String {
+///
+/// # Errors
+///
+/// Returns a located diagnostic for invalid types or comments that cannot be preserved.
+pub fn format_module(module: &ModuleSyntax) -> Result<String, FormatError> {
+    let mut validation = SourceSyntaxValidation {
+        diagnostics: Vec::new(),
+    };
+    validation.visit_module(module);
+    if !validation.diagnostics.is_empty() {
+        return Err(FormatError::Parse(validation.diagnostics));
+    }
     let mut out = String::new();
 
     for (index, item) in module.items.iter().enumerate() {
@@ -42,7 +53,51 @@ pub fn format_module(module: &ModuleSyntax) -> String {
         format_item(&mut out, item, 0, false);
     }
 
-    out
+    let original_comments = comment_spans(&module.source);
+    let formatted_comments = comment_spans(&out);
+    for (index, span) in original_comments.iter().enumerate() {
+        let original = module.source[span.start + 1..span.end].trim();
+        let preserved = formatted_comments
+            .get(index)
+            .is_some_and(|formatted| out[formatted.start + 1..formatted.end].trim() == original);
+        if !preserved {
+            return Err(FormatError::Parse(vec![Diagnostic::parse_error(
+                "cannot format this comment without discarding it",
+                Some(*span),
+            )]));
+        }
+    }
+    Ok(out)
+}
+
+struct SourceSyntaxValidation {
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<'a> SyntaxVisitor<'a> for SourceSyntaxValidation {
+    fn visit_type(&mut self, ty: &'a TypeSyntax) {
+        match ty {
+            TypeSyntax::Invalid { span } | TypeSyntax::Resolved { span, .. } => {
+                self.diagnostics.push(Diagnostic::parse_error(
+                    "cannot format a type that has no valid source syntax",
+                    Some(*span),
+                ));
+            }
+            _ => walk_type(self, ty),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a ExprSyntax) {
+        match expr {
+            ExprSyntax::Invalid(span) => {
+                self.diagnostics.push(Diagnostic::parse_error(
+                    "cannot format an expression that has no valid source syntax",
+                    Some(*span),
+                ));
+            }
+            _ => walk_expr(self, expr),
+        }
+    }
 }
 
 fn format_item(out: &mut String, item: &ItemSyntax, indent: usize, public: bool) {
@@ -224,14 +279,14 @@ fn format_proc_signature_with_indent(
     } else {
         out.push_str(" :: proc");
     }
-    format_params(out, &item.params, item.params_trailing_comma);
+    format_params(out, &item.params, item.params_trailing_comma, indent);
     if let Some(ty) = &item.return_type {
         out.push(' ');
         format_type(out, ty);
     }
 }
 
-fn format_params(out: &mut String, params: &[ParamSyntax], trailing_comma: bool) {
+fn format_params(out: &mut String, params: &[ParamSyntax], trailing_comma: bool, indent: usize) {
     if params.is_empty() {
         out.push_str("()");
         return;
@@ -249,21 +304,13 @@ fn format_params(out: &mut String, params: &[ParamSyntax], trailing_comma: bool)
         return;
     }
 
-    if params.len() == 1 {
-        out.push_str("(\n");
-        out.push_str("    ");
-        format_param(out, &params[0]);
-        out.push_str(",\n");
-        out.push(')');
-        return;
-    }
-
     out.push_str("(\n");
     for param in params {
-        out.push_str("    ");
+        out.push_str(&" ".repeat(indent + 4));
         format_param(out, param);
         out.push_str(",\n");
     }
+    out.push_str(&" ".repeat(indent));
     out.push(')');
 }
 
@@ -310,9 +357,8 @@ fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
             out.push_str("[\n");
             for line in &asm.template_lines {
                 out.push_str(&" ".repeat(indent + 8));
-                out.push('"');
-                out.push_str(line);
-                out.push_str("\",\n");
+                format_string_literal(out, line);
+                out.push_str(",\n");
             }
             out.push_str(&" ".repeat(indent + 4));
             out.push_str("],\n");
@@ -325,9 +371,9 @@ fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
                     AsmOperandDirection::Out => out.push_str("out"),
                     AsmOperandDirection::InOut => out.push_str("inout"),
                 }
-                out.push_str(" (\"");
-                out.push_str(&operand.register);
-                out.push_str("\") ");
+                out.push_str(" (");
+                format_string_literal(out, &operand.register);
+                out.push_str(") ");
                 format_expr(out, &operand.value);
                 out.push_str(",\n");
             }
@@ -337,9 +383,8 @@ fn format_stmt(out: &mut String, statement: &StmtSyntax, indent: usize) {
             out.push_str("[\n");
             for (clobber, _) in &asm.clobbers {
                 out.push_str(&" ".repeat(indent + 8));
-                out.push('"');
-                out.push_str(clobber);
-                out.push_str("\",\n");
+                format_string_literal(out, clobber);
+                out.push_str(",\n");
             }
             out.push_str(&" ".repeat(indent + 4));
             out.push_str("],\n");
@@ -598,8 +643,17 @@ fn current_line_indent(out: &str) -> usize {
 )]
 fn format_expr(out: &mut String, expr: &ExprSyntax) {
     match expr {
+        ExprSyntax::Invalid(_) => {
+            unreachable!("formatter validates source expressions before rendering")
+        }
         ExprSyntax::Int(value, _) => out.push_str(&value.to_string()),
-        ExprSyntax::Float(bits, _) => out.push_str(&f64::from_bits(*bits).to_string()),
+        ExprSyntax::Float(bits, _) => {
+            let literal = f64::from_bits(*bits).to_string();
+            out.push_str(&literal);
+            if !literal.contains('.') {
+                out.push_str(".0");
+            }
+        }
         ExprSyntax::Bool(value, _) => out.push_str(if *value { "true" } else { "false" }),
         ExprSyntax::String(value, _) => format_string_literal(out, value),
         ExprSyntax::ArrayValue(values, _) => {
@@ -806,8 +860,9 @@ fn format_struct_value_field(out: &mut String, field: &StructValueFieldSyntax) {
 )]
 fn format_type(out: &mut String, ty: &TypeSyntax) {
     match ty {
-        TypeSyntax::Resolved { binding, .. } => out.push_str(&binding.name),
-        TypeSyntax::Invalid { .. } => out.push_str("<invalid>"),
+        TypeSyntax::Resolved { .. } | TypeSyntax::Invalid { .. } => {
+            unreachable!("formatter validates source types before rendering")
+        }
         TypeSyntax::Builtin { kind, .. } => out.push_str(kind.name()),
         TypeSyntax::Named { name, .. } => out.push_str(name),
         TypeSyntax::Path { segments, .. } => {
@@ -904,23 +959,20 @@ fn format_type(out: &mut String, ty: &TypeSyntax) {
         }
         TypeSyntax::Proc {
             params,
+            params_trailing_comma,
             return_type,
             ..
         } => {
-            out.push_str("proc(");
-            for (index, param) in params.iter().enumerate() {
-                if index > 0 {
-                    out.push_str(", ");
-                }
-                out.push_str(&param.name);
-                out.push_str(": ");
-                format_type(out, &param.ty);
-            }
-            out.push(')');
-            out.push(' ');
-            match return_type {
-                Some(ty) => format_type(out, ty),
-                None => out.push_str("void"),
+            out.push_str("proc");
+            format_params(
+                out,
+                params,
+                *params_trailing_comma,
+                current_line_indent(out),
+            );
+            if let Some(ty) = return_type {
+                out.push(' ');
+                format_type(out, ty);
             }
         }
     }

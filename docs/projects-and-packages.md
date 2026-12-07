@@ -138,7 +138,8 @@ linux.llvm.cpu = "x86-64-v3"
 graph.targets = [linux]
 ```
 
-The native targets are `x86_64-linux`, `aarch64-linux`, and `x86_64-windows`.
+Each `std.build.Target` value names a target from the
+[platform support matrix](../README.md#platform-support).
 Default artifacts go under `out/<target>/`. An explicit `-o` overrides this path.
 Windows executables use `.exe`. The compiler appends `.exe` to extensionless Windows `-o` paths. Windows shared libraries use `.dll` and produce a `.dll.a` import library.
 

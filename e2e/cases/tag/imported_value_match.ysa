@@ -1,4 +1,4 @@
-pub math :: @import("./math_value_match.ysa")
+pub math :: @import("./_support/math_value_match.ysa")
 
 pub main :: proc() i32 {
     value := math.make_answer()

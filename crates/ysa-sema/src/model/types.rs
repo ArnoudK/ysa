@@ -378,6 +378,24 @@ impl AggregateType {
 }
 
 impl Type {
+    /// Returns whether values of this type exist only during compile-time evaluation.
+    #[must_use]
+    pub fn is_compile_time_only(&self) -> bool {
+        match self {
+            Self::Type | Self::Abi | Self::Link | Self::LinkSet | Self::Module(_) => true,
+            Self::Slice { element, .. }
+            | Self::UnknownArray { element, .. }
+            | Self::FixedArray { element, .. }
+            | Self::Option(element)
+            | Self::Atomic(element) => element.is_compile_time_only(),
+            Self::Pointer { pointee, .. } => pointee.is_compile_time_only(),
+            Self::ErrorUnion { error, payload } => {
+                error.is_compile_time_only() || payload.is_compile_time_only()
+            }
+            _ => false,
+        }
+    }
+
     /// Returns whether this type can be stored directly in `@atomic(T)`.
     #[must_use]
     pub fn supports_atomic_storage(&self) -> bool {
@@ -435,13 +453,17 @@ impl Type {
 
 impl PartialEq for AggregateType {
     fn eq(&self, other: &Self) -> bool {
-        if let (Some(lhs), Some(rhs)) = (&self.generated_identity, &other.generated_identity) {
-            return lhs == rhs;
+        match (&self.generated_identity, &other.generated_identity) {
+            (Some(lhs), Some(rhs)) => lhs == rhs,
+            (Some(_), None) | (None, Some(_)) => false,
+            (None, None) => match (self.is_resolved(), other.is_resolved()) {
+                (true, true) => {
+                    self.module_key == other.module_key && self.decl_id == other.decl_id
+                }
+                (false, false) => self.name == other.name,
+                _ => false,
+            },
         }
-        if self.is_resolved() && other.is_resolved() {
-            return self.module_key == other.module_key && self.decl_id == other.decl_id;
-        }
-        self.name == other.name && (!self.is_resolved() || !other.is_resolved())
     }
 }
 

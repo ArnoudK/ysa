@@ -19,6 +19,7 @@ pub fn parse(text: &str) -> ParseResult {
     let LexResult {
         tokens,
         diagnostics,
+        comments: _,
     } = Lexer::new(text).lex();
     let mut result = Parser::new(text, tokens).parse_module();
     result.diagnostics.splice(0..0, diagnostics);
@@ -27,11 +28,29 @@ pub fn parse(text: &str) -> ParseResult {
     result
 }
 
+/// Returns the spans of line comments, excluding semicolons inside strings.
+#[must_use]
+pub fn comment_spans(text: &str) -> Vec<Span> {
+    Lexer::new(text).lex().comments
+}
+
 struct Parser<'a> {
     source: &'a str,
     tokens: Vec<Token>,
     index: usize,
+    nesting_depth: usize,
     diagnostics: Vec<Diagnostic>,
+    /// Count of error nodes built so far, including silent ones for lexer
+    /// `Invalid` tokens whose diagnostic the lexer already reported.
+    error_nodes: usize,
+}
+
+/// Parser state saved before a speculative parse, restored when it is abandoned.
+#[derive(Clone, Copy)]
+struct Checkpoint {
+    index: usize,
+    diagnostics_len: usize,
+    error_nodes: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -58,8 +77,22 @@ impl<'a> Parser<'a> {
             source,
             tokens,
             index: 0,
+            nesting_depth: 0,
             diagnostics: Vec::new(),
+            error_nodes: 0,
         }
+    }
+
+    fn enter_nesting(&mut self) -> bool {
+        const MAX_NESTING: usize = 64;
+        if self.nesting_depth == MAX_NESTING {
+            self.error_here(
+                "syntax nesting limit of 64 exceeded; simplify this expression or declaration",
+            );
+            return false;
+        }
+        self.nesting_depth += 1;
+        true
     }
 
     fn parse_module(mut self) -> ParseResult {
@@ -67,9 +100,13 @@ impl<'a> Parser<'a> {
         self.skip_newlines();
 
         while !self.at(&TokenKind::Eof) {
+            let checkpoint = self.checkpoint();
             match self.parse_item() {
-                Some(item) => items.push(item),
-                None => self.synchronize_item(),
+                Some(item) => {
+                    items.push(item);
+                    self.skip_rest_after_kept_error(checkpoint, Self::synchronize_item);
+                }
+                None => self.synchronize_item(checkpoint.index),
             }
             self.skip_newlines();
         }
@@ -196,7 +233,8 @@ pub fn syntax_expr_span(expr: &ExprSyntax) -> Span {
         | ExprSyntax::OrElse(_, _, span)
         | ExprSyntax::Logical(_, _, _, span)
         | ExprSyntax::Catch { span, .. }
-        | ExprSyntax::Call(_, _, span) => *span,
+        | ExprSyntax::Call(_, _, span)
+        | ExprSyntax::Invalid(span) => *span,
         ExprSyntax::AddressOf(inner, span)
         | ExprSyntax::Not(inner, span)
         | ExprSyntax::Try(inner, span)

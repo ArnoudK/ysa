@@ -11,6 +11,7 @@ use crate::{
 mod atomic;
 mod calls;
 mod gc_threads;
+mod initialization;
 mod memory;
 mod rvalue;
 
@@ -67,6 +68,7 @@ pub fn validate_mir(module: &MirModule) -> Result<(), MirValidationError> {
     }
     for function in &module.functions {
         validate_function(module, function)?;
+        initialization::validate_initialization(module, function)?;
     }
     Ok(())
 }
@@ -75,6 +77,17 @@ fn validate_function_header(
     module: &MirModule,
     function: &MirFunction,
 ) -> Result<(), MirValidationError> {
+    if function.gc_enabled
+        && let Some(export) = &function.export
+    {
+        let mut error = function_error(
+            module,
+            function,
+            "native exports cannot require a hidden collector context",
+        );
+        error.span = Some(export.span);
+        return Err(error);
+    }
     if function.param_count > function.locals.len() {
         return Err(function_error(
             module,
@@ -164,7 +177,7 @@ fn validate_statement(
                 }
                 let Some(place) = &operand.place else {
                     return Err(MirValidationError {
-                        source_path: None,
+                        source_path: function.source_path().map(str::to_owned),
                         span,
                         function: Some(function.name.clone()),
                         block: Some(block),
@@ -238,13 +251,71 @@ fn validate_terminator(
             ..
         } => {
             validate_operand(module, function, block, discr, Some(source.span))?;
-            for (_, target) in arms {
-                validate_target(module, function, block, *target, Some(source.span))?;
+            let discr_ty = module.operand_type(function, discr).map_err(|error| {
+                block_error(module, function, block, Some(source.span), error.message)
+            })?;
+            if !is_integer_type(&discr_ty)
+                && !matches!(discr_ty, Type::Bool | Type::String | Type::Flags { .. })
+            {
+                return Err(block_error(
+                    module,
+                    function,
+                    block,
+                    Some(source.span),
+                    "switch discriminant must be an integer, boolean, flags, or string value",
+                ));
             }
-            if let Some(target) = otherwise {
-                validate_target(module, function, block, *target, Some(source.span))?;
-            }
+            validate_switch_arms(module, function, block, source.span, &discr_ty, arms)?;
+            let Some(target) = otherwise else {
+                return Err(block_error(
+                    module,
+                    function,
+                    block,
+                    Some(source.span),
+                    "switch has no otherwise target",
+                ));
+            };
+            validate_target(module, function, block, *target, Some(source.span))?;
         }
+    }
+    Ok(())
+}
+
+fn validate_switch_arms(
+    module: &MirModule,
+    function: &MirFunction,
+    block: BasicBlockId,
+    span: Span,
+    discr_ty: &Type,
+    arms: &[(Constant, BasicBlockId)],
+) -> Result<(), MirValidationError> {
+    let mut seen = std::collections::HashSet::with_capacity(arms.len());
+    for (constant, target) in arms {
+        let valid = match constant {
+            Constant::Int(_) => is_integer_type(discr_ty) || matches!(discr_ty, Type::Flags { .. }),
+            Constant::Bool(_) => *discr_ty == Type::Bool,
+            Constant::String(_) => *discr_ty == Type::String,
+            _ => false,
+        };
+        if !valid {
+            return Err(block_error(
+                module,
+                function,
+                block,
+                Some(span),
+                "switch arm constant does not match discriminant type",
+            ));
+        }
+        if !seen.insert(format!("{constant:?}")) {
+            return Err(block_error(
+                module,
+                function,
+                block,
+                Some(span),
+                "switch contains a duplicate arm constant",
+            ));
+        }
+        validate_target(module, function, block, *target, Some(span))?;
     }
     Ok(())
 }
@@ -496,12 +567,12 @@ fn validate_function_target(
 }
 
 fn function_error(
-    module: &MirModule,
+    _module: &MirModule,
     function: &MirFunction,
     message: impl Into<String>,
 ) -> MirValidationError {
     MirValidationError {
-        source_path: module.source_path.clone(),
+        source_path: function.source_path().map(str::to_owned),
         span: None,
         function: Some(function.canonical_path.mangle()),
         block: None,
@@ -510,14 +581,14 @@ fn function_error(
 }
 
 fn block_error(
-    module: &MirModule,
+    _module: &MirModule,
     function: &MirFunction,
     block: BasicBlockId,
     span: Option<Span>,
     message: impl Into<String>,
 ) -> MirValidationError {
     MirValidationError {
-        source_path: module.source_path.clone(),
+        source_path: function.source_path().map(str::to_owned),
         span,
         function: Some(function.canonical_path.mangle()),
         block: Some(block),
@@ -563,6 +634,69 @@ mod tests {
     };
 
     #[test]
+    fn rejects_invalid_switch_arms_and_missing_default_with_source_location() {
+        for (arms, otherwise, message) in [
+            (
+                vec![(Constant::String("bad".into()), BasicBlockId(0))],
+                Some(BasicBlockId(0)),
+                "does not match",
+            ),
+            (
+                vec![
+                    (Constant::Int(1), BasicBlockId(0)),
+                    (Constant::Int(1), BasicBlockId(0)),
+                ],
+                Some(BasicBlockId(0)),
+                "duplicate",
+            ),
+            (vec![], None, "otherwise"),
+        ] {
+            let span = Span::new(5, 9);
+            let module = module_with_terminator(Terminator::Switch {
+                source: SourceInfo { span },
+                discr: Operand::Const(Constant::Int(1)),
+                arms,
+                otherwise,
+            });
+            let Err(error) = validate_mir(&module) else {
+                panic!("invalid switch accepted");
+            };
+            assert_eq!(error.span, Some(span));
+            assert!(error.message.contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_call_gc_flags_that_disagree_with_the_callee() {
+        let span = Span::new(5, 10);
+        let mut module = module_with_terminator(Terminator::Return {
+            source: Some(SourceInfo { span }),
+            value: Some(Operand::Const(Constant::Int(0))),
+        });
+        let mut callee = module.functions[0].clone();
+        callee.gc_enabled = true;
+        module.functions.push(callee);
+        module.functions[0].blocks[0]
+            .statements
+            .push(Statement::Eval {
+                source: SourceInfo { span },
+                value: Rvalue::Call {
+                    source: SourceInfo { span },
+                    ty: Type::I32,
+                    callee: CallTarget::Function(crate::FunctionId(1)),
+                    abi: crate::CallAbi::Ysa,
+                    safepoint: false,
+                    args: Box::default(),
+                    params: Arc::default(),
+                },
+            });
+        let Err(error) = validate_mir(&module) else {
+            panic!("incorrect call flags accepted");
+        };
+        assert_eq!(error.span, Some(span));
+        assert!(error.message.contains("GC requirements"));
+    }
+    #[test]
     fn unknown_array_compatibility_preserves_access_and_shape() {
         let array = |mutable, zero_terminated, element| Type::UnknownArray {
             element: Arc::new(element),
@@ -583,7 +717,7 @@ mod tests {
     fn module_with_terminator(terminator: Terminator) -> MirModule {
         MirModule {
             source_path: Some("test.ysa".to_string()),
-            line_starts: vec![0],
+
             structs: MirStructTable::new(),
             functions: vec![MirFunction {
                 name: "main".to_string(),

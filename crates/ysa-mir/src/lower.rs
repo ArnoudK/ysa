@@ -48,7 +48,7 @@ use gc::collect_gc_enabled_procs;
 use helpers::{local_id_for_name, value_source_span};
 use inputs::{
     collect_function_ids, collect_mir_lowering_inputs, collect_runtime_proc_param_types,
-    for_stmt_is_mir_lowerable, is_mir_lowerable_type,
+    for_stmt_is_mir_lowerable,
 };
 use shapes::{
     aggregate_info_by_type, build_struct_shapes, current_field_type, field_projection_index,
@@ -166,7 +166,7 @@ impl MirLoweringContext {
     ) -> MirModule {
         MirModule {
             source_path: self.source_path.clone(),
-            line_starts: vec![0],
+
             structs: build_struct_shapes(&self.struct_info),
             functions,
             global_asm: global_asm
@@ -248,7 +248,7 @@ pub fn lower_to_mir_with_imports<'a>(
 
 fn lower_function_to_mir(
     runtime_proc: RuntimeProc<'_>,
-    source_path: Option<&str>,
+    _source_path: Option<&str>,
     struct_info: &StructLoweringTable,
     gc_enabled_procs: &[bool],
     runtime_proc_param_types: &[Arc<[Type]>],
@@ -259,6 +259,10 @@ fn lower_function_to_mir(
         proc,
         export: _,
     } = runtime_proc;
+    let source_path = match &proc.canonical_path.module {
+        ysa_sema::ModuleKey::SourcePath(path) => Some(path.as_ref()),
+        _ => None,
+    };
     let mut local_ids = LocalIds::new();
     let function = proc.canonical_path.mangle();
     let function_span = Some(proc.source_name.span);
@@ -295,6 +299,7 @@ fn lower_function_to_mir(
         runtime_proc_param_types,
         function_ids,
         return_type: proc.return_type.clone(),
+        definition_span: proc.source_name.span,
         locals: proc
             .params
             .iter()

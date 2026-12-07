@@ -7,7 +7,6 @@ use crate::{
     project::{ProjectError, ProjectManifest, normalize_path, resolve_project_in},
     source_loading::{load_package_source_graph, load_source_graph},
 };
-use salsa::Setter;
 use ysa_diagnostics::{Diagnostic, DiagnosticKind, Severity, Span};
 use ysa_sema::package_source_path;
 
@@ -142,10 +141,7 @@ impl LspWorkspace {
             self.db.set_test_entry(source_id, name);
             diagnostics.extend(self.db.mir_diagnostics(source_id));
         }
-        let source = self.db.lookup_source(source_id);
-        if source.test_entry(&self.db).is_some() {
-            source.set_test_entry(&mut self.db).to(None);
-        }
+        self.db.clear_test_entry(source_id);
         if !diagnostics.is_empty() {
             self.project_diagnostics
                 .insert(path.to_owned(), crate::dedup_diagnostics(diagnostics));

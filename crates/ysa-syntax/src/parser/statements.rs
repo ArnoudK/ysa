@@ -11,14 +11,29 @@ use ysa_diagnostics::{Diagnostic, Span};
 
 impl Parser<'_> {
     pub(crate) fn parse_block(&mut self) -> BlockSyntax {
+        if !self.enter_nesting() {
+            return BlockSyntax {
+                statements: Vec::new(),
+            };
+        }
+        let result = self.parse_block_inner();
+        self.nesting_depth -= 1;
+        result
+    }
+
+    fn parse_block_inner(&mut self) -> BlockSyntax {
         self.expect(TokenKind::LBrace, "expected `{` to start block");
         self.skip_newlines();
 
         let mut statements = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let checkpoint = self.checkpoint();
             match self.parse_statement() {
-                Some(statement) => statements.push(statement),
-                None => self.synchronize_stmt(),
+                Some(statement) => {
+                    statements.push(statement);
+                    self.skip_rest_after_kept_error(checkpoint, Self::synchronize_stmt);
+                }
+                None => self.synchronize_stmt(checkpoint.index),
             }
             self.skip_newlines();
         }
@@ -35,7 +50,7 @@ impl Parser<'_> {
         match self.current_kind() {
             TokenKind::Match => Some(StmtSyntax::Match(self.parse_match_statement()?)),
             TokenKind::For => Some(StmtSyntax::For(self.parse_for_statement()?)),
-            TokenKind::While => Some(StmtSyntax::While(self.parse_while_statement()?)),
+            TokenKind::While => Some(StmtSyntax::While(self.parse_while_statement())),
             TokenKind::Defer | TokenKind::ErrDefer => {
                 let span = self.current_span();
                 let error_only = matches!(self.current_kind(), TokenKind::ErrDefer);
@@ -59,7 +74,7 @@ impl Parser<'_> {
             }
             TokenKind::Give => {
                 self.bump();
-                Some(StmtSyntax::Give(self.parse_expr()?))
+                Some(StmtSyntax::Give(self.parse_expr()))
             }
             TokenKind::Return => {
                 let span = self.current_span();
@@ -68,7 +83,7 @@ impl Parser<'_> {
                     Some(StmtSyntax::Return { value: None, span })
                 } else {
                     Some(StmtSyntax::Return {
-                        value: Some(self.parse_expr()?),
+                        value: Some(self.parse_expr()),
                         span,
                     })
                 }
@@ -84,7 +99,7 @@ impl Parser<'_> {
                     self.bump();
                     self.bump();
                     Some(StmtSyntax::Discard {
-                        value: self.parse_expr()?,
+                        value: self.parse_expr(),
                         span,
                     })
                 } else if self.looks_like_binding() {
@@ -92,17 +107,17 @@ impl Parser<'_> {
                 } else if self.looks_like_assignment() {
                     Some(StmtSyntax::Assign(self.parse_assignment()?))
                 } else {
-                    Some(StmtSyntax::Expr(self.parse_expr()?))
+                    Some(StmtSyntax::Expr(self.parse_expr()))
                 }
             }
-            _ => Some(StmtSyntax::Expr(self.parse_expr()?)),
+            _ => Some(StmtSyntax::Expr(self.parse_expr())),
         }
     }
 
     pub(crate) fn parse_match_statement(&mut self) -> Option<MatchSyntax> {
         let keyword_span = self.current_span();
         self.expect(TokenKind::Match, "expected `match`");
-        let value = self.parse_expr_before_block()?;
+        let value = self.parse_expr_before_block();
         self.skip_newlines();
         self.expect(TokenKind::LBrace, "expected `{` after match value");
         self.skip_newlines();
@@ -112,7 +127,7 @@ impl Parser<'_> {
             let pattern = self.parse_match_pattern()?;
             let guard = if self.at(&TokenKind::If) {
                 self.bump();
-                Some(self.parse_expr()?)
+                Some(self.parse_expr())
             } else {
                 None
             };
@@ -143,19 +158,19 @@ impl Parser<'_> {
         Some((name, span))
     }
 
-    pub(crate) fn parse_while_statement(&mut self) -> Option<WhileSyntax> {
+    pub(crate) fn parse_while_statement(&mut self) -> WhileSyntax {
         let keyword_span = self.current_span();
         self.expect(TokenKind::While, "expected `while`");
         let label = self.parse_optional_loop_label();
-        let condition = self.parse_expr_before_block()?;
+        let condition = self.parse_expr_before_block();
         self.skip_newlines();
         let body = self.parse_block();
-        Some(WhileSyntax {
+        WhileSyntax {
             keyword_span,
             label,
             condition,
             body,
-        })
+        }
     }
 
     pub(crate) fn parse_defer_statement(&mut self) -> BlockSyntax {
@@ -168,11 +183,11 @@ impl Parser<'_> {
         let keyword_span = self.current_span();
         self.expect(TokenKind::For, "expected `for`");
         let label = self.parse_optional_loop_label();
-        let first = self.parse_expr()?;
+        let first = self.parse_expr();
         let source = match self.current_kind() {
             TokenKind::DotDotLt => {
                 self.bump();
-                let end = self.parse_expr()?;
+                let end = self.parse_expr();
                 ForSourceSyntax::Range {
                     start: first,
                     end,
@@ -181,7 +196,7 @@ impl Parser<'_> {
             }
             TokenKind::DotDotEqual => {
                 self.bump();
-                let end = self.parse_expr()?;
+                let end = self.parse_expr();
                 ForSourceSyntax::Range {
                     start: first,
                     end,
@@ -409,7 +424,7 @@ impl Parser<'_> {
             }
         };
 
-        let value = self.parse_expr()?;
+        let value = self.parse_expr();
         Some(BindingSyntax {
             reassignable,
             mutable,
@@ -424,7 +439,7 @@ impl Parser<'_> {
     pub(crate) fn parse_assignment(&mut self) -> Option<AssignSyntax> {
         let target = self.parse_place()?;
         self.expect(TokenKind::Equal, "expected `=` in assignment");
-        let value = self.parse_expr()?;
+        let value = self.parse_expr();
         Some(AssignSyntax { target, value })
     }
 
@@ -447,7 +462,7 @@ impl Parser<'_> {
             if self.at(&TokenKind::LBracket) {
                 let span = self.current_span();
                 self.bump();
-                let index = self.parse_expr()?;
+                let index = self.parse_expr();
                 self.expect(TokenKind::RBracket, "expected `]` after index expression");
                 projections.push(PlaceProjectionSyntax::Index(index, span));
                 continue;

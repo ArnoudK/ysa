@@ -319,3 +319,20 @@ fn pointer_backed_tables_and_unknown_array_inputs_remain_unresolved() {
             .contains(RuntimeEffect::IndirectCall)
     );
 }
+
+#[test]
+fn optional_callable_exposes_its_callback_parameters() {
+    let (mir, effects) = effects(
+        r"
+        pure :: proc() void {}
+        invoke :: proc(callback: proc() void) void { callback() }
+        optional :: proc(callback: ?proc(callback: proc() void) void) void {}
+        main :: proc() void { invoke(pure) optional(Some(invoke)) }
+    ",
+    );
+    assert!(
+        effects.functions[id(&mir, "invoke").0 as usize]
+            .transitive
+            .contains(RuntimeEffect::IndirectCall)
+    );
+}

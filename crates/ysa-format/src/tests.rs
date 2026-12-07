@@ -323,3 +323,128 @@ fn keeps_parameters_on_one_line_unless_the_list_ends_with_a_comma() {
         "add :: proc(\n    a: i32,\n    b: i32,\n) i32 {\n    return a + b\n}\n"
     );
 }
+
+#[test]
+fn refuses_to_discard_comments_in_unsupported_positions() {
+    for source in [
+        "; detached\n\nmain :: proc() {}\n",
+        "main :: proc() {} ; trailing\n",
+        "main :: proc() {\n; before return\nreturn\n}\n",
+        "Box :: struct {\n; field note\nvalue: i32,\n}\n",
+        "main :: proc() {\nwhile true {\n; nested\nvalue :: 1\n}\n}\n",
+        "main :: proc() {}\n; final\n",
+    ] {
+        match format_source(source) {
+            Ok(formatted) => {
+                let original: Vec<_> = ysa_syntax::comment_spans(source)
+                    .into_iter()
+                    .map(|span| source[span.start..span.end].to_string())
+                    .collect();
+                let preserved: Vec<_> = ysa_syntax::comment_spans(&formatted)
+                    .into_iter()
+                    .map(|span| formatted[span.start..span.end].to_string())
+                    .collect();
+                assert_eq!(original, preserved);
+            }
+            Err(crate::FormatError::Parse(diagnostics)) => {
+                assert!(
+                    diagnostics.iter().any(|diagnostic| {
+                        diagnostic.message.contains("comment")
+                            && diagnostic
+                                .span
+                                .is_some_and(|span| source[span.start..span.end].starts_with(';'))
+                    }),
+                    "{diagnostics:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        format_source("value::\"; string content\"\n").required(),
+        "value :: \"; string content\"\n"
+    );
+}
+
+#[test]
+fn float_formatting_preserves_the_float_type_and_exact_value() {
+    for literal in [
+        "1.0",
+        "0.0",
+        "12345.125",
+        "1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0",
+        "0.000000000000000000000000000000000000000000000000000001",
+    ] {
+        let formatted = format_source(&format!("value :: {literal}\n")).required();
+        let parsed = ysa_syntax::parse(&formatted);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let ysa_syntax::ItemSyntax::Const(item) = &parsed.module.items[0] else {
+            panic!("expected const");
+        };
+        let ysa_syntax::ExprSyntax::Float(bits, _) = item.value else {
+            panic!("float changed type: {formatted}");
+        };
+        assert_eq!(bits, literal.parse::<f64>().required().to_bits());
+        assert_eq!(format_source(&formatted).required(), formatted);
+    }
+}
+
+#[test]
+fn proc_types_keep_mutability_trailing_commas_and_an_omitted_return_type() {
+    let source = "Box :: struct {\n    use :: proc(callback: proc(value: mut i32,),) {}\n}\n";
+    let formatted = format_source(source).required();
+    assert_eq!(
+        formatted,
+        "Box :: struct {\n    use :: proc(\n        callback: proc(\n            value: mut i32,\n        ),\n    ) {\n    }\n}\n"
+    );
+    assert_eq!(format_source(&formatted).required(), formatted);
+}
+
+#[test]
+fn asm_strings_are_escaped_and_round_trip() {
+    let source = r#"main :: proc() { @asm(["say \"hello\"\\path\n"], [], ["reg\"name"]) }"#;
+    let formatted = format_source(source).required();
+    let parsed = ysa_syntax::parse(&formatted);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert!(
+        formatted.contains(r#""say \"hello\"\\path\n""#),
+        "{formatted}"
+    );
+    assert!(formatted.contains(r#""reg\"name""#), "{formatted}");
+    assert_eq!(format_source(&formatted).required(), formatted);
+}
+
+#[test]
+fn invalid_expressions_are_never_formatted() {
+    let source = "main :: proc() {\n    x := foo.\n    f(a, , b)\n}\n";
+    let Err(crate::FormatError::Parse(diagnostics)) = format_source(source) else {
+        panic!("source with parse errors must not be formatted");
+    };
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+
+    let parsed = ysa_syntax::parse(source);
+    let Err(crate::FormatError::Parse(diagnostics)) = crate::format_module(&parsed.module) else {
+        panic!("invalid expressions must not be rendered as source");
+    };
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.message.contains("no valid source syntax"))
+    );
+}
+
+#[test]
+fn parsed_modules_with_invalid_types_return_a_located_error() {
+    let mut parsed = ysa_syntax::parse("main :: proc(value: i32) {}\n");
+    let module = std::sync::Arc::make_mut(&mut parsed.module);
+    let ysa_syntax::ItemSyntax::Proc(proc) = &mut module.items[0] else {
+        panic!("expected proc");
+    };
+    let span = proc.params[0].name_span;
+    proc.params[0].ty = ysa_syntax::TypeSyntax::Invalid { span };
+    let Err(crate::FormatError::Parse(diagnostics)) = crate::format_module(module) else {
+        panic!("invalid types must not be rendered as source");
+    };
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].span, Some(span));
+}

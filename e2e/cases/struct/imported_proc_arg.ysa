@@ -1,4 +1,4 @@
-pub math :: @import("./math_proc_arg.ysa")
+pub math :: @import("./_support/math_proc_arg.ysa")
 
 pub main :: proc() i32 {
     pair := math.make_pair()

@@ -2,7 +2,7 @@ mem :: @import("../../mem.ysa")
 pub Stdio :: @import("../process_io.ysa").Stdio
 
 
-pub sys :: @import("./arch.ysa").sys
+sys :: @import("./arch.ysa").sys
 
 environment :: @import("./environment.ysa")
 

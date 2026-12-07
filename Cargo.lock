@@ -144,8 +144,8 @@ dependencies = [
 
 [[package]]
 name = "inkwell"
-version = "0.10.0"
-source = "git+https://github.com/TheDan64/inkwell?rev=c8234a0ee4171e946f94f6b3b5da0ea8d6ef5f3b#c8234a0ee4171e946f94f6b3b5da0ea8d6ef5f3b"
+version = "0.11.0"
+source = "git+https://github.com/TheDan64/inkwell?rev=52c6aea637fcd912864929e1c5d80094bf45b065#52c6aea637fcd912864929e1c5d80094bf45b065"
 dependencies = [
  "bitflags",
  "inkwell_internals",
@@ -156,8 +156,8 @@ dependencies = [
 
 [[package]]
 name = "inkwell_internals"
-version = "0.15.0"
-source = "git+https://github.com/TheDan64/inkwell?rev=c8234a0ee4171e946f94f6b3b5da0ea8d6ef5f3b#c8234a0ee4171e946f94f6b3b5da0ea8d6ef5f3b"
+version = "0.16.0"
+source = "git+https://github.com/TheDan64/inkwell?rev=52c6aea637fcd912864929e1c5d80094bf45b065#52c6aea637fcd912864929e1c5d80094bf45b065"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -202,9 +202,9 @@ checksum = "b5b646652bf6661599e1da8901b3b9522896f01e736bad5f723fe7a3a27f899d"
 
 [[package]]
 name = "llvm-sys"
-version = "231.0.0"
+version = "231.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0475bc87fdfb41f07d459d26d01534dbf24f51260dc8a38b661988e5e6b3432"
+checksum = "e2e9bcc908583d3ceaa3b4859444c619113d5b70587b98774a20fd6c56fb5bc0"
 dependencies = [
  "anyhow",
  "cc",
@@ -617,6 +617,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "toml",
  "ysa-backend-llvm",
  "ysa-db",

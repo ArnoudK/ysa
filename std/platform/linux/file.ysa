@@ -20,7 +20,7 @@ file_flags_for_target :: comptime proc() type {
 
 file_flags :: file_flags_for_target()
 
-pub sys :: @import("./arch.ysa").sys
+sys :: @import("./arch.ysa").sys
 
 pathname :: @import("./pathname.ysa")
 

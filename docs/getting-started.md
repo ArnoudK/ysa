@@ -1,6 +1,7 @@
 # Getting Started
 
-This is the supported project workflow for Linux x86_64 and AArch64. Build and
+This is the supported project workflow. The
+[platform support matrix](../README.md#platform-support) lists the targets. Build and
 install the compiler from a pinned source checkout:
 
 ```text

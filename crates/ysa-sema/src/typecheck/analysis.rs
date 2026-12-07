@@ -7,8 +7,8 @@ use super::{
     ContainerId, DeclHead, DeclTable, Diagnostic, Expr, ExprAnalysisCtx, ExprFact, ExprId,
     ExprKind, ModuleId, ModuleKey, ModuleRegistry, ProcBodyAnalysisContext, ProcBodyResult,
     ProcDecl, ProcHead, ScopeStack, Span, StructTable, Type, Value, block_guarantees_exit, calls,
-    current_module_key, integer_bit_width, is_compile_time_only_type, proc_is_runtime_lowerable,
-    syntax, syntax_expr_span, types_compatible_with_value, wrap_expr_for_expected_type,
+    current_module_key, integer_bit_width, proc_is_runtime_lowerable, syntax, syntax_expr_span,
+    types_compatible_with_value, wrap_expr_for_expected_type,
 };
 
 /// Public analyze proc body semantic operation.
@@ -311,7 +311,7 @@ impl Analyzer {
         message: &str,
         ctx: &BodyAnalysisCtx<'_>,
     ) {
-        if !ctx.runtime_lowerable || !is_compile_time_only_type(ty) {
+        if !ctx.runtime_lowerable || !ty.is_compile_time_only() {
             return;
         }
 

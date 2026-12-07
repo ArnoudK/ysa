@@ -1,7 +1,7 @@
 use ysa_diagnostics::Span;
 use ysa_mir::FunctionId;
 
-use crate::types::{RuntimeError, RuntimeFrameId, RuntimeValue};
+use crate::types::{RuntimeConfig, RuntimeError, RuntimeFrameId, RuntimeValue};
 
 pub(crate) type RuntimeLocals = Vec<Option<RuntimeValue>>;
 
@@ -12,13 +12,54 @@ pub(crate) struct RuntimeFrame {
     pub(crate) current_span: Option<Span>,
 }
 
-#[derive(Default)]
 pub(crate) struct RuntimeState {
     frames: Vec<RuntimeFrame>,
     next_frame_generation: u64,
+    pub(crate) config: RuntimeConfig,
+    remaining_steps: u64,
+}
+
+impl Default for RuntimeState {
+    fn default() -> Self {
+        Self::new(RuntimeConfig::default())
+    }
 }
 
 impl RuntimeState {
+    pub(crate) fn source_path<'a>(
+        &self,
+        module: &'a ysa_mir::MirModule,
+        frame: RuntimeFrameId,
+    ) -> Option<&'a str> {
+        self.frame(frame)
+            .and_then(|frame| module.function(frame.function))
+            .and_then(ysa_mir::MirFunction::source_path)
+    }
+
+    pub(crate) fn new(config: RuntimeConfig) -> Self {
+        Self {
+            frames: Vec::new(),
+            next_frame_generation: 0,
+            remaining_steps: config.max_steps,
+            config,
+        }
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        path: Option<&str>,
+        span: Option<Span>,
+    ) -> Result<(), RuntimeError> {
+        self.remaining_steps = self.remaining_steps.checked_sub(1).ok_or_else(|| {
+            RuntimeError::message(
+                "interpreter step limit exceeded",
+                path.map(str::to_owned),
+                span,
+            )
+        })?;
+        Ok(())
+    }
+
     pub(crate) fn frames(&self) -> &[RuntimeFrame] {
         &self.frames
     }

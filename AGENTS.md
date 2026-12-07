@@ -11,6 +11,16 @@ Never create unexpected behavior, it's better to panic (with a message) or give 
 The language should be simple with no unclear behavior.
 The only exceptions are built-in functions these start with `@` and should be clearly documented.
 
+### Settled design decisions
+
+These are decided. Do not propose changing them in reviews or suggestions.
+The reference (`docs/reference.md`) is the normative text for each.
+
+- **`match` is the only branching construct.** There is no `if`/`else`; `if` only appears as a match-arm guard. (Reference: Matching.)
+- **`and` / `or` have defined semantics:** `bool` operands only, left-to-right short-circuit evaluation, `and` binds tighter than `or`, both looser than comparisons. (Reference: Evaluation order.)
+- **No field privacy.** Struct fields are always accessible. `pub` only selects module exports and is not a safety boundary; keep invariants with types, constructors, and `@assert`. (Reference: Source, declarations, and modules.)
+- **Imports are unrestricted.** Any file may import any `.ysa` path, including std or package internals. Do not flag import reach or propose package confinement. (Reference: Source, declarations, and modules.)
+
 ### Compiler behavior
 
 We should always give a source location for any error or warning. We also want the compiler have a LSP built-in, so we should have enough information in the compiler to be able to give good error messages and warnings. We want to be able to give suggestions for how to fix errors and warnings.

@@ -73,7 +73,7 @@ impl Parser<'_> {
             let (register, register_span) =
                 self.expect_string_with_span("expected register name string")?;
             self.asm_expect(&TokenKind::RParen, "expected `)` after register name")?;
-            let value = self.parse_expr()?;
+            let value = self.parse_expr();
             operands.push(AsmOperandSyntax {
                 direction,
                 register,

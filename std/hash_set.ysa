@@ -1,101 +1,71 @@
 mem :: @import("./mem.ysa")
+maps :: @import("./hash_map.ysa")
 table :: @import("./hash_table.ysa")
 
-pub Set :: comptime proc(T: type) type {
+; Iterates set members in slot order. Mutating the set while iterating
+; invalidates the iterator.
+pub Values :: comptime proc(T: type) type {
     return struct {
-        len: u64,
-        occupied: []mut bool,
-        values: []mut T,
-        hash: proc(value: T) u64,
-        equal: proc(left: T, right: T) bool,
+        slots: table.Slots,
+        keys: []T,
 
-        init :: proc(hash: proc(value: T) u64, equal: proc(left: T, right: T) bool) @This() {
-            return @This().{
-                len: 0,
-                occupied: @sliceFromPtr(@null([*]mut bool), 0),
-                values: @sliceFromPtr(@null([*]mut T), 0),
-                hash: hash,
-                equal: equal,
+        next :: proc(self: ^mut @This()) ?T {
+            match self^.slots.next() {
+                Some(index) => { return Some(self^.keys[index]) }
+                None => { return None }
             }
+        }
+    }
+}
+
+; A hash set is a `Map(T, bool)` whose values are always `true`; it shares the
+; map's probing, growth, and deletion implementation. The allocator cannot
+; store zero-sized values, so each slot spends one byte on the unused value.
+pub Set :: comptime proc(T: type) type {
+    return SetCore(T, maps.Map(T, bool), Values(T))
+}
+
+; `M` is `Map(T, bool)` and `I` is `Values(T)`. They are parameters because
+; a generated struct can only name the types it receives.
+SetCore :: comptime proc(T: type, M: type, I: type) type {
+    return struct {
+        map: M,
+
+        init :: proc(hash: proc(key: T) u64, equal: proc(left: T, right: T) bool) @This() {
+            return @This().{ map: M.init(hash, equal) }
         }
 
         insert :: proc(self: ^mut @This(), alloc: mem.Allocator, value: T) mem.Error!void {
-            match self^.occupied.len > 0 {
-                true => {
-                    existing :: table.find_slot(T, self^.occupied, self^.values, self^.hash, self^.equal, value)
-                    match self^.occupied[existing] {
-                        true => { return }
-                        false => {}
-                    }
-                }
-                false => {}
-            }
-            threshold :: self^.occupied.len - self^.occupied.len / 4
-            match self^.len >= threshold {
-                true => { try self^.grow(alloc) }
-                false => {}
-            }
-            index :: table.find_slot(T, self^.occupied, self^.values, self^.hash, self^.equal, value)
-            self^.occupied[index] = true
-            self^.values[index] = value
-            self^.len = self^.len + 1
-            return
+            return self^.map.put(alloc, value, true)
         }
 
-        contains :: proc(self: ^mut @This(), value: T) bool {
-            match self^.occupied.len == 0 {
-                true => { return false }
-                false => {}
-            }
-            index :: table.find_slot(T, self^.occupied, self^.values, self^.hash, self^.equal, value)
-            return self^.occupied[index]
+        contains :: proc(self: @This(), value: T) bool {
+            return self.map.contains(value)
         }
 
-        grow :: proc(self: ^mut @This(), alloc: mem.Allocator) mem.Error!void {
-            match self^.occupied.len > 4611686018427387903 {
-                true => { return mem.Error.size_overflow }
-                false => {}
+        ; Removes `value` and reports whether it was present.
+        remove :: proc(self: ^mut @This(), value: T) bool {
+            match self^.map.remove(value) {
+                Some(_) => { return true }
+                None => { return false }
             }
-            capacity : u64 = self^.occupied.len * 2
-            match capacity == 0 {
-                true => { capacity = 8 }
-                false => {}
-            }
-            new_occupied :: try alloc.alloc(bool, capacity)
-            errdefer { alloc.free(bool, new_occupied) }
-            new_values :: try alloc.alloc(T, capacity)
-            errdefer { alloc.free(T, new_values) }
-            old_len :: self^.len
-            index : u64 = 0
-            while index < self^.occupied.len {
-                match self^.occupied[index] {
-                    true => {
-                        slot :: table.find_slot(T, new_occupied, new_values, self^.hash, self^.equal, self^.values[index])
-                        new_occupied[slot] = true
-                        new_values[slot] = self^.values[index]
-                    }
-                    false => {}
-                }
-                index = index + 1
-            }
-            self^.deinit(alloc)
-            self^.len = old_len
-            self^.occupied = new_occupied
-            self^.values = new_values
-            return
+        }
+
+        len :: proc(self: @This()) u64 {
+            return self.map.len
+        }
+
+        ; Removes every member and keeps the allocated capacity.
+        clear :: proc(self: ^mut @This()) void {
+            self^.map.clear()
+        }
+
+        iterator :: proc(self: @This()) I {
+            return I.{ slots: table.slots(self.map.occupied), keys: self.map.keys }
         }
 
         deinit :: proc(self: ^mut @This(), alloc: mem.Allocator) void {
-            match self^.occupied.len > 0 {
-                true => {
-                    alloc.free(bool, self^.occupied)
-                    alloc.free(T, self^.values)
-                }
-                false => {}
-            }
-            self^.len = 0
-            self^.occupied = @sliceFromPtr(@null([*]mut bool), 0)
-            self^.values = @sliceFromPtr(@null([*]mut T), 0)
+            self^.map.deinit(alloc)
         }
     }
 }

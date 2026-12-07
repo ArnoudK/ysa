@@ -1,6 +1,9 @@
 # YSA Alpha Milestone
 
-YSA 0.1.0 meets the alpha acceptance gate for Linux on x86_64 and AArch64.
+YSA 0.1.0 meets the alpha acceptance gate for `x86_64-linux` and
+`aarch64-linux`. The release gate also runs the `x86_64-windows` runtime matrix
+under Wine. The [platform support matrix](README.md#platform-support) lists each
+target's status.
 Version 0 can still make breaking source and ABI changes.
 
 The [language reference](docs/reference.md) defines the language. The

@@ -18,14 +18,26 @@ impl ComptimeVm<'_, '_> {
             return Ok(value.clone());
         }
         let envs = self.module_envs;
-        let env = envs.get(&frame.scope_module).ok_or(VmExit::Abort)?;
+        let env = envs.get(&frame.scope_module).ok_or_else(|| {
+            self.failure(
+                &frame.scope_module,
+                span,
+                "compiler could not find the compile-time module environment",
+            )
+        })?;
         if let Some(member) = env
             .decl_table
             .resolve_in_scope(frame.scope_container_id, name)
         {
             return self.resolve_decl_value(member, span, frame, effects);
         }
-        builtin_named_comptime_value(name).ok_or(VmExit::Abort)
+        builtin_named_comptime_value(name).ok_or_else(|| {
+            self.diagnostics.push(
+                Diagnostic::unknown_binding(name, Some(span))
+                    .with_source_path(frame.scope_module.display()),
+            );
+            VmExit::Abort
+        })
     }
 
     pub(super) fn resolve_module_member_value(
@@ -64,12 +76,27 @@ impl ComptimeVm<'_, '_> {
     ) -> VmResult<ComptimeValue> {
         let envs = self.module_envs;
         let env = envs
-            .get(aggregate.module_key.as_ref().ok_or(VmExit::Abort)?)
-            .ok_or(VmExit::Abort)?;
-        let owner = env
-            .decl_table
-            .get_by_id(aggregate.decl_id)
-            .ok_or(VmExit::Abort)?;
+            .get(aggregate.module_key.as_ref().ok_or_else(|| {
+                self.failure(
+                    &frame.scope_module,
+                    span,
+                    format!("unresolved compile-time aggregate `{}`", aggregate.name),
+                )
+            })?)
+            .ok_or_else(|| {
+                self.failure(
+                    &frame.scope_module,
+                    span,
+                    "compiler could not find the aggregate's declaring module",
+                )
+            })?;
+        let owner = env.decl_table.get_by_id(aggregate.decl_id).ok_or_else(|| {
+            self.failure(
+                &frame.scope_module,
+                span,
+                "compiler could not find the aggregate declaration",
+            )
+        })?;
         if let Some(member) = env.decl_table.resolve_member(owner.container_id, field) {
             return self.resolve_decl_value(member, span, frame, effects);
         }
@@ -114,7 +141,11 @@ impl ComptimeVm<'_, '_> {
         let ComptimeValue::Variant { tag, name, .. } =
             self.resolve_aggregate_member_value(tag, name, span, frame, effects)?
         else {
-            return Err(VmExit::Abort);
+            return Err(self.failure(
+                &frame.scope_module,
+                span,
+                format!("`{name}` is not a tag variant"),
+            ));
         };
         let payload = match payload {
             Some(payload) => Some(Box::new(self.eval_expr(payload, frame, effects)?)),

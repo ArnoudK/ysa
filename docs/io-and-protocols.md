@@ -1,7 +1,8 @@
 # IO And Protocols
 
 YSA uses explicit IO capabilities and structural protocols. The standard
-library implements these features in YSA over a small Linux platform layer.
+library implements these features in YSA over a small platform layer with Linux
+and Windows backends.
 
 ## Protocols
 
@@ -72,7 +73,7 @@ A zero timeout checks readiness immediately. Positive timeouts use milliseconds;
 negative timeouts wait indefinitely. An empty slice waits without descriptors.
 Kernel failures return typed errors, including `interrupted`; this platform
 operation does not retry them. Networking and DNS use this shared boundary.
-The executable `e2e/cases/stdlib/event_typed_poll_shared.ysa` example covers
+The executable `e2e/cases/stdlib/_support/event_typed_poll_shared.ysa` example covers
 timeouts, ignored descriptors, socket readiness, and closed descriptors in
 hosted and kernel-direct builds.
 
@@ -139,7 +140,7 @@ caller-owned `std.buffer.Buffer`. An absolute right path replaces the left path.
 Each task receives a child `Io` value.
 
 Threaded task callbacks use the low-level native worker ABI. They must not use
-the managed garbage collector or retain managed pointers. Use `gc.spawn` for a
+the managed garbage collector or retain managed pointers. Use `@gcSpawn` for a
 managed callback. Every threaded future must be passed to `await`,
 `await_value`, `cancel`, or `cancel_value`. Every threaded task group must be
 passed to `group_wait`. The wait releases the worker stack and task storage.
@@ -165,8 +166,9 @@ YSA does not provide an evented scheduler.
 
 ## Platform Boundary
 
-Public platform modules select the Linux implementations for x86_64 and
-AArch64. Capability-specific modules contain file, time, thread, event, network,
+Public platform modules select the Linux or Windows implementation for the
+build target. The [platform support matrix](../README.md#platform-support) lists
+the targets. Capability-specific modules contain file, time, thread, event, network,
 process, signal, and terminal declarations.
 
 The raw syscall veneers are the only file or socket byte-transfer layer that
@@ -220,7 +222,7 @@ loop while holding the mutex, because
 [futex waits can wake spuriously](https://man7.org/linux/man-pages/man2/FUTEX_WAIT.2const.html).
 Lock and wait check cancellation before starting. Unlock, signal, and broadcast
 remain available during cleanup after cancellation.
-The executable `e2e/cases/stdlib/sync_typed_shared.ysa` example covers these
+The executable `e2e/cases/stdlib/_support/sync_typed_shared.ysa` example covers these
 contracts with contended workers in hosted and kernel-direct builds.
 
 

@@ -669,6 +669,13 @@ pub enum ExprSyntax {
     Binary(Box<ExprSyntax>, BinaryOpSyntax, Box<ExprSyntax>, Span),
     /// Short-circuiting boolean `and` / `or`. The span covers both operands.
     Logical(Box<ExprSyntax>, LogicalOpSyntax, Box<ExprSyntax>, Span),
+    /// An expression that failed to parse, covering the source it consumed.
+    ///
+    /// The parser or lexer has already reported a located diagnostic for it.
+    /// The node keeps the enclosing binding, call or statement in the tree so
+    /// later passes and the LSP still see them. Semantic analysis gives it an
+    /// unknown type and reports nothing further about it.
+    Invalid(Span),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -895,6 +902,27 @@ pub enum BuiltinKind {
 }
 
 impl BuiltinKind {
+    /// Returns whether the builtin argument is parsed and checked as a type.
+    #[must_use]
+    pub fn argument_is_type(&self, index: usize) -> bool {
+        match self {
+            Self::Conforms => true,
+            Self::Extern => index == 2,
+            Self::IntCast
+            | Self::Truncate
+            | Self::PtrCast
+            | Self::Null
+            | Self::AtomicInit
+            | Self::Splat
+            | Self::SizeOf
+            | Self::TypeTrace
+            | Self::AlignOf
+            | Self::OffsetOf
+            | Self::Atomic => index == 0,
+            _ => false,
+        }
+    }
+
     /// Returns the from name representation for this syntax value.
     #[must_use]
     pub fn from_name(name: &str) -> Self {

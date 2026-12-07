@@ -1,4 +1,4 @@
-pub sys :: @import("./arch.ysa").sys
+sys :: @import("./arch.ysa").sys
 pub builtin :: @import("builtin")
 
 linux_result :: @import("../result.ysa")

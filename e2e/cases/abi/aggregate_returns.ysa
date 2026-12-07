@@ -1,4 +1,4 @@
-exports :: @import("./aggregate_returns_export.ysa")
+exports :: @import("./_support/aggregate_returns_export.ysa")
 
 Bytes3 :: struct {
     a: u8,

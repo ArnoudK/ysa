@@ -3,4 +3,11 @@ jobs = 10
 
 [env]
 LLVM_SYS_231_STRICT_VERSIONING = "1"
-RUST_TEST_THREADS = "10"
+# Forced so a RUST_TEST_THREADS value already in the environment cannot raise it.
+RUST_TEST_THREADS = { value = "10", force = true }
+
+# Link host builds with lld through clang (LLVM 23 ships both). Other targets
+# keep their default linkers.
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]

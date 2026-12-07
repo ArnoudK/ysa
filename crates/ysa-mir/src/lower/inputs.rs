@@ -51,6 +51,18 @@ pub(super) fn collect_mir_lowering_inputs<'a>(
                     );
                 }
                 ysa_sema::Decl::Proc(proc) if proc_is_runtime_lowerable(proc) => {
+                    if !is_mir_lowerable_type(&proc.return_type) {
+                        let path = match &proc.canonical_path.module {
+                            ysa_sema::ModuleKey::SourcePath(path) => Some(path.as_ref()),
+                            _ => None,
+                        };
+                        return Err(super::lower_error(
+                            path,
+                            Some(proc.source_name.span),
+                            Some(proc.name.as_ref()),
+                            "runtime procedure return type cannot be lowered to MIR",
+                        ));
+                    }
                     procs.push(RuntimeProc {
                         module_id: module.module_id,
                         proc,
@@ -102,22 +114,29 @@ pub(super) fn proc_is_runtime_lowerable(proc: &ysa_sema::ProcDecl) -> bool {
             .params
             .iter()
             .all(|param| matches!(param.mode, ParamMode::Runtime))
-        && is_mir_lowerable_type(&proc.return_type)
-}
-
-pub(super) fn is_compile_time_only_type(ty: &Type) -> bool {
-    matches!(ty, Type::Type | Type::Module(_))
+        && !proc.return_type.is_compile_time_only()
 }
 
 pub(super) fn is_mir_lowerable_type(ty: &Type) -> bool {
     match ty {
         Type::Unknown => false,
-        Type::Slice { element, .. } | Type::Option(element) => is_mir_lowerable_type(element),
+        Type::Slice { element, .. }
+        | Type::UnknownArray { element, .. }
+        | Type::FixedArray { element, .. }
+        | Type::Option(element)
+        | Type::Atomic(element) => is_mir_lowerable_type(element),
         Type::ErrorUnion { error, payload } => {
             is_mir_lowerable_type(error) && is_mir_lowerable_type(payload)
         }
         Type::Pointer { pointee, .. } => is_mir_lowerable_type(pointee),
-        other => !is_compile_time_only_type(other),
+        Type::Proc {
+            params,
+            return_type,
+        } => {
+            params.iter().all(|param| is_mir_lowerable_type(&param.ty))
+                && is_mir_lowerable_type(return_type)
+        }
+        other => !other.is_compile_time_only(),
     }
 }
 
@@ -139,6 +158,26 @@ pub(super) fn for_stmt_is_mir_lowerable(statement: &ysa_sema::ForStmt) -> bool {
                     .bindings
                     .iter()
                     .all(|binding| is_mir_lowerable_type(&binding.ty))
+        }
+    }
+}
+
+impl super::FunctionLowerer<'_, '_> {
+    pub(super) fn require_runtime_type(
+        &self,
+        ty: &Type,
+        span: ysa_diagnostics::Span,
+    ) -> Result<(), super::MirLowerError> {
+        if is_mir_lowerable_type(ty) {
+            Ok(())
+        } else {
+            Err(self.error(
+                Some(span),
+                format!(
+                    "runtime value has a type that cannot be lowered to MIR: `{}`",
+                    ty.display()
+                ),
+            ))
         }
     }
 }

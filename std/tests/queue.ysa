@@ -39,3 +39,30 @@ test "std.queue preserves FIFO order through wrap and growth" {
     }
     values.deinit(backing.allocator())
 }
+
+test "std.queue peeks, reports length, and clears" {
+    alloc :: mem.default_allocator()
+    values : mut queues.Queue(i32) = queues.Queue(i32).init()
+    defer { values.deinit(alloc) }
+    match values.peek() {
+        Some(_) => { @assert(false, "empty queue peeked a value") }
+        None => {}
+    }
+    values.push(alloc, 1) catch |_| { @assert(false, "allocation failed") return }
+    values.push(alloc, 2) catch |_| { @assert(false, "allocation failed") return }
+    values.push(alloc, 3) catch |_| { @assert(false, "allocation failed") return }
+    assert_value(values.pop(), 1)
+    assert_value(values.peek(), 2)
+    @assert(values.len == 2)
+    capacity :: values.storage.len
+    values.clear()
+    @assert(values.len == 0)
+    @assert(values.storage.len == capacity)
+    match values.pop() {
+        Some(_) => { @assert(false, "cleared queue popped a value") }
+        None => {}
+    }
+    values.push(alloc, 4) catch |_| { @assert(false, "allocation failed") return }
+    assert_value(values.peek(), 4)
+    @assert(values.storage.len == capacity)
+}

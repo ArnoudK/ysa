@@ -123,7 +123,14 @@ impl ComptimeVm<'_, '_> {
                 value,
             } => {
                 let value = self.eval_expr(value, frame, effects)?;
-                let expected = match assignment_target(frame, root, fields).ok_or(VmExit::Abort)? {
+                let Some(target) = assignment_target(frame, root, fields) else {
+                    return Err(self.failure(
+                        &frame.scope_module,
+                        frame.proc_head.source_name.span,
+                        format!("invalid compile-time assignment target `{root}`"),
+                    ));
+                };
+                let expected = match target {
                     ComptimeValue::ErrorUnion { ty, .. } | ComptimeValue::Int { ty, .. } => {
                         Some(ty.clone())
                     }
@@ -133,7 +140,14 @@ impl ComptimeVm<'_, '_> {
                     Some(ty) => self.contextualize_comptime_value(value, &ty, frame, effects)?,
                     None => value,
                 };
-                *assignment_target(frame, root, fields).ok_or(VmExit::Abort)? = value;
+                let Some(target) = assignment_target(frame, root, fields) else {
+                    return Err(self.failure(
+                        &frame.scope_module,
+                        frame.proc_head.source_name.span,
+                        format!("invalid compile-time assignment target `{root}`"),
+                    ));
+                };
+                *target = value;
             }
             ComptimeStmtIr::Bind { name, ty, value } => {
                 self.execute_binding(name, ty.as_ref(), value, frame, effects)?;
@@ -228,7 +242,7 @@ impl ComptimeVm<'_, '_> {
                             .proc_head
                             .canonical_path
                             .child(name)
-                            .with_instantiation(Self::local_instantiation_key(frame).as_str()),
+                            .with_instantiation(Self::local_identity_key(frame).as_str()),
                         provenance,
                     },
                     frame,

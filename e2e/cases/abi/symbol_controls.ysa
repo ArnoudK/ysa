@@ -1,4 +1,4 @@
-symbols :: @import("./symbol_controls_export.ysa")
+symbols :: @import("./_support/symbol_controls_export.ysa")
 
 symbol_value_alias :: @extern(.c, "ysa_symbol_value_alias", proc() i32)
 

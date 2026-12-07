@@ -1,4 +1,4 @@
-shared :: @import("../../e2e/cases/stdlib/event_typed_poll_shared.ysa")
+shared :: @import("../../e2e/cases/stdlib/_support/event_typed_poll_shared.ysa")
 
 main :: proc() i32 {
     return shared.run()

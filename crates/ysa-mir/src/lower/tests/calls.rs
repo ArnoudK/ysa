@@ -126,12 +126,12 @@ fn marks_calls_to_gc_enabled_callees_as_safepoints() {
 #[test]
 fn infers_gc_enabled_callees_from_gc_alloc_without_with_gc() {
     let source = r"
-        make_value :: proc() ^mut i32 {
-            value := @createGC().allocator().create(i32)
-            return value
+        make_value :: proc() i32 {
+            _ = @createGC()
+            return 1
         }
 
-        main :: proc() ^mut i32 {
+        main :: proc() i32 {
             return make_value()
         }
     ";

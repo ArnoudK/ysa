@@ -1,4 +1,4 @@
-shared :: @import("./event_typed_poll_shared.ysa")
+shared :: @import("./_support/event_typed_poll_shared.ysa")
 
 pub main :: proc() i32 {
     return shared.run()

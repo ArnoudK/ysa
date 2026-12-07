@@ -54,7 +54,7 @@ pub fn optimize(mut module: MirModule) -> Result<MirModule, MirOptimizationError
     for function in &mut module.functions {
         remove_dead_assignments(function);
         if let Err(mut error) = compact_locals(function) {
-            error.source_path = module.source_path;
+            error.source_path = function.source_path().map(str::to_owned);
             return Err(error);
         }
     }

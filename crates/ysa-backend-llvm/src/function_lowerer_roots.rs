@@ -6,33 +6,14 @@ use inkwell::{
     types::{AnyType, StructType},
     values::{BasicValueEnum, PointerValue},
 };
-use ysa_mir::{FunctionLiveness, LiveLocals, Rvalue, Statement};
+use ysa_mir::{FunctionLiveness, LiveLocals};
 
 use super::{BackendError, FunctionLowerer, ModuleLowerer, type_contains_gc_trace_edges};
 
 pub(super) struct GcRoots<'ctx> {
     frame: PointerValue<'ctx>,
     slots: Vec<Option<PointerValue<'ctx>>>,
-    address_taken: Vec<bool>,
     liveness: FunctionLiveness,
-}
-
-fn gc_address_taken(function: &ysa_mir::MirFunction, local_count: usize) -> Vec<bool> {
-    let mut address_taken = vec![false; local_count];
-    for block in &function.blocks {
-        for statement in &block.statements {
-            let value = match statement {
-                Statement::Assign { value, .. } | Statement::Eval { value, .. } => value,
-                Statement::Asm { .. } => continue,
-            };
-            if let Rvalue::AddressOf { place, .. } = value
-                && let Some(taken) = address_taken.get_mut(place.local.0 as usize)
-            {
-                *taken = true;
-            }
-        }
-    }
-    address_taken
 }
 
 fn store_root_fields<'ctx>(
@@ -106,7 +87,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         if traced.is_empty() {
             return Ok(None);
         }
-        let address_taken = gc_address_taken(function, locals.len());
         let ptr_ty = module.context.ptr_type(AddressSpace::default());
         let usize_ty = module.pointer_sized_int_type()?;
         let slot_ty = module
@@ -180,7 +160,6 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         Ok(Some(GcRoots {
             frame,
             slots: slot_by_local,
-            address_taken,
             liveness: FunctionLiveness::analyze(function),
         }))
     }
@@ -229,7 +208,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             let Some(slot) = slot else {
                 continue;
             };
-            let active = live.contains(index) || roots.address_taken[index];
+            let active = live.contains(index);
             let active_ptr = self
                 .builder
                 .build_struct_gep(slot_ty, *slot, 2, "gc_root_active_ptr")

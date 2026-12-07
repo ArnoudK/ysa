@@ -23,7 +23,13 @@ impl ComptimeVm<'_, '_> {
             frame.scope_container_id,
             callee,
         )
-        .ok_or(VmExit::Abort)?;
+        .ok_or_else(|| {
+            self.failure(
+                &frame.scope_module,
+                span,
+                format!("unknown compile-time procedure `{}`", callee.join(".")),
+            )
+        })?;
         let call_args = args
             .iter()
             .map(|arg| self.eval_expr(arg, frame, effects))
@@ -41,6 +47,13 @@ impl ComptimeVm<'_, '_> {
                     .or_else(|| type_syntax_from_comptime_expr_in_frame(arg, frame))
             })
             .collect();
+        let Some(arg_keys) = crate::comptime::identity::argument_keys(&call_args) else {
+            self.diagnostics.push(crate::Diagnostic::compile_error(
+                "compile-time argument has no evaluated value identity",
+                Some(span),
+            ));
+            return Err(VmExit::Abort);
+        };
         let call = ComptimeCall {
             declared: target.declared,
             proc_syntax: target.proc_syntax,
@@ -48,6 +61,7 @@ impl ComptimeVm<'_, '_> {
             lowered_body: &target.lowered_body,
             caller_module_key: frame.scope_module.clone(),
             args: call_args,
+            arg_keys,
             arg_type_syntaxes,
             arg_displays,
             call_span: span,
@@ -68,7 +82,7 @@ impl ComptimeVm<'_, '_> {
                 fields,
                 items,
                 span,
-                canonical_path: origin_comptime_type_path(&call),
+                canonical_path: crate::comptime::support::public_comptime_type_path(&call),
                 identity: origin_comptime_type_path(&call),
                 provenance: call_provenance(&call),
             },

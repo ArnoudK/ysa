@@ -24,7 +24,7 @@ pub(super) fn eval_assertion(
     let report_source = info.report.as_ref().ok_or_else(|| {
         RuntimeError::message(
             "assertion source metadata is unresolved",
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(span),
         )
     })?;

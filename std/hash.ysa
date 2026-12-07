@@ -16,3 +16,35 @@ pub combine :: proc(left: u64, right: u64) u64 {
     shifted_right :: left bShr 2
     return left bXor mixed bXor shifted_left bXor shifted_right
 }
+
+; Builds a 64-bit constant from two 32-bit halves. Integer literals above the
+; signed 64-bit maximum are not valid source, so large u64 constants use this.
+join_halves :: proc(high: u64, low: u64) u64 {
+    shifted :: high bShl 32
+    return shifted bOr low
+}
+
+pub fnv1a_64 :: proc(bytes: []u8) u64 {
+    value : u64 = join_halves(3421674724, 2216829733)
+    index : u64 = 0
+    while index < bytes.len {
+        byte :: @intCast(u64, bytes[index])
+        mixed :: value bXor byte
+        value = mixed *% 1099511628211
+        index = index + 1
+    }
+    return value
+}
+
+; Finalizes a 64-bit hash so every input bit affects the low bits. This is the
+; SplitMix64 finalizer; it is a bijection, so distinct inputs stay distinct.
+pub mix64 :: proc(value: u64) u64 {
+    first_shift :: value bShr 30
+    first :: value bXor first_shift
+    second_input :: first *% join_halves(3210233709, 484763065)
+    second_shift :: second_input bShr 27
+    second :: second_input bXor second_shift
+    third_input :: second *% join_halves(2496678331, 321982955)
+    third_shift :: third_input bShr 31
+    return third_input bXor third_shift
+}

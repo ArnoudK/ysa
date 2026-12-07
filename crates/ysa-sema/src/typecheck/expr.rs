@@ -126,6 +126,8 @@ impl Analyzer {
             syntax::ExprSyntax::Binary(lhs, op, rhs, span) => {
                 self.analyze_binary_syntax_expr(expr_id, (lhs, rhs), *op, span, ctx, env)
             }
+            // The parser already reported this expression.
+            syntax::ExprSyntax::Invalid(span) => unknown_expr(expr_id, *span),
         };
         self.finish_expr(expr)
     }

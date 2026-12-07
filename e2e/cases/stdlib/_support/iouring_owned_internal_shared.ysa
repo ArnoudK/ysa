@@ -1,6 +1,6 @@
-ring :: @import("../../../std/platform/linux/iouring.ysa")
+ring :: @import("../../../../std/platform/linux/iouring.ysa")
 
-file :: @import("../../../std/platform/linux/file.ysa")
+file :: @import("../../../../std/platform/linux/file.ysa")
 
 fail :: proc(
     queue: ^mut ring.Ring,

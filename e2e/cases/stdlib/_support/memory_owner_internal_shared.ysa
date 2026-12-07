@@ -1,4 +1,4 @@
-memory :: @import("../../../std/platform/linux/memory.ysa")
+memory :: @import("../../../../std/platform/linux/mapping.ysa")
 
 fail :: proc(
     mapping: ^mut memory.Mapping,

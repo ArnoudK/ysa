@@ -208,3 +208,35 @@ fn zero_local_functions_retain_statement_and_terminator_boundaries() {
     assert!(liveness.before_terminator(0).is_some());
     assert!(liveness.before_terminator(1).is_none());
 }
+
+#[test]
+fn address_taken_storage_stays_live_after_the_address_is_copied() {
+    let function = function(
+        2,
+        vec![BasicBlock {
+            id: BasicBlockId(0),
+            statements: vec![
+                assign(0, Operand::Const(Constant::Int(7))),
+                Statement::Assign {
+                    source: SOURCE,
+                    target: place(1),
+                    value: Rvalue::AddressOf {
+                        source: SOURCE,
+                        ty: Type::Pointer {
+                            pointee: std::sync::Arc::new(Type::I32),
+                            mutable: false,
+                        },
+                        place: place(0),
+                    },
+                },
+                assign(1, Operand::Const(Constant::Int(0))),
+            ],
+            terminator: returned(Operand::Const(Constant::Int(0))),
+        }],
+    );
+    let live = FunctionLiveness::analyze(&function);
+    assert!(
+        live.before_terminator(0)
+            .is_some_and(|live| live.contains(0))
+    );
+}

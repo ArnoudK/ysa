@@ -4,11 +4,12 @@ use inkwell::{
     attributes::{Attribute, AttributeLoc},
     builder::Builder,
     types::{AnyType, BasicTypeEnum},
-    values::{BasicValueEnum, CallSiteValue, FunctionValue},
+    values::{BasicValueEnum, CallSiteValue, FunctionValue, PointerValue},
 };
 use ysa_sema::{
-    AggregateType, NativeCAbiRegisterKind, NativeCAggregatePassMode, NativeCAggregateReturnMode,
-    Type, classify_native_c_aggregate_pass_mode, classify_native_c_aggregate_return_mode,
+    AggregateType, NativeCAbiRegisterKind, NativeCAggregateFields, NativeCAggregatePassMode,
+    NativeCAggregateReturnMode, Type, classify_native_c_aggregate_pass_mode,
+    classify_native_c_aggregate_return_mode,
 };
 
 use crate::{
@@ -116,7 +117,10 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         aggregate: &AggregateType,
     ) -> Result<NativeCAggregatePassMode, BackendError> {
         classify_native_c_aggregate_pass_mode(aggregate, self.target, |aggregate| {
-            mir_struct_shape(self.mir, aggregate).map(|shape| shape.field_types.as_slice())
+            mir_struct_shape(self.mir, aggregate).map(|shape| match shape.kind {
+                ysa_mir::MirAggregateKind::Union => NativeCAggregateFields::Union,
+                _ => NativeCAggregateFields::Struct(&shape.field_types),
+            })
         })
         .map_err(BackendError::Unsupported)
     }
@@ -126,7 +130,10 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         aggregate: &AggregateType,
     ) -> Result<NativeCAggregateReturnMode, BackendError> {
         classify_native_c_aggregate_return_mode(aggregate, self.target, |aggregate| {
-            mir_struct_shape(self.mir, aggregate).map(|shape| shape.field_types.as_slice())
+            mir_struct_shape(self.mir, aggregate).map(|shape| match shape.kind {
+                ysa_mir::MirAggregateKind::Union => NativeCAggregateFields::Union,
+                _ => NativeCAggregateFields::Struct(&shape.field_types),
+            })
         })
         .map_err(BackendError::Unsupported)
     }
@@ -205,6 +212,27 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         ))
     }
 
+    /// Reserves temporary storage once per call site, including calls in loops.
+    pub(super) fn entry_alloca(
+        &self,
+        function: FunctionValue<'ctx>,
+        ty: BasicTypeEnum<'ctx>,
+        name: &str,
+    ) -> Result<PointerValue<'ctx>, BackendError> {
+        let entry = function.get_first_basic_block().ok_or_else(|| {
+            BackendError::InvalidMir("temporary storage requires a function entry block".into())
+        })?;
+        let builder = self.context.create_builder();
+        if let Some(first) = entry.get_first_instruction() {
+            builder.position_before(&first);
+        } else {
+            builder.position_at_end(entry);
+        }
+        builder
+            .build_alloca(ty, name)
+            .map_err(|error| BackendError::Llvm(error.to_string()))
+    }
+
     pub(super) fn reinterpret_aggregate_prefix(
         &self,
         builder: &Builder<'ctx>,
@@ -233,15 +261,16 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         let destination_align = self
             .target_data
             .get_abi_alignment(&destination_ty.as_any_type_enum());
-        let source = builder
-            .build_alloca(source_ty, &format!("{name}_source"))
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let function = builder
+            .get_insert_block()
+            .and_then(inkwell::basic_block::BasicBlock::get_parent)
+            .ok_or_else(|| BackendError::InvalidMir("ABI coercion requires a function".into()))?;
+        let source = self.entry_alloca(function, source_ty, &format!("{name}_source"))?;
         builder
             .build_store(source, value)
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        let destination = builder
-            .build_alloca(destination_ty, &format!("{name}_destination"))
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let destination =
+            self.entry_alloca(function, destination_ty, &format!("{name}_destination"))?;
         if destination_size > source_size {
             builder
                 .build_memset(

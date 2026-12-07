@@ -15,9 +15,9 @@ use inkwell::{
 
 use super::{
     AddressSpace, AggregateType, BackendError, BasicMetadataTypeEnum, BasicType, Builder,
-    CallTarget, Context, FunctionId, FunctionLowerer, FunctionValue, HashMap, MirAggregateKind,
-    MirFunction, MirModule, Module, ModuleLowerer, RefCell, Rvalue, Statement, StructType, Target,
-    TargetData, create_debug_info, llvm_index,
+    CallTarget, Context, DataLayout, FunctionId, FunctionLowerer, FunctionValue, HashMap,
+    MirAggregateKind, MirFunction, MirModule, Module, ModuleLowerer, RefCell, Rvalue, Statement,
+    StructType, Target, create_debug_info, llvm_index,
 };
 
 impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
@@ -41,7 +41,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             mir,
             target,
             kernel_allocators,
-            target_data: TargetData::create(&module.get_data_layout().as_str().to_string_lossy()),
+            target_data: DataLayout::create(&module.get_data_layout_str().to_string_lossy()),
             debug,
             debug_aggregate_types: RefCell::new(HashMap::new()),
             gc_trace_functions: RefCell::new(HashMap::new()),

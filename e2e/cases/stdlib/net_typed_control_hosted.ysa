@@ -1,4 +1,4 @@
-shared :: @import("./net_typed_control_shared.ysa")
+shared :: @import("./_support/net_typed_control_shared.ysa")
 
 pub main :: proc() i32 {
     return shared.run()

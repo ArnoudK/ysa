@@ -486,6 +486,17 @@ impl<'a> FunctionLowerer<'a, '_> {
                 "dynamic protocol callee is not a procedure",
             ));
         };
+        if args.len() != params.len() {
+            return Err(self.error(
+                Some(expr.span),
+                format!(
+                    "protocol call has {} arguments for {} parameters",
+                    args.len(),
+                    params.len()
+                ),
+            ));
+        }
+        let object = self.lower_expr_operand(object, current, local_ids)?;
         let lowered_args = args
             .iter()
             .zip(params.iter())
@@ -496,7 +507,7 @@ impl<'a> FunctionLowerer<'a, '_> {
         Ok(Rvalue::ProtocolCall {
             source: SourceInfo { span: expr.span },
             ty: expr.ty.clone(),
-            object: self.lower_expr_operand(object, current, local_ids)?,
+            object,
             method_index,
             params: Arc::clone(params),
             args: Box::new(lowered_args),

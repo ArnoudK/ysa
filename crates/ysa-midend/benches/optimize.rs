@@ -21,7 +21,7 @@ fn chain(size: u32, live: bool) -> MirModule {
     };
     MirModule {
         source_path: Some("benchmark.ysa".into()),
-        line_starts: vec![0],
+
         structs: MirStructTable::new(),
         global_asm: Vec::new(),
         functions: vec![MirFunction {

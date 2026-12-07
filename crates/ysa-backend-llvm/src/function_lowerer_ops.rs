@@ -1058,9 +1058,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         lhs: IntValue<'ctx>,
         rhs: IntValue<'ctx>,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
-        let width = self.module.bit_width(ty)?;
+        self.module.bit_width(ty)?;
         let int_ty = lhs.get_type();
-        let mask = int_ty.const_int(u64::from(width - 1), false);
         let rhs = if rhs.get_type() == int_ty {
             rhs
         } else {
@@ -1068,27 +1067,17 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 .build_int_z_extend(rhs, int_ty, "rot_zext")
                 .map_err(|error| BackendError::Llvm(error.to_string()))?
         };
-        let amount = self
-            .builder
-            .build_and(rhs, mask, "rot_masked")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        let inv = self
-            .builder
-            .build_int_sub(int_ty.const_int(u64::from(width), false), amount, "rot_inv")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        let (a, b) = if left { (amount, inv) } else { (inv, amount) };
-        let lhs_a = self
-            .builder
-            .build_left_shift(lhs, a, "rot_a")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        let lhs_b = self
-            .builder
-            .build_right_shift(lhs, b, false, "rot_b")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let name = if left { "llvm.fshl" } else { "llvm.fshr" };
+        let intrinsic = inkwell::intrinsics::Intrinsic::find(name)
+            .and_then(|intrinsic| intrinsic.get_declaration(self.module.module, &[int_ty.into()]))
+            .ok_or_else(|| BackendError::Llvm(format!("LLVM intrinsic `{name}` is unavailable")))?;
+        // Funnel shifts define the count modulo the width, including zero.
         self.builder
-            .build_or(lhs_a, lhs_b, "rot")
-            .map_err(|error| BackendError::Llvm(error.to_string()))
-            .map(Into::into)
+            .build_call(intrinsic, &[lhs.into(), lhs.into(), rhs.into()], "rot")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| BackendError::InvalidMir("rotate intrinsic returned no value".into()))
     }
 
     pub(super) fn build_checked_trap(

@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     build::StartupMode,
-    config::resolve_project_if_present,
+    input::BuildInput,
     types::{CompileOutput, NativeBuildError, NativeBuildOptions, NativeLlvmOptions},
 };
 
@@ -45,12 +45,9 @@ pub(crate) fn publish_cached_object(
     )))
 }
 
-pub(crate) fn native_object_cache_dir(
-    input_path: &str,
-) -> Result<Option<PathBuf>, NativeBuildError> {
-    Ok(resolve_project_if_present(Path::new(input_path))?
-        .and_then(|project| project.script_path.parent().map(Path::to_path_buf))
-        .map(|project_dir| project_dir.join(".ysa/cache/objects")))
+pub(crate) fn native_object_cache_dir(input: &BuildInput) -> Option<PathBuf> {
+    let project_dir = input.project()?.script_path.parent()?;
+    Some(project_dir.join(".ysa/cache/objects"))
 }
 
 pub(crate) fn native_build_cache_key(

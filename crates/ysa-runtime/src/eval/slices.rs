@@ -51,7 +51,7 @@ pub(super) fn eval_slice_rvalue(
                 _ => {
                     return Err(RuntimeError::message(
                         "runtime slice construction requires a pointer",
-                        module.source_path.clone(),
+                        state.source_path(module, frame).map(str::to_owned),
                         Some(source.span),
                     ));
                 }
@@ -60,7 +60,7 @@ pub(super) fn eval_slice_rvalue(
             if len > region.remaining() {
                 return Err(RuntimeError::message(
                     "runtime slice length exceeds its allocation",
-                    module.source_path.clone(),
+                    state.source_path(module, frame).map(str::to_owned),
                     Some(source.span),
                 ));
             }
@@ -156,7 +156,7 @@ pub(super) fn runtime_value_matches_constant(value: &RuntimeValue, constant: &Co
     reason = "runtime floating-point equality implements YSA's exact IEEE equality semantics"
 )]
 pub(super) fn eval_compare(
-    module: &MirModule,
+    source_path: Option<&str>,
     span: Span,
     ty: &Type,
     op: CompareOp,
@@ -172,7 +172,7 @@ pub(super) fn eval_compare(
             other => {
                 return Err(RuntimeError::message(
                     format!("runtime boolean comparison `{other:?}` is not implemented"),
-                    module.source_path.clone(),
+                    source_path.map(str::to_owned),
                     Some(span),
                 ));
             }
@@ -187,7 +187,7 @@ pub(super) fn eval_compare(
                 _ => {
                     return Err(RuntimeError::message(
                         "runtime float comparison op received integer operands",
-                        module.source_path.clone(),
+                        source_path.map(str::to_owned),
                         Some(span),
                     ));
                 }
@@ -195,7 +195,7 @@ pub(super) fn eval_compare(
             ysa_sema::integer::compare(ty, op, lhs, rhs).map_err(|error| {
                 RuntimeError::message(
                     format!("invalid runtime integer comparison: {error:?}"),
-                    module.source_path.clone(),
+                    source_path.map(str::to_owned),
                     Some(span),
                 )
             })?
@@ -215,7 +215,7 @@ pub(super) fn eval_compare(
                 CompareOp::Lt | CompareOp::Le | CompareOp::Eq => {
                     return Err(RuntimeError::message(
                         "runtime plain comparison op received float operands",
-                        module.source_path.clone(),
+                        source_path.map(str::to_owned),
                         Some(span),
                     ));
                 }
@@ -231,7 +231,7 @@ pub(super) fn eval_compare(
                 CompareOp::Lt | CompareOp::Le | CompareOp::Eq => {
                     return Err(RuntimeError::message(
                         "runtime plain comparison op received float operands",
-                        module.source_path.clone(),
+                        source_path.map(str::to_owned),
                         Some(span),
                     ));
                 }
@@ -243,7 +243,7 @@ pub(super) fn eval_compare(
                     "runtime comparison for `{}` is not implemented yet",
                     display_type(ty)
                 ),
-                module.source_path.clone(),
+                source_path.map(str::to_owned),
                 Some(span),
             ));
         }

@@ -1,5 +1,5 @@
 std :: @import("std")
-shared :: @import("./sync_typed_shared.ysa")
+shared :: @import("./_support/sync_typed_shared.ysa")
 
 pub main :: proc() i32 {
     backing :: std.mem.CBytesAllocator.{}

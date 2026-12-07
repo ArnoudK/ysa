@@ -18,6 +18,7 @@ mod assertion;
 mod comptime_collector;
 mod conversion;
 mod environment;
+mod identity;
 mod instantiate;
 mod lowering;
 mod model;
@@ -46,7 +47,7 @@ use model::{
 pub(crate) use support::format_comptime_arg_syntax;
 use support::{
     builtin_named_comptime_value, call_provenance, comptime_instantiation_display,
-    comptime_proc_param_mode, origin_comptime_type_path, publish_generated_path,
+    comptime_proc_param_mode, origin_comptime_type_path, public_comptime_type_path,
     substitute_this_type, vm_effects_to_requests,
 };
 use type_exports::{module_alias_const_syntax, rewrite_exported_local_struct};
@@ -75,6 +76,41 @@ fn push_comptime_callee(expr: &syntax::ExprSyntax, callee: &mut Vec<String>) -> 
     }
 }
 
+/// Evaluates a collected call's arguments in the caller's scope, recording the
+/// registration requests their evaluation produced.
+fn evaluate_call_arguments(
+    proc_head: &ProcHead,
+    container_id: ContainerId,
+    args: &[syntax::ExprSyntax],
+    span: Span,
+    ctx: &mut ComptimeCollectionCtx<'_, '_>,
+) -> Option<Vec<ComptimeValue>> {
+    let mut vm = ComptimeVm::new(
+        ctx.module_envs,
+        &ctx.current_declared.module_key,
+        ctx.seen_instantiations,
+        ctx.next_decl_id,
+        ctx.next_container_id,
+        ctx.diagnostics,
+    );
+    let mut frame = ComptimeFrame {
+        proc_head: proc_head.clone(),
+        scope_module: ctx.current_declared.module_key.clone(),
+        scope_container_id: container_id,
+        locals: HashMap::new(),
+        local_type_syntaxes: HashMap::new(),
+        give_type: None,
+        loop_path: Vec::new(),
+        arg_displays: Vec::new(),
+        arg_keys: Vec::new(),
+        call_span: span,
+    };
+    let mut arg_effects = Vec::new();
+    let call_args = evaluate_comptime_arguments(args, &mut vm, &mut frame, &mut arg_effects)?;
+    ctx.requests.extend(vm_effects_to_requests(arg_effects));
+    Some(call_args)
+}
+
 fn collect_comptime_call(
     callee: &[String],
     container_id: ContainerId,
@@ -98,33 +134,7 @@ fn collect_comptime_call(
         return;
     };
 
-    let mut vm = ComptimeVm::new(
-        ctx.module_envs,
-        &ctx.current_declared.module_key,
-        ctx.seen_instantiations,
-        ctx.next_decl_id,
-        ctx.next_container_id,
-        ctx.diagnostics,
-    );
-    let mut frame = ComptimeFrame {
-        proc_head: target.proc_head.clone(),
-        scope_module: ctx.current_declared.module_key.clone(),
-        scope_container_id: container_id,
-        locals: HashMap::new(),
-        local_type_syntaxes: HashMap::new(),
-        give_type: None,
-        loop_path: Vec::new(),
-        arg_displays: Vec::new(),
-        call_span: span,
-    };
-    let mut arg_effects = Vec::new();
-    let Some(call_args) = args
-        .iter()
-        .map(|arg| {
-            let ir = lower_comptime_expr(arg)?;
-            vm.eval_expr(&ir, &mut frame, &mut arg_effects).ok()
-        })
-        .collect::<Option<Vec<_>>>()
+    let Some(call_args) = evaluate_call_arguments(target.proc_head, container_id, args, span, ctx)
     else {
         ctx.diagnostics
             .push(Diagnostic::comptime_arguments_could_not_resolve(
@@ -134,13 +144,13 @@ fn collect_comptime_call(
         return;
     };
     let display = comptime_instantiation_display(target.proc_head, &arg_displays);
-    if ctx.seen_instantiations.contains(
-        &ctx.current_declared.module_key,
-        &InstantiationKey::new(display.clone()),
-    ) {
+    let Some(arg_keys) = identity::argument_keys(&call_args) else {
+        ctx.diagnostics.push(Diagnostic::compile_error(
+            "compile-time argument has no evaluated value identity",
+            Some(span),
+        ));
         return;
-    }
-    ctx.requests.extend(vm_effects_to_requests(arg_effects));
+    };
     let call = ComptimeCall {
         declared: target.declared,
         proc_syntax: target.proc_syntax,
@@ -148,10 +158,17 @@ fn collect_comptime_call(
         lowered_body: &target.lowered_body,
         caller_module_key: ctx.current_declared.module_key.clone(),
         args: call_args,
+        arg_keys,
         arg_type_syntaxes: vec![None; args.len()],
         arg_displays,
         call_span: span,
     };
+    if ctx
+        .seen_instantiations
+        .contains(&public_comptime_type_path(&call))
+    {
+        return;
+    }
     let Some(eval_result) = evaluate_comptime_call(
         &call,
         ctx.module_envs,
@@ -183,6 +200,20 @@ fn collect_comptime_call(
         ));
 }
 
+fn evaluate_comptime_arguments(
+    args: &[syntax::ExprSyntax],
+    vm: &mut ComptimeVm<'_, '_>,
+    frame: &mut ComptimeFrame,
+    effects: &mut Vec<VmEffect>,
+) -> Option<Vec<ComptimeValue>> {
+    args.iter()
+        .map(|arg| {
+            let ir = lower_comptime_expr(arg)?;
+            vm.eval_expr(&ir, frame, effects).ok()
+        })
+        .collect()
+}
+
 fn evaluate_comptime_call(
     call: &ComptimeCall<'_>,
     module_envs: &ComptimeModuleEnvs<'_>,
@@ -192,9 +223,7 @@ fn evaluate_comptime_call(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<ComptimeVmResult> {
     let display = comptime_instantiation_display(call.proc_head, &call.arg_displays);
-    let instantiation_key = InstantiationKey::new(display.clone());
-    let public_canonical_path =
-        publish_generated_path(origin_comptime_type_path(call), &call.caller_module_key);
+    let public_canonical_path = public_comptime_type_path(call);
     let mut vm = ComptimeVm::new(
         module_envs,
         &call.caller_module_key,
@@ -235,10 +264,7 @@ fn evaluate_comptime_call(
             &display,
             &public_canonical_path,
         );
-        if let Some(instantiation) = vm
-            .seen_instantiations
-            .get(&public_canonical_path.module, &instantiation_key)
-        {
+        if let Some(instantiation) = vm.seen_instantiations.get(&public_canonical_path) {
             result.value = ComptimeValue::Type(Type::Aggregate(AggregateType {
                 decl_id: instantiation.decl_id,
                 module_key: Some(public_canonical_path.module.clone()),
@@ -268,8 +294,7 @@ fn evaluate_comptime_call(
                 provenance: call_provenance(call),
             }));
         vm.seen_instantiations.insert(
-            public_canonical_path.module.clone(),
-            instantiation_key,
+            public_canonical_path.clone(),
             ComptimeInstantiation {
                 decl_id,
                 container_id,
@@ -295,6 +320,7 @@ fn comptime_result_frame(call: &ComptimeCall<'_>) -> ComptimeFrame {
         give_type: None,
         loop_path: Vec::new(),
         arg_displays: call.arg_displays.clone(),
+        arg_keys: call.arg_keys.clone(),
         call_span: call.call_span,
     }
 }
@@ -462,6 +488,7 @@ pub fn collect_link_directives_with_modules(
             give_type: None,
             loop_path: Vec::new(),
             arg_displays: Vec::new(),
+            arg_keys: Vec::new(),
             call_span: Span::new(0, 0),
         };
         let mut effects = Vec::new();
@@ -537,6 +564,16 @@ pub fn evaluate_comptime_proc_with_modules(
 
     // Direct entries may contain generated syntax distinct from the environment's definition.
     let lowered_body = std::sync::OnceLock::new();
+    let Some(arg_keys) = identity::argument_keys(&args) else {
+        diagnostics.push(Diagnostic::compile_error(
+            "compile-time argument has no evaluated value identity",
+            Some(proc_head.source_name.span),
+        ));
+        return DirectComptimeEvaluation {
+            value: None,
+            diagnostics,
+        };
+    };
     let call = ComptimeCall {
         declared: current.declared,
         proc_syntax,
@@ -545,6 +582,7 @@ pub fn evaluate_comptime_proc_with_modules(
         caller_module_key: current.declared.module_key.clone(),
         arg_type_syntaxes: vec![None; args.len()],
         arg_displays: args.iter().map(display_comptime_value).collect(),
+        arg_keys,
         args,
         call_span: proc_head.source_name.span,
     };

@@ -133,7 +133,7 @@ Restoration failures remain visible to the caller.
 read timer. The Linux settings value follows the kernel `TCGETS`/`TCSETS`
 [termios layout](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/termbits.h),
 including 19 control characters. It does not contain libc speed fields.
-The executable `e2e/cases/stdlib/terminal_typed_shared.ysa` example exercises
+The executable `e2e/cases/stdlib/_support/terminal_typed_shared.ysa` example exercises
 these operations on a pseudo-terminal in hosted and kernel-direct builds.
 
 On Windows, terminal settings contain a console mode value. Raw mode disables processed, line, and echo input.

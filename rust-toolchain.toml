@@ -1,0 +1,5 @@
+# Single source of the Rust toolchain for development, CI images, and release
+# bundles (`xtask release-bundle` verifies rustc against `channel`).
+[toolchain]
+channel = "1.97.1"
+components = ["rustfmt", "clippy"]

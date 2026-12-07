@@ -1,4 +1,4 @@
-shared :: @import("./memory_owner_internal_shared.ysa")
+shared :: @import("./_support/memory_owner_internal_shared.ysa")
 
 pub main :: proc() i32 {
     return shared.run()

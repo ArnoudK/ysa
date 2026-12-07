@@ -1,7 +1,7 @@
 # Portable OS API coverage
 
 This checklist tracks the application-facing OS layer for Linux and Windows.
-It covers Linux x86_64, Linux AArch64, and Windows x86_64.
+It covers every target in the [platform support matrix](../README.md#platform-support).
 The Windows backend uses Win32, Winsock, and audited runtime shims.
 OS-specific APIs remain separate where their behavior has no portable equivalent.
 
@@ -25,5 +25,5 @@ Portable virtual memory and filesystem operations follow those foundations.
 Filesystem notifications and native asynchronous I/O need explicit lifetime and cancellation contracts.
 
 [Native runtime tests](native-testing.md) run shared behavior checks in debug and release builds.
-Windows checks run through Wine locally. The workflow also defines a native Windows job.
+Windows checks run through Wine. Running them on native Windows is a manual step.
 Wine results do not establish native Windows validation.

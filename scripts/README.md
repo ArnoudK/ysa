@@ -19,7 +19,6 @@ The command requires:
 - `qemu-aarch64`
 - `x86_64-w64-mingw32-gcc`
 - `wine`
-- `python3`
 
 Install the Rust target `x86_64-pc-windows-gnu` before running the command.
 Builds and test suites use at most 10 threads each.
@@ -28,6 +27,22 @@ and exported tests for native Windows.
 
 The compiler discovers the target runtime from the installed cross toolchain;
 the test task has no sysroot flag or environment-variable override.
+
+## Shared Runtime Matrix Only
+
+Build and run the Linux and Windows runtime fixtures in debug and release:
+
+```sh
+cargo run -p xtask -- native-matrix
+```
+
+## CI Gate
+
+Run every check the GitHub workflow runs, stopping at the first failing step:
+
+```sh
+cargo run -p xtask -- ci
+```
 
 ## Driver E2E Only
 

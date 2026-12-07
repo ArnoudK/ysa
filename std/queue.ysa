@@ -56,6 +56,20 @@ pub Queue :: comptime proc(T: type) type {
             }
         }
 
+        ; Returns the oldest element without removing it.
+        peek :: proc(self: @This()) ?T {
+            match self.len == 0 {
+                true => { return None }
+                false => { return Some(self.storage[self.head]) }
+            }
+        }
+
+        ; Removes every element and keeps the allocated capacity.
+        clear :: proc(self: ^mut @This()) void {
+            self^.head = 0
+            self^.len = 0
+        }
+
         deinit :: proc(self: ^mut @This(), alloc: mem.Allocator) void {
             match self^.storage.len > 0 {
                 true => {

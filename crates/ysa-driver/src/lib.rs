@@ -7,10 +7,12 @@ mod build;
 mod compile;
 mod config;
 mod entry;
+mod input;
 mod native_link;
 mod native_validation;
 mod object_cache;
 mod source;
+mod source_diagnostic;
 mod toolchain;
 mod types;
 
@@ -28,6 +30,8 @@ pub use build::{
 };
 pub use compile::{compile_path, compile_path_for_target, compile_text};
 pub use config::{resolve_project, write_project_lockfile};
+pub use input::{BuildInput, IntoBuildInput};
+pub use source_diagnostic::SourceDiagnostic;
 pub use toolchain::{host_target, parse_backend_name, parse_profile_name, parse_target_name};
 pub use types::{
     BackendKind, BuildProfile, CompileMetrics, CompileOutput, LinkMode, NativeBuildArtifact,

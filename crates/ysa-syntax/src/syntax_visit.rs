@@ -270,7 +270,8 @@ where
         | syntax::ExprSyntax::String(_, _)
         | syntax::ExprSyntax::Name(_)
         | syntax::ExprSyntax::InferredMember(_)
-        | syntax::ExprSyntax::Builtin(_) => {}
+        | syntax::ExprSyntax::Builtin(_)
+        | syntax::ExprSyntax::Invalid(_) => {}
     }
 }
 

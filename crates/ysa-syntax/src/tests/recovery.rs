@@ -1,0 +1,114 @@
+//! Error-node recovery: a broken expression becomes `ExprSyntax::Invalid` and
+//! the enclosing node stays in the tree with exactly one diagnostic.
+
+use crate::{ExprSyntax, ItemSyntax, ParseResult, StmtSyntax, parse};
+
+/// Parses `body` inside `main` and returns the parse result and its statements.
+fn parse_body(body: &str) -> (ParseResult, Vec<StmtSyntax>) {
+    let parsed = parse(&format!("main :: proc() {{\n{body}\n}}\n"));
+    let Some(ItemSyntax::Proc(main)) = parsed.module.items.first() else {
+        panic!("expected main: {:?}", parsed.module.items);
+    };
+    let statements = main.body.statements.clone();
+    (parsed, statements)
+}
+
+#[test]
+fn binding_with_a_broken_value_keeps_its_name() {
+    let (parsed, statements) = parse_body("x := foo.");
+    assert_eq!(parsed.diagnostics.len(), 1, "{:?}", parsed.diagnostics);
+    let [StmtSyntax::Binding(binding)] = statements.as_slice() else {
+        panic!("expected binding: {statements:?}");
+    };
+    assert_eq!(binding.name, "x");
+    assert!(matches!(binding.value, ExprSyntax::Invalid(_)));
+}
+
+#[test]
+fn call_keeps_every_argument_slot() {
+    let (parsed, statements) = parse_body("f(a, , b)");
+    assert_eq!(parsed.diagnostics.len(), 1, "{:?}", parsed.diagnostics);
+    let [StmtSyntax::Expr(ExprSyntax::Call(_, args, _))] = statements.as_slice() else {
+        panic!("expected call: {statements:?}");
+    };
+    assert!(matches!(
+        args.as_slice(),
+        [
+            ExprSyntax::Name(_),
+            ExprSyntax::Invalid(_),
+            ExprSyntax::Name(_)
+        ]
+    ));
+}
+
+#[test]
+fn lexer_invalid_tokens_are_reported_once() {
+    for body in ["x := 1 + $", "f(a, $, b)", "x := $ y", "return \"open"] {
+        let (parsed, statements) = parse_body(body);
+        assert_eq!(
+            parsed.diagnostics.len(),
+            1,
+            "{body}: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(statements.len(), 1, "{body}: {statements:?}");
+    }
+}
+
+#[test]
+fn statements_and_headers_keep_their_node() {
+    let (parsed, statements) = parse_body(
+        "return foo.\ny = foo.\nmatch {\n_ => {}\n}\nwhile {}\nfor |i| {}\np := Point.{ x: , y: 1 }",
+    );
+    assert_eq!(parsed.diagnostics.len(), 6, "{:?}", parsed.diagnostics);
+    let [
+        StmtSyntax::Return {
+            value: Some(ExprSyntax::Invalid(_)),
+            ..
+        },
+        StmtSyntax::Assign(assign),
+        StmtSyntax::Match(header),
+        StmtSyntax::While(condition),
+        StmtSyntax::For(source),
+        StmtSyntax::Binding(literal),
+    ] = statements.as_slice()
+    else {
+        panic!("expected every statement: {statements:?}");
+    };
+    assert!(matches!(assign.value, ExprSyntax::Invalid(_)));
+    assert!(matches!(header.value, ExprSyntax::Invalid(_)));
+    assert_eq!(header.arms.len(), 1);
+    assert!(matches!(condition.condition, ExprSyntax::Invalid(_)));
+    assert!(matches!(
+        source.source,
+        crate::ForSourceSyntax::Expr(ExprSyntax::Invalid(_))
+    ));
+    let ExprSyntax::StructValue(_, fields, _) = &literal.value else {
+        panic!("expected struct literal: {:?}", literal.value);
+    };
+    assert_eq!(fields.len(), 2);
+    assert!(matches!(fields[0].value, ExprSyntax::Invalid(_)));
+}
+
+#[test]
+fn several_errors_each_report_once_and_keep_later_code() {
+    let parsed = parse(
+        "main :: proc() {\n    a := foo.\n    b := 1 +\n    return bar(, 2)\n    c := 3\n}\nnext :: 4\n",
+    );
+    assert_eq!(parsed.diagnostics.len(), 3, "{:?}", parsed.diagnostics);
+    let [ItemSyntax::Proc(main), ItemSyntax::Const(next)] = parsed.module.items.as_slice() else {
+        panic!("expected main and next: {:?}", parsed.module.items);
+    };
+    assert_eq!(next.name, "next");
+    let names: Vec<_> = main
+        .body
+        .statements
+        .iter()
+        .filter_map(|statement| match statement {
+            StmtSyntax::Binding(binding) => Some(binding.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["a", "b", "c"]);
+    assert_eq!(main.body.statements.len(), 4);
+}

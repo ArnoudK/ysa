@@ -318,15 +318,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                         ));
                     };
                     ptr = self
-                        .builder
-                        .build_load(
-                            self.module
-                                .lower_basic_type(&current_ty)?
-                                .into_pointer_type(),
-                            ptr,
-                            "deref_ptr",
-                        )
-                        .map_err(|error| BackendError::Llvm(error.to_string()))?
+                        .load_value(ptr, &current_ty, "deref_ptr")?
                         .into_pointer_value();
                     current_ty = pointee.as_ref().clone();
                 }
@@ -394,12 +386,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         element: &Type,
         index: &PlaceIndex,
     ) -> Result<(PointerValue<'ctx>, Type), BackendError> {
-        let slice_ty = self.module.lower_basic_type(ty)?.into_struct_type();
-        let slice = self
-            .builder
-            .build_load(slice_ty, ptr, "slice_value")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?
-            .into_struct_value();
+        let slice = self.load_value(ptr, ty, "slice_value")?.into_struct_value();
         let len = self
             .builder
             .build_extract_value(slice, 0, "slice_len")
@@ -429,11 +416,8 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         element: &Type,
         index: &PlaceIndex,
     ) -> Result<(PointerValue<'ctx>, Type), BackendError> {
-        let array_ptr_ty = self.module.lower_basic_type(ty)?.into_pointer_type();
         let data_ptr = self
-            .builder
-            .build_load(array_ptr_ty, ptr, "unknown_array_ptr")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .load_value(ptr, ty, "unknown_array_ptr")?
             .into_pointer_value();
         let index = self.lower_place_index_value(index)?;
         let element_ty = self.module.lower_basic_type(element)?;

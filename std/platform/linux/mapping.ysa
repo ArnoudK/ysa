@@ -1,0 +1,290 @@
+; Std-internal page-mapping owner for Linux backends (kernel worker threads and
+; io_uring). `view`, `attach`, and `detach` hand out unbounded or integer-derived
+; pointers, so no public std module may re-export this file; std code reaches it
+; only through a direct relative `@import`.
+
+sys :: @import("./arch.ysa").sys
+
+linux_result :: @import("../result.ysa")
+
+pub Error :: linux_result.Error
+
+PROT_NONE :: 0
+
+PROT_READ :: 1
+
+PROT_READ_WRITE :: 3
+
+MAP_SHARED_POPULATE :: 32769
+
+MAP_PRIVATE_ANONYMOUS :: 34
+
+INTERNAL_PAGE_BYTES :: 65536
+
+pub Protection :: tag {
+    none : void,
+    read : void,
+    read_write : void,
+}
+
+pub Mapping :: struct {
+    base : ^mut u8,
+    byte_len : u64,
+    protection : Protection,
+    live : bool,
+    pub len :: proc(self: ^Mapping) u64 {
+        return self^.byte_len
+    }
+    pub read :: proc(
+    self: ^Mapping,
+    index: u64,
+) Error!u8 {
+        try validate_access(self, index)
+        match self^.protection {
+            .none => {
+                return Error.invalid_argument
+            }
+            .read => {
+            }
+            .read_write => {
+            }
+        }
+        bytes : [*]mut u8 = @ptrCast([*]mut u8, self^.base)
+        return bytes[index]
+    }
+    pub write :: proc(
+    self: ^mut Mapping,
+    index: u64,
+    value: u8,
+) Error!void {
+        try validate_access(self, index)
+        match self^.protection {
+            .read_write => {
+            }
+            .none => {
+                return Error.invalid_argument
+            }
+            .read => {
+                return Error.invalid_argument
+            }
+        }
+        bytes : [*]mut u8 = @ptrCast([*]mut u8, self^.base)
+        bytes[index] = value
+        return
+    }
+    pub protect :: proc(
+    self: ^mut Mapping,
+    protection: Protection,
+) Error!void {
+        try validate_live(self)
+        status : Error!void = linux_result.status(@intCast(i64, sys.mprotect(self^.base, self^.byte_len, protection_bits(protection))))
+        match status {
+            .err |err| => {
+                return err
+            }
+            .ok => {
+                self^.protection = protection
+                return
+            }
+        }
+    }
+    pub deinit :: proc(self: ^mut Mapping) Error!void {
+        try validate_live(self)
+        status : Error!void = linux_result.status(@intCast(i64, sys.munmap(self^.base, self^.byte_len)))
+        match status {
+            .err |err| => {
+                return err
+            }
+            .ok => {
+                self^.base = @null(^mut u8)
+                self^.live = false
+                self^.protection = Protection.none{}
+                return
+            }
+        }
+    }
+}
+
+pub map_zeroed :: proc(byte_len: u64) Error!Mapping {
+    match byte_len == 0 or byte_len > 9223372036854775807 {
+        true => {
+            return Error.invalid_argument
+        }
+        false => {
+        }
+    }
+    return map(@null(^mut u8), byte_len, PROT_READ_WRITE, MAP_PRIVATE_ANONYMOUS, -1, 0)
+}
+
+; Linux-private file mapping used by the io_uring owner.
+pub map_shared_file :: proc(
+    fd: i32,
+    byte_len: u64,
+    offset: u64,
+) Error!Mapping {
+    match byte_len == 0 or byte_len > 9223372036854775807 {
+        true => {
+            return Error.invalid_argument
+        }
+        false => {
+        }
+    }
+    match fd < 0 {
+        true => {
+            return Error.closed
+        }
+        false => {
+        }
+    }
+    match offset > 9223372036854775807 {
+        true => {
+            return Error.invalid_argument
+        }
+        false => {
+        }
+    }
+    return map(@null(^mut u8), byte_len, PROT_READ_WRITE, MAP_SHARED_POPULATE, fd, @intCast(i64, offset))
+}
+
+; Linux-private bounded view for kernel-owned layouts.
+pub view :: proc(mapping: ^Mapping) [*]mut u8 {
+    return @ptrCast([*]mut u8, mapping^.base)
+}
+
+; Linux-private guard-page operation. The 64 KiB granularity supports every
+; base-page size accepted by the kernel worker layout.
+pub protect_range :: proc(
+    mapping: ^mut Mapping,
+    offset: u64,
+    byte_len: u64,
+    protection: Protection,
+) Error!void {
+    try validate_live(mapping)
+    match byte_len == 0 {
+        true => {
+            return Error.invalid_argument
+        }
+        false => {
+        }
+    }
+    match offset % INTERNAL_PAGE_BYTES == 0 and byte_len % INTERNAL_PAGE_BYTES == 0 {
+        true => {
+        }
+        false => {
+            return Error.invalid_argument
+        }
+    }
+    match offset > mapping^.byte_len or byte_len > mapping^.byte_len - offset {
+        true => {
+            return Error.invalid_argument
+        }
+        false => {
+        }
+    }
+    bytes : [*]mut u8 = @ptrCast([*]mut u8, mapping^.base)
+    start : ^mut u8 = @ptrCast(^mut u8, ^bytes[offset])
+    return linux_result.status(@intCast(i64, sys.mprotect(start, byte_len, protection_bits(protection))))
+}
+
+; Transfers a mapping through the existing low-level worker handle ABI.
+pub detach :: proc(mapping: ^mut Mapping) u64 {
+    address : i64 = sys.pointer_to_int(@ptrCast(^u8, mapping^.base))
+    mapping^.base = @null(^mut u8)
+    mapping^.live = false
+    mapping^.protection = Protection.none{}
+    return @intCast(u64, address)
+}
+
+pub attach :: proc(
+    handle: u64,
+    byte_len: u64,
+) Mapping {
+    base : ^mut u8 = sys.int_to_pointer(@intCast(i64, handle))
+    return Mapping.{
+    base: base,
+    byte_len: byte_len,
+    protection: Protection.read_write{},
+    live: true,
+}
+}
+
+pub empty :: proc() Mapping {
+    return Mapping.{
+    base: @null(^mut u8),
+    byte_len: 0,
+    protection: Protection.none{},
+    live: false,
+}
+}
+
+map :: proc(
+    address: ^mut u8,
+    byte_len: u64,
+    protection: i32,
+    flags: i32,
+    fd: i32,
+    offset: i64,
+) Error!Mapping {
+    result :: sys.mmap(address, byte_len, protection, flags, fd, offset)
+    match result < 0 {
+        true => {
+            return linux_result.from_result(result)
+        }
+        false => {
+        }
+    }
+    match result == 0 {
+        true => {
+            return Error.unexpected
+        }
+        false => {
+        }
+    }
+    return Mapping.{
+    base: sys.int_to_pointer(result),
+    byte_len: byte_len,
+    protection: Protection.read_write{},
+    live: true,
+}
+}
+
+validate_live :: proc(mapping: ^Mapping) Error!void {
+    match mapping^.live {
+        true => {
+            return
+        }
+        false => {
+            return Error.closed
+        }
+    }
+}
+
+validate_access :: proc(
+    mapping: ^Mapping,
+    index: u64,
+) Error!void {
+    try validate_live(mapping)
+    match index < mapping^.byte_len {
+        true => {
+            return
+        }
+        false => {
+            return Error.invalid_argument
+        }
+    }
+}
+
+protection_bits :: proc(protection: Protection) i32 {
+    match protection {
+        .none => {
+            return PROT_NONE
+        }
+        .read => {
+            return PROT_READ
+        }
+        .read_write => {
+            return PROT_READ_WRITE
+        }
+    }
+}
+

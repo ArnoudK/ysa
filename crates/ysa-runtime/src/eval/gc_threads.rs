@@ -43,22 +43,26 @@ mod tests {
                 gc :: @createGC()
                 return arg
             }
-            main :: proc() i32 {
+            launch :: proc() i32 {
                 gc :: @createGC()
                 arg :: @null(^mut u8)
                 handle : mut u64 = 0
                 return @gcSpawn(gc, worker, arg, ^handle)
             }
+            main :: proc() i32 { return launch() }
         ";
         let analyzed = analyze(&parse(source).module);
         let mut mir = lower_to_mir(&analyzed.module).unwrap_or_else(|error| panic!("{error}"));
-        mir.source_path = Some("root.ysa".to_string());
         let main = mir
             .functions
             .iter_mut()
-            .find(|function| function.name == "main")
+            .find(|function| function.name == "launch")
             .unwrap_or_else(|| panic!("test MIR must contain main"));
         main.canonical_path.module = ModuleKey::SourcePath(Arc::from("imported.ysa"));
+        main.source = Some(Arc::new(ysa_diagnostics::SourceFile::new(
+            "imported.ysa",
+            source,
+        )));
         let Err(error) = run_main(&mir) else {
             panic!("MIR runtime must reject native thread creation");
         };

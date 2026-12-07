@@ -51,7 +51,7 @@ fn assign(target: Place, ty: Type, operand: Operand) -> Statement {
 fn module(locals: Vec<Local>, statements: Vec<Statement>, result: Operand) -> MirModule {
     MirModule {
         source_path: Some("demo.ysa".into()),
-        line_starts: vec![0],
+
         structs: MirStructTable::new(),
         global_asm: vec![],
         functions: vec![MirFunction {
@@ -81,9 +81,18 @@ fn optimize_required(module: MirModule) -> MirModule {
 }
 
 fn source_mir(source: &str) -> MirModule {
+    source_mir_at(source, "<memory>")
+}
+
+/// Lowers `source` as the root module at `path`, so `main` lookup and error
+/// locations use that path.
+fn source_mir_at(source: &str, path: &str) -> MirModule {
     let parsed = ysa_syntax::parse(source);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-    let analyzed = ysa_sema::analyze(&parsed.module);
+    let analyzed = ysa_sema::analyze_with_module_key(
+        &parsed.module,
+        ysa_sema::ModuleKey::SourcePath(path.to_string().into()),
+    );
     assert!(
         analyzed.diagnostics.is_empty(),
         "{:?}",
@@ -130,11 +139,13 @@ fn removes_dead_dependencies_and_compacts_locals_in_place() {
 #[test]
 fn removes_unobserved_cycles_but_keeps_every_definition_of_a_live_local() {
     let statements = vec![
+        assign(place(0), Type::I32, integer(0)),
+        assign(place(1), Type::I32, copy(0)),
         assign(place(0), Type::I32, copy(1)),
         assign(place(1), Type::I32, copy(0)),
         assign(place(2), Type::I32, integer(7)),
-        assign(place(2), Type::I32, copy(3)),
         assign(place(3), Type::I32, integer(8)),
+        assign(place(2), Type::I32, copy(3)),
     ];
     let optimized = optimize_required(module(
         (0..4)
@@ -203,10 +214,9 @@ fn keeps_parameters_and_calls_assigned_to_dead_locals() {
 
 #[test]
 fn keeps_and_remaps_locals_used_only_in_index_projections() {
-    let slice = Type::Slice {
-        element: Type::I32.into(),
-        zero_terminated: false,
-        mutable: true,
+    let slice = Type::FixedArray {
+        element: std::sync::Arc::new(Type::I32),
+        len: 1,
     };
     let mut target = place(1);
     target
@@ -215,11 +225,20 @@ fn keeps_and_remaps_locals_used_only_in_index_projections() {
     let input = module(
         vec![
             local("unused", Type::I32),
-            local("items", slice),
+            local("items", slice.clone()),
             local("index", Type::U64),
         ],
         vec![
             assign(place(0), Type::I32, integer(9)),
+            Statement::Assign {
+                source: SOURCE,
+                target: place(1),
+                value: Rvalue::ArraySplat {
+                    source: SOURCE,
+                    ty: slice,
+                    value: integer(0),
+                },
+            },
             assign(place(2), Type::U64, integer(0)),
             assign(target, Type::I32, integer(7)),
         ],
@@ -229,7 +248,7 @@ fn keeps_and_remaps_locals_used_only_in_index_projections() {
     let function = &optimized.functions[0];
     assert_eq!(function.locals.len(), 2);
     assert!(
-        matches!(&function.blocks[0].statements[1], Statement::Assign { target, .. }
+        matches!(&function.blocks[0].statements[2], Statement::Assign { target, .. }
         if target.local == LocalId(0) && target.projections.as_slice() == [Projection::Index(PlaceIndex::Local(LocalId(1)))])
     );
 }
@@ -377,8 +396,14 @@ fn unused_checked_results_still_report_runtime_errors_at_their_source() {
         let source = format!(
             "check :: proc(value: {ty}) i32 {{ unused :: {expression} return 0 }}\nmain :: proc() i32 {{ return check({value}) }}"
         );
-        let mut mir = source_mir(&source);
+        let mut mir = source_mir_at(&source, "unused.ysa");
         mir.source_path = Some("unused.ysa".into());
+        for function in &mut mir.functions {
+            function.source = Some(std::sync::Arc::new(ysa_diagnostics::SourceFile::new(
+                "unused.ysa",
+                &source,
+            )));
+        }
         let optimized = optimize_required(mir);
         let error = ysa_runtime::run_main(&optimized)
             .err()

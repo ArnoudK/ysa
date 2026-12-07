@@ -500,3 +500,70 @@ fn reachable_graph_and_definitions_include_indices_assembly_inputs_and_guards() 
         );
     }
 }
+
+#[test]
+fn imported_generic_call_uses_resolved_generated_return_type() {
+    let mut db = Database::new();
+    let main_id = db.insert_source(
+        "src/main.ysa",
+        r#"
+            gen :: @import("./gen.ysa")
+            main :: proc() i32 {
+                boxed :: gen.make(i32, 42)
+                return gen.read(i32, boxed)
+            }
+        "#,
+    );
+    let gen_id = db.insert_source(
+        "src/gen.ysa",
+        r"
+            pub Box :: comptime proc(T: type) type {
+                return struct { value: T }
+            }
+            pub make :: proc(T: type, value: T) Box(T) {
+                return Box(T).{ value: value }
+            }
+            pub read :: proc(T: type, boxed: Box(T)) T {
+                return boxed.value
+            }
+        ",
+    );
+    let diagnostics = db.mir_diagnostics(main_id);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let graph = program_graph_query(&db, db.lookup_source(main_id));
+    let proc_named = |source_id, name: &str, specialized: bool| {
+        graph
+            .modules
+            .iter()
+            .find(|module| module.source == db.lookup_source(source_id))
+            .required()
+            .typed
+            .module
+            .decls
+            .iter()
+            .find_map(|decl| match decl {
+                Decl::Proc(proc)
+                    if proc.name == name
+                        && proc.canonical_path.instantiation.is_some() == specialized =>
+                {
+                    Some(std::sync::Arc::clone(proc))
+                }
+                _ => None,
+            })
+            .required_with(name)
+    };
+    let make = proc_named(gen_id, "make", true);
+    let Type::Aggregate(resolved) = &make.return_type else {
+        panic!("expected aggregate return type: {:?}", make.return_type);
+    };
+    assert!(resolved.is_resolved(), "{resolved:?}");
+    assert!(resolved.generated_identity.is_some(), "{resolved:?}");
+
+    let main = proc_named(main_id, "main", false);
+    let ysa_sema::Stmt::Bind { binding, value, .. } = &main.body.statements[0] else {
+        panic!("expected binding: {:?}", main.body.statements);
+    };
+    assert_eq!(value.ty, make.return_type);
+    assert_eq!(binding.ty, make.return_type);
+}

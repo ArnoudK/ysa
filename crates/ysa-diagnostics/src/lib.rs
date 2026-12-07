@@ -1015,23 +1015,42 @@ pub struct SourceFile {
     pub path: String,
     /// UTF-8 source contents.
     pub text: String,
+    line_starts: Vec<usize>,
 }
 
 impl SourceFile {
     /// Creates source-location context for diagnostic rendering.
     #[must_use]
     pub fn new(path: impl Into<String>, text: impl Into<String>) -> Self {
+        let text = text.into();
+        let mut line_starts = vec![0];
+        line_starts.extend(
+            text.bytes()
+                .enumerate()
+                .filter_map(|(index, byte)| (byte == b'\n').then_some(index + 1)),
+        );
         Self {
             path: path.into(),
-            text: text.into(),
+            text,
+            line_starts,
         }
     }
 
     /// Converts a byte offset to a one-based source location.
     #[must_use]
     pub fn line_col(&self, offset: usize) -> SourceLocation {
-        let clamped = offset.min(self.text.len());
-        SourceLocation::after_prefix(&self.text[..clamped])
+        let mut clamped = offset.min(self.text.len());
+        while !self.text.is_char_boundary(clamped) {
+            clamped -= 1;
+        }
+        let line = self.line_starts.partition_point(|start| *start <= clamped);
+        SourceLocation {
+            line,
+            column: self.text[self.line_starts[line - 1]..clamped]
+                .chars()
+                .count()
+                + 1,
+        }
     }
 
     /// Formats the start of a span as `path:line:column`.
@@ -1136,5 +1155,24 @@ mod tests {
             diagnostic.render(&source),
             "test.ysa:2:1: error: overflowed\n   2 | beta\n     | ^^^^"
         );
+    }
+}
+
+#[cfg(test)]
+mod source_position_tests {
+    use super::{SourceFile, SourceLocation};
+    #[test]
+    fn source_positions_handle_unicode_boundaries_and_out_of_range_offsets() {
+        let source = SourceFile::new("unicode.ysa", "a\n😀x\n");
+        for (offset, line, column) in [
+            (0, 1, 1),
+            (2, 2, 1),
+            (3, 2, 1),
+            (6, 2, 2),
+            (7, 2, 3),
+            (usize::MAX, 3, 1),
+        ] {
+            assert_eq!(source.line_col(offset), SourceLocation { line, column });
+        }
     }
 }

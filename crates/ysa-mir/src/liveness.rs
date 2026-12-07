@@ -29,6 +29,16 @@ impl FunctionLiveness {
     #[must_use]
     pub fn analyze(function: &MirFunction) -> Self {
         let words = function.locals.len().div_ceil(64);
+        let mut address_taken = vec![0; words];
+        for block in &function.blocks {
+            for statement in &block.statements {
+                if let Statement::Assign { value, .. } | Statement::Eval { value, .. } = statement
+                    && let crate::Rvalue::AddressOf { place, .. } = value
+                {
+                    set_live(&mut address_taken, place.local, true);
+                }
+            }
+        }
         let mut block_entries = vec![0; function.blocks.len() * words];
         let mut live = vec![0; words];
         loop {
@@ -40,6 +50,7 @@ impl FunctionLiveness {
                     .visit_locals(|local| set_live(&mut live, local, true));
                 for statement in block.statements.iter().rev() {
                     transfer_statement(statement, &mut live);
+                    union_locals(&mut live, &address_taken);
                 }
                 let start = block.id.0 as usize * words;
                 let entry = &mut block_entries[start..start + words];
@@ -71,9 +82,11 @@ impl FunctionLiveness {
             block
                 .terminator
                 .visit_locals(|local| set_live(&mut live, local, true));
+            union_locals(&mut live, &address_taken);
             entries[range.end * words..(range.end + 1) * words].copy_from_slice(&live);
             for (index, statement) in block.statements.iter().enumerate().rev() {
                 transfer_statement(statement, &mut live);
+                union_locals(&mut live, &address_taken);
                 let start = (range.start + index) * words;
                 entries[start..start + words].copy_from_slice(&live);
             }
@@ -101,6 +114,12 @@ impl FunctionLiveness {
     fn entry(&self, point: usize) -> LiveLocals<'_> {
         let start = point * self.words_per_entry;
         LiveLocals(&self.entries[start..start + self.words_per_entry])
+    }
+}
+
+fn union_locals(live: &mut [u64], other: &[u64]) {
+    for (live, other) in live.iter_mut().zip(other) {
+        *live |= other;
     }
 }
 

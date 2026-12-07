@@ -11,5 +11,5 @@ mod union;
 #[cfg(test)]
 mod tests;
 
-pub use eval::run_main;
+pub use eval::{run_main, run_main_with_config};
 pub use types::{RuntimeConfig, RuntimeError, RuntimeErrorKind, RuntimePointer, RuntimeValue};

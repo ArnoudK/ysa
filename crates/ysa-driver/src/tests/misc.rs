@@ -43,7 +43,7 @@ fn default_native_output_paths_reject_inputs_without_file_stems() {
 fn links_gc_runtime_for_gc_enabled_procs_without_allocations() {
     let module = MirModule {
         source_path: Some("demo.ysa".to_string()),
-        line_starts: vec![0],
+
         structs: ysa_mir::MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
@@ -236,7 +236,9 @@ fn loads_build_defaults_from_project_config() {
     )
     .required();
 
-    let defaults = build_defaults_for_input(source_path.to_str().required()).required();
+    let defaults =
+        build_defaults_for_input(&BuildInput::resolve(source_path.to_str().required()).required())
+            .required();
     assert_eq!(defaults.target, Target::LINUX_AARCH64);
     assert_eq!(defaults.backend, BackendKind::Llvm);
     assert_eq!(defaults.profile, BuildProfile::Release);
@@ -510,10 +512,12 @@ fn project_rejects_duplicate_executable_names() {
         Err(NativeBuildError::Diagnostics(diagnostics)) => {
             assert!(diagnostics.iter().any(|diagnostic| {
                 diagnostic
+                    .diagnostic
                     .message
                     .contains("duplicate executable target `demo`")
-                    && diagnostic.span.is_some()
-                    && diagnostic.source_path.as_deref() == temp_dir.join("build.ysa").to_str()
+                    && diagnostic.diagnostic.span.is_some()
+                    && diagnostic.diagnostic.source_path.as_deref()
+                        == temp_dir.join("build.ysa").to_str()
             }));
         }
         other => panic!("expected duplicate executable error, got {other:?}"),
@@ -992,7 +996,7 @@ fn exported_c_symbols_reject_unsupported_definition_abis_with_source_paths() {
                 @export(.c, "managed", managed)
                 managed :: proc() i32 { @withGC() return 1 }
             "#,
-            "garbage collector",
+            "collector context",
         ),
     ] {
         let temp_dir = unique_temp_dir(&format!("ysa-driver-c-export-{suffix}-test")).required();
@@ -1012,9 +1016,9 @@ fn exported_c_symbols_reject_unsupported_definition_abis_with_source_paths() {
         };
         assert!(
             diagnostics.iter().any(|diagnostic| {
-                diagnostic.message.contains(expected)
-                    && diagnostic.span.is_some()
-                    && diagnostic.source_path.as_deref() == source_path.to_str()
+                diagnostic.diagnostic.message.contains(expected)
+                    && diagnostic.diagnostic.span.is_some()
+                    && diagnostic.diagnostic.source_path.as_deref() == source_path.to_str()
             }),
             "{diagnostics:?}"
         );
@@ -1034,7 +1038,7 @@ fn dynamic_protocol_object_dispatches_through_an_immutable_native_table() {
             }
             AnyAdder :: @protocol(Adder)
             Counter :: struct {
-                value : mut i32,
+                value : i32,
                 add :: proc(self: ^mut Counter, amount: i32) i32 {
                     self^.value = self^.value + amount
                     return self^.value
@@ -1093,11 +1097,11 @@ fn missing_source_declared_link_file_is_a_located_diagnostic() {
     ) {
         Err(NativeBuildError::Diagnostics(diagnostics)) => {
             assert!(diagnostics.iter().any(|diagnostic| matches!(
-                &diagnostic.kind,
+                &diagnostic.diagnostic.kind,
                 ysa_diagnostics::DiagnosticKind::NativeLinkFileInvalid { path, .. }
                     if path == "./missing.o"
-                        && diagnostic.span.is_some()
-                        && diagnostic.source_path.as_deref()
+                        && diagnostic.diagnostic.span.is_some()
+                        && diagnostic.diagnostic.source_path.as_deref()
                             == source_path.to_str()
             )));
         }
@@ -1150,10 +1154,12 @@ fn rejects_unknown_llvm_target_config_values() {
         Err(NativeBuildError::Diagnostics(diagnostics)) => {
             assert!(diagnostics.iter().any(|diagnostic| {
                 diagnostic
+                    .diagnostic
                     .message
                     .contains("unknown llvm.relocation_model `weird`")
-                    && diagnostic.span.is_some()
-                    && diagnostic.source_path.as_deref() == project_dir.join("build.ysa").to_str()
+                    && diagnostic.diagnostic.span.is_some()
+                    && diagnostic.diagnostic.source_path.as_deref()
+                        == project_dir.join("build.ysa").to_str()
             }));
         }
         other => panic!("expected config error for invalid llvm target config, got {other:?}"),
@@ -1313,13 +1319,13 @@ fn persists_llvm_ir_when_backend_failure_contains_it() {
             llvm_ir: Some("define i32 @main() { ret i32 0 }\n".to_string()),
         },
         &executable_path,
+        None,
     );
 
     match error {
         NativeBuildError::Backend {
             error: BackendError::Llvm(message),
-            source_path: None,
-            span: None,
+            location: None,
             llvm_ir_path: Some(path),
             llvm_ir_write_error: None,
         } => {
@@ -1348,13 +1354,13 @@ fn reports_failure_to_persist_backend_failure_ir() {
             llvm_ir: Some("invalid llvm ir".to_string()),
         },
         &executable_path,
+        None,
     );
 
     match error {
         NativeBuildError::Backend {
             error: BackendError::Llvm(message),
-            source_path: None,
-            span: None,
+            location: None,
             llvm_ir_path: None,
             llvm_ir_write_error: Some(error),
         } => {
@@ -2567,8 +2573,8 @@ fn build_script_parse_errors_are_not_ignored() {
     match resolve_project(&directory) {
         Err(NativeBuildError::Diagnostics(diagnostics)) => {
             assert!(diagnostics.iter().any(|diagnostic| {
-                diagnostic.span.is_some()
-                    && diagnostic.source_path.as_deref() == script_path.to_str()
+                diagnostic.diagnostic.span.is_some()
+                    && diagnostic.diagnostic.source_path.as_deref() == script_path.to_str()
             }));
         }
         other => panic!("expected a located parse diagnostic, got {other:?}"),

@@ -192,8 +192,26 @@ pub(crate) fn validate_rvalue(
             callee,
             args,
             params,
+            safepoint,
             ..
-        } => validate_direct_call(module, function, block, callee, (args, params), ty, span)?,
+        } => {
+            validate_direct_call(module, function, block, callee, (args, params), ty, span)?;
+            let requires_gc = match callee {
+                super::CallTarget::Function(target) => {
+                    module.functions[target.0 as usize].gc_enabled
+                }
+                super::CallTarget::Extern { .. } => false,
+            };
+            if *safepoint != requires_gc || (requires_gc && !function.gc_enabled) {
+                return Err(block_error(
+                    module,
+                    function,
+                    block,
+                    span,
+                    "call safepoint or caller collector context disagrees with callee GC requirements",
+                ));
+            }
+        }
         Rvalue::CallPtr { .. } => {
             validate_indirect_call_rvalue(module, function, block, value, span)?;
         }

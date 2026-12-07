@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fmt, sync::Arc};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use ysa_diagnostics::Span;
 use ysa_sema::{
@@ -14,8 +14,6 @@ use crate::{
 pub struct MirModule {
     /// The `source_path` component.
     pub source_path: Option<String>,
-    /// The `line_starts` component.
-    pub line_starts: Vec<usize>,
     /// The `structs` component.
     pub structs: MirStructTable,
     /// The `functions` component.
@@ -202,21 +200,6 @@ impl MirModule {
         }
     }
 
-    /// Performs the MIR `line_col` operation.
-    #[must_use]
-    pub fn line_col(&self, offset: usize) -> (u32, u32) {
-        if self.line_starts.is_empty() {
-            return (1, 1);
-        }
-
-        let line_index = self.line_starts.partition_point(|start| *start <= offset);
-        let line_start_index = line_index.saturating_sub(1);
-        let line_start = self.line_starts[line_start_index];
-        let line = u32::try_from(line_start_index + 1).unwrap_or(u32::MAX);
-        let column = u32::try_from(offset.saturating_sub(line_start) + 1).unwrap_or(u32::MAX);
-        (line, column)
-    }
-
     /// Performs the MIR `stats` operation.
     pub fn stats(&self) -> MirStats {
         let mut stats = MirStats {
@@ -289,7 +272,7 @@ impl std::error::Error for MirTypeError {}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 /// MIR representation of `MirStructTable`.
 pub struct MirStructTable {
-    by_key: HashMap<AggregateKey, MirStruct>,
+    by_key: BTreeMap<AggregateKey, MirStruct>,
 }
 
 impl MirStructTable {
@@ -324,27 +307,11 @@ impl MirStructTable {
         self.by_key.get(key)
     }
 
-    /// Resolves a source identity or the unique display name of a generated body type.
+    /// Resolves an aggregate strictly by its semantic identity.
     #[must_use]
     pub fn key_for_aggregate(&self, aggregate: &AggregateType) -> Option<&AggregateKey> {
-        if let Some(key) = aggregate.resolved_key()
-            && let Some((stored, _)) = self.by_key.get_key_value(&key)
-        {
-            return Some(stored);
-        }
-        let mut matches = self
-            .by_key
-            .iter()
-            .filter(|(_, shape)| {
-                shape.name == aggregate.name.as_ref()
-                    || aggregate
-                        .name
-                        .rsplit_once('.')
-                        .is_some_and(|(_, name)| shape.name == name)
-            })
-            .map(|(key, _)| key);
-        let key = matches.next()?;
-        matches.next().is_none().then_some(key)
+        let key = aggregate.resolved_key()?;
+        self.by_key.get_key_value(&key).map(|(stored, _)| stored)
     }
 
     /// Performs the MIR `values` operation.
@@ -682,6 +649,32 @@ pub struct MirFunction {
     pub blocks: Vec<BasicBlock>,
     /// The `return_type` component.
     pub return_type: Type,
+}
+
+impl MirFunction {
+    /// Returns the original file path for diagnostics and debug information.
+    #[must_use]
+    pub fn source_path(&self) -> Option<&str> {
+        if let Some(source) = &self.source {
+            return Some(&source.path);
+        }
+        match &self.canonical_path.module {
+            ModuleKey::SourcePath(path) => Some(path.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// Translates a source byte offset using this procedure's own source.
+    #[must_use]
+    pub fn line_col(&self, offset: usize) -> (u32, u32) {
+        self.source.as_ref().map_or((1, 1), |source| {
+            let location = source.line_col(offset);
+            (
+                u32::try_from(location.line).unwrap_or(u32::MAX),
+                u32::try_from(location.column).unwrap_or(u32::MAX),
+            )
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

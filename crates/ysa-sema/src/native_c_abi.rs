@@ -3,6 +3,15 @@ use ysa_target::Target;
 
 use crate::{AggregateType, ProcTypeParam, Type};
 
+/// Field layout supplied by a declaration lookup for native C classification.
+#[derive(Clone, Copy, Debug)]
+pub enum NativeCAggregateFields<'a> {
+    /// Sequential fields of a structure.
+    Struct(&'a [Type]),
+    /// Overlapping union storage, currently unsupported in native C signatures.
+    Union,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Public native cabi register kind representation.
 pub enum NativeCAbiRegisterKind {
@@ -81,7 +90,7 @@ pub fn classify_native_c_aggregate_pass_mode<'a, F>(
     lookup_fields: F,
 ) -> Result<NativeCAggregatePassMode, String>
 where
-    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+    F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
 {
     let mut pieces = Vec::new();
     let layout = aggregate_layout(
@@ -106,7 +115,7 @@ pub fn classify_native_c_aggregate_return_mode<'a, F>(
     lookup_fields: F,
 ) -> Result<NativeCAggregateReturnMode, String>
 where
-    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+    F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
 {
     let mut pieces = Vec::new();
     let layout = aggregate_layout(
@@ -221,7 +230,7 @@ pub fn validate_native_c_extern_proc_signature<'a, F>(
     lookup_fields: F,
 ) -> Result<(), String>
 where
-    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+    F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
 {
     let Type::Proc {
         params,
@@ -244,7 +253,7 @@ fn validate_native_c_extern_return_type_support<'a, F>(
     lookup_fields: F,
 ) -> Result<(), String>
 where
-    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+    F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
 {
     match ty {
         Type::Aggregate(aggregate) => {
@@ -268,7 +277,7 @@ pub fn validate_native_c_extern_type_support<'a, F>(
     lookup_fields: F,
 ) -> Result<(), String>
 where
-    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+    F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
 {
     match ty {
         Type::Unit
@@ -468,45 +477,12 @@ fn aggregate_layout<'a, F>(
     pieces: &mut Vec<ScalarPiece>,
 ) -> Result<Layout, String>
 where
-    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+    F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
 {
+    if let Some((size, kind)) = fixed_scalar(ty) {
+        return Ok(scalar_layout(base_offset, size, size, kind, pieces));
+    }
     match ty {
-        Type::Bool => {
-            pieces.push(ScalarPiece {
-                offset: base_offset,
-                size: 1,
-                kind: ScalarPieceKind::Integer,
-            });
-            Ok(Layout { size: 1, align: 1 })
-        }
-        Type::I8 | Type::U8 => Ok(scalar_layout(
-            base_offset,
-            1,
-            1,
-            ScalarPieceKind::Integer,
-            pieces,
-        )),
-        Type::I16 | Type::U16 => Ok(scalar_layout(
-            base_offset,
-            2,
-            2,
-            ScalarPieceKind::Integer,
-            pieces,
-        )),
-        Type::I32 | Type::U32 => Ok(scalar_layout(
-            base_offset,
-            4,
-            4,
-            ScalarPieceKind::Integer,
-            pieces,
-        )),
-        Type::I64 | Type::U64 | Type::USize | Type::ISize => Ok(scalar_layout(
-            base_offset,
-            8,
-            8,
-            ScalarPieceKind::Integer,
-            pieces,
-        )),
         Type::Pointer { .. } | Type::UnknownArray { .. } | Type::Proc { .. } => {
             let size = target.pointer_size().ok_or_else(|| {
                 format!(
@@ -541,24 +517,16 @@ where
                 align,
             })
         }
-        Type::F32 => Ok(scalar_layout(
-            base_offset,
-            4,
-            4,
-            ScalarPieceKind::Float32,
-            pieces,
-        )),
-        Type::F64 => Ok(scalar_layout(
-            base_offset,
-            8,
-            8,
-            ScalarPieceKind::Float64,
-            pieces,
-        )),
         Type::Aggregate(aggregate) => {
             let fields = lookup_fields(aggregate).ok_or_else(|| {
                 format!("for `{}` is missing aggregate field types", aggregate.name)
             })?;
+            let NativeCAggregateFields::Struct(fields) = fields else {
+                return Err(format!(
+                    "for union `{}` is not supported; pass a pointer explicitly",
+                    aggregate.name
+                ));
+            };
             fields_layout(fields, base_offset, target, lookup_fields, pieces)
         }
         other => Err(format!(
@@ -576,7 +544,7 @@ fn fields_layout<'a, F>(
     pieces: &mut Vec<ScalarPiece>,
 ) -> Result<Layout, String>
 where
-    F: Fn(&AggregateType) -> Option<&'a [Type]> + Copy,
+    F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
 {
     let mut offset = 0u64;
     let mut max_align = 1u64;
@@ -596,6 +564,19 @@ where
     Ok(Layout {
         size: align_to(offset, max_align),
         align: max_align,
+    })
+}
+
+/// Size (equal to alignment) and register class of target-independent scalars.
+fn fixed_scalar(ty: &Type) -> Option<(u64, ScalarPieceKind)> {
+    Some(match ty {
+        Type::Bool | Type::I8 | Type::U8 => (1, ScalarPieceKind::Integer),
+        Type::I16 | Type::U16 => (2, ScalarPieceKind::Integer),
+        Type::I32 | Type::U32 => (4, ScalarPieceKind::Integer),
+        Type::I64 | Type::U64 | Type::USize | Type::ISize => (8, ScalarPieceKind::Integer),
+        Type::F32 => (4, ScalarPieceKind::Float32),
+        Type::F64 => (8, ScalarPieceKind::Float64),
+        _ => return None,
     })
 }
 

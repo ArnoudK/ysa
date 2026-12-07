@@ -117,23 +117,8 @@ impl Analyzer {
         ctx: &ExprAnalysisCtx<'_>,
         env: &ScopeStack,
     ) -> Expr {
-        let builtin_type_arg = (index == 2
-            && matches!(callee.kind, ExprKind::Builtin(syntax::BuiltinKind::Extern)))
-            || (index == 0
-                && matches!(
-                    callee.kind,
-                    ExprKind::Builtin(
-                        syntax::BuiltinKind::IntCast
-                            | syntax::BuiltinKind::Truncate
-                            | syntax::BuiltinKind::PtrCast
-                            | syntax::BuiltinKind::Null
-                            | syntax::BuiltinKind::AtomicInit
-                            | syntax::BuiltinKind::Splat
-                            | syntax::BuiltinKind::SizeOf
-                            | syntax::BuiltinKind::TypeTrace
-                            | syntax::BuiltinKind::AlignOf
-                    )
-                ));
+        let builtin_type_arg =
+            matches!(&callee.kind, ExprKind::Builtin(kind) if kind.argument_is_type(index));
         let proc_type_arg = matches!(
             proc.and_then(|proc| proc.params.get(index)),
             Some(param) if param.mode == ParamMode::Comptime && param.binding.ty == Type::Type

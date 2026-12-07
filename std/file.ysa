@@ -1,7 +1,7 @@
 pub io :: @import("./io.ysa")
 pub file_platform :: @import("./platform/file.ysa")
 pub flags :: @import("./file/flags.ysa")
-pub linux_dirent :: @import("./file/linux_dirent.ysa")
+linux_dirent :: @import("./file/linux_dirent.ysa")
 
 pub Error :: io.Error
 pub CLOSED_FD :: -1

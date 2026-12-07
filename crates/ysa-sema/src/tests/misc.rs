@@ -51,6 +51,6 @@ fn analyzes_tag_constructor_with_struct_payload() {
             value: Some(ref value),
         } if tag_name == "MyTag"
             && variant_name == "pair"
-            && value.ty == aggregate("Pair")
+            && matches!(&value.ty, Type::Aggregate(aggregate) if aggregate.is_resolved() && aggregate.name.as_ref() == "Pair")
     ));
 }

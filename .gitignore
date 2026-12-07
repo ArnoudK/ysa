@@ -9,3 +9,6 @@ node_modules/
 *.bak
 *.pyc
 *.core
+*.o
+__pycache__/
+/dist/

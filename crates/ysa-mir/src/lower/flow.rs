@@ -3,7 +3,7 @@
 use super::{
     BasicBlockId, Block, Expr, FunctionLowerer, GiveTarget, LocalIds, LoopTarget, MirLowerError,
     Operand, Place, PlaceProjections, Rvalue, SourceInfo, Span, Statement, Terminator, Type,
-    for_stmt_is_mir_lowerable, is_mir_lowerable_type, source_info_or_default, value_source_span,
+    for_stmt_is_mir_lowerable, source_info_or_default, value_source_span,
 };
 
 impl<'a> FunctionLowerer<'a, '_> {
@@ -16,9 +16,10 @@ impl<'a> FunctionLowerer<'a, '_> {
         local_ids: &mut LocalIds,
         give_target: Option<GiveTarget>,
     ) -> Result<BasicBlockId, MirLowerError> {
-        if !is_mir_lowerable_type(&value.ty) {
+        if value.ty.is_compile_time_only() {
             return Ok(current);
         }
+        self.require_runtime_type(&value.ty, span)?;
         self.lower_ordered_match(span, value, arms, current, local_ids, give_target)
     }
 
@@ -30,7 +31,10 @@ impl<'a> FunctionLowerer<'a, '_> {
         give_target: Option<GiveTarget>,
     ) -> Result<BasicBlockId, MirLowerError> {
         if !for_stmt_is_mir_lowerable(for_statement) {
-            return Ok(current);
+            return Err(self.error(
+                Some(for_statement.span),
+                "for loop contains a type that cannot be lowered to MIR",
+            ));
         }
         self.lower_for(for_statement, current, local_ids, give_target)
     }
@@ -42,9 +46,7 @@ impl<'a> FunctionLowerer<'a, '_> {
         local_ids: &mut LocalIds,
         give_target: Option<GiveTarget>,
     ) -> Result<BasicBlockId, MirLowerError> {
-        if !is_mir_lowerable_type(&while_statement.condition.ty) {
-            return Ok(current);
-        }
+        self.require_runtime_type(&while_statement.condition.ty, while_statement.span)?;
         self.lower_while(while_statement, current, local_ids, give_target)
     }
 
@@ -53,11 +55,12 @@ impl<'a> FunctionLowerer<'a, '_> {
         block: &'a Block,
         error_only: bool,
         current: BasicBlockId,
-    ) -> BasicBlockId {
-        if let Some(scope) = self.defer_scopes.last_mut() {
-            scope.push((block, error_only));
-        }
-        current
+    ) -> Result<BasicBlockId, MirLowerError> {
+        let Some(scope) = self.defer_scopes.last_mut() else {
+            return Err(self.error(Some(self.definition_span), "defer has no enclosing scope"));
+        };
+        scope.push((block, error_only));
+        Ok(current)
     }
 
     pub(super) fn resolve_loop_target(
@@ -97,7 +100,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             Terminator::Goto {
                 target: target.break_block,
             },
-        );
+        )?;
         Ok(current)
     }
 
@@ -115,7 +118,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             Terminator::Goto {
                 target: target.continue_block,
             },
-        );
+        )?;
         Ok(current)
     }
 
@@ -127,7 +130,7 @@ impl<'a> FunctionLowerer<'a, '_> {
         give_target: Option<GiveTarget>,
     ) -> Result<BasicBlockId, MirLowerError> {
         let Some(give_target) = give_target else {
-            return Ok(current);
+            return Err(self.error(Some(value.span), "give has no enclosing value target"));
         };
         let target_local = give_target.local;
         let target_ty = self.locals[target_local.0 as usize].ty.clone();
@@ -151,7 +154,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             Terminator::Goto {
                 target: give_target.block,
             },
-        );
+        )?;
         Ok(current)
     }
 
@@ -193,8 +196,8 @@ impl<'a> FunctionLowerer<'a, '_> {
             }))
         } else {
             value
-                .filter(|expr| is_mir_lowerable_type(&expr.ty))
                 .map(|expr| {
+                    self.require_runtime_type(&expr.ty, expr.span)?;
                     self.lower_value_operand_as(expr, Some(&return_type), &mut current, local_ids)
                 })
                 .transpose()?
@@ -254,7 +257,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                     arms: vec![(super::Constant::Bool(true), success)],
                     otherwise: Some(failure),
                 },
-            );
+            )?;
             let mut error_locals = local_ids.clone();
             let error_exit = self.lower_defers_from(failure, &mut error_locals, 0, true)?;
             self.set_terminator(
@@ -263,7 +266,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                     source: span.map(|span| SourceInfo { span }),
                     value: value.clone(),
                 },
-            );
+            )?;
             current = success;
         }
         current = self.lower_defers_from(current, local_ids, 0, false)?;
@@ -273,7 +276,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 source: span.map(|span| SourceInfo { span }),
                 value,
             },
-        );
+        )?;
         Ok(current)
     }
 
@@ -283,9 +286,10 @@ impl<'a> FunctionLowerer<'a, '_> {
         mut current: BasicBlockId,
         local_ids: &mut LocalIds,
     ) -> Result<BasicBlockId, MirLowerError> {
-        if !is_mir_lowerable_type(&expr.ty) {
+        if expr.ty.is_compile_time_only() {
             return Ok(current);
         }
+        self.require_runtime_type(&expr.ty, expr.span)?;
         let value = self.lower_rvalue(expr, &mut current, local_ids)?;
         self.push_statement(
             current,

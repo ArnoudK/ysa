@@ -121,7 +121,11 @@ impl ComptimeVm<'_, '_> {
             }
             ComptimeExprIr::Not(inner) => match self.eval_expr(inner, frame, effects)? {
                 ComptimeValue::Bool(value) => Ok(ComptimeValue::Bool(!value)),
-                _ => Err(VmExit::Abort),
+                _ => Err(self.failure(
+                    &frame.scope_module,
+                    frame.proc_head.source_name.span,
+                    "`not` requires a boolean compile-time operand",
+                )),
             },
             ComptimeExprIr::Try(value, span) => self.eval_try(value, *span, frame, effects),
             ComptimeExprIr::Catch {

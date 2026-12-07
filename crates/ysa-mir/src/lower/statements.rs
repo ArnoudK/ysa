@@ -5,7 +5,7 @@ use ysa_sema::{AsmDirection, AsmStmt};
 use super::{
     BasicBlockId, Block, Expr, FunctionLowerer, GiveTarget, Local, LocalId, LocalIds,
     MirAsmDirection, MirAsmOperand, MirLowerError, Operand, Place, PlaceProjections, SourceInfo,
-    Span, Statement, Stmt, Terminator, is_mir_lowerable_type,
+    Span, Statement, Stmt, Terminator,
 };
 
 impl<'a> FunctionLowerer<'a, '_> {
@@ -68,7 +68,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 self.lower_while_statement(statement, current, local_ids, give_target)
             }
             Stmt::Defer { block, error_only } => {
-                Ok(self.lower_defer_statement(block, *error_only, current))
+                self.lower_defer_statement(block, *error_only, current)
             }
             Stmt::Break { label, span } => {
                 self.lower_break_statement(label.as_ref(), *span, current, local_ids)
@@ -96,9 +96,11 @@ impl<'a> FunctionLowerer<'a, '_> {
         mut current: BasicBlockId,
         local_ids: &mut LocalIds,
     ) -> Result<BasicBlockId, MirLowerError> {
-        if !is_mir_lowerable_type(&binding.ty) {
+        if binding.ty.is_compile_time_only() {
             return Ok(current);
         }
+        self.require_runtime_type(&binding.ty, span)?;
+        self.require_runtime_type(&value.ty, value.span)?;
         let local_id = LocalId(self.index_u32(self.locals.len(), "MIR local arena", Some(span))?);
         self.locals.push(Local {
             name: binding.name.clone(),
@@ -130,9 +132,8 @@ impl<'a> FunctionLowerer<'a, '_> {
         mut current: BasicBlockId,
         local_ids: &mut LocalIds,
     ) -> Result<BasicBlockId, MirLowerError> {
-        if !is_mir_lowerable_type(&target.ty) || !is_mir_lowerable_type(&value.ty) {
-            return Ok(current);
-        }
+        self.require_runtime_type(&target.ty, span)?;
+        self.require_runtime_type(&value.ty, value.span)?;
         let value = self.lower_rvalue_as(value, Some(&target.ty), &mut current, local_ids)?;
         let target = self.lower_place(target, span, &mut current, local_ids)?;
         self.push_statement(
@@ -204,7 +205,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 Terminator::Unreachable {
                     source: SourceInfo { span: asm.span },
                 },
-            );
+            )?;
         }
         Ok(current)
     }

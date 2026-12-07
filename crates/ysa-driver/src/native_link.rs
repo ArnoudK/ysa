@@ -17,7 +17,6 @@ use ysa_target::{Target, TargetOs};
 
 use crate::{
     alloc_runtime_usage::{module_uses_alloc_runtime, module_uses_gc_runtime},
-    config::resolve_project_if_present,
     native_validation::validated_mir,
     source::normalize_path,
     toolchain::native_target_triple,
@@ -202,14 +201,9 @@ pub(crate) struct NativeLinkInputs {
 }
 
 pub(crate) fn collect_native_link_inputs(
-    input_path: &str,
     directives: &[LinkDirective],
     project: Option<&ProjectManifest>,
-) -> Result<NativeLinkInputs, NativeBuildError> {
-    let project = match project {
-        Some(project) => Some(project.clone()),
-        None => resolve_project_if_present(Path::new(input_path))?,
-    };
+) -> Result<NativeLinkInputs, Vec<Diagnostic>> {
     let mut inputs = NativeLinkInputs::default();
     let mut seen = HashSet::new();
     let mut diagnostics = Vec::new();
@@ -231,7 +225,7 @@ pub(crate) fn collect_native_link_inputs(
                 );
             }
             LinkDirectiveKind::ObjectFile | LinkDirectiveKind::LibraryFile => {
-                match resolve_native_link_file(directive, project.as_ref()) {
+                match resolve_native_link_file(directive, project) {
                     Ok(path) => {
                         if seen.insert(path.to_string_lossy().into_owned()) {
                             if matches!(directive.kind, LinkDirectiveKind::ObjectFile) {
@@ -257,7 +251,7 @@ pub(crate) fn collect_native_link_inputs(
     if diagnostics.is_empty() {
         Ok(inputs)
     } else {
-        Err(NativeBuildError::Diagnostics(diagnostics))
+        Err(diagnostics)
     }
 }
 

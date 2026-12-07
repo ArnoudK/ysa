@@ -1,6 +1,6 @@
 //! Source checks use original syntax, including unselected declaration tests.
 
-use std::{collections::HashSet, path::Path, sync::Arc};
+use std::{collections::HashSet, sync::Arc};
 
 use crate::{BuildChecks, Db, ImportPathCollector, SourceProgram, source::raw_parse_query};
 use ysa_diagnostics::{Diagnostic, Span};
@@ -10,8 +10,6 @@ use ysa_syntax::{ItemSyntax, ProcSyntax};
 #[salsa::tracked]
 pub(super) fn diagnostics_query(db: &dyn Db, root: SourceProgram) -> Arc<Vec<Diagnostic>> {
     let _ = db.source_catalog().generation(db);
-    let standard = ysa_sema::standard_library_source_path();
-    let standard_dir = Path::new(&standard).parent();
     let mut pending = vec![(root, root.checks(db), root.check_package(db))];
     let mut visited = HashSet::new();
     let mut diagnostics = Vec::new();
@@ -25,10 +23,10 @@ pub(super) fn diagnostics_query(db: &dyn Db, root: SourceProgram) -> Arc<Vec<Dia
             current_path: &path,
             imports: Vec::new(),
         };
-        imports.visit_module(&raw_parse_query(db, source).module);
+        imports.visit_module(&raw_parse_query(db, source.input(db)).module);
         for path in imports.imports {
             if path == ysa_sema::builtin_module_path()
-                || standard_dir.is_some_and(|dir| Path::new(&path).starts_with(dir))
+                || ysa_sema::is_standard_library_module(&path)
             {
                 continue;
             }
@@ -105,18 +103,22 @@ fn file_diagnostics(
             limit,
             diagnostics: &mut diagnostics,
         }
-        .visit_module(&raw_parse_query(db, source).module);
+        .visit_module(&raw_parse_query(db, source.input(db)).module);
     }
     if let Some(limit) = checks.max_nesting {
         super::nesting::check(
-            &raw_parse_query(db, source).module,
+            &raw_parse_query(db, source.input(db)).module,
             &path,
             limit,
             &mut diagnostics,
         );
     }
     if checks.require_fixed_width_integers {
-        super::integers::check(&raw_parse_query(db, source).module, &path, &mut diagnostics);
+        super::integers::check(
+            &raw_parse_query(db, source.input(db)).module,
+            &path,
+            &mut diagnostics,
+        );
     }
     Arc::new(diagnostics)
 }

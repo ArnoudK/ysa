@@ -2,7 +2,7 @@ sys :: @import("./arch.ysa").sys
 
 linux_result :: @import("../result.ysa")
 
-memory :: @import("./memory.ysa")
+mappings :: @import("./mapping.ysa")
 
 types :: @import("./types.ysa")
 
@@ -40,10 +40,10 @@ pub Cqe :: struct {
 
 pub Ring :: struct {
     fd : i32,
-    sq : memory.Mapping,
-    cq : memory.Mapping,
-    sqes : memory.Mapping,
-    operation : memory.Mapping,
+    sq : mappings.Mapping,
+    cq : mappings.Mapping,
+    sqes : mappings.Mapping,
+    operation : mappings.Mapping,
     sq_entries : u32,
     sq_mask : u32,
     cq_mask : u32,
@@ -58,7 +58,7 @@ pub Ring :: struct {
     pending : u32,
     pub submit :: proc(self: ^mut Ring) Error!u32 {
         try self^.validate_live()
-        sq_base : [*]mut u8 = memory.view(^self^.sq)
+        sq_base : [*]mut u8 = mappings.view(^self^.sq)
         tail_cell := cell(sq_base, self^.sq_tail_off)
         head_cell := cell(sq_base, self^.sq_head_off)
         tail :: @atomicLoad(^tail_cell^.value, .relaxed)
@@ -113,7 +113,7 @@ pub Ring :: struct {
                     false => {
                     }
                 }
-                bytes : [*]mut u8 = memory.view(^self^.operation)
+                bytes : [*]mut u8 = mappings.view(^self^.operation)
                 index : u64 = 0
                 while index < count {
                     out.ptr[index] = bytes[index]
@@ -135,7 +135,7 @@ pub Ring :: struct {
     user_data: u64,
 ) Error!Cqe {
         try self^.begin_owned(OP_WRITE, fd, bytes.len, file_offset, user_data)
-        operation_bytes : [*]mut u8 = memory.view(^self^.operation)
+        operation_bytes : [*]mut u8 = mappings.view(^self^.operation)
         index : u64 = 0
         while index < bytes.len {
             operation_bytes[index] = bytes.ptr[index]
@@ -192,7 +192,7 @@ pub Ring :: struct {
             false => {
             }
         }
-        cq_base : [*]mut u8 = memory.view(^self^.cq)
+        cq_base : [*]mut u8 = mappings.view(^self^.cq)
         tail_cell := cell(cq_base, self^.cq_tail_off)
         tail :: @atomicLoad(^tail_cell^.value, .acquire)
         head_cell := cell(cq_base, self^.cq_head_off)
@@ -227,7 +227,7 @@ pub Ring :: struct {
                 return Error.invalid_argument
             }
         }
-        cq_base : [*]mut u8 = memory.view(^self^.cq)
+        cq_base : [*]mut u8 = mappings.view(^self^.cq)
         head_cell := cell(cq_base, self^.cq_head_off)
         head :: @atomicLoad(^head_cell^.value, .acquire)
         @atomicStore(^head_cell^.value, head +% 1, .release)
@@ -243,7 +243,7 @@ pub Ring :: struct {
         match self^.operation.len() > 0 {
             true => {
                 try self^.operation.deinit()
-                self^.operation = memory.empty()
+                self^.operation = mappings.empty()
             }
             false => {
             }
@@ -283,7 +283,7 @@ pub Ring :: struct {
         }
     }
     queued :: proc(self: ^Ring) u32 {
-        sq_base : [*]mut u8 = memory.view(^self^.sq)
+        sq_base : [*]mut u8 = mappings.view(^self^.sq)
         tail_cell := cell(sq_base, self^.sq_tail_off)
         head_cell := cell(sq_base, self^.sq_head_off)
         tail :: @atomicLoad(^tail_cell^.value, .relaxed)
@@ -342,17 +342,17 @@ pub Ring :: struct {
             false => {
             }
         }
-        self^.operation = try memory.map_zeroed(allocation_len)
+        self^.operation = try mappings.map_zeroed(allocation_len)
         index := self^.prepare_slot() catch |err| {
     release_mapping(^self^.operation)
-    self^.operation = memory.empty()
+    self^.operation = mappings.empty()
     return err
 }
         slot : [*]mut u8 = self^.sqe_slot(index)
         set_opcode(slot, opcode)
         set_fd(slot, fd)
         set_u64(slot, 8, file_offset)
-        operation_bytes : [*]mut u8 = memory.view(^self^.operation)
+        operation_bytes : [*]mut u8 = mappings.view(^self^.operation)
         address : i64 = sys.pointer_to_int(@ptrCast(^u8, operation_bytes))
         set_u64(slot, 16, @intCast(u64, address))
         set_u32(slot, 24, @truncate(u32, byte_len))
@@ -416,7 +416,7 @@ pub Ring :: struct {
         }
     }
     prepare_slot :: proc(self: ^Ring) Error!u32 {
-        sq_base : [*]mut u8 = memory.view(^self^.sq)
+        sq_base : [*]mut u8 = mappings.view(^self^.sq)
         tail_cell := cell(sq_base, self^.sq_tail_off)
         head_cell := cell(sq_base, self^.sq_head_off)
         tail :: @atomicLoad(^tail_cell^.value, .relaxed)
@@ -438,7 +438,7 @@ pub Ring :: struct {
         return index
     }
     publish_next :: proc(self: ^Ring) void {
-        sq_base : [*]mut u8 = memory.view(^self^.sq)
+        sq_base : [*]mut u8 = mappings.view(^self^.sq)
         tail_cell := cell(sq_base, self^.sq_tail_off)
         tail :: @atomicLoad(^tail_cell^.value, .relaxed)
         masked : u32 = tail bAnd self^.sq_mask
@@ -451,7 +451,7 @@ pub Ring :: struct {
     self: ^Ring,
     index: u32,
 ) [*]mut u8 {
-        bytes : [*]mut u8 = memory.view(^self^.sqes)
+        bytes : [*]mut u8 = mappings.view(^self^.sqes)
         start : u64 = @intCast(u64, index) * SQE_BYTES
         first : ^mut u8 = @ptrCast(^mut u8, ^bytes[start])
         return @ptrCast([*]mut u8, first)
@@ -543,10 +543,10 @@ i32_at :: proc(
 pub zero :: proc() Ring {
     return Ring.{
     fd: -1,
-    sq: memory.empty(),
-    cq: memory.empty(),
-    sqes: memory.empty(),
-    operation: memory.empty(),
+    sq: mappings.empty(),
+    cq: mappings.empty(),
+    sqes: mappings.empty(),
+    operation: mappings.empty(),
     sq_entries: 0,
     sq_mask: 0,
     cq_mask: 0,
@@ -586,16 +586,16 @@ pub init :: proc(
     sq_ring_size :: @intCast(u64, params.sq_off.array) + @intCast(u64, params.sq_entries) * 4
     cq_ring_size :: @intCast(u64, params.cq_off.cqes) + @intCast(u64, params.cq_entries) * 16
     sqes_size :: @intCast(u64, params.sq_entries) * SQE_BYTES
-    sq_mapping : mut memory.Mapping = memory.map_shared_file(fd, sq_ring_size, IORING_OFF_SQ_RING) catch |err| {
+    sq_mapping : mut mappings.Mapping = mappings.map_shared_file(fd, sq_ring_size, IORING_OFF_SQ_RING) catch |err| {
     _ = sys.close(fd)
     return err
 }
-    cq_mapping : mut memory.Mapping = memory.map_shared_file(fd, cq_ring_size, IORING_OFF_CQ_RING) catch |err| {
+    cq_mapping : mut mappings.Mapping = mappings.map_shared_file(fd, cq_ring_size, IORING_OFF_CQ_RING) catch |err| {
     release_mapping(^sq_mapping)
     _ = sys.close(fd)
     return err
 }
-    sqes_mapping : mut memory.Mapping = memory.map_shared_file(fd, sqes_size, IORING_OFF_SQES) catch |err| {
+    sqes_mapping : mut mappings.Mapping = mappings.map_shared_file(fd, sqes_size, IORING_OFF_SQES) catch |err| {
     release_mapping(^sq_mapping)
     release_mapping(^cq_mapping)
     _ = sys.close(fd)
@@ -603,8 +603,8 @@ pub init :: proc(
 }
     ; On current kernels every sq_off and cq_off entry is a byte offset into
     ; the mapped ring, so masks and entry counts are read from ring memory.
-    sq_bytes : [*]mut u8 = memory.view(^sq_mapping)
-    cq_bytes : [*]mut u8 = memory.view(^cq_mapping)
+    sq_bytes : [*]mut u8 = mappings.view(^sq_mapping)
+    cq_bytes : [*]mut u8 = mappings.view(^cq_mapping)
     sq_mask_ptr : ^mut u32 = u32_at(sq_bytes, @intCast(u64, params.sq_off.ring_mask))
     cq_mask_ptr : ^mut u32 = u32_at(cq_bytes, @intCast(u64, params.cq_off.ring_mask))
     sq_mask : u32 = sq_mask_ptr^
@@ -614,7 +614,7 @@ pub init :: proc(
     sq: sq_mapping,
     cq: cq_mapping,
     sqes: sqes_mapping,
-    operation: memory.empty(),
+    operation: mappings.empty(),
     sq_entries: params.sq_entries,
     sq_mask: sq_mask,
     cq_mask: cq_mask,
@@ -668,7 +668,7 @@ remember_error :: proc(
 
 remember_mapping_error :: proc(
     first: ^mut ?Error,
-    mapping: ^mut memory.Mapping,
+    mapping: ^mut mappings.Mapping,
 ) void {
     result : Error!void = mapping^.deinit()
     match result {
@@ -680,7 +680,7 @@ remember_mapping_error :: proc(
     }
 }
 
-release_mapping :: proc(mapping: ^mut memory.Mapping) void {
+release_mapping :: proc(mapping: ^mut mappings.Mapping) void {
     result : Error!void = mapping^.deinit()
     match result {
         .err |_| => {

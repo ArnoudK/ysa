@@ -1,7 +1,7 @@
 current :: @import("./current.ysa")
 backend :: current.thread
 ; Low-level native workers do not register a managed GC thread. Callbacks that
-; allocate or collect through the GC must be started with gc.spawn instead.
+; allocate or collect through the GC must be started with @gcSpawn instead.
 pub worker :: current.worker_thread
 
 pub ThreadHandle :: struct {

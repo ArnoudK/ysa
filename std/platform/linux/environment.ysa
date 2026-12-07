@@ -1,7 +1,7 @@
 mem :: @import("../../mem.ysa")
 allocator :: @import("./allocator.ysa")
 
-pub sys :: @import("./arch.ysa").sys
+sys :: @import("./arch.ysa").sys
 
 linux_result :: @import("../result.ysa")
 

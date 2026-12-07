@@ -41,7 +41,16 @@ impl<W: Write> LspServer<W> {
     }
 
     fn run<R: BufRead>(&mut self, mut reader: R) -> io::Result<()> {
-        while let Some(message) = read_message(&mut reader)? {
+        loop {
+            let message = match read_message(&mut reader) {
+                Ok(Some(message)) => message,
+                Ok(None) => break,
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    self.respond_error(Some(Value::Null), -32700, &error.to_string())?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let Some(method) = message.get("method").and_then(Value::as_str) else {
                 if message.get("id").and_then(Value::as_str) == Some("ysa-source-watch")
                     && let Some(error) = message.get("error")
@@ -50,79 +59,97 @@ impl<W: Write> LspServer<W> {
                 }
                 continue;
             };
+            if method == "exit" {
+                return if self.shutdown_requested {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("LSP exit requested before shutdown"))
+                };
+            }
+            if self.shutdown_requested {
+                if let Some(id) = message.get("id").cloned() {
+                    self.respond_error(Some(id), -32600, "server has shut down")?;
+                }
+                continue;
+            }
             if self.handle_document_message(method, &message)? {
                 continue;
             }
             let id = message.get("id").cloned();
-            match method {
-                "initialize" => {
-                    self.can_watch_sources = message.pointer("/params/capabilities/workspace/didChangeWatchedFiles/dynamicRegistration").and_then(Value::as_bool) == Some(true);
-                    self.respond(id, &initialize_result())?;
-                }
-                "initialized" => {
-                    if self.can_watch_sources {
-                        self.register_source_watcher()?;
-                    }
-                }
-                "shutdown" => {
-                    self.shutdown_requested = true;
-                    self.respond(id, &Value::Null)?;
-                }
-                "exit" => break,
-                "textDocument/hover" => {
-                    let result = hover_result(&self.workspace, &message).unwrap_or(Value::Null);
-                    self.respond(id, &result)?;
-                }
-                "textDocument/definition" => {
-                    let result =
-                        definition_result(&self.workspace, &message).unwrap_or(Value::Null);
-                    self.respond(id, &result)?;
-                }
-                "textDocument/references" => {
-                    let result = references_result(&self.workspace, &message);
-                    self.respond(id, &result)?;
-                }
-                "textDocument/rename" => {
-                    let result = rename_result(&self.workspace, &message).unwrap_or(Value::Null);
-                    self.respond(id, &result)?;
-                }
-                "textDocument/formatting" => {
-                    let result = formatting_result(&self.workspace, &message);
-                    self.respond(id, &result)?;
-                }
-                "textDocument/completion" => {
-                    let result = completion_result(&self.workspace, &message);
-                    self.respond(id, &result)?;
-                }
-                "textDocument/signatureHelp" => {
-                    let result =
-                        signature_help_result(&self.workspace, &message).unwrap_or(Value::Null);
-                    self.respond(id, &result)?;
-                }
-                "textDocument/semanticTokens/full" => {
-                    let result = semantic_tokens_result(&self.workspace, &message);
-                    self.respond(id, &result)?;
-                }
-                "textDocument/inlayHint" => {
-                    let result = inlay_hints_result(&self.workspace, &message);
-                    self.respond(id, &result)?;
-                }
-                "textDocument/codeAction" => {
-                    let result = code_actions_result(&self.workspace, &message);
-                    self.respond(id, &result)?;
-                }
-                _ => {
-                    if id.is_some() {
-                        self.respond_error(
-                            id,
-                            -32601,
-                            &format!("method `{method}` is not supported"),
-                        )?;
-                    }
+            self.handle_request(method, &message, id)?;
+        }
+        Ok(())
+    }
+
+    fn handle_request(
+        &mut self,
+        method: &str,
+        message: &Value,
+        id: Option<Value>,
+    ) -> io::Result<()> {
+        match method {
+            "initialize" => {
+                self.can_watch_sources = message
+                    .pointer(
+                        "/params/capabilities/workspace/didChangeWatchedFiles/dynamicRegistration",
+                    )
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                self.respond(id, &initialize_result())?;
+            }
+            "initialized" => {
+                if self.can_watch_sources {
+                    self.register_source_watcher()?;
                 }
             }
-            if self.shutdown_requested && method == "exit" {
-                break;
+            "shutdown" => {
+                self.shutdown_requested = true;
+                self.respond(id, &Value::Null)?;
+            }
+            "textDocument/hover" => {
+                let result = hover_result(&self.workspace, message).unwrap_or(Value::Null);
+                self.respond(id, &result)?;
+            }
+            "textDocument/definition" => {
+                let result = definition_result(&self.workspace, message).unwrap_or(Value::Null);
+                self.respond(id, &result)?;
+            }
+            "textDocument/references" => {
+                let result = references_result(&self.workspace, message);
+                self.respond(id, &result)?;
+            }
+            "textDocument/rename" => {
+                let result = rename_result(&self.workspace, message).unwrap_or(Value::Null);
+                self.respond(id, &result)?;
+            }
+            "textDocument/formatting" => {
+                let result = formatting_result(&self.workspace, message);
+                self.respond(id, &result)?;
+            }
+            "textDocument/completion" => {
+                let result = completion_result(&self.workspace, message);
+                self.respond(id, &result)?;
+            }
+            "textDocument/signatureHelp" => {
+                let result = signature_help_result(&self.workspace, message).unwrap_or(Value::Null);
+                self.respond(id, &result)?;
+            }
+            "textDocument/semanticTokens/full" => {
+                let result = semantic_tokens_result(&self.workspace, message);
+                self.respond(id, &result)?;
+            }
+            "textDocument/inlayHint" => {
+                let result = inlay_hints_result(&self.workspace, message);
+                self.respond(id, &result)?;
+            }
+            "textDocument/codeAction" => {
+                let result = code_actions_result(&self.workspace, message);
+                self.respond(id, &result)?;
+            }
+            _ => {
+                if id.is_some() {
+                    self.respond_error(id, -32601, &format!("method `{method}` is not supported"))?;
+                }
             }
         }
         Ok(())
@@ -226,7 +253,7 @@ impl<W: Write> LspServer<W> {
             self.send_notification(
                 "textDocument/publishDiagnostics",
                 &json!({
-                    "uri": path_to_uri(&diagnostic_path),
+                    "uri": source_uri(&self.workspace, &diagnostic_path),
                     "diagnostics": diagnostics,
                 }),
             )?;
@@ -287,6 +314,7 @@ impl<W: Write> LspServer<W> {
 
 fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
     let mut content_length = None;
+    let mut header_error = None;
     loop {
         let mut line = String::new();
         let bytes = reader.read_line(&mut line)?;
@@ -298,13 +326,17 @@ fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
             break;
         }
         if let Some(value) = trimmed.strip_prefix("Content-Length:") {
-            content_length = Some(value.trim().parse::<usize>().map_err(|error| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("invalid LSP Content-Length header: {error}"),
-                )
-            })?);
+            match value.trim().parse::<usize>() {
+                Ok(length) if content_length.is_none() => content_length = Some(length),
+                Ok(_) => header_error = Some("duplicate LSP Content-Length header".to_string()),
+                Err(error) => {
+                    header_error = Some(format!("invalid LSP Content-Length header: {error}"));
+                }
+            }
         }
+    }
+    if let Some(message) = header_error {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
     }
     let Some(content_length) = content_length else {
         return Err(io::Error::new(
@@ -444,7 +476,7 @@ fn rename_result(workspace: &LspWorkspace, message: &Value) -> Option<Value> {
         };
         let source = workspace.database().source(source_id);
         changes
-            .entry(path_to_uri(source_path))
+            .entry(source_uri(workspace, source_path))
             .or_default()
             .push(json!({
                 "range": lsp_range_from_span(&source.text, location.span),
@@ -646,7 +678,7 @@ fn location_json(workspace: &LspWorkspace, definition: &DefinitionLocation) -> O
     let source_id = workspace.source_id_for_path(path)?;
     let source = workspace.database().source(source_id);
     Some(json!({
-        "uri": path_to_uri(path),
+        "uri": source_uri(workspace, path),
         "range": lsp_range_from_span(&source.text, definition.span),
     }))
 }
@@ -714,40 +746,90 @@ fn severity_number(severity: &Severity) -> u8 {
 }
 
 fn uri_to_path(uri: &str) -> Option<String> {
-    uri.strip_prefix("file://")
-        .map(percent_decode_path)
-        .or_else(|| Some(uri.to_string()))
-}
-
-fn path_to_uri(path: &str) -> String {
-    if path.starts_with("file://") {
-        path.to_string()
+    let (scheme, resource) = uri.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("file") || !resource.starts_with('/') {
+        return None;
+    }
+    let rest = resource.strip_prefix("//").unwrap_or(resource);
+    let path = if rest.starts_with('/') {
+        rest
     } else {
-        format!("file://{}", percent_encode_path(path))
+        let (authority, _) = rest.split_once('/')?;
+        if !authority.eq_ignore_ascii_case("localhost") {
+            return None;
+        }
+        &rest[authority.len()..]
+    };
+    if path.contains(['?', '#']) {
+        return None;
+    }
+    let decoded = percent_decode_path(path)?;
+    let bytes = decoded.as_bytes();
+    if matches!(bytes, [b'/', drive, b':', b'/', ..] if drive.is_ascii_alphabetic()) {
+        Some(decoded[1..].to_string())
+    } else {
+        Some(decoded)
     }
 }
 
-fn percent_decode_path(value: &str) -> String {
+/// Returns the file URI of a compiler module path. Standard-library and package
+/// modules have stable identities (`std:/…`, `package:…`), so the URI names the
+/// physical file behind the identity.
+fn source_uri(workspace: &LspWorkspace, module_path: &str) -> String {
+    match workspace.source_id_for_path(module_path) {
+        Some(source_id) => path_to_uri(&workspace.database().source_origin_path(source_id)),
+        None => path_to_uri(module_path),
+    }
+}
+
+fn path_to_uri(path: &str) -> String {
+    let windows_drive =
+        matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
+    if windows_drive {
+        return format!("file:///{}", percent_encode_path(&path.replace('\\', "/")));
+    }
+    let absolute = match std::path::absolute(path) {
+        Ok(path) => path,
+        Err(error) => panic!("cannot resolve LSP source path `{path}`: {error}"),
+    };
+    let Some(absolute) = absolute.to_str() else {
+        panic!("LSP source path is not UTF-8: {}", absolute.display());
+    };
+    format!("file://{}", percent_encode_path(absolute))
+}
+
+fn percent_decode_path(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%'
-            && index + 2 < bytes.len()
-            && let Ok(hex) = u8::from_str_radix(&value[index + 1..index + 3], 16)
-        {
-            out.push(hex);
+        if bytes[index] == b'%' {
+            let high = char::from(*bytes.get(index + 1)?).to_digit(16)?;
+            let low = char::from(*bytes.get(index + 2)?).to_digit(16)?;
+            out.push(u8::try_from(high * 16 + low).ok()?);
             index += 3;
         } else {
             out.push(bytes[index]);
             index += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    if out.contains(&0) {
+        return None;
+    }
+    String::from_utf8(out).ok()
 }
 
 fn percent_encode_path(path: &str) -> String {
-    path.replace('%', "%25").replace(' ', "%20")
+    use std::fmt::Write as _;
+    let mut encoded = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(&mut encoded, "%{byte:02X}");
+        }
+    }
+    encoded
 }
 
 fn offset_for_lsp_position(text: &str, line: usize, character: usize) -> usize {
@@ -762,12 +844,15 @@ fn offset_for_lsp_position(text: &str, line: usize, character: usize) -> usize {
             line_start = index + ch.len_utf8();
         }
     }
+    if current_line < line {
+        return text.len();
+    }
     let line_text = text[line_start..]
         .split_once('\n')
         .map_or(&text[line_start..], |(line, _)| line);
     let mut utf16_offset = 0usize;
     for (byte_offset, ch) in line_text.char_indices() {
-        if utf16_offset >= character {
+        if utf16_offset >= character || utf16_offset + ch.len_utf16() > character {
             return line_start + byte_offset;
         }
         utf16_offset += ch.len_utf16();
@@ -776,7 +861,7 @@ fn offset_for_lsp_position(text: &str, line: usize, character: usize) -> usize {
 }
 
 fn line_column_for_offset(text: &str, offset: usize) -> LineColumn {
-    let clamped = offset.min(text.len());
+    let clamped = text.floor_char_boundary(offset.min(text.len()));
     let mut line = 1usize;
     let mut column = 1usize;
     for ch in text[..clamped].chars() {
@@ -792,6 +877,7 @@ fn line_column_for_offset(text: &str, offset: usize) -> LineColumn {
 
 #[cfg(test)]
 mod tests {
+    mod audit;
     mod policy;
     use std::fmt::Debug;
 
@@ -875,7 +961,7 @@ mod tests {
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
-                    "uri": "file://src/main.ysa",
+                    "uri": "file:///src/main.ysa",
                     "text": source,
                 },
             },
@@ -898,11 +984,11 @@ mod tests {
     fn imported_diagnostics_are_published_for_their_own_document() {
         let mut server = LspServer::new(Vec::new()).required();
         server.workspace.open_document(
-            "src/math.ysa".to_string(),
+            "/src/math.ysa".to_string(),
             "pub bad :: proc() i32 { return true }\n".to_string(),
         );
         server.workspace.open_document(
-            "src/main.ysa".to_string(),
+            "/src/main.ysa".to_string(),
             r#"
                 math :: @import("./math.ysa")
                 main :: proc() i32 { return math.bad() }
@@ -910,12 +996,12 @@ mod tests {
             .to_string(),
         );
 
-        server.publish_diagnostics("src/main.ysa").required();
+        server.publish_diagnostics("/src/main.ysa").required();
 
         let mut output = server.writer.as_slice();
         let mut found_imported_diagnostic = false;
         while let Some(message) = read_message(&mut output).required() {
-            if message["params"]["uri"] == "file://src/math.ysa"
+            if message["params"]["uri"] == "file:///src/math.ysa"
                 && message["params"]["diagnostics"]
                     .as_array()
                     .is_some_and(|diagnostics| {
@@ -936,13 +1022,13 @@ mod tests {
     fn incomplete_buffer_hover_and_completion_do_not_panic() {
         let source = "main :: proc() i32 {\n    value :: \n    return va\n";
         let input = framed_messages([
-            did_open_message("src/main.ysa", source),
+            did_open_message("/src/main.ysa", source),
             serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 21,
                 "method": "textDocument/hover",
                 "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "textDocument": { "uri": "file:///src/main.ysa" },
                     "position": { "line": 2, "character": 13 },
                 },
             })
@@ -952,7 +1038,7 @@ mod tests {
                 "id": 22,
                 "method": "textDocument/completion",
                 "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "textDocument": { "uri": "file:///src/main.ysa" },
                     "position": { "line": 2, "character": 13 },
                 },
             })
@@ -974,11 +1060,11 @@ mod tests {
     fn hover_response_includes_compile_time_value() {
         let source = "main :: proc() i32 {\n    value :: 42\n    return value\n}\n";
         let input = framed_messages([
-            did_open_message("src/main.ysa", source),
+            did_open_message("/src/main.ysa", source),
             serde_json::json!({
                 "jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
                 "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "textDocument": { "uri": "file:///src/main.ysa" },
                     "position": { "line": 2, "character": 11 },
                 },
             })
@@ -994,7 +1080,7 @@ mod tests {
         let messages = framed_output_messages(&output);
         assert_eq!(
             response_with_id(&messages, 2)["result"]["contents"],
-            serde_json::json!({"kind": "markdown", "value": "type: i32\n\nvalue: 42\n\ndefined: src/main.ysa:2:5"})
+            serde_json::json!({"kind": "markdown", "value": "type: i32\n\nvalue: 42\n\ndefined: /src/main.ysa:2:5"})
         );
     }
 
@@ -1003,14 +1089,14 @@ mod tests {
         let main = "math :: @import(\"./math.ysa\")\n\nmain :: proc() i32 {\n    return math.answer()\n}\n";
         let math = "pub answer :: proc() i32 {\n    return 42\n}\n";
         let input = framed_messages([
-            did_open_message("src/main.ysa", main),
-            did_open_message("src/math.ysa", math),
+            did_open_message("/src/main.ysa", main),
+            did_open_message("/src/math.ysa", math),
             serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 5,
                 "method": "textDocument/definition",
                 "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "textDocument": { "uri": "file:///src/main.ysa" },
                     "position": { "line": 3, "character": 16 },
                 },
             })
@@ -1027,9 +1113,43 @@ mod tests {
         assert_eq!(
             response_with_id(&messages, 5)["result"],
             serde_json::json!({
-                "uri": "file://src/math.ysa",
+                "uri": "file:///src/math.ysa",
                 "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 10}}
             })
+        );
+    }
+
+    #[test]
+    fn definition_response_points_into_the_standard_library_file() {
+        let main = "std :: @import(\"std\")\n\nmain :: proc() i32 {\n    phase :: std.mem.init_phase()\n    _ = phase\n    return 0\n}\n";
+        let input = framed_messages([
+            did_open_message("/src/main.ysa", main),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "textDocument/definition",
+                "params": {
+                    "textDocument": { "uri": "file:///src/main.ysa" },
+                    "position": { "line": 3, "character": 23 },
+                },
+            })
+            .to_string(),
+        ]);
+        let mut output = Vec::new();
+
+        LspServer::new(&mut output)
+            .required()
+            .run(input.as_bytes())
+            .required();
+
+        let messages = framed_output_messages(&output);
+        let uri = response_with_id(&messages, 5)["result"]["uri"]
+            .as_str()
+            .required()
+            .to_owned();
+        assert!(
+            uri.starts_with("file:///") && uri.ends_with("/std/mem.ysa"),
+            "{uri}"
         );
     }
 
@@ -1038,14 +1158,14 @@ mod tests {
         let main = "math :: @import(\"./math.ysa\")\n\nmain :: proc() i32 {\n    return math.answer()\n}\n";
         let math = "pub answer :: proc() i32 {\n    return 42\n}\n\npub amount :: 3\n";
         let input = framed_messages([
-            did_open_message("src/main.ysa", main),
-            did_open_message("src/math.ysa", math),
+            did_open_message("/src/main.ysa", main),
+            did_open_message("/src/math.ysa", math),
             serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 8,
                 "method": "textDocument/completion",
                 "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "textDocument": { "uri": "file:///src/main.ysa" },
                     "position": { "line": 3, "character": 16 },
                 },
             })
@@ -1068,13 +1188,13 @@ mod tests {
     fn signature_help_reports_resolved_parameters_and_active_argument() {
         let source = "choose :: proc(left: i32, right: i64) bool {\n    return true\n}\nmain :: proc() bool {\n    return choose(1, 2)\n}\n";
         let input = framed_messages([
-            did_open_message("src/main.ysa", source),
+            did_open_message("/src/main.ysa", source),
             serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 12,
                 "method": "textDocument/signatureHelp",
                 "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "textDocument": { "uri": "file:///src/main.ysa" },
                     "position": { "line": 4, "character": 21 },
                 },
             })
@@ -1096,13 +1216,13 @@ mod tests {
     fn semantic_tokens_response_uses_declared_legend_indices() {
         let source = "Count :: struct {}\nmain :: proc() Count { return Count.{} }\n";
         let input = framed_messages([
-            did_open_message("src/main.ysa", source),
+            did_open_message("/src/main.ysa", source),
             serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 13,
                 "method": "textDocument/semanticTokens/full",
                 "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "textDocument": { "uri": "file:///src/main.ysa" },
                 },
             })
             .to_string(),
@@ -1122,13 +1242,13 @@ mod tests {
     fn inlay_hint_response_reports_inferred_binding_type() {
         let source = "main :: proc(input: i32) i32 {\n    copy :: input\n    return copy\n}\n";
         let input = framed_messages([
-            did_open_message("src/main.ysa", source),
+            did_open_message("/src/main.ysa", source),
             serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 14,
                 "method": "textDocument/inlayHint",
                 "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "textDocument": { "uri": "file:///src/main.ysa" },
                     "range": {
                         "start": { "line": 0, "character": 0 },
                         "end": { "line": 3, "character": 0 }
@@ -1152,13 +1272,13 @@ mod tests {
     fn code_action_response_offers_try_for_error_union_guidance() {
         let source = "Failure :: error { bad, }\nparse :: proc() Failure!i32 { return Failure.bad }\nmain :: proc() Failure!i32 {\n    value : i32 = parse()\n    return value\n}\n";
         let input = framed_messages([
-            did_open_message("src/main.ysa", source),
+            did_open_message("/src/main.ysa", source),
             serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 15,
                 "method": "textDocument/codeAction",
                 "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "textDocument": { "uri": "file:///src/main.ysa" },
                     "range": {
                         "start": { "line": 0, "character": 0 },
                         "end": { "line": 5, "character": 1 }
@@ -1188,13 +1308,13 @@ inspect :: proc(list: std.vec.Vec(i32)) i32 {
 }
 "#;
         let input = framed_messages([
-            did_open_message("src/main.ysa", source),
+            did_open_message("/src/main.ysa", source),
             serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 30,
                 "method": "textDocument/completion",
                 "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "textDocument": { "uri": "file:///src/main.ysa" },
                     "position": { "line": 2, "character": 16 },
                 },
             })
@@ -1239,10 +1359,10 @@ inspect :: proc(list: std.vec.Vec(i32)) i32 {
     #[test]
     fn references_and_rename_return_all_resolved_occurrences() {
         let source = "helper :: proc(value: i32) i32 { return value }\nmain :: proc() i32 {\n    return helper(1) + helper(2)\n}\n";
-        let document = serde_json::json!({ "uri": "file://src/main.ysa" });
+        let document = serde_json::json!({ "uri": "file:///src/main.ysa" });
         let position = serde_json::json!({ "line": 2, "character": 11 });
         let input = framed_messages([
-            did_open_message("src/main.ysa", source),
+            did_open_message("/src/main.ysa", source),
             serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 31,
@@ -1277,7 +1397,7 @@ inspect :: proc(list: std.vec.Vec(i32)) i32 {
                 .len(),
             3
         );
-        let edits = &response_with_id(&messages, 32)["result"]["changes"]["file://src/main.ysa"];
+        let edits = &response_with_id(&messages, 32)["result"]["changes"]["file:///src/main.ysa"];
         assert_eq!(edits.as_array().required().len(), 3);
         assert!(
             edits
@@ -1292,13 +1412,13 @@ inspect :: proc(list: std.vec.Vec(i32)) i32 {
     fn formatting_returns_a_whole_document_edit() {
         let source = "main::proc()i32{return 42}\n";
         let input = framed_messages([
-            did_open_message("src/main.ysa", source),
+            did_open_message("/src/main.ysa", source),
             serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 33,
                 "method": "textDocument/formatting",
                 "params": {
-                    "textDocument": { "uri": "file://src/main.ysa" },
+                    "textDocument": { "uri": "file:///src/main.ysa" },
                     "options": { "tabSize": 4, "insertSpaces": true },
                 },
             })

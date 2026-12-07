@@ -151,44 +151,21 @@ pub(super) struct StructLoweringInfo {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct StructLoweringTable {
-    by_key: HashMap<AggregateKey, StructLoweringInfo>,
-    generated: HashMap<ysa_sema::CanonicalPath, AggregateKey>,
+    by_key: std::collections::BTreeMap<AggregateKey, StructLoweringInfo>,
 }
 
 impl StructLoweringTable {
     pub(super) fn insert(
         &mut self,
         key: AggregateKey,
-        generated_identity: Option<ysa_sema::CanonicalPath>,
+        _generated_identity: Option<ysa_sema::CanonicalPath>,
         info: StructLoweringInfo,
     ) {
-        if let Some(identity) = generated_identity {
-            self.generated.insert(identity, key.clone());
-        }
         self.by_key.insert(key, info);
     }
 
     pub(super) fn get(&self, aggregate: &ysa_sema::AggregateType) -> Option<&StructLoweringInfo> {
-        if let Some(key) = aggregate.resolved_key()
-            && let Some(info) = self.by_key.get(&key)
-        {
-            return Some(info);
-        }
-        if let Some(identity) = aggregate.generated_identity.as_ref()
-            && let Some(key) = self.generated.get(identity)
-            && let Some(info) = self.by_key.get(key)
-        {
-            return Some(info);
-        }
-        let mut matches = self.by_key.values().filter(|info| {
-            info.name == aggregate.name.as_ref()
-                || aggregate
-                    .name
-                    .rsplit_once('.')
-                    .is_some_and(|(_, name)| info.name == name)
-        });
-        let info = matches.next()?;
-        matches.next().is_none().then_some(info)
+        self.by_key.get(&aggregate.resolved_key()?)
     }
 
     pub(super) fn entries(&self) -> impl Iterator<Item = (&AggregateKey, &StructLoweringInfo)> {
@@ -204,6 +181,7 @@ pub(super) struct FunctionLowerer<'sema, 'context> {
     pub(super) runtime_proc_param_types: &'sema [std::sync::Arc<[Type]>],
     pub(super) function_ids: &'sema FunctionIds,
     pub(super) return_type: Type,
+    pub(super) definition_span: Span,
     pub(super) locals: Vec<Local>,
     pub(super) blocks: Vec<BasicBlockDraft>,
     pub(super) defer_scopes: Vec<Vec<(&'sema Block, bool)>>,

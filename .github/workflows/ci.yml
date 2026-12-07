@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # llvm-sys (through inkwell) locates LLVM 23 through this prefix.
+  LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
+
+jobs:
+  ci:
+    name: xtask ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install LLVM 23
+        run: |
+          wget --quiet --output-document=llvm.sh https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 23
+          sudo apt-get install --yes --no-install-recommends llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev
+          rm llvm.sh
+          # Unversioned clang, ld.lld and llvm-config for the driver, the lld host linker
+          # in .cargo/config.toml, and llvm-sys.
+          echo "/usr/lib/llvm-23/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned Rust toolchain
+        # Installs the channel and components from rust-toolchain.toml.
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+          llvm-config --version
+
+      - uses: Swatinem/rust-cache@v2.9.3
+
+      - name: cargo xtask ci
+        run: cargo run --locked -p xtask -- ci

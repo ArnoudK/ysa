@@ -8,10 +8,7 @@ use std::{
     },
 };
 
-use crate::{
-    RegisteredThread, SafepointContext, ThreadRecord, current_thread, runtime_from_handle,
-    set_current_thread, with_threads_mut,
-};
+use crate::runtime_from_handle;
 
 const INVALID_ARGUMENT: c_int = 22;
 const DEADLOCK: c_int = 35;
@@ -122,7 +119,7 @@ pub extern "C" fn ysa_gc_join_thread(runtime: *mut c_void, handle: u64) -> c_int
 
 fn thread_trampoline(context: &ThreadStartContext) {
     let runtime = std::ptr::with_exposed_provenance_mut(context.runtime_address);
-    register_spawned_thread(runtime);
+    crate::ffi::register_thread(runtime);
     {
         let mut registered = match context.registration.registered.lock() {
             Ok(guard) => guard,
@@ -136,84 +133,7 @@ fn thread_trampoline(context: &ThreadStartContext) {
     // SAFETY: MIR validation proves the exact managed entry signature. The caller keeps the
     // runtime and userdata alive until join completes.
     unsafe { (context.start)(arg, runtime) };
-    unregister_completed_thread(runtime);
-}
-
-fn register_spawned_thread(runtime_handle: *mut c_void) {
-    let runtime = runtime_from_handle(runtime_handle);
-    assert!(
-        current_thread().is_none(),
-        "ysa GC spawned-thread trampoline was already registered"
-    );
-    let mut safepoint = match runtime.safepoint.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let thread_id = runtime.next_thread_id.fetch_add(1, Ordering::Relaxed);
-    let parked = safepoint.collector_active;
-    with_threads_mut(runtime, |threads| {
-        threads.insert(
-            thread_id,
-            ThreadRecord {
-                parked,
-                exited: true,
-                local_epoch: safepoint.requested_epoch,
-                context: Some(SafepointContext::default()),
-                roots: Vec::new(),
-            },
-        );
-    });
-    if parked {
-        safepoint.parked_threads = safepoint.parked_threads.saturating_add(1);
-        runtime.safepoint_cv.notify_all();
-    }
-    set_current_thread(Some(RegisteredThread {
-        runtime: runtime_handle,
-        thread_id,
-    }));
-}
-
-fn unregister_completed_thread(runtime_handle: *mut c_void) {
-    let runtime = runtime_from_handle(runtime_handle);
-    let thread =
-        current_thread().unwrap_or_else(|| panic!("ysa GC completed thread is not registered"));
-    assert!(
-        std::ptr::eq(thread.runtime, runtime_handle),
-        "ysa GC completed thread used the wrong runtime"
-    );
-    let mut safepoint = match runtime.safepoint.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let mut newly_parked = false;
-    with_threads_mut(runtime, |threads| {
-        let record = threads
-            .get_mut(&thread.thread_id)
-            .unwrap_or_else(|| panic!("ysa GC completed thread record is missing"));
-        record.exited = true;
-        record.context = Some(SafepointContext::default());
-        record.roots.clear();
-        if safepoint.collector_active && !record.parked {
-            record.parked = true;
-            record.local_epoch = safepoint.requested_epoch;
-            newly_parked = true;
-        }
-    });
-    if newly_parked {
-        safepoint.parked_threads = safepoint.parked_threads.saturating_add(1);
-        runtime.safepoint_cv.notify_all();
-    }
-    while safepoint.collector_active {
-        safepoint = match runtime.safepoint_cv.wait(safepoint) {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-    }
-    with_threads_mut(runtime, |threads| {
-        let removed = threads.remove(&thread.thread_id);
-        assert!(removed.is_some(), "ysa GC completed thread record vanished");
-    });
-    set_current_thread(None);
+    crate::ffi::ysa_gc_unregister_current_thread(runtime);
 }
 
 #[cfg(test)]

@@ -48,7 +48,7 @@ fn eval_direct_call_rvalue(
         ysa_mir::CallTarget::Extern { symbol, .. } => {
             return Err(RuntimeError::message(
                 format!("runtime cannot execute extern function `{symbol}`"),
-                module.source_path.clone(),
+                state.source_path(module, frame).map(str::to_owned),
                 Some(source.span),
             ));
         }
@@ -56,7 +56,7 @@ fn eval_direct_call_rvalue(
     let function = module.function(function_id).ok_or_else(|| {
         RuntimeError::message(
             format!("runtime function `{callee:?}` not found"),
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         )
     })?;
@@ -73,14 +73,14 @@ fn eval_direct_call_rvalue(
                         "runtime parameter {} missing for `{}`",
                         index, function.name
                     ),
-                    module.source_path.clone(),
+                    state.source_path(module, frame).map(str::to_owned),
                     Some(source.span),
                 )
             })?;
         values.push(coerce_runtime_value(
             value,
             param_ty,
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         )?);
     }
@@ -89,7 +89,7 @@ fn eval_direct_call_rvalue(
     coerce_runtime_value(
         value,
         effective_ty,
-        module.source_path.clone(),
+        state.source_path(module, frame).map(str::to_owned),
         Some(source.span),
     )
 }
@@ -120,7 +120,7 @@ fn eval_indirect_call_rvalue(
         _ => {
             return Err(RuntimeError::message(
                 "runtime indirect call callee is not a proc",
-                module.source_path.clone(),
+                state.source_path(module, frame).map(str::to_owned),
                 Some(source.span),
             ));
         }
@@ -128,7 +128,7 @@ fn eval_indirect_call_rvalue(
     let function = module.function(callee).ok_or_else(|| {
         RuntimeError::message(
             format!("runtime function `{callee:?}` not found"),
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         )
     })?;
@@ -149,14 +149,14 @@ fn eval_indirect_call_rvalue(
                         "runtime parameter {} missing for `{}`",
                         index, function.name
                     ),
-                    module.source_path.clone(),
+                    state.source_path(module, frame).map(str::to_owned),
                     Some(source.span),
                 )
             })?;
         values.push(coerce_runtime_value(
             value,
             param_ty,
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         )?);
     }
@@ -165,7 +165,7 @@ fn eval_indirect_call_rvalue(
     coerce_runtime_value(
         value,
         effective_ty,
-        module.source_path.clone(),
+        state.source_path(module, frame).map(str::to_owned),
         Some(source.span),
     )
 }

@@ -999,3 +999,94 @@ fn builds_and_runs_bidirectional_native_c_aggregate_returns() {
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty(), "{:?}", output.stderr);
 }
+
+#[test]
+fn builds_and_runs_twelve_byte_native_c_aggregate_arguments() {
+    if native_e2e_target() != Target::LINUX_X86_64 {
+        return;
+    }
+    let temp_dir = unique_temp_dir("ysa-driver-c-triple-argument").required();
+    fs::create_dir_all(&temp_dir).required();
+    let c_path = temp_dir.join("triple.c");
+    let object_path = temp_dir.join("triple.o");
+    fs::write(
+        &c_path,
+        r"
+        #include <stdint.h>
+        typedef struct { uint32_t a, b, c; } Triple;
+        int32_t sum_triple(Triple value, uint32_t next) {
+            return value.a + value.b + value.c + next;
+        }
+    ",
+    )
+    .required();
+    compile_c_object(&c_path, &object_path);
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(
+        &source_path,
+        r#"
+        @link(@objectFile("./triple.o"))
+        Triple :: struct { a: u32, b: u32, c: u32 }
+        sum_triple :: @extern(.c, "sum_triple", proc(value: Triple, next: u32) i32)
+        main :: proc() i32 {
+            return sum_triple(Triple.{a: 10, b: 20, c: 30}, 7)
+        }
+    "#,
+    )
+    .required();
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    assert_eq!(output.status.code(), Some(67), "{:?}", output.stderr);
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn native_c_union_signature_diagnostic_points_at_the_extern_declaration() {
+    let temp_dir = unique_temp_dir("ysa-driver-c-union-signature").required();
+    fs::create_dir_all(&temp_dir).required();
+    let source_path = temp_dir.join("main.ysa");
+    let source = r#"
+        Choice :: union { first: f64, second: f64 }
+        native :: @extern(.c, "native", proc(value: Choice, next: f64) i32)
+        main :: proc() i32 { return 0 }
+    "#;
+    fs::write(&source_path, source).required();
+    let result = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("demo")),
+            ..NativeBuildOptions::default()
+        },
+    );
+    let Err(NativeBuildError::Diagnostics(diagnostics)) = result else {
+        panic!("native C unions must be rejected with a diagnostic: {result:?}");
+    };
+    let diagnostic = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.diagnostic.message.contains("union `Choice`"))
+        .unwrap_or_else(|| {
+            panic!("union diagnostic must explain the unsupported ABI: {diagnostics:?}")
+        });
+    assert_eq!(
+        diagnostic.diagnostic.source_path.as_deref(),
+        source_path.to_str()
+    );
+    let span = diagnostic
+        .diagnostic
+        .span
+        .unwrap_or_else(|| panic!("union diagnostic must have a source location"));
+    assert!(source[span.start..span.end].starts_with("@extern("));
+}

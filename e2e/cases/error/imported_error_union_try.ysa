@@ -1,4 +1,4 @@
-pub math :: @import("./math_error_union.ysa")
+pub math :: @import("./_support/math_error_union.ysa")
 
 pub main :: proc() i32 {
     value := math.parse() catch |err| {

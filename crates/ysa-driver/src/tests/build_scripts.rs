@@ -11,9 +11,11 @@ fn assert_build_error(directory: &std::path::Path, expected: &str) {
         panic!("expected build diagnostic: {expected}");
     };
     assert!(
-        diagnostics.iter().any(|d| d.message.contains(expected)
-            && d.span.is_some()
-            && d.source_path.as_deref() == directory.join("build.ysa").to_str()),
+        diagnostics
+            .iter()
+            .any(|d| d.diagnostic.message.contains(expected)
+                && d.diagnostic.span.is_some()
+                && d.diagnostic.source_path.as_deref() == directory.join("build.ysa").to_str()),
         "expected {expected}: {diagnostics:?}"
     );
 }
@@ -84,7 +86,9 @@ fn build_script_constructs_targets_and_options() {
         arm.runtime.runner.as_ref().required(),
         &["qemu-aarch64", "-L", "/sysroot"]
     );
-    let defaults = build_defaults_for_input(directory.to_str().required()).required();
+    let defaults =
+        build_defaults_for_input(&BuildInput::resolve(directory.to_str().required()).required())
+            .required();
     assert_eq!(defaults.profile, BuildProfile::Release);
     assert_eq!(defaults.target, host_target().required());
     fs::remove_dir_all(directory).required();
@@ -148,19 +152,24 @@ fn build_script_assertion_reports_its_entry_without_a_synthetic_caller() {
     };
     let Some(assertion) = diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.message.contains("assertion failed"))
+        .find(|diagnostic| diagnostic.diagnostic.message.contains("assertion failed"))
     else {
         panic!("expected assertion report: {diagnostics:?}");
     };
     let path = directory.join("build.ysa");
-    assert_eq!(assertion.source_path.as_deref(), path.to_str());
+    assert_eq!(assertion.diagnostic.source_path.as_deref(), path.to_str());
     assert!(
         assertion
+            .diagnostic
             .message
             .contains("graph.checks.forbid_recursion = false"),
         "{assertion:?}"
     );
-    let (_, trace) = assertion.message.split_once("  stack:\n").required();
+    let (_, trace) = assertion
+        .diagnostic
+        .message
+        .split_once("  stack:\n")
+        .required();
     assert_eq!(trace.lines().count(), 1, "{trace}");
     assert!(
         trace
@@ -210,9 +219,11 @@ fn build_scripts_use_normal_type_errors_before_interpretation() {
         panic!("expected imported type error")
     };
     assert!(
-        diagnostics.iter().any(|d| d.message.contains("string")
-            && d.span.is_some()
-            && d.source_path.as_deref() == directory.join("helper.ysa").to_str()),
+        diagnostics
+            .iter()
+            .any(|d| d.diagnostic.message.contains("string")
+                && d.diagnostic.span.is_some()
+                && d.diagnostic.source_path.as_deref() == directory.join("helper.ysa").to_str()),
         "{diagnostics:?}"
     );
     fs::remove_dir_all(directory).required();
@@ -309,11 +320,12 @@ fn git_policy_rejects_direct_and_transitive_git_before_checkout_and_allows_paths
         panic!("expected inherited Git restriction")
     };
     assert!(
-        diagnostics.iter().any(
-            |d| d.message.contains("Git dependency `remote` is forbidden")
-                && d.source_path.as_deref() == directory.join("local/build.ysa").to_str()
-                && d.span.is_some()
-        ),
+        diagnostics.iter().any(|d| d
+            .diagnostic
+            .message
+            .contains("Git dependency `remote` is forbidden")
+            && d.diagnostic.source_path.as_deref() == directory.join("local/build.ysa").to_str()
+            && d.diagnostic.span.is_some()),
         "{diagnostics:?}"
     );
     assert!(!directory.join(".ysa/dependencies").exists());
@@ -414,5 +426,34 @@ fn compilation_applies_dependency_source_limits_without_inheriting_parent_limits
     );
     let output = crate::compile_path(main).required();
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    fs::remove_dir_all(directory).required();
+}
+
+#[test]
+fn compile_path_reports_build_script_type_errors_with_locations() {
+    let directory = unique_temp_dir("ysa-build-script-type-error").required();
+    fs::create_dir_all(directory.join("src")).required();
+    let script = directory.join("build.ysa");
+    fs::write(
+        &script,
+        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {\n    graph : mut std.build.Graph = std.build.graph(\"app\", config)\n    broken : i32 = \"not an integer\"\n    return graph\n}\n",
+    )
+    .required();
+    fs::write(directory.join("src/main.ysa"), "main :: proc() void {}\n").required();
+    let Err(NativeBuildError::Diagnostics(diagnostics)) =
+        compile_path(directory.join("src/main.ysa").to_string_lossy())
+    else {
+        panic!("expected build-script diagnostics from compile_path");
+    };
+    let script_path = script.to_string_lossy();
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.diagnostic.source_path.as_deref() == Some(script_path.as_ref())
+                && diagnostic.render().starts_with(&format!(
+                    "{script_path}:4:20: error: Binding `broken` expects `i32`"
+                ))
+        }),
+        "{diagnostics:?}"
+    );
     fs::remove_dir_all(directory).required();
 }

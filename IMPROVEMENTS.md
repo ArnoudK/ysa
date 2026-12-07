@@ -12,6 +12,101 @@ Generated 2026-11-14 on branch `clinking-gc-std`.
 
 ---
 
+## Status (2026-12-07)
+
+### Done
+
+**Front end**
+- §1 Parser:
+  - token-only typed-value lookahead, which removes the exponential backtracking;
+  - brace-depth recovery;
+  - a single struct-member parser, with no fake `error` decl;
+  - `mut` on fields rejected;
+  - unterminated strings stop at a newline;
+  - `params_trailing_comma`.
+- §1 Formatter:
+  - proc-type params, asm escaping and param indent fixed;
+  - comments: it now refuses to format instead of dropping them;
+  - floats keep `.0`.
+
+**Sema**
+- §2 Type soundness: error-union wrap under indirection, variance, a single compile-time-only predicate.
+- §2 Protocol constraints: resolved once with scope, all constraints used, unresolved ones reported.
+- §2 Calls: no callee-by-name fallback.
+- §2 Comptime identity: `ComptimeArgKey` instantiation identity, decl-id collision, `specialization_key_for_type` collisions.
+- §2 `type_references_query` no longer reads or re-checks std from disk. It uses the real module and imports, so go-to-definition on imported types works.
+
+**MIR and midend**
+- §3 Lowering:
+  - per-function source and line info;
+  - no silent statement, `give` or `defer` drops;
+  - `set_terminator` overwrite is an error;
+  - protocol receiver order.
+- §3 Validator: `Switch` arm and safepoint checks, definite-initialization check.
+- §3 Analyses: sound liveness for address-taken locals; Option/cast callable-target hole.
+
+**Codegen**
+- §4 Pipeline: one optimization pipeline, verified before passes.
+- §4 Correctness: `fshl`/`fshr` rotates, entry-block ABI temporaries, unions rejected in C signatures, single ABI coercion (12-byte args), GC load path in projections.
+- §4 Debug info is per function.
+- §4 Asm and kernel: `${N:mod}` renumbering, `no-builtins` on kernel mem* functions.
+
+**Database, driver, CLI, LSP**
+- §5 Determinism: deterministic program graph.
+- §5 Git dependencies: `git clone --`, temp-checkout rename.
+- §5 Source arena: live slots only.
+- §5 CLI:
+  - `CountingAllocator` removed from the CLI;
+  - `ysa run` streams stdio;
+  - build-script diagnostics keep their message and `build.ysa:line:col`.
+- §5 LSP: bad frames, `exit`/`shutdown` handling, URI handling.
+- §5 std location: `std` modules have stable `std:/…` identities. Each `Database` resolves one `StdRoot` when it is built, and the loader maps identities to files. The env/`current_exe`/manifest fallback chain and `YSA_STD_ROOT` are gone.
+- §5 Test entries: a selected declaration test is its own interned compilation unit (`SourceProgram` = file input + test entry), so selecting a test never invalidates the plain module.
+- §5 Driver: each command resolves its project once into a `BuildInput`. Defaults, compilation, link inputs, soname, and the object cache all read that value.
+- §5 CLI error rendering: the driver returns `SourceDiagnostic`s that carry their source, and backend failures carry a located diagnostic. The CLI no longer recompiles to render errors and has one rendering path.
+- §4 Backend: inkwell pinned to upstream `52c6aea` (LLVM 23.1). Debug declares use inkwell's fixed `DbgRecord` API instead of a raw `llvm_sys` call.
+- §5 Generic call sites: caller bodies now take the resolved generated types of their own specialization uses (`program_graph.rs`). This fixed the `Future(u64)` regression that the strict `AggregateType` equality exposed.
+
+**Runtimes**
+- §6 Kernel GC: `SeqCst` handshake, unregister deadlock, double registration.
+- §6 Alloc GC: rendezvous under one lock, worker-panic abort, snapshot inside the pause.
+- §6 Interpreter: depth and step limits, frames popped on error.
+
+**std and docs**
+- §7 std:
+  - raw `sys`, `int_to_pointer`, mapping `attach`/`view` no longer reachable through `pub` paths (new private `std/platform/linux/mapping.ysa`);
+  - `linux_dirent` private;
+  - `and`/`or` rewrite.
+- §7 Docs:
+  - `gc.spawn` replaced by `@gcSpawn`/`@gcJoin`;
+  - one platform support matrix in README;
+  - atomic memory-model text moved;
+  - `clear()` claim corrected.
+
+**Repo and tooling**
+- §8 Repo: core dumps untracked; e2e ELF/`.o` files, `.codex`, `ysa.lock` and `tools/split_model.py` removed; `.gitignore` extended.
+- §8 Tooling:
+  - `rust-toolchain.toml` is the single Rust pin, read by `release-bundle` and the Docker image;
+  - `RUST_TEST_THREADS` forced to 10;
+  - unknown `xtask` commands exit 1.
+
+### Partly done
+- **Formatter:** comment trivia is still not preserved. Float source spelling is lost (`1e300`).
+- **Diagnostics:**
+  - line table done, no UTF-16 columns;
+  - no suggestion, label or code fields;
+  - about 179 constructors still take `Option<Span>`.
+- **Comptime VM:** five `ok_or(VmExit::Abort)` sites and the catch-all `comptime_proc_could_not_evaluate` remain.
+- **Struct table:** a `BTreeMap` with strict lookups, but not keyed by `AggregateId`. `Switch.otherwise` is still an `Option`.
+
+### New findings
+- **[med]** A caller cannot read fields of a value whose type comes from another module's comptime factory (`boxed.value` gives "type that cannot be lowered: `_`"). The caller's type checker still sees that aggregate as unresolved.
+- **[med]** `std.platform.thread.worker.join(handle: u64)` (kernel) turns a user integer into a mapping. Worker handles should be an opaque type. `MmapBytesAllocator.free` unmaps any slice it is given.
+- **[low]** A failed member lookup on a module adds a second, misleading "type that cannot be lowered to MIR: `_`" error.
+- **[low]** The docs still claim sanitizer jobs that don't exist (`docs/llvm-backend.md`, `docs/compiler-architecture.md`).
+
+---
+
 ## 0. Priority list (fix first)
 
 ### Soundness and correctness (memory safety and miscompiles)
@@ -650,7 +745,8 @@ These patterns show up in several crates. Fixing each one once removes many indi
 
 ### Dependencies
 
-- **[low] Duplicate versions.** `syn` 2 and 3 both appear (3 comes only from `inkwell_internals`), and so do `hashbrown` 0.15 and 0.16. Add `cargo-deny` or `cargo tree -d` to CI. Move to a crates.io inkwell release once one supports LLVM 23.
+- **[low] Duplicate versions.** `syn` 2 and 3 both appear (3 comes only from `inkwell_internals`), and so do `hashbrown` 0.15 and 0.16. Add `cargo-deny` or `cargo tree -d` to CI. inkwell 0.11.0 on crates.io supports LLVM 23 but predates the `DbgRecord` fix and the `TargetData` → `DataLayout` API the backend uses, so the workspace pins inkwell git `52c6aea`. Move to crates.io at the next release.
+- **[low] Inkwell has no global-alias API.** `module_setup.rs` `define_export_aliases` still calls `LLVMAddAlias2`/`LLVMSetLinkage`/`LLVMSetVisibility` through raw `llvm_sys`. Upstream a `GlobalAlias` wrapper (`Module::add_alias`, alias linkage/visibility) and drop the unsafe block.
 - **[low] `fuzz/Cargo.lock` has drifted from the workspace, and `fuzz/` has no lints and is never built.**
 
 ### Fuzzing

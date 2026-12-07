@@ -278,45 +278,97 @@ fn git_dependency_checkout(
     url: &str,
     revision: &str,
 ) -> Result<PathBuf, ProjectError> {
+    if url.starts_with('-') || url.to_ascii_lowercase().starts_with("ext::") {
+        return Err(ProjectError::Config(format!(
+            "Git dependency `{alias}` has an unsupported URL `{url}`"
+        )));
+    }
     let identity = format!("{url}\0{revision}");
-    let checkout = project_dir
-        .join(".ysa/dependencies")
-        .join(format!("{alias}-{:016x}", stable_hash(identity.as_bytes())));
+    let parent = project_dir.join(".ysa/dependencies");
+    let checkout = parent.join(format!("{alias}-{:016x}", stable_hash(identity.as_bytes())));
     if !checkout.exists() {
-        let parent = checkout.parent().unwrap_or(project_dir);
-        fs::create_dir_all(parent)?;
-        let output = Command::new("git")
-            .args(["clone", "--no-checkout", "--quiet", url])
-            .arg(&checkout)
-            .output()?;
-        if !output.status.success() {
-            return Err(git_command_error("clone", &output.stderr));
+        fs::create_dir_all(&parent)?;
+        let temporary = create_checkout_directory(&parent)?;
+        let result = clone_dependency(&temporary, url, revision)
+            .and_then(|()| validate_git_checkout(&temporary, alias, url, revision));
+        if let Err(error) = result {
+            fs::remove_dir_all(&temporary)?;
+            return Err(error);
         }
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(&checkout)
-            .args(["checkout", "--detach", "--quiet", revision])
-            .output()?;
-        if !output.status.success() {
-            return Err(git_command_error("checkout", &output.stderr));
+        // Publish only a complete, validated checkout. Concurrent resolvers may
+        // publish the same dependency first, in which case validate their copy.
+        if let Err(error) = fs::rename(&temporary, &checkout) {
+            fs::remove_dir_all(&temporary)?;
+            if !checkout.exists() {
+                return Err(error.into());
+            }
         }
     }
-    let actual_remote = git_output(&checkout, ["remote", "get-url", "origin"])?;
+    validate_git_checkout(&checkout, alias, url, revision)?;
+    Ok(checkout)
+}
+
+fn create_checkout_directory(parent: &Path) -> Result<PathBuf, ProjectError> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| {
+            ProjectError::Config(format!("cannot create dependency checkout: {error}"))
+        })?
+        .as_nanos();
+    for attempt in 0..100 {
+        let directory = parent.join(format!(".clone-{}-{nonce}-{attempt}", std::process::id()));
+        match fs::create_dir(&directory) {
+            Ok(()) => return Ok(directory),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(ProjectError::Config(
+        "cannot reserve a temporary dependency checkout directory".to_string(),
+    ))
+}
+
+fn clone_dependency(checkout: &Path, url: &str, revision: &str) -> Result<(), ProjectError> {
+    let output = Command::new("git")
+        .args(["clone", "--no-checkout", "--quiet", "--", url])
+        .arg(checkout)
+        .output()?;
+    if !output.status.success() {
+        return Err(git_command_error("clone", &output.stderr));
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(["checkout", "--detach", "--quiet", revision])
+        .output()?;
+    if !output.status.success() {
+        return Err(git_command_error("checkout", &output.stderr));
+    }
+    Ok(())
+}
+
+fn validate_git_checkout(
+    checkout: &Path,
+    alias: &str,
+    url: &str,
+    revision: &str,
+) -> Result<(), ProjectError> {
+    let actual_remote = git_output(checkout, ["remote", "get-url", "origin"])?;
     if actual_remote != url {
         return Err(ProjectError::Config(format!(
             "cached Git dependency `{alias}` has remote `{actual_remote}`, expected `{url}`; remove {} and retry",
             checkout.display()
         )));
     }
-    let requested_commit = git_output(&checkout, ["rev-parse", revision])?;
-    let actual_commit = git_output(&checkout, ["rev-parse", "HEAD"])?;
+    let requested_commit = git_output(checkout, ["rev-parse", revision])?;
+    let actual_commit = git_output(checkout, ["rev-parse", "HEAD"])?;
     if actual_commit != requested_commit {
         return Err(ProjectError::Config(format!(
             "cached Git dependency `{alias}` is at `{actual_commit}`, expected `{requested_commit}`; remove {} and retry",
             checkout.display()
         )));
     }
-    Ok(checkout)
+    Ok(())
 }
 
 fn git_output<const N: usize>(checkout: &Path, args: [&str; N]) -> Result<String, ProjectError> {
@@ -422,3 +474,7 @@ use super::paths::{
     default_package_name, relative_path, resolve_manifest_path, resolve_source_path,
     resolve_source_root, validate_package_name,
 };
+
+#[cfg(test)]
+#[path = "config_tests.rs"]
+mod tests;

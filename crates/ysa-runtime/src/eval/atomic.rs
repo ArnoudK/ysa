@@ -16,7 +16,7 @@ pub(super) fn eval_atomic_rvalue(
     frame: RuntimeFrameId,
     state: &mut RuntimeState,
 ) -> Result<RuntimeValue, RuntimeError> {
-    let source_path = module.source_path.clone();
+    let source_path = state.source_path(module, frame).map(str::to_owned);
     let span = Some(value.source().span);
     match value {
         Rvalue::AtomicInit {

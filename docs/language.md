@@ -3,13 +3,15 @@
 The [language reference](reference.md) is the authoritative pre-1.0 contract.
 This document gives a short map of the implemented language.
 
-YSA supports native Linux on x86_64 and AArch64. Version 0 can change source
-and ABI rules without compatibility support.
+The [platform support matrix](../README.md#platform-support) lists the native
+targets. Version 0 can change source and ABI rules without compatibility support.
 
 ## Source Model
 
 YSA uses name-first declarations, explicit imports, and private declarations by
-default. Prefix a declaration with `pub` to export it from its module.
+default. Prefix a declaration with `pub` to export it from its module. `pub` is
+not a safety boundary: struct fields have no visibility and any file may import
+any module (see the reference, "Source, declarations, and modules").
 
 ```ysa
 std :: @import("std")
@@ -64,7 +66,9 @@ thread operations or emits a specified runtime trap. FFI is the only boundary
 that can depend on an external safety contract.
 
 The native GC is exact, nonmoving, and concurrent. Typed root frames expose
-live references. GC-aware native workers start through `gc.spawn`.
+live references. GC-aware native workers start through
+`@gcSpawn(gc, entry, arg, ^handle)`. See
+[GC-aware threads](reference.md#threads-and-atomics).
 
 Atomic builtins support booleans, integers, and pointers. `std.sync`
 provides opaque mutex and condition handles.

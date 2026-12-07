@@ -14,12 +14,13 @@ impl ComptimeVm<'_, '_> {
         match ty {
             ComptimeTypeIr::Resolved(ty) => Ok(ty.clone()),
             ComptimeTypeIr::Named(name) if frame.locals.contains_key(name) => {
-                match frame.locals.get(name).ok_or(VmExit::Abort)? {
-                    ComptimeValue::Type(ty) => Ok(ty.clone()),
-                    ComptimeValue::StructLiteral { .. } => {
-                        Ok(Type::Aggregate(AggregateType::unresolved(name.clone())))
-                    }
-                    _ => Err(VmExit::Abort),
+                match frame.locals.get(name) {
+                    Some(ComptimeValue::Type(ty)) => Ok(ty.clone()),
+                    _ => Err(self.failure(
+                        &frame.scope_module,
+                        frame.proc_head.source_name.span,
+                        format!("compile-time binding `{name}` does not contain a type"),
+                    )),
                 }
             }
             ComptimeTypeIr::Call { callee, args, span } => {
@@ -70,7 +71,11 @@ impl ComptimeVm<'_, '_> {
             ComptimeTypeIr::Named(name) => {
                 match self.resolve_qualified_type_name_in_frame(name, frame, effects)? {
                     ComptimeValue::Type(ty) => Ok(ty),
-                    _ => Err(VmExit::Abort),
+                    _ => Err(self.failure(
+                        &frame.scope_module,
+                        frame.proc_head.source_name.span,
+                        format!("`{name}` does not name a compile-time type"),
+                    )),
                 }
             }
         }
@@ -129,7 +134,13 @@ impl ComptimeVm<'_, '_> {
         effects: &mut Vec<VmEffect>,
     ) -> VmResult<ComptimeValue> {
         let mut segments = name.split('.');
-        let first = segments.next().ok_or(VmExit::Abort)?;
+        let first = segments.next().ok_or_else(|| {
+            self.failure(
+                &frame.scope_module,
+                frame.proc_head.source_name.span,
+                "compile-time type path is empty",
+            )
+        })?;
         let mut current = self.resolve_name_in_frame(first, frame.call_span, frame, effects)?;
         for segment in segments {
             current = match current {
@@ -148,7 +159,15 @@ impl ComptimeVm<'_, '_> {
                         frame,
                         effects,
                     )?,
-                _ => return Err(VmExit::Abort),
+                _ => {
+                    return Err(self.failure(
+                        &frame.scope_module,
+                        frame.proc_head.source_name.span,
+                        format!(
+                            "cannot resolve `{segment}` in the compile-time type path `{name}`"
+                        ),
+                    ));
+                }
             };
         }
         Ok(current)

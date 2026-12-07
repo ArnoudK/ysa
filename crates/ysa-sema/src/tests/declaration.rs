@@ -156,15 +156,7 @@ fn resolves_relative_imported_value_receiver_methods_on_structs() {
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
-        ModuleKey::SourcePath(
-            format!(
-                "{}/std/file-test.ysa",
-                env!("CARGO_MANIFEST_DIR")
-                    .strip_suffix("/crates/ysa-sema")
-                    .unwrap_or(env!("CARGO_MANIFEST_DIR"))
-            )
-            .into(),
-        ),
+        ModuleKey::SourcePath(crate::standard_library_module_path("file-test.ysa").into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),

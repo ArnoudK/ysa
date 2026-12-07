@@ -3,9 +3,8 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
-    thread,
-    time::{Duration, Instant},
+    process::Command,
+    time::Duration,
 };
 
 use serde::Deserialize;
@@ -17,7 +16,7 @@ use ysa_driver::{
 use ysa_runtime::RuntimeValue;
 use ysa_target::Target;
 
-use crate::support::{repo_root, unique_temp_dir};
+use crate::support::{TempDir, command_output_with_timeout, repo_root};
 
 pub(super) fn run(args: Vec<String>) -> Result<(), String> {
     let options = parse_e2e_options(args)?;
@@ -121,8 +120,14 @@ enum E2eExpectationKind {
     CompileError,
 }
 
+/// Suite subdirectory holding modules that cases import; its files are not cases.
+const SUPPORT_DIR: &str = "_support";
+
+/// Corpus-root directory holding runtime data files that cases read; it is not a suite.
+const FIXTURES_DIR: &str = "fixtures";
+
 fn discover_repository_cases() -> Result<Vec<E2eCase>, String> {
-    let root = repo_root();
+    let root = repo_root()?;
     let mut cases = discover_cases(&root.join("e2e").join("cases"))?;
     cases.extend(discover_cases(&root.join("examples").join("tests"))?);
     cases.sort_by(|lhs, rhs| {
@@ -133,76 +138,129 @@ fn discover_repository_cases() -> Result<Vec<E2eCase>, String> {
     Ok(cases)
 }
 
+/// Discovers `<suite>/<case>.ysa` + `<suite>/<case>.toml` pairs under `dir`.
+///
+/// Every other entry is an error so a misnamed or orphaned case can never be skipped silently:
+/// helper modules belong in `<suite>/_support/`, runtime data in `<root>/fixtures/`.
 fn discover_cases(dir: &Path) -> Result<Vec<E2eCase>, String> {
-    let suites = fs::read_dir(dir)
-        .map_err(|error| format!("failed to read e2e directory {}: {error}", dir.display()))?;
     let mut cases = Vec::new();
-
-    for suite in suites {
-        let suite = suite.map_err(|error| format!("failed to read e2e suite entry: {error}"))?;
-        let suite_path = suite.path();
+    for suite_path in read_dir_paths(dir)? {
+        let suite_name = utf8_file_name(&suite_path)?;
         if !suite_path.is_dir() {
+            return Err(format!(
+                "unexpected file {} in the e2e corpus root; cases belong in suite directories",
+                suite_path.display()
+            ));
+        }
+        if suite_name == FIXTURES_DIR {
             continue;
         }
-        let Some(suite_name) = suite_path.file_name().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        let entries = fs::read_dir(&suite_path).map_err(|error| {
-            format!("failed to read e2e suite {}: {error}", suite_path.display())
-        })?;
-        for entry in entries {
-            let entry = entry.map_err(|error| format!("failed to read e2e case entry: {error}"))?;
-            let source_path = entry.path();
-            if source_path.extension().and_then(|value| value.to_str()) != Some("ysa") {
-                continue;
-            }
-            let Some(case_name) = source_path.file_stem().and_then(|value| value.to_str()) else {
-                continue;
-            };
-            let expectation_path = source_path.with_extension("toml");
-            if !expectation_path.exists() {
-                continue;
-            }
-            let expectation_source = fs::read_to_string(&expectation_path).map_err(|error| {
-                format!(
-                    "failed to read expectation {}: {error}",
-                    expectation_path.display()
-                )
-            })?;
-            let expectation =
-                toml::from_str::<E2eExpectation>(&expectation_source).map_err(|error| {
-                    format!(
-                        "failed to parse expectation {}: {error}",
-                        expectation_path.display()
-                    )
-                })?;
-            if expectation.kind == E2eExpectationKind::Run
-                && expectation.interpreter == Some(false)
-                && expectation
-                    .interpreter_reason
-                    .as_deref()
-                    .is_none_or(str::is_empty)
-            {
-                return Err(format!(
-                    "expectation {} disables interpreter conformance without `interpreter_reason`",
-                    expectation_path.display()
-                ));
-            }
-            cases.push(E2eCase {
-                suite: suite_name.to_string(),
-                name: case_name.to_string(),
-                source_path,
-                expectation,
-            });
-        }
+        discover_suite(&suite_path, suite_name, &mut cases)?;
     }
-
     cases.sort_by(|lhs, rhs| {
         lhs.suite
             .cmp(&rhs.suite)
             .then_with(|| lhs.name.cmp(&rhs.name))
     });
     Ok(cases)
+}
+
+fn discover_suite(
+    suite_path: &Path,
+    suite_name: &str,
+    cases: &mut Vec<E2eCase>,
+) -> Result<(), String> {
+    for path in read_dir_paths(suite_path)? {
+        let file_name = utf8_file_name(&path)?;
+        if path.is_dir() {
+            if file_name == SUPPORT_DIR {
+                continue;
+            }
+            return Err(format!(
+                "unexpected directory {} in e2e suite `{suite_name}`; helper modules belong in `{SUPPORT_DIR}/`",
+                path.display()
+            ));
+        }
+        match path.extension().and_then(|value| value.to_str()) {
+            Some("ysa") => cases.push(read_case(&path, suite_name)?),
+            Some("toml") if path.with_extension("ysa").is_file() => {}
+            Some("toml") => {
+                return Err(format!(
+                    "e2e expectation {} has no matching `.ysa` source",
+                    path.display()
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "unexpected file {} in e2e suite `{suite_name}`; suites contain only `.ysa` cases with `.toml` expectations",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_case(source_path: &Path, suite_name: &str) -> Result<E2eCase, String> {
+    let case_name = source_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| format!("non-utf8 e2e case name {}", source_path.display()))?;
+    let expectation_path = source_path.with_extension("toml");
+    if !expectation_path.is_file() {
+        return Err(format!(
+            "e2e source {} has no expectation {}; add one, or move a helper module to `{suite_name}/{SUPPORT_DIR}/`",
+            source_path.display(),
+            expectation_path.display()
+        ));
+    }
+    let expectation_source = fs::read_to_string(&expectation_path).map_err(|error| {
+        format!(
+            "failed to read expectation {}: {error}",
+            expectation_path.display()
+        )
+    })?;
+    let expectation = toml::from_str::<E2eExpectation>(&expectation_source).map_err(|error| {
+        format!(
+            "failed to parse expectation {}: {error}",
+            expectation_path.display()
+        )
+    })?;
+    if expectation.kind == E2eExpectationKind::Run
+        && expectation.interpreter == Some(false)
+        && expectation
+            .interpreter_reason
+            .as_deref()
+            .is_none_or(str::is_empty)
+    {
+        return Err(format!(
+            "expectation {} disables interpreter conformance without `interpreter_reason`",
+            expectation_path.display()
+        ));
+    }
+    Ok(E2eCase {
+        suite: suite_name.to_string(),
+        name: case_name.to_string(),
+        source_path: source_path.to_path_buf(),
+        expectation,
+    })
+}
+
+fn read_dir_paths(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|error| format!("failed to read e2e directory {}: {error}", dir.display()))?;
+    let mut paths = entries
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("failed to read an entry of {}: {error}", dir.display()))?;
+    paths.sort();
+    Ok(paths)
+}
+
+fn utf8_file_name(path: &Path) -> Result<&str, String> {
+    path.file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| format!("non-utf8 e2e path {}", path.display()))
 }
 
 fn parse_e2e_options(args: Vec<String>) -> Result<E2eOptions, String> {
@@ -375,7 +433,9 @@ fn run_execution_case(
             target.name()
         )
     })?;
-    let output_path = unique_temp_dir("ysa-e2e")
+    let build_dir = TempDir::new("ysa-e2e")?;
+    let output_path = build_dir
+        .path()
         .join(case.name.replace('-', "_"))
         .with_extension(executable_extension);
     let artifact = build_native_executable(
@@ -444,36 +504,6 @@ fn run_execution_case(
         ));
     }
     Ok(())
-}
-
-fn command_output_with_timeout(command: &mut Command, timeout: Duration) -> Result<Output, String> {
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        if child
-            .try_wait()
-            .map_err(|error| error.to_string())?
-            .is_some()
-        {
-            return child.wait_with_output().map_err(|error| error.to_string());
-        }
-        if Instant::now() >= deadline {
-            if let Err(error) = child.kill()
-                && error.kind() != std::io::ErrorKind::InvalidInput
-            {
-                return Err(format!("failed to terminate timed-out process: {error}"));
-            }
-            child
-                .wait_with_output()
-                .map_err(|error| format!("failed to reap timed-out process: {error}"))?;
-            return Err(format!("timed out after {timeout:?}"));
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 fn run_interpreter_case(case: &E2eCase, target: Target) -> Result<(), String> {

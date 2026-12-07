@@ -126,9 +126,14 @@ pub InitAllocator :: struct {
     }
 }
 
+; After `seal()`, allocation and reallocation fail with `out_of_memory` and
+; release leaves the storage allocated, so existing allocations stay usable.
 init_bytes_alloc :: proc(context: ^mut u8, count: u64, layout: Layout, out: ^mut []mut u8) bool {
     owner : ^mut InitAllocator = @ptrCast(^mut InitAllocator, context)
-    @assert(not owner^.phase^.is_sealed(), "allocation after initialization")
+    match owner^.phase^.is_sealed() {
+        true => { return false }
+        false => {}
+    }
     result :: owner^.backing.alloc_layout(count, layout) catch |_| { return false }
     out^ = result
     return true
@@ -136,7 +141,10 @@ init_bytes_alloc :: proc(context: ^mut u8, count: u64, layout: Layout, out: ^mut
 
 init_bytes_realloc :: proc(context: ^mut u8, values: []mut u8, count: u64, layout: Layout, out: ^mut []mut u8) bool {
     owner : ^mut InitAllocator = @ptrCast(^mut InitAllocator, context)
-    @assert(not owner^.phase^.is_sealed(), "reallocation after initialization")
+    match owner^.phase^.is_sealed() {
+        true => { return false }
+        false => {}
+    }
     result :: owner^.backing.realloc_layout(values, count, layout) catch |_| { return false }
     out^ = result
     return true
@@ -144,7 +152,10 @@ init_bytes_realloc :: proc(context: ^mut u8, values: []mut u8, count: u64, layou
 
 init_bytes_free :: proc(context: ^mut u8, values: []mut u8, layout: Layout) void {
     owner : ^mut InitAllocator = @ptrCast(^mut InitAllocator, context)
-    @assert(not owner^.phase^.is_sealed(), "free after initialization")
+    match owner^.phase^.is_sealed() {
+        true => { return }
+        false => {}
+    }
     owner^.backing.free_layout(values, layout)
 }
 

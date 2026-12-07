@@ -68,18 +68,13 @@ impl ComptimeVm<'_, '_> {
             ));
             return None;
         };
-        let instantiation_key = InstantiationKey::new(display.clone());
-        if !self
-            .seen_instantiations
-            .contains(&canonical_path.module, &instantiation_key)
-        {
+        if !self.seen_instantiations.contains(&canonical_path) {
             let decl_id = DeclId(*self.next_decl_id);
             *self.next_decl_id += 1;
             let container_id = ContainerId(*self.next_container_id);
             *self.next_container_id += 1;
             self.seen_instantiations.insert(
-                canonical_path.module.clone(),
-                instantiation_key.clone(),
+                canonical_path.clone(),
                 ComptimeInstantiation {
                     decl_id,
                     container_id,
@@ -128,7 +123,7 @@ impl ComptimeVm<'_, '_> {
         }
         let Some(decl_id) = self
             .seen_instantiations
-            .get(&canonical_path.module, &instantiation_key)
+            .get(&canonical_path)
             .map(|instantiation| instantiation.decl_id)
         else {
             self.diagnostics.push(Diagnostic::compile_error(
@@ -305,17 +300,25 @@ impl ComptimeVm<'_, '_> {
     }
 
     pub(super) fn local_instantiation_key(frame: &ComptimeFrame) -> InstantiationKey {
-        if frame.loop_path.is_empty() {
-            return InstantiationKey::from_arg_displays(&frame.arg_displays);
-        }
-        let mut displays = frame.arg_displays.clone();
-        displays.extend(
-            frame
-                .loop_path
-                .iter()
-                .map(|(span, iteration)| format!("loop@{}:{iteration}", span.start)),
-        );
-        InstantiationKey::from_arg_displays(&displays)
+        InstantiationKey::new(crate::model::utils::identity_parts(
+            "public-local",
+            [
+                Self::local_identity_key(frame).0,
+                InstantiationKey::from_arg_displays(&frame.arg_displays).0,
+            ],
+        ))
+    }
+
+    pub(super) fn local_identity_key(frame: &ComptimeFrame) -> InstantiationKey {
+        InstantiationKey::new(crate::model::utils::identity_parts(
+            "local",
+            std::iter::once(crate::comptime::identity::encode_arguments(&frame.arg_keys)).chain(
+                frame
+                    .loop_path
+                    .iter()
+                    .map(|(span, iteration)| format!("{}:{iteration}", span.start)),
+            ),
+        ))
     }
 
     pub(super) fn call_provenance(&mut self, frame: &ComptimeFrame) -> Option<Provenance> {
@@ -339,7 +342,9 @@ impl ComptimeVm<'_, '_> {
             origin_span: frame.call_span,
             origin_decl_id: Some(frame.proc_head.decl_id),
             origin_container_id: Some(frame.proc_head.container_id),
-            instantiation_key: Some(InstantiationKey::from_arg_displays(&frame.arg_displays)),
+            instantiation_key: Some(InstantiationKey::new(
+                crate::comptime::identity::encode_arguments(&frame.arg_keys),
+            )),
         })
     }
 }

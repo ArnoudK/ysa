@@ -714,10 +714,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             .transpose()?;
         let sret_slot = if let Some(ExternReturnAbi::Indirect { aggregate_ty, .. }) = native_return
         {
-            let slot = self
-                .builder
-                .build_alloca(aggregate_ty, "c_sret_result")
-                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            let slot = self.entry_alloca(aggregate_ty, "c_sret_result")?;
             llvm_args.insert(0, slot.into());
             Some(slot)
         } else {

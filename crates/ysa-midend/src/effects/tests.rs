@@ -95,10 +95,42 @@ fn function(name: &str, statements: Vec<Statement>) -> MirFunction {
     }
 }
 
-fn module(functions: Vec<MirFunction>) -> MirModule {
+fn module(mut functions: Vec<MirFunction>) -> MirModule {
+    loop {
+        let enabled: Vec<_> = functions
+            .iter()
+            .map(|function| function.gc_enabled)
+            .collect();
+        let mut changed = false;
+        for function in &mut functions {
+            for block in &mut function.blocks {
+                for statement in &mut block.statements {
+                    if let Statement::Eval {
+                        value:
+                            Rvalue::Call {
+                                callee: CallTarget::Function(target),
+                                safepoint,
+                                ..
+                            },
+                        ..
+                    } = statement
+                    {
+                        *safepoint = enabled.get(target.0 as usize).copied().unwrap_or(false);
+                        if *safepoint && !function.gc_enabled {
+                            function.gc_enabled = true;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     MirModule {
         source_path: Some("effects.ysa".into()),
-        line_starts: vec![0],
+
         structs: MirStructTable::new(),
         functions,
         global_asm: Vec::new(),
@@ -140,10 +172,10 @@ fn effects_propagate_through_cycles_with_shortest_located_witnesses() {
     let Some(trace) = effects.trace(FunctionId(0), RuntimeEffect::Collection) else {
         panic!("missing witness");
     };
-    assert_eq!(trace.calls.len(), 1);
-    assert_eq!(trace.calls[0].span, source(11).span);
-    assert_eq!(trace.operation.function, FunctionId(3));
-    assert_eq!(trace.operation.span, source(40).span);
+    // Calling a GC procedure is itself a safepoint and can collect locally.
+    assert!(trace.calls.is_empty());
+    assert_eq!(trace.operation.function, FunctionId(0));
+    assert_eq!(trace.operation.span, source(10).span);
     assert!(
         effects
             .trace(FunctionId(0), RuntimeEffect::ExternalCall)

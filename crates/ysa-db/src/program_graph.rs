@@ -4,12 +4,15 @@ use std::{
 };
 
 use ysa_diagnostics::{Diagnostic, ProcSyntaxAction};
-use ysa_sema::sema_visit::{SemaVisitor, walk_expr};
+use ysa_sema::sema_visit::{
+    SemaFolder, SemaVisitor, walk_expr, walk_expr_mut, walk_place_mut, walk_stmt_mut,
+};
 use ysa_sema::{
-    CanonicalPath, ComptimeModuleInput, ContainerId, Decl, DeclId, ElaborationResult,
-    GeneratedDeclSyntax, RegistrationRequest, SemanticModule, TypedModule, Value,
-    collect_registration_requests_for_proc_with_modules, elaborate_declared_module_with_requests,
-    resolve_proc_head_syntax_types, specialization_registration_request, substitute_type_args,
+    AggregateType, CanonicalPath, ComptimeModuleInput, ContainerId, Decl, DeclId,
+    ElaborationResult, GeneratedDeclSyntax, RegistrationRequest, SemanticModule, TypedModule,
+    Value, collect_registration_requests_for_proc_with_modules,
+    elaborate_declared_module_with_requests, resolve_proc_head_syntax_types,
+    specialization_registration_request, substitute_type_args,
 };
 
 use super::{
@@ -174,11 +177,15 @@ impl<'a> ProcLocations<'a> {
             queue.push_back(ProcKey::source_proc(root, entry));
             return;
         }
-        for (key, location) in &self.entries {
-            if location.source == root && location.head.name == "main" {
-                queue.push_back(key.clone());
-            }
-        }
+        let mut entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, location)| location.source == root && location.head.name == "main")
+            .collect();
+        entries.sort_by(|(_, left), (_, right)| {
+            left.head.canonical_path.cmp(&right.head.canonical_path)
+        });
+        queue.extend(entries.into_iter().map(|(key, _)| key.clone()));
         for (source, typed) in headers {
             queue.extend(
                 typed
@@ -294,7 +301,7 @@ pub(crate) fn build_program_graph(
                 crate::query_index(location.decl_index, "program graph declaration"),
             )
         };
-        let specialization_diagnostics = {
+        let (body, specialization_diagnostics) = {
             let mut context = SpecializationCollectionContext {
                 proc_locations: &mut proc_locations,
                 queue: &mut queue,
@@ -303,7 +310,7 @@ pub(crate) fn build_program_graph(
                 reified_specializations: &mut reified_specializations,
                 reified_generated_decls: &mut reified_generated_decls,
             };
-            collect_specialization_uses(db, &body.specialization_uses, &mut context)
+            collect_specialization_uses(db, body, &mut context)
         };
         body_diagnostics
             .entry(location_source)
@@ -509,22 +516,27 @@ fn module_with_reachable_proc_bodies<'a>(
             Decl::Protocol(_) | Decl::Const(_) | Decl::Struct(_) => decls.push(decl.clone()),
         }
     }
-    for (_, body) in bodies.extract_if(|key, _| key.source == source && key.instantiation.is_some())
-    {
-        if !decls
-            .iter()
-            .any(|existing| decl_canonical_path(existing) == &body.proc.canonical_path)
-        {
+    let mut seen: HashSet<_> = decls
+        .iter()
+        .map(|decl| decl_canonical_path(decl).clone())
+        .collect();
+    let mut instantiated: Vec<_> = bodies
+        .extract_if(|key, _| key.source == source && key.instantiation.is_some())
+        .map(|(_, body)| body)
+        .collect();
+    instantiated.sort_by(|left, right| left.proc.canonical_path.cmp(&right.proc.canonical_path));
+    for body in instantiated {
+        if seen.insert(body.proc.canonical_path.clone()) {
             decls.push(Decl::Proc(Arc::clone(&body.proc)));
         }
     }
-    for decl in generated_decls {
-        let path = decl_canonical_path(decl);
-        if path.module == module.module_key
-            && !decls
-                .iter()
-                .any(|existing| decl_canonical_path(existing) == path)
-        {
+    let mut generated: Vec<_> = generated_decls
+        .into_iter()
+        .filter(|decl| decl_canonical_path(decl).module == module.module_key)
+        .collect();
+    generated.sort_by(|left, right| decl_canonical_path(left).cmp(decl_canonical_path(right)));
+    for decl in generated {
+        if seen.insert(decl_canonical_path(decl).clone()) {
             decls.push(decl.clone());
         }
     }
@@ -559,16 +571,25 @@ struct SpecializationCollectionContext<'a, 'locations> {
     reified_generated_decls: &'a mut Vec<ReifiedGeneratedDecl>,
 }
 
+/// Reifies every specialization the body uses, then rewrites the body's
+/// caller-side signature types to the callee heads resolved against the
+/// reified generated declarations.
 fn collect_specialization_uses(
     db: &dyn Db,
-    uses: &[ysa_sema::SpecializationUse],
+    body: Arc<ysa_sema::ProcBodyResult>,
     context: &mut SpecializationCollectionContext<'_, '_>,
-) -> Vec<Diagnostic> {
+) -> (Arc<ysa_sema::ProcBodyResult>, Vec<Diagnostic>) {
     let mut diagnostics = Vec::new();
-    for specialization_use in uses {
+    for specialization_use in &body.specialization_uses {
         diagnostics.extend(collect_specialization_use(db, specialization_use, context));
     }
-    diagnostics
+    let rewrites = specialized_aggregate_rewrites(
+        &body.specialization_uses,
+        context.proc_locations,
+        context.source_by_module_id,
+        &mut diagnostics,
+    );
+    (rewrite_body_aggregates(body, &rewrites), diagnostics)
 }
 
 fn collect_specialization_use(
@@ -704,16 +725,28 @@ fn missing_source_generic_proc_diagnostic(
 }
 
 fn fill_specialized_head_types(target: &mut ysa_sema::ProcHead, resolved: &ysa_sema::ProcHead) {
+    pair_specialized_head_types(target, resolved, &mut |target, resolved| {
+        *target = resolved.clone();
+    });
+}
+
+/// Calls `on_pair` for every unresolved aggregate in `target`'s signature with
+/// the resolved aggregate at the same structural position in `resolved`.
+fn pair_specialized_head_types(
+    target: &mut ysa_sema::ProcHead,
+    resolved: &ysa_sema::ProcHead,
+    on_pair: &mut dyn FnMut(&mut AggregateType, &AggregateType),
+) {
     for param in &mut target.params {
         if let Some(resolved_param) = resolved
             .params
             .iter()
             .find(|candidate| candidate.binding.name == param.binding.name)
         {
-            fill_unresolved_aggregates(&mut param.binding.ty, &resolved_param.binding.ty);
+            pair_unresolved_aggregates(&mut param.binding.ty, &resolved_param.binding.ty, on_pair);
         }
     }
-    fill_unresolved_aggregates(&mut target.return_type, &resolved.return_type);
+    pair_unresolved_aggregates(&mut target.return_type, &resolved.return_type, on_pair);
 }
 
 fn resolve_head_generated_types(
@@ -860,12 +893,16 @@ fn instantiate_proc_head_with_type_args_full(
     instantiated
 }
 
-fn fill_unresolved_aggregates(target: &mut ysa_sema::Type, resolved: &ysa_sema::Type) {
+fn pair_unresolved_aggregates(
+    target: &mut ysa_sema::Type,
+    resolved: &ysa_sema::Type,
+    on_pair: &mut dyn FnMut(&mut AggregateType, &AggregateType),
+) {
     match (target, resolved) {
         (ysa_sema::Type::Aggregate(target), ysa_sema::Type::Aggregate(resolved))
             if !target.is_resolved() && resolved.is_resolved() =>
         {
-            *target = resolved.clone();
+            on_pair(target, resolved);
         }
         (
             ysa_sema::Type::Slice {
@@ -894,7 +931,7 @@ fn fill_unresolved_aggregates(target: &mut ysa_sema::Type, resolved: &ysa_sema::
             | ysa_sema::Type::Pointer {
                 pointee: resolved, ..
             },
-        ) => fill_unresolved_aggregates(Arc::make_mut(target), resolved),
+        ) => pair_unresolved_aggregates(Arc::make_mut(target), resolved, on_pair),
         (
             ysa_sema::Type::ErrorUnion {
                 error: target_error,
@@ -905,8 +942,8 @@ fn fill_unresolved_aggregates(target: &mut ysa_sema::Type, resolved: &ysa_sema::
                 payload: resolved_payload,
             },
         ) => {
-            fill_unresolved_aggregates(Arc::make_mut(target_error), resolved_error);
-            fill_unresolved_aggregates(Arc::make_mut(target_payload), resolved_payload);
+            pair_unresolved_aggregates(Arc::make_mut(target_error), resolved_error, on_pair);
+            pair_unresolved_aggregates(Arc::make_mut(target_payload), resolved_payload, on_pair);
         }
         (
             ysa_sema::Type::Proc {
@@ -924,12 +961,325 @@ fn fill_unresolved_aggregates(target: &mut ysa_sema::Type, resolved: &ysa_sema::
                 .iter_mut()
                 .zip(resolved_params.iter())
             {
-                fill_unresolved_aggregates(&mut target_param.ty, &resolved_param.ty);
+                pair_unresolved_aggregates(&mut target_param.ty, &resolved_param.ty, on_pair);
             }
-            fill_unresolved_aggregates(Arc::make_mut(target_return), resolved_return);
+            pair_unresolved_aggregates(Arc::make_mut(target_return), resolved_return, on_pair);
         }
         _ => {}
     }
+}
+
+/// Unresolved caller-side aggregates paired with the aggregates the
+/// program graph resolved for the same specialized callee signature.
+#[derive(Default)]
+struct AggregateRewrites {
+    entries: Vec<(AggregateType, AggregateType)>,
+}
+
+impl AggregateRewrites {
+    fn insert(
+        &mut self,
+        unresolved: &AggregateType,
+        resolved: &AggregateType,
+        call_span: ysa_diagnostics::Span,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        match self.get(unresolved) {
+            Some(existing) if existing == resolved => {}
+            Some(_) => diagnostics.push(Diagnostic::generated_declaration_canonical_path_conflict(
+                unresolved.name.as_ref(),
+                Some(call_span),
+            )),
+            None => self.entries.push((unresolved.clone(), resolved.clone())),
+        }
+    }
+
+    fn get(&self, unresolved: &AggregateType) -> Option<&AggregateType> {
+        self.entries
+            .iter()
+            .find_map(|(from, to)| (from == unresolved).then_some(to))
+    }
+}
+
+/// Pairs each specialization use's caller-side signature (the generic head
+/// with type arguments substituted, exactly what the type checker resolved in
+/// the caller's scope) with the reified callee head.
+fn specialized_aggregate_rewrites(
+    uses: &[ysa_sema::SpecializationUse],
+    proc_locations: &ProcLocations<'_>,
+    source_by_module_id: &SourceProgramsByModuleId,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> AggregateRewrites {
+    let mut rewrites = AggregateRewrites::default();
+    for specialization_use in uses {
+        // A use whose source or reified callee is missing was already reported
+        // by `collect_specialization_use`; there is no resolved head to pair.
+        let Some(source) = source_by_module_id.get(specialization_use.source_module_id) else {
+            continue;
+        };
+        let key = ProcKey::instantiated(
+            source,
+            specialization_use.source_decl_id,
+            specialization_use.instantiated.instantiation.clone(),
+        );
+        let generic_key = ProcKey::source_proc(source, specialization_use.source_decl_id);
+        let (Some(callee), Some(generic)) = (
+            proc_locations.entries.get(&key),
+            proc_locations.entries.get(&generic_key),
+        ) else {
+            continue;
+        };
+        let mut caller_head = instantiate_proc_head_with_type_args_full(
+            &generic.head,
+            specialization_use.instantiated.clone(),
+            &specialization_use.type_args,
+        );
+        pair_specialized_head_types(
+            &mut caller_head,
+            callee.analysis_head(),
+            &mut |unresolved, resolved| {
+                rewrites.insert(
+                    unresolved,
+                    resolved,
+                    specialization_use.call_span,
+                    diagnostics,
+                );
+            },
+        );
+    }
+    rewrites
+}
+
+fn rewrite_body_aggregates(
+    mut body: Arc<ysa_sema::ProcBodyResult>,
+    rewrites: &AggregateRewrites,
+) -> Arc<ysa_sema::ProcBodyResult> {
+    if rewrites.entries.is_empty() {
+        return body;
+    }
+    let result = Arc::make_mut(&mut body);
+    AggregateRewriter { rewrites }.fold_block(&mut Arc::make_mut(&mut result.proc).body);
+    for fact in &mut result.expr_facts {
+        rewrite_type(&mut fact.ty, rewrites);
+        if let Some(value) = fact.const_value.as_mut() {
+            rewrite_value(value, rewrites);
+        }
+    }
+    body
+}
+
+struct AggregateRewriter<'a> {
+    rewrites: &'a AggregateRewrites,
+}
+
+impl AggregateRewriter<'_> {
+    fn rewrite_pattern(&self, pattern: &mut ysa_sema::MatchPattern) {
+        match pattern {
+            ysa_sema::MatchPattern::Binding(binding) => {
+                rewrite_type(&mut binding.ty, self.rewrites);
+            }
+            ysa_sema::MatchPattern::TagVariant {
+                payload: Some(payload),
+                ..
+            }
+            | ysa_sema::MatchPattern::OptionSome { payload, .. } => self.rewrite_pattern(payload),
+            ysa_sema::MatchPattern::Struct { fields, .. } => {
+                for field in fields {
+                    self.rewrite_pattern(&mut field.pattern);
+                }
+            }
+            ysa_sema::MatchPattern::TagVariant { payload: None, .. }
+            | ysa_sema::MatchPattern::Wildcard(_)
+            | ysa_sema::MatchPattern::Int(..)
+            | ysa_sema::MatchPattern::IntRange { .. }
+            | ysa_sema::MatchPattern::Bool(..)
+            | ysa_sema::MatchPattern::String(..)
+            | ysa_sema::MatchPattern::OptionNone(_) => {}
+        }
+    }
+}
+
+impl SemaFolder for AggregateRewriter<'_> {
+    fn fold_stmt(&mut self, statement: &mut ysa_sema::Stmt) {
+        match statement {
+            ysa_sema::Stmt::Bind { binding, .. } => rewrite_type(&mut binding.ty, self.rewrites),
+            ysa_sema::Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    self.rewrite_pattern(&mut arm.pattern);
+                }
+            }
+            ysa_sema::Stmt::For(statement) => {
+                for binding in &mut statement.bindings {
+                    rewrite_type(&mut binding.ty, self.rewrites);
+                }
+                match &mut statement.source {
+                    ysa_sema::ForSource::Slice { element_ty: ty, .. }
+                    | ysa_sema::ForSource::Range { ty, .. } => rewrite_type(ty, self.rewrites),
+                }
+            }
+            ysa_sema::Stmt::Assign { .. }
+            | ysa_sema::Stmt::While(_)
+            | ysa_sema::Stmt::Asm(_)
+            | ysa_sema::Stmt::Defer { .. }
+            | ysa_sema::Stmt::Break { .. }
+            | ysa_sema::Stmt::Continue { .. }
+            | ysa_sema::Stmt::Give { .. }
+            | ysa_sema::Stmt::Return { .. }
+            | ysa_sema::Stmt::Discard(_)
+            | ysa_sema::Stmt::Expr(_) => {}
+        }
+        walk_stmt_mut(self, statement);
+    }
+
+    fn fold_place(&mut self, place: &mut ysa_sema::Place) {
+        rewrite_type(&mut place.ty, self.rewrites);
+        walk_place_mut(self, place);
+    }
+
+    fn fold_expr(&mut self, expr: &mut ysa_sema::Expr) {
+        rewrite_type(&mut expr.ty, self.rewrites);
+        if let Some(value) = expr.const_value.as_mut() {
+            rewrite_value(value, self.rewrites);
+        }
+        match &mut expr.kind {
+            ysa_sema::ExprKind::Catch { binding, .. } => {
+                if let Some(binding) = binding.as_mut() {
+                    rewrite_type(&mut binding.ty, self.rewrites);
+                }
+            }
+            ysa_sema::ExprKind::StructTypeLiteral(fields) => {
+                for field in fields {
+                    rewrite_type(&mut field.ty, self.rewrites);
+                }
+            }
+            _ => {}
+        }
+        walk_expr_mut(self, expr);
+    }
+}
+
+fn rewrite_value(value: &mut Value, rewrites: &AggregateRewrites) {
+    match value {
+        Value::Type(ty)
+        | Value::Null(ty)
+        | Value::ProcRef { ty, .. }
+        | Value::ExternProc { ty, .. } => rewrite_type(ty, rewrites),
+        Value::Struct(fields) => {
+            for (_, field) in fields {
+                rewrite_value(field, rewrites);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                rewrite_value(value, rewrites);
+            }
+        }
+        Value::OptionSome(inner) => rewrite_value(inner, rewrites),
+        Value::Variant { tag, payload, .. } => {
+            if let Some(resolved) = rewrites.get(tag) {
+                *tag = resolved.clone();
+            }
+            if let Some(payload) = payload {
+                rewrite_value(payload, rewrites);
+            }
+        }
+        Value::Int(_)
+        | Value::Float(_)
+        | Value::Bool(_)
+        | Value::String(_)
+        | Value::Abi(_)
+        | Value::ExternGcMode(_)
+        | Value::RecursionContract(_)
+        | Value::ExternCallbackBinding(_)
+        | Value::MemoryOrder(_)
+        | Value::OptionNone
+        | Value::Builtin(_) => {}
+    }
+}
+
+fn rewrite_type(ty: &mut ysa_sema::Type, rewrites: &AggregateRewrites) {
+    if let Some(rewritten) = rewritten_type(ty, rewrites) {
+        *ty = rewritten;
+    }
+}
+
+/// Returns the rewritten type only when it contains a rewritten aggregate, so
+/// unaffected types keep their shared `Arc` nodes without allocating.
+fn rewritten_type(ty: &ysa_sema::Type, rewrites: &AggregateRewrites) -> Option<ysa_sema::Type> {
+    use ysa_sema::Type;
+    let rewritten_child = |child: &Arc<Type>| rewritten_type(child, rewrites).map(Arc::new);
+    match ty {
+        Type::Aggregate(aggregate) => rewrites.get(aggregate).cloned().map(Type::Aggregate),
+        Type::Slice {
+            element,
+            zero_terminated,
+            mutable,
+        } => Some(Type::Slice {
+            element: rewritten_child(element)?,
+            zero_terminated: *zero_terminated,
+            mutable: *mutable,
+        }),
+        Type::UnknownArray {
+            element,
+            zero_terminated,
+            mutable,
+        } => Some(Type::UnknownArray {
+            element: rewritten_child(element)?,
+            zero_terminated: *zero_terminated,
+            mutable: *mutable,
+        }),
+        Type::FixedArray { element, len } => Some(Type::FixedArray {
+            element: rewritten_child(element)?,
+            len: *len,
+        }),
+        Type::Pointer { pointee, mutable } => Some(Type::Pointer {
+            pointee: rewritten_child(pointee)?,
+            mutable: *mutable,
+        }),
+        Type::Option(inner) => rewritten_child(inner).map(Type::Option),
+        Type::Atomic(inner) => rewritten_child(inner).map(Type::Atomic),
+        Type::ErrorUnion { error, payload } => {
+            let new_error = rewritten_child(error);
+            let new_payload = rewritten_child(payload);
+            if new_error.is_none() && new_payload.is_none() {
+                return None;
+            }
+            Some(Type::ErrorUnion {
+                error: new_error.unwrap_or_else(|| Arc::clone(error)),
+                payload: new_payload.unwrap_or_else(|| Arc::clone(payload)),
+            })
+        }
+        Type::Proc {
+            params,
+            return_type,
+        } => rewritten_proc_type(params, return_type, rewrites),
+        _ => None,
+    }
+}
+
+fn rewritten_proc_type(
+    params: &ysa_sema::ProcTypeParams,
+    return_type: &Arc<ysa_sema::Type>,
+    rewrites: &AggregateRewrites,
+) -> Option<ysa_sema::Type> {
+    let new_params = params
+        .iter()
+        .map(|param| rewritten_type(&param.ty, rewrites))
+        .collect::<Vec<_>>();
+    let new_return = rewritten_type(return_type, rewrites).map(Arc::new);
+    if new_return.is_none() && new_params.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut params = Arc::clone(params);
+    for (param, new_ty) in Arc::make_mut(&mut params).iter_mut().zip(new_params) {
+        if let Some(new_ty) = new_ty {
+            param.ty = new_ty;
+        }
+    }
+    Some(ysa_sema::Type::Proc {
+        params,
+        return_type: new_return.unwrap_or_else(|| Arc::clone(return_type)),
+    })
 }
 
 fn collect_called_proc_paths(

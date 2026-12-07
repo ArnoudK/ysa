@@ -1,6 +1,6 @@
-pub math :: @import("./math_comptime_type_call.ysa")
-math_again :: @import("./math_comptime_type_call.ysa")
-boolean_math :: @import("./boolean_comptime_type_call.ysa")
+pub math :: @import("./_support/math_comptime_type_call.ysa")
+math_again :: @import("./_support/math_comptime_type_call.ysa")
+boolean_math :: @import("./_support/boolean_comptime_type_call.ysa")
 
 pub sum_pair :: proc(pair: math_again.Pair(i32)) i32 {
     return pair.left + pair.right

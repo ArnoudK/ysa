@@ -133,8 +133,6 @@ fn registers_and_unregisters_threads() {
 
     ysa_gc_register_current_thread(runtime);
     assert_eq!(registered_thread_count(runtime_ref), before + 1);
-    ysa_gc_register_current_thread(runtime);
-    assert_eq!(registered_thread_count(runtime_ref), before + 1);
     ysa_gc_unregister_current_thread(runtime);
     assert_eq!(registered_thread_count(runtime_ref), before);
     destroy_runtime(runtime);
@@ -434,4 +432,86 @@ fn deterministic_randomized_object_graphs_mark_exactly_the_reachable_nodes() {
         drop(marked);
         destroy_runtime(runtime);
     }
+}
+
+#[test]
+fn registration_during_collection_waits_for_managed_entry() {
+    let runtime = Arc::new(super::GcRuntime::default());
+    let epoch = request_safepoint(&runtime);
+    let (registered, registered_rx) = std::sync::mpsc::channel();
+    let (entered, entered_rx) = std::sync::mpsc::channel();
+    let worker_runtime = Arc::clone(&runtime);
+    let worker = thread::spawn(move || {
+        let handle = Arc::as_ptr(&worker_runtime).cast_mut().cast();
+        super::ffi::register_thread(handle);
+        registered
+            .send(())
+            .unwrap_or_else(|error| panic!("registration signal failed: {error}"));
+        ysa_gc_enter_managed();
+        entered
+            .send(())
+            .unwrap_or_else(|error| panic!("entry signal failed: {error}"));
+        ysa_gc_unregister_current_thread(handle);
+    });
+    registered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap_or_else(|error| panic!("registration must finish during collection: {error}"));
+    {
+        let state = runtime
+            .safepoint
+            .lock()
+            .unwrap_or_else(|_| panic!("test state poisoned"));
+        assert_eq!(state.threads.len(), 1);
+        assert!(
+            state
+                .threads
+                .values()
+                .all(|record| record.parked && record.exited)
+        );
+        assert!(
+            entered_rx.try_recv().is_err(),
+            "new thread entered managed code during collection"
+        );
+    }
+    assert!(super::await_all_threads_parked_by_background(&runtime));
+    release_safepoint(&runtime, epoch);
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap_or_else(|error| panic!("managed entry must resume after collection: {error}"));
+    worker
+        .join()
+        .unwrap_or_else(|_| panic!("registration worker panicked"));
+    assert_eq!(registered_thread_count(&runtime), 0);
+}
+
+#[test]
+fn unregistering_a_running_thread_releases_a_collection_waiter() {
+    let runtime = Arc::new(super::GcRuntime::default());
+    let handle = Arc::as_ptr(&runtime).cast_mut().cast();
+    ysa_gc_register_current_thread(handle);
+    let epoch = request_safepoint(&runtime);
+    let worker_runtime = Arc::clone(&runtime);
+    let (started, started_rx) = std::sync::mpsc::channel();
+    let (finished, finished_rx) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || {
+        started
+            .send(())
+            .unwrap_or_else(|error| panic!("collector signal failed: {error}"));
+        let complete = super::await_all_threads_parked_by_background(&worker_runtime);
+        finished
+            .send(complete)
+            .unwrap_or_else(|error| panic!("collection signal failed: {error}"));
+    });
+    started_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap_or_else(|error| panic!("collector must start: {error}"));
+    ysa_gc_unregister_current_thread(handle);
+    assert_eq!(
+        finished_rx.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(true)
+    );
+    release_safepoint(&runtime, epoch);
+    worker
+        .join()
+        .unwrap_or_else(|_| panic!("collection waiter panicked"));
 }

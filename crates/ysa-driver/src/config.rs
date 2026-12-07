@@ -13,11 +13,6 @@ use ysa_target::Target;
 pub fn resolve_project(path: &Path) -> Result<ProjectManifest, NativeBuildError> {
     ysa_db::project::resolve_project(path).map_err(Into::into)
 }
-pub(crate) fn resolve_project_if_present(
-    path: &Path,
-) -> Result<Option<ProjectManifest>, NativeBuildError> {
-    ysa_db::project::resolve_project_if_present(path).map_err(Into::into)
-}
 /// Writes the project dependency lockfile.
 ///
 /// # Errors

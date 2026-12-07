@@ -25,10 +25,11 @@ mod specialization;
 mod typecheck;
 
 pub use builtins::{
-    BuiltinRuntime, builtin_module_path, builtin_module_registry, builtin_module_source,
+    BuiltinRuntime, StdRoot, builtin_module_path, builtin_module_registry, builtin_module_source,
     builtin_module_source_for_runtime, decl_table_from_decls, extend_decl_table_from_decls,
-    package_source_path, source_module_decl_table, source_module_info,
-    source_module_info_with_imports, standard_library_source_path,
+    is_standard_library_module, normalize_path, package_source_path, relative_import_file,
+    relative_import_module_path, source_module_decl_table, source_module_info,
+    source_module_info_with_imports, standard_library_module_path, standard_library_source_path,
 };
 pub use comptime::{
     ComptimeModuleInput, ComptimeValue, collect_link_directives_with_modules,
@@ -50,10 +51,11 @@ pub use layout::{
 };
 pub use model::*;
 pub use native_c_abi::{
-    NativeCAbiRegisterKind, NativeCAggregatePassMode, NativeCAggregateReturnMode,
-    classify_native_c_aggregate_fields_pass_mode, classify_native_c_aggregate_fields_return_mode,
-    classify_native_c_aggregate_pass_mode, classify_native_c_aggregate_return_mode,
-    validate_native_c_extern_proc_signature, validate_native_c_extern_type_support,
+    NativeCAbiRegisterKind, NativeCAggregateFields, NativeCAggregatePassMode,
+    NativeCAggregateReturnMode, classify_native_c_aggregate_fields_pass_mode,
+    classify_native_c_aggregate_fields_return_mode, classify_native_c_aggregate_pass_mode,
+    classify_native_c_aggregate_return_mode, validate_native_c_extern_proc_signature,
+    validate_native_c_extern_type_support,
 };
 pub use reference_safety::validate_reference_safety;
 pub use specialization::{
@@ -61,9 +63,10 @@ pub use specialization::{
     specialization_registration_request,
 };
 pub use typecheck::{
-    ProcBodyAnalysisContext, analyze_proc_body, analyze_proc_body_with_context,
-    collect_type_references_with_heads, format_type_syntax, resolve_proc_head_syntax_types,
-    typecheck_elaborated_module, typecheck_elaborated_module_headers,
+    ProcBodyAnalysisContext, TypeReferenceModule, analyze_proc_body,
+    analyze_proc_body_with_context, collect_type_references, format_type_syntax,
+    resolve_proc_head_syntax_types, typecheck_elaborated_module,
+    typecheck_elaborated_module_headers,
 };
 
 /// Analyzes an in-memory module using builtin modules and an anonymous source identity.
@@ -193,7 +196,7 @@ pub fn validate_semantic_module(module: &SemanticModule) -> Vec<Diagnostic> {
                 Some(proc.source_name.span),
             ));
         }
-        if matches!(proc.return_type, Type::Type | Type::Module(_)) {
+        if proc.return_type.is_compile_time_only() {
             diagnostics.push(Diagnostic::top_level_main_return_not_runtime(
                 proc.return_type.display(),
                 Some(proc.source_name.span),

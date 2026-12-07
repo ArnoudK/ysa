@@ -1,5 +1,5 @@
 std :: @import("std")
-sys :: std.platform.linux.file.sys
+sys :: @import("../../../../std/platform/linux/arch.ysa").sys
 
 pub run :: proc() i32 {
     io :: std.io.sync()

@@ -18,12 +18,13 @@ use inkwell::{
     basic_block::BasicBlock,
     builder::Builder,
     context::Context,
+    data_layout::DataLayout,
     debug_info::{
         DICompileUnit, DIDerivedType, DIFile, DILexicalBlock, DISubprogram, DebugInfoBuilder,
     },
     module::Module,
     passes::PassBuilderOptions,
-    targets::{FileType, TargetData, TargetMachine},
+    targets::{FileType, TargetMachine},
     types::{AnyType, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType, StructType},
     values::{BasicMetadataValueEnum, BasicValue, FunctionValue, IntValue, PointerValue},
 };
@@ -35,6 +36,8 @@ use ysa_mir::{
 use ysa_sema::{AggregateKey, AggregateType, BinaryOp, ModuleKey, Type};
 pub use ysa_target::{Target, TargetArch, TargetKind, TargetOs};
 
+#[cfg(test)]
+mod audit_tests;
 #[cfg(test)]
 mod tests;
 
@@ -247,7 +250,7 @@ fn lower_module<'ctx>(
         )
     })?;
     llvm_module.set_triple(&inkwell::targets::TargetTriple::create(triple));
-    llvm_module.set_data_layout(&target_machine.get_target_data().get_data_layout());
+    llvm_module.set_data_layout(&target_machine.get_data_layout());
 
     let builder = context.create_builder();
     {
@@ -304,22 +307,23 @@ fn lower_module<'ctx>(
             debug.builder.finalize();
         }
     }
+    verify_module(&llvm_module)?;
+    // Poll placement must precede optimization so loop transformations preserve
+    // cooperative collection. Every module uses the same optimization pipeline.
+    let mut pipeline = String::new();
     if mir.uses_gc() {
-        // Insert cooperative GC polls before optimization reshapes loop control flow.
-        // Typed root frames retain live references independently of LLVM stack maps.
-        let pipeline = if optimize {
-            "function(place-safepoints),default<O2>"
-        } else {
-            // Development builds run one combining iteration. It need not reach
-            // a fixpoint; LLVM's IR verifier still checks the resulting module.
-            "function(place-safepoints),function(mem2reg),function(instcombine<no-verify-fixpoint>)"
-        };
-        llvm_module
-            .run_passes(pipeline, target_machine, PassBuilderOptions::create())
-            .map_err(|error| {
-                capture_failure(BackendError::Llvm(error.to_string()), &llvm_module)
-            })?;
+        pipeline.push_str("function(place-safepoints),");
     }
+    pipeline.push_str(if optimize {
+        "default<O2>"
+    } else {
+        "function(mem2reg),function(instcombine<no-verify-fixpoint>)"
+    });
+    let pass_options = PassBuilderOptions::create();
+    pass_options.set_verify_each(cfg!(debug_assertions));
+    llvm_module
+        .run_passes(&pipeline, target_machine, pass_options)
+        .map_err(|error| capture_failure(BackendError::Llvm(error.to_string()), &llvm_module))?;
     Ok(llvm_module)
 }
 
@@ -356,7 +360,7 @@ struct ModuleLowerer<'ctx, 'mir, 'm> {
     mir: &'mir MirModule,
     target: Target,
     kernel_allocators: bool,
-    target_data: TargetData,
+    target_data: DataLayout,
     debug: Option<ModuleDebugInfo<'ctx>>,
     debug_aggregate_types: RefCell<HashMap<AggregateKey, DIDerivedType<'ctx>>>,
     gc_trace_functions: RefCell<HashMap<String, FunctionValue<'ctx>>>,

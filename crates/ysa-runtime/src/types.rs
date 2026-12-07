@@ -4,14 +4,17 @@ use ysa_mir::{LocalId, Projection};
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Runtime representation of `RuntimeConfig`.
 pub struct RuntimeConfig {
-    /// The `target` component.
-    pub target: String,
+    /// Maximum nested interpreter calls. Values from 1 through 64 are supported.
+    pub max_call_depth: usize,
+    /// Maximum statements and terminators executed during one run.
+    pub max_steps: u64,
 }
 
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
-            target: "x86_64".to_string(),
+            max_call_depth: 32,
+            max_steps: 1_000_000,
         }
     }
 }

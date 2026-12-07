@@ -3,8 +3,9 @@
 `ysa-backend-llvm` is the only compiler crate that uses LLVM or Inkwell. It
 accepts validated MIR and emits LLVM IR or an object file.
 
-The native targets are Linux x86_64 and AArch64. The workspace uses LLVM 23
-through Inkwell. `ysa-target` supplies target triples and pointer sizes.
+The backend emits code for every native target in the
+[platform support matrix](../README.md#platform-support). The workspace uses
+LLVM 23 through Inkwell. `ysa-target` supplies target triples and pointer sizes.
 
 ## Lowering
 
@@ -60,14 +61,14 @@ is the only boundary that can depend on external memory and concurrency rules.
 required YSA allocation runtime. Host binaries run directly. AArch64
 development runs can use an explicit runner or the discovered QEMU tool.
 
-Kernel-direct output uses one backend-generated CRT on both architectures. Its
+Kernel-direct output uses one backend-generated CRT on both Linux architectures. Its
 `_start` reads the initial stack and enters `ysa_kernel_main`. Static output has
 no ELF interpreter. Dynamic kernel-direct output uses PIC objects and a PIE
 link, embeds the configured target loader in `PT_INTERP`, and still links with
 `-nostdlib`. Shared outputs carry an explicit SONAME.
 
-Native checks run on matching x86_64 and AArch64 machines. QEMU is a
-supplemental AArch64 runner.
+The [platform support matrix](../README.md#platform-support) lists where each
+target's native checks run.
 
 ## Verification
 

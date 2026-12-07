@@ -80,6 +80,12 @@ pub fn instantiate_proc_syntax_with_type_args(
         give_type: None,
         loop_path: Vec::new(),
         arg_displays,
+        arg_keys: type_args
+            .iter()
+            .map(|(_, ty)| {
+                super::identity::ComptimeArgKey::Type(crate::specialization_key_for_type(ty))
+            })
+            .collect(),
         call_span,
     };
     instantiate_proc_syntax(proc, &frame)
@@ -453,7 +459,8 @@ pub(super) fn instantiate_expr_syntax(
         | syntax::ExprSyntax::Bool(_, _)
         | syntax::ExprSyntax::String(_, _)
         | syntax::ExprSyntax::InferredMember(_)
-        | syntax::ExprSyntax::Builtin(_) => expr.clone(),
+        | syntax::ExprSyntax::Builtin(_)
+        | syntax::ExprSyntax::Invalid(_) => expr.clone(),
         syntax::ExprSyntax::StructType(members, span) => {
             instantiate_struct_type_expr(members, *span, frame)
         }

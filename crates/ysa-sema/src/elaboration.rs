@@ -101,7 +101,10 @@ pub(crate) fn next_generated_decl_id(module: &DeclaredModule) -> u32 {
         .iter()
         .map(|head| match head {
             DeclHead::Struct(item) => item.decl_id.0,
-            DeclHead::Protocol(item) => item.decl_id.0,
+            DeclHead::Protocol(item) => item
+                .methods
+                .iter()
+                .fold(item.decl_id.0, |id, method| id.max(method.decl_id.0)),
             DeclHead::Const(item) => item.decl_id.0,
             DeclHead::Proc(item) => item.decl_id.0,
         })

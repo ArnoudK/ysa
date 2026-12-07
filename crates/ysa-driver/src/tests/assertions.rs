@@ -51,6 +51,8 @@ fn native_assertion_reports_values_and_unicode_location_in_dev_and_release() {
     }
 }
 
+/// Sealed allocation fails through the allocator error path, so callers recover with `catch`
+/// instead of aborting, in every profile.
 #[test]
 fn sealed_std_init_allocator_rejects_late_allocation() {
     let source = r#"
@@ -64,18 +66,14 @@ fn sealed_std_init_allocator_rejects_late_allocation() {
             copy : mut std.mem.InitAllocator = phase_alloc
             phase_alloc.seal()
             @assert(values[0] == 42)
-            late :: copy.allocator().alloc(u8, 1) catch |_| { return 1 }
+            late :: copy.allocator().alloc(u8, 1) catch |_| { return 7 }
             return @intCast(i32, late.len)
         }
     "#;
     for profile in [BuildProfile::Dev, BuildProfile::Release] {
         let output = execute(source, profile, LinkMode::Libc);
         let report = String::from_utf8(output.stderr).required();
-        assert_eq!(output.status.code(), Some(134), "{report}");
-        assert!(
-            report.contains("allocation after initialization"),
-            "{report}"
-        );
+        assert_eq!(output.status.code(), Some(7), "{profile:?}: {report}");
     }
 }
 
@@ -91,18 +89,14 @@ fn sealed_std_init_allocator_rejects_growth_through_allocator_interface() {
             numbers : mut std.vec.Vec(u8) = std.vec.Vec(u8).init()
             numbers.append(allocator, 41) catch |_| { return 1 }
             phase_alloc.seal()
-            numbers.append(allocator, 42) catch |_| { return 1 }
+            numbers.append(allocator, 42) catch |_| { return 7 }
             return 0
         }
     "#;
     for profile in [BuildProfile::Dev, BuildProfile::Release] {
         let output = execute(source, profile, LinkMode::Libc);
         let report = String::from_utf8(output.stderr).required();
-        assert_eq!(output.status.code(), Some(134), "{report}");
-        assert!(
-            report.contains("allocation after initialization"),
-            "{report}"
-        );
+        assert_eq!(output.status.code(), Some(7), "{profile:?}: {report}");
     }
 }
 

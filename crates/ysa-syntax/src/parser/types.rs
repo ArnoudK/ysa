@@ -6,12 +6,27 @@ use crate::{Parser, type_span};
 use ysa_diagnostics::Span;
 
 impl Parser<'_> {
+    pub(crate) fn parse_type(&mut self) -> TypeSyntax {
+        if !self.enter_nesting() {
+            return self.invalid_type_at_current();
+        }
+        let result = self.parse_type_inner();
+        self.nesting_depth -= 1;
+        result
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "type-form dispatch is exhaustive and keeps delimiter recovery explicit"
     )]
-    pub(crate) fn parse_type(&mut self) -> TypeSyntax {
-        let base = if self.at(&TokenKind::LBracket) {
+    fn parse_type_inner(&mut self) -> TypeSyntax {
+        let base = if self.at(&TokenKind::Invalid) {
+            // The lexer already reported this token.
+            let invalid = self.invalid_type_at_current();
+            self.error_nodes += 1;
+            self.bump();
+            return invalid;
+        } else if self.at(&TokenKind::LBracket) {
             let start = self.current_span().start;
             self.bump();
             let fixed_len = match self.current_kind() {
@@ -120,16 +135,13 @@ impl Parser<'_> {
             let mut args = Vec::new();
             self.skip_newlines();
             while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-                if matches!(
-                    builtin.kind,
-                    BuiltinKind::Conforms | BuiltinKind::Atomic | BuiltinKind::Protocol
-                ) && self.at_type_start()
+                if (builtin.kind.argument_is_type(args.len())
+                    || builtin.kind == BuiltinKind::Protocol)
+                    && self.at_type_start()
                 {
                     args.push(ExprSyntax::Type(self.parse_type()));
-                } else if let Some(arg) = self.parse_expr() {
-                    args.push(arg);
                 } else {
-                    break;
+                    args.push(self.parse_expr());
                 }
                 if self.at(&TokenKind::Comma) {
                     self.bump();
@@ -181,10 +193,7 @@ impl Parser<'_> {
                 let mut args = Vec::new();
                 self.skip_newlines();
                 while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-                    let Some(arg) = self.parse_expr() else {
-                        break;
-                    };
-                    args.push(arg);
+                    args.push(self.parse_expr());
                     if self.at(&TokenKind::Comma) {
                         self.bump();
                         self.skip_newlines();

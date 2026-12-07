@@ -13,8 +13,8 @@ use std::{
 
 use ysa_diagnostics::Diagnostic;
 use ysa_driver::{
-    BuildProfile, LinkMode, NativeBuildError, NativeBuildOptions, NativeLibraryKind,
-    NativeLinkOptions, NativeLlvmOptions, NativeToolchainOptions, alloc_metrics::CountingAllocator,
+    BuildInput, BuildProfile, LinkMode, NativeBuildError, NativeBuildOptions, NativeLibraryKind,
+    NativeLinkOptions, NativeLlvmOptions, NativeToolchainOptions, SourceDiagnostic,
     build_defaults_for_input, build_native_executable, build_native_library,
     build_native_test_executable, compile_path_for_target, compile_text, host_target,
     parse_backend_name, parse_profile_name, parse_target_name, resolve_project,
@@ -22,10 +22,6 @@ use ysa_driver::{
 };
 use ysa_format::{FormatError, format_source};
 use ysa_syntax::{ItemSyntax, TestSyntax, parse};
-
-#[global_allocator]
-static GLOBAL_ALLOCATOR: CountingAllocator<std::alloc::System> =
-    CountingAllocator::new(std::alloc::System);
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
@@ -63,11 +59,11 @@ fn command_check(args: Vec<String>) -> ExitCode {
         eprintln!("unknown flag `{}`", remaining[0]);
         return ExitCode::from(2);
     }
-    let path = match resolve_source_input(input.as_deref(), target_name.as_deref()) {
-        Ok(path) => path,
+    let input = match resolve_source_input(input.as_deref(), target_name.as_deref()) {
+        Ok(input) => input,
         Err(code) => return code,
     };
-    let output = match compile_file(&path) {
+    let output = match compile_file(&input) {
         Ok(output) => output,
         Err(code) => return code,
     };
@@ -107,11 +103,11 @@ fn command_doc(args: Vec<String>) -> ExitCode {
             _ => {}
         }
     }
-    let path = match resolve_source_input(input.as_deref(), target_name.as_deref()) {
-        Ok(path) => path,
+    let input = match resolve_source_input(input.as_deref(), target_name.as_deref()) {
+        Ok(input) => input,
         Err(code) => return code,
     };
-    let output = match compile_file(&path) {
+    let output = match compile_file(&input) {
         Ok(output) => output,
         Err(code) => return code,
     };
@@ -237,7 +233,7 @@ fn command_build(args: Vec<String>) -> ExitCode {
         Err(code) => return code,
     };
     let (input, target_name, args) = split_project_selection(args);
-    let path = match product {
+    let input = match product {
         BuildProduct::Executable => resolve_source_input(input.as_deref(), target_name.as_deref()),
         BuildProduct::Library(_) if target_name.is_some() => {
             eprintln!("`--bin` cannot be combined with a library output");
@@ -245,28 +241,28 @@ fn command_build(args: Vec<String>) -> ExitCode {
         }
         BuildProduct::Library(_) => resolve_library_source_input(input.as_deref()),
     };
-    let path = match path {
-        Ok(path) => path,
+    let input = match input {
+        Ok(input) => input,
         Err(code) => return code,
     };
-    let options = match parse_build_options(&path, args) {
+    let options = match parse_build_options(&input, args) {
         Ok(options) => options,
         Err(code) => return code,
     };
     match product {
-        BuildProduct::Executable => match build_native_executable(&path, &options) {
+        BuildProduct::Executable => match build_native_executable(&input, &options) {
             Ok(artifact) => {
                 println!("{}", artifact.executable_path.display());
                 ExitCode::SUCCESS
             }
-            Err(error) => emit_native_build_error(&path, &options, error),
+            Err(error) => emit_native_build_error(input.path(), error),
         },
-        BuildProduct::Library(kind) => match build_native_library(&path, kind, &options) {
+        BuildProduct::Library(kind) => match build_native_library(&input, kind, &options) {
             Ok(artifact) => {
                 println!("{}", artifact.output_path.display());
                 ExitCode::SUCCESS
             }
-            Err(error) => emit_native_build_error(&path, &options, error),
+            Err(error) => emit_native_build_error(input.path(), error),
         },
     }
 }
@@ -369,45 +365,45 @@ fn format_file(path: &std::path::Path, check: bool) -> bool {
 
 fn command_run(args: Vec<String>) -> ExitCode {
     let (input, target_name, args) = split_project_selection(args);
-    let path = match resolve_source_input(input.as_deref(), target_name.as_deref()) {
-        Ok(path) => path,
+    let input = match resolve_source_input(input.as_deref(), target_name.as_deref()) {
+        Ok(input) => input,
         Err(code) => return code,
     };
-    let (options, program_args) = match parse_run_options(&path, args) {
+    let (options, program_args) = match parse_run_options(&input, args) {
         Ok(options) => options,
         Err(code) => return code,
     };
-    match build_native_executable(&path, &options) {
+    match build_native_executable(&input, &options) {
         Ok(artifact) => {
-            let output = match Command::new(&artifact.execution_plan.program)
+            let status = match Command::new(&artifact.execution_plan.program)
                 .args(&artifact.execution_plan.args)
                 .args(&program_args)
-                .output()
+                .status()
             {
-                Ok(output) => output,
+                Ok(status) => status,
                 Err(error) => {
                     eprintln!("failed to run {}: {error}", artifact.execution_plan.program);
                     return ExitCode::from(1);
                 }
             };
-            if !output.stdout.is_empty() {
-                print!("{}", String::from_utf8_lossy(&output.stdout));
-            }
-            if !output.stderr.is_empty() {
-                eprint!("{}", String::from_utf8_lossy(&output.stderr));
-            }
-            if output.status.success() {
-                ExitCode::SUCCESS
-            } else {
-                output
-                    .status
-                    .code()
-                    .and_then(|code| u8::try_from(code).ok())
-                    .map_or_else(|| ExitCode::from(1), ExitCode::from)
-            }
+            process_exit_code(status)
         }
-        Err(error) => emit_native_build_error(&path, &options, error),
+        Err(error) => emit_native_build_error(input.path(), error),
     }
+}
+
+fn process_exit_code(status: std::process::ExitStatus) -> ExitCode {
+    if let Some(code) = status.code() {
+        return ExitCode::from(code.to_le_bytes()[0]);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return ExitCode::from((128 + signal).to_le_bytes()[0]);
+        }
+    }
+    ExitCode::from(1)
 }
 
 fn command_test(args: Vec<String>) -> ExitCode {
@@ -428,11 +424,15 @@ fn command_test(args: Vec<String>) -> ExitCode {
     let Ok(tests) = discover_project_tests(&project, selection.filter.as_deref()) else {
         return ExitCode::from(1);
     };
+    let project = std::sync::Arc::new(project);
     let mut failed = 0_usize;
     for (index, test) in tests.iter().enumerate() {
-        let path = test.path.to_string_lossy();
+        let input = BuildInput::in_project(
+            test.path.to_string_lossy().into_owned(),
+            std::sync::Arc::clone(&project),
+        );
         let (mut options, program_args) =
-            match parse_native_options(&path, selection.native_args.clone(), false) {
+            match parse_native_options(&input, selection.native_args.clone(), false) {
                 Ok(parsed) => parsed,
                 Err(code) => return code,
             };
@@ -456,7 +456,8 @@ fn command_test(args: Vec<String>) -> ExitCode {
                 .join(format!("{index:04}-{output_name}"))
                 .with_extension(options.target.executable_extension().unwrap_or_default()),
         );
-        let build = build_native_test_executable(&path, &test.source, &test.display_name, &options);
+        let build =
+            build_native_test_executable(&input, &test.source, &test.display_name, &options);
         match build {
             Ok(artifact) => match Command::new(&artifact.execution_plan.program)
                 .args(&artifact.execution_plan.args)
@@ -489,7 +490,7 @@ fn command_test(args: Vec<String>) -> ExitCode {
             },
             Err(error) => {
                 failed += 1;
-                emit_test_build_error(test, &path, &options, error);
+                let _ = emit_native_build_error(input.path(), error);
                 eprintln!("FAILED {} (compile)", test.display_name);
             }
         }
@@ -719,7 +720,11 @@ fn command_dump(path: Option<String>, mode: &DumpMode) -> ExitCode {
         print_usage();
         return ExitCode::from(2);
     };
-    let output = match compile_file(&path) {
+    let input = match BuildInput::resolve(path) {
+        Ok(input) => input,
+        Err(error) => return emit_project_error(error),
+    };
+    let output = match compile_file(&input) {
         Ok(output) => output,
         Err(code) => return code,
     };
@@ -733,7 +738,7 @@ fn command_dump(path: Option<String>, mode: &DumpMode) -> ExitCode {
     exit_from_diagnostics(output.diagnostics.is_empty())
 }
 
-fn compile_file(path: &str) -> Result<ysa_driver::CompileOutput, ExitCode> {
+fn compile_file(input: &BuildInput) -> Result<ysa_driver::CompileOutput, ExitCode> {
     let target = match host_target() {
         Ok(target) => target,
         Err(error) => {
@@ -741,13 +746,18 @@ fn compile_file(path: &str) -> Result<ysa_driver::CompileOutput, ExitCode> {
             return Err(ExitCode::from(1));
         }
     };
-    match compile_path_for_target(path, target) {
-        Ok(output) => Ok(output),
-        Err(err) => {
-            eprintln!("failed to compile {path}: {err}");
-            Err(ExitCode::from(1))
-        }
+    compile_path_for_target(input, target).map_err(|error| emit_compile_error(input.path(), error))
+}
+
+/// Reports a `compile_path*` failure: located diagnostics (for example from an
+/// invalid `ysa.toml` or `build.ysa`) render with their source excerpt, every
+/// other failure names the root source.
+fn emit_compile_error(path: &str, error: NativeBuildError) -> ExitCode {
+    match error {
+        NativeBuildError::Diagnostics(diagnostics) => emit_located_diagnostics(&diagnostics),
+        error => eprintln!("failed to compile {path}: {error}"),
     }
+    ExitCode::from(1)
 }
 
 fn emit_diagnostics(source: &ysa_diagnostics::SourceFile, diagnostics: &[Diagnostic]) {
@@ -757,17 +767,7 @@ fn emit_diagnostics(source: &ysa_diagnostics::SourceFile, diagnostics: &[Diagnos
 }
 
 fn emit_compile_diagnostics(output: &ysa_driver::CompileOutput, diagnostics: &[Diagnostic]) {
-    for diagnostic in diagnostics {
-        let source = diagnostic
-            .source_path
-            .as_deref()
-            .and_then(|path| output.db.source_id_for_origin(path))
-            .map_or_else(
-                || output.source.clone(),
-                |source_id| output.db.source(source_id),
-            );
-        eprintln!("{}", diagnostic.render(&source));
-    }
+    emit_located_diagnostics(&output.locate(diagnostics));
 }
 
 fn print_repl_result(path: &str, source: String) {
@@ -841,7 +841,7 @@ fn split_project_selection(args: Vec<String>) -> (Option<String>, Option<String>
 fn resolve_source_input(
     input: Option<&str>,
     target_name: Option<&str>,
-) -> Result<String, ExitCode> {
+) -> Result<BuildInput, ExitCode> {
     let input = input.unwrap_or(".");
     let input_path = std::path::Path::new(input);
     if input_path
@@ -852,7 +852,7 @@ fn resolve_source_input(
             eprintln!("`--bin` can only be used with a project");
             return Err(ExitCode::from(2));
         }
-        return Ok(input.to_string());
+        return BuildInput::resolve(input).map_err(emit_project_error);
     }
     let project = resolve_project(input_path).map_err(emit_project_error)?;
     write_project_lockfile(&project).map_err(|error| {
@@ -896,24 +896,25 @@ fn resolve_source_input(
         );
         return Err(ExitCode::from(1));
     }
-    Ok(target.path.to_string_lossy().into_owned())
+    let path = target.path.to_string_lossy().into_owned();
+    Ok(BuildInput::in_project(path, std::sync::Arc::new(project)))
 }
 
-fn resolve_library_source_input(input: Option<&str>) -> Result<String, ExitCode> {
+fn resolve_library_source_input(input: Option<&str>) -> Result<BuildInput, ExitCode> {
     let input = input.unwrap_or(".");
     let input_path = std::path::Path::new(input);
     if input_path
         .extension()
         .is_some_and(|extension| extension == "ysa")
     {
-        return Ok(input.to_string());
+        return BuildInput::resolve(input).map_err(emit_project_error);
     }
     let project = resolve_project(input_path).map_err(emit_project_error)?;
     write_project_lockfile(&project).map_err(|error| {
         eprintln!("{error}");
         ExitCode::from(1)
     })?;
-    let Some(library) = project.library else {
+    let Some(library) = &project.library else {
         eprintln!(
             "project `{}` has no library target in build.ysa for the requested output",
             project.package_name
@@ -927,7 +928,8 @@ fn resolve_library_source_input(input: Option<&str>) -> Result<String, ExitCode>
         );
         return Err(ExitCode::from(1));
     }
-    Ok(library.path.to_string_lossy().into_owned())
+    let path = library.path.to_string_lossy().into_owned();
+    Ok(BuildInput::in_project(path, std::sync::Arc::new(project)))
 }
 
 fn format_input_paths(input: Option<&str>) -> Result<Vec<PathBuf>, ExitCode> {
@@ -1004,15 +1006,18 @@ fn command_init(path: Option<String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn parse_build_options(path: &str, args: Vec<String>) -> Result<NativeBuildOptions, ExitCode> {
-    parse_native_options(path, args, true).map(|(options, _)| options)
+fn parse_build_options(
+    input: &BuildInput,
+    args: Vec<String>,
+) -> Result<NativeBuildOptions, ExitCode> {
+    parse_native_options(input, args, true).map(|(options, _)| options)
 }
 
 fn parse_run_options(
-    path: &str,
+    input: &BuildInput,
     args: Vec<String>,
 ) -> Result<(NativeBuildOptions, Vec<String>), ExitCode> {
-    parse_native_options(path, args, false)
+    parse_native_options(input, args, false)
 }
 
 fn next_option_value(
@@ -1041,11 +1046,11 @@ fn parse_option_value<T>(
 }
 
 fn parse_native_options(
-    path: &str,
+    input: &BuildInput,
     args: Vec<String>,
     allow_output: bool,
 ) -> Result<(NativeBuildOptions, Vec<String>), ExitCode> {
-    let defaults = match build_defaults_for_input(path) {
+    let defaults = match build_defaults_for_input(input) {
         Ok(defaults) => defaults,
         Err(error) => return Err(emit_project_error(error)),
     };
@@ -1140,77 +1145,35 @@ fn parse_native_options(
 
 fn emit_project_error(error: NativeBuildError) -> ExitCode {
     if let NativeBuildError::Diagnostics(diagnostics) = error {
-        for diagnostic in diagnostics {
-            let Some(path) = diagnostic.source_path.as_deref() else {
-                eprintln!("{}", diagnostic.message);
-                continue;
-            };
-            match fs::read_to_string(path) {
-                Ok(source) => {
-                    let source = ysa_diagnostics::SourceFile::new(path, source);
-                    eprintln!("{}", diagnostic.render(&source));
-                }
-                Err(error) => {
-                    eprintln!("{path}: {}", diagnostic.message);
-                    eprintln!("failed to read diagnostic source: {error}");
-                }
-            }
-        }
+        emit_located_diagnostics(&diagnostics);
     } else {
         eprintln!("{error}");
     }
     ExitCode::from(1)
 }
 
-fn emit_native_build_error(
-    path: &str,
-    options: &NativeBuildOptions,
-    error: NativeBuildError,
-) -> ExitCode {
+/// Renders diagnostics that already carry their source excerpt.
+fn emit_located_diagnostics(diagnostics: &[SourceDiagnostic]) {
+    for diagnostic in diagnostics {
+        eprintln!("{}", diagnostic.render());
+    }
+}
+
+fn emit_native_build_error(path: &str, error: NativeBuildError) -> ExitCode {
     match error {
         NativeBuildError::Io(error) => {
             eprintln!("failed to build {path}: {error}");
         }
-        NativeBuildError::Diagnostics(diagnostics) => {
-            match compile_path_for_target(path, options.target) {
-                Ok(output) => emit_compile_diagnostics(&output, &diagnostics),
-                Err(error) => eprintln!("failed to render diagnostics for {path}: {error}"),
-            }
-        }
+        NativeBuildError::Diagnostics(diagnostics) => emit_located_diagnostics(&diagnostics),
         NativeBuildError::Backend {
             error,
-            source_path,
-            span,
+            location,
             llvm_ir_path,
             llvm_ir_write_error,
         } => {
-            if let Some(span) = span {
-                let message = match &error {
-                    ysa_backend_llvm::BackendError::Unsupported(message)
-                    | ysa_backend_llvm::BackendError::InvalidMir(message)
-                    | ysa_backend_llvm::BackendError::Llvm(message) => message.clone(),
-                    ysa_backend_llvm::BackendError::Located { error, .. } => match &**error {
-                        ysa_backend_llvm::BackendError::Unsupported(message)
-                        | ysa_backend_llvm::BackendError::InvalidMir(message)
-                        | ysa_backend_llvm::BackendError::Llvm(message) => message.clone(),
-                        ysa_backend_llvm::BackendError::Located { .. } => {
-                            format!("{error:?}")
-                        }
-                    },
-                };
-                let mut diagnostic = Diagnostic::invalid_mir(message, Some(span));
-                diagnostic.source_path = source_path;
-                match compile_path_for_target(path, options.target) {
-                    Ok(output) => emit_compile_diagnostics(&output, &[diagnostic]),
-                    Err(render_error) => {
-                        eprintln!("backend error: {error:?}");
-                        eprintln!("failed to render backend location: {render_error}");
-                    }
-                }
-            } else if let Some(source_path) = source_path {
-                eprintln!("{source_path}: backend error: {error:?}");
-            } else {
-                eprintln!("backend error: {error:?}");
+            match location {
+                Some(location) => eprintln!("{}", location.render()),
+                None => eprintln!("backend error: {error:?}"),
             }
             if let Some(path) = llvm_ir_path {
                 eprintln!("saved LLVM IR to {}", path.display());
@@ -1232,35 +1195,6 @@ fn emit_native_build_error(
     ExitCode::from(1)
 }
 
-fn emit_test_build_error(
-    test: &DiscoveredTest,
-    path: &str,
-    options: &NativeBuildOptions,
-    error: NativeBuildError,
-) {
-    let NativeBuildError::Diagnostics(diagnostics) = &error else {
-        let _ = emit_native_build_error(path, options, error);
-        return;
-    };
-    for diagnostic in diagnostics {
-        let diagnostic_path = diagnostic.source_path.as_deref().unwrap_or(path);
-        let source = if diagnostic_path == path {
-            test.source.clone()
-        } else {
-            match fs::read_to_string(diagnostic_path) {
-                Ok(source) => source,
-                Err(read_error) => {
-                    eprintln!("{}: {}", diagnostic_path, diagnostic.message);
-                    eprintln!("failed to load diagnostic source: {read_error}");
-                    continue;
-                }
-            }
-        };
-        let source_file = ysa_diagnostics::SourceFile::new(diagnostic_path, source);
-        eprintln!("{}", diagnostic.render(&source_file));
-    }
-}
-
 enum DumpMode {
     Syntax,
     Typed,
@@ -1276,6 +1210,20 @@ mod tests {
     };
     use ysa_driver::LinkMode;
     use ysa_driver::compile_text;
+
+    #[cfg(unix)]
+    #[test]
+    fn child_exit_status_preserves_exit_codes_and_signals() {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(
+            super::process_exit_code(std::process::ExitStatus::from_raw(23 << 8)),
+            std::process::ExitCode::from(23)
+        );
+        assert_eq!(
+            super::process_exit_code(std::process::ExitStatus::from_raw(9)),
+            std::process::ExitCode::from(137)
+        );
+    }
 
     #[test]
     fn api_docs_include_only_public_declarations() -> Result<(), Box<dyn std::error::Error>> {
@@ -1309,8 +1257,11 @@ mod tests {
             std::process::id()
         ));
         fs::write(&source_path, "main :: proc() i32 { return 0 }")?;
-        let parsed = parse_native_options(
+        let input = ysa_driver::BuildInput::resolve(
             source_path.to_str().ok_or("temporary path is not UTF-8")?,
+        )?;
+        let parsed = parse_native_options(
+            &input,
             vec![
                 "--nolibc".to_string(),
                 "--dynamic-linker".to_string(),

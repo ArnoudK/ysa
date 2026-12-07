@@ -1,4 +1,4 @@
-shared :: @import("./file_typed_io_shared.ysa")
+shared :: @import("./_support/file_typed_io_shared.ysa")
 
 pub main :: proc() i32 {
     return shared.run()

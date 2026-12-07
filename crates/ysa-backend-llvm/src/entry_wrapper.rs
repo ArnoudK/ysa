@@ -2,21 +2,27 @@
 
 use super::{
     AddressSpace, AttributeLoc, BackendError, BasicMetadataTypeEnum, BasicMetadataValueEnum,
-    BasicType, Builder, ENTRY_WRAPPER_NAME, FunctionId, IntPredicate, ModuleLowerer, PointerValue,
-    TargetArch, Type, llvm_index,
+    BasicType, Builder, ENTRY_WRAPPER_NAME, FunctionId, IntPredicate, MirFunction, ModuleLowerer,
+    PointerValue, TargetArch, Type, llvm_index,
 };
 use inkwell::values::{BasicValueEnum, IntValue};
 
 impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
-    pub(super) fn define_entry_wrapper(&self) -> Result<(), BackendError> {
-        let Some((main_id, main)) = self
-            .mir
-            .functions
-            .iter()
-            .enumerate()
-            .find(|(_, function)| function.name == "main")
-        else {
-            return Ok(());
+    /// The root module's `main`, if any, after checking the signatures the entry
+    /// wrapper supports: `main()` and `main(args: []string)`.
+    fn root_main(&self) -> Result<Option<(usize, &MirFunction)>, BackendError> {
+        let source_path = self.mir.source_path.as_deref().ok_or_else(|| {
+            BackendError::InvalidMir("native entry wrapper requires a root source path".into())
+        })?;
+        let Some((main_id, main)) = self.mir.functions.iter().enumerate().find(|(_, function)| {
+            matches!(
+                &function.canonical_path.module,
+                ysa_sema::ModuleKey::SourcePath(path) if path.as_ref() == source_path
+            ) && function.canonical_path.segments.len() == 1
+                && function.canonical_path.segments[0].as_ref() == "main"
+                && function.canonical_path.instantiation.is_none()
+        }) else {
+            return Ok(None);
         };
         if main.param_count > 1 {
             return Err(BackendError::Unsupported(
@@ -34,6 +40,13 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 "native entry wrapper only supports a single `[]string` argument".to_string(),
             ));
         }
+        Ok(Some((main_id, main)))
+    }
+
+    pub(super) fn define_entry_wrapper(&self) -> Result<(), BackendError> {
+        let Some((main_id, main)) = self.root_main()? else {
+            return Ok(());
+        };
         let wrapped =
             self.mir_function_value(FunctionId(llvm_index(main_id, "main function index")?))?;
         // The C boundary uses scalars so host aggregate ABI rules cannot change it.

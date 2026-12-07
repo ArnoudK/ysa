@@ -101,3 +101,40 @@ test "std.mem allocator allocates typed slices and reports failure" {
         }
     }
 }
+
+test "std.mem initialization allocator fails every operation after seal" {
+    phase : mut mem.InitPhase = mem.init_phase()
+    backing :: mem.CBytesAllocator.{}
+    init_alloc : mut mem.InitAllocator = mem.init_allocator(backing.allocator(), ^phase)
+    alloc :: init_alloc.allocator()
+    values : []mut u8 = alloc.alloc(u8, 2) catch |_| { @assert(false) return }
+    values[0] = 7
+    init_alloc.seal()
+    allocation : mem.Error![]mut u8 = alloc.alloc(u8, 1)
+    match allocation {
+        .err |err| => {
+            match err {
+                .out_of_memory => {}
+                _ => { @assert(false, "sealed allocation must report out_of_memory") }
+            }
+        }
+        .ok |_| => { @assert(false, "sealed allocator allocated") }
+    }
+    reallocation : mem.Error![]mut u8 = alloc.realloc(u8, values, 4)
+    match reallocation {
+        .err |err| => {
+            match err {
+                .out_of_memory => {}
+                _ => { @assert(false, "sealed reallocation must report out_of_memory") }
+            }
+        }
+        .ok |_| => { @assert(false, "sealed allocator reallocated") }
+    }
+    @assert(values.len == 2)
+    @assert(values[0] == 7)
+    alloc.free(u8, values)
+    @assert(values[0] == 7, "sealed release must keep the storage allocated")
+    values[1] = 8
+    @assert(values[1] == 8)
+    backing.allocator().free(u8, values)
+}

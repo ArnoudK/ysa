@@ -186,3 +186,50 @@ fn analyzes_for_range_and_slice_bindings() {
     assert_eq!(slice_index_for.bindings[0].ty, Type::U64);
     assert_eq!(slice_index_for.bindings[1].ty, Type::String);
 }
+
+#[test]
+fn bindings_with_unparsable_values_are_still_declared() {
+    let source = r"
+            take :: proc(value: i32) i32 {
+                return value
+            }
+
+            main :: proc() i32 {
+                broken := take.
+                _ = take(broken, )
+                return broken
+            }
+        ";
+
+    let parsed = parse(source);
+    assert_eq!(parsed.diagnostics.len(), 1, "{:?}", parsed.diagnostics);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "an invalid value must not cascade: {:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn invalid_values_never_report_their_binding_as_unknown() {
+    let source = r"
+            main :: proc() i32 {
+                broken := 1 +
+                after := broken + 1
+                return after
+            }
+        ";
+
+    let parsed = parse(source);
+    assert_eq!(parsed.diagnostics.len(), 1, "{:?}", parsed.diagnostics);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        !analyzed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic.kind, DiagnosticKind::UnknownBinding { .. })),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}

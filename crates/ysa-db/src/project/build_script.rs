@@ -65,10 +65,12 @@ pub(crate) fn find_build_script_path(
 
 // The compiler's standard build API is a module, not a project build entry.
 fn is_standard_build_module(path: &Path) -> bool {
-    let standard =
-        PathBuf::from(ysa_sema::standard_library_source_path()).with_file_name(BUILD_SCRIPT_FILE);
-    std::path::absolute(path)
-        .is_ok_and(|path| super::normalize_path(&path) == super::normalize_path(&standard))
+    let Some(standard) = ysa_sema::StdRoot::locate()
+        .module_file(&ysa_sema::standard_library_module_path(BUILD_SCRIPT_FILE))
+    else {
+        return false;
+    };
+    std::path::absolute(path).is_ok_and(|path| super::normalize_path(&path) == standard)
 }
 
 /// A build graph returned by an evaluated build script.
@@ -318,13 +320,12 @@ fn validate_build_entry(
 }
 
 fn is_build_type(ty: &ysa_sema::Type, name: &str) -> bool {
-    let standard =
-        PathBuf::from(ysa_sema::standard_library_source_path()).with_file_name(BUILD_SCRIPT_FILE);
+    let standard = ysa_sema::standard_library_module_path(BUILD_SCRIPT_FILE);
     matches!(ty, ysa_sema::Type::Aggregate(aggregate)
         if aggregate.name.as_ref() == name
             && aggregate.generated_identity.is_none()
             && aggregate.module_key.as_ref().is_some_and(|key|
-                matches!(key, ysa_sema::ModuleKey::SourcePath(path) if Path::new(path.as_ref()) == standard)))
+                matches!(key, ysa_sema::ModuleKey::SourcePath(path) if path.as_ref() == standard)))
 }
 
 fn check_build_graph(

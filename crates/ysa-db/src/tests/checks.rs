@@ -3,7 +3,7 @@ use crate::{BuildChecks, LspWorkspace};
 use std::{
     error::Error,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -503,8 +503,10 @@ fn editor_does_not_keep_deleted_imports_available() -> Result<(), Box<dyn Error>
 
 #[test]
 fn standard_build_api_is_not_evaluated_as_a_project_script() -> Result<(), Box<dyn Error>> {
-    let api = PathBuf::from(ysa_sema::standard_library_source_path()).with_file_name("build.ysa");
-    assert!(crate::project::resolve_project_if_present(&api)?.is_none());
+    let api = ysa_sema::StdRoot::locate()
+        .module_file(&ysa_sema::standard_library_module_path("build.ysa"))
+        .ok_or("standard build API has no file")?;
+    assert!(crate::project::resolve_project_if_present(Path::new(&api))?.is_none());
     Ok(())
 }
 

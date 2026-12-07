@@ -26,7 +26,8 @@ license = "0BSD"
 authors = ["ysa contributors"]
 
 [workspace.lints.rust]
-warnings = "deny"
+# `warn` keeps local iteration unblocked; `cargo xtask ci` runs clippy with `-D warnings`.
+warnings = "warn"
 unsafe_code = "deny"
 missing_docs = "deny"
 rust_2018_idioms = "deny"
@@ -40,8 +41,19 @@ todo = "deny"
 unimplemented = "deny"
 clone_on_ref_ptr = "deny"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
 [workspace.dependencies]
-inkwell = { git = "https://github.com/TheDan64/inkwell", rev = "c8234a0ee4171e946f94f6b3b5da0ea8d6ef5f3b", default-features = false, features = ["llvm23-1-force-dynamic", "target-x86", "target-aarch64"] }
+inkwell = { git = "https://github.com/TheDan64/inkwell", rev = "52c6aea637fcd912864929e1c5d80094bf45b065", default-features = false, features = ["llvm23-1-force-dynamic", "target-x86", "target-aarch64"] }
 salsa = "0.26.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"

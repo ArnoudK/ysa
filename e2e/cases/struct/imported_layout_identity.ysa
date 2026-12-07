@@ -1,4 +1,4 @@
-helper :: @import("./layout_identity_helper.ysa")
+helper :: @import("./_support/layout_identity_helper.ysa")
 
 Record :: struct { marker: u8, value: u64 }
 

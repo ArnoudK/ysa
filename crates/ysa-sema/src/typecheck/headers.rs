@@ -5,13 +5,10 @@ use super::{
 };
 
 fn classify_runtime_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
-    if proc_is_comptime {
+    if proc_is_comptime || ty.is_compile_time_only() {
         ParamMode::Comptime
     } else {
-        match ty {
-            Type::Type | Type::Abi | Type::Link | Type::LinkSet => ParamMode::Comptime,
-            _ => ParamMode::Runtime,
-        }
+        ParamMode::Runtime
     }
 }
 

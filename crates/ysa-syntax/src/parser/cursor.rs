@@ -1,10 +1,43 @@
 //! Parser token-cursor helpers and recovery routines.
 
-use crate::Parser;
 use crate::lexer::TokenKind;
+use crate::{Checkpoint, ExprSyntax, Parser};
 use ysa_diagnostics::{Diagnostic, Span};
 
 impl Parser<'_> {
+    pub(crate) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            index: self.index,
+            diagnostics_len: self.diagnostics.len(),
+            error_nodes: self.error_nodes,
+        }
+    }
+
+    pub(crate) fn rewind(&mut self, checkpoint: Checkpoint) {
+        self.index = checkpoint.index;
+        self.diagnostics.truncate(checkpoint.diagnostics_len);
+        self.error_nodes = checkpoint.error_nodes;
+    }
+
+    /// Whether a diagnostic was reported or an error node was built since `checkpoint`.
+    pub(crate) fn has_errors_since(&self, checkpoint: Checkpoint) -> bool {
+        self.diagnostics.len() != checkpoint.diagnostics_len
+            || self.error_nodes != checkpoint.error_nodes
+    }
+
+    /// Builds an error expression. The caller must already have reported the
+    /// error, or be consuming a lexer `Invalid` token whose error the lexer reported.
+    pub(crate) fn invalid_expr(&mut self, span: Span) -> ExprSyntax {
+        self.error_nodes += 1;
+        ExprSyntax::Invalid(span)
+    }
+
+    /// Builds an error expression covering `start` through the last consumed token.
+    pub(crate) fn invalid_expr_from(&mut self, start: usize) -> ExprSyntax {
+        let end = self.previous_span_end().max(start);
+        self.invalid_expr(Span::new(start, end))
+    }
+
     pub(crate) fn looks_like_binding(&self) -> bool {
         matches!(
             (self.current_kind(), self.peek_kind()),
@@ -253,27 +286,108 @@ impl Parser<'_> {
             .push(Diagnostic::parse_error(message, span));
     }
 
-    pub(crate) fn synchronize_item(&mut self) {
-        while !self.at(&TokenKind::Eof) {
-            if matches!(self.current_kind(), TokenKind::Ident)
-                && matches!(self.peek_kind(), Some(TokenKind::DoubleColon))
-            {
-                break;
-            }
-            self.bump();
+    /// After a node was kept with an error inside it, skips the rest of its
+    /// line so the leftover tokens do not parse as further nodes. The kept
+    /// node is complete up to the current token, so delimiter depth is counted
+    /// from there rather than from the node's start.
+    pub(crate) fn skip_rest_after_kept_error(
+        &mut self,
+        checkpoint: Checkpoint,
+        synchronize: fn(&mut Self, usize),
+    ) {
+        if self.has_errors_since(checkpoint) && !self.is_stmt_terminator() {
+            synchronize(self, self.index);
         }
     }
 
-    pub(crate) fn synchronize_stmt(&mut self) {
-        while !self.is_stmt_terminator() {
+    /// Whether the current token may close or separate an enclosing construct,
+    /// so expression recovery must leave it in place.
+    pub(crate) fn at_expr_recovery_boundary(&self) -> bool {
+        matches!(
+            self.current_kind(),
+            TokenKind::Newline
+                | TokenKind::Eof
+                | TokenKind::LBrace
+                | TokenKind::RBrace
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::Comma
+                | TokenKind::Colon
+                | TokenKind::DoubleColon
+                | TokenKind::ColonEqual
+                | TokenKind::Equal
+                | TokenKind::FatArrow
+                | TokenKind::Pipe
+                | TokenKind::DotDot
+                | TokenKind::DotDotLt
+                | TokenKind::DotDotEqual
+        )
+    }
+
+    pub(crate) fn synchronize_member(&mut self, start: usize) {
+        self.synchronize_delimiters(start, false);
+    }
+
+    pub(crate) fn synchronize_item(&mut self, start: usize) {
+        self.synchronize_delimiters(start, true);
+    }
+
+    pub(crate) fn synchronize_stmt(&mut self, start: usize) {
+        self.synchronize_delimiters(start, false);
+    }
+
+    fn synchronize_delimiters(&mut self, start: usize, item: bool) {
+        let mut depth = [0usize; 3];
+        for token in &self.tokens[start..self.index] {
+            update_depth(&mut depth, &token.kind);
+        }
+        while !self.at(&TokenKind::Eof) {
+            if depth == [0; 3] {
+                if !item && self.is_stmt_terminator() {
+                    break;
+                }
+                let line_start =
+                    self.index == 0 || self.tokens[self.index - 1].kind == TokenKind::Newline;
+                if item
+                    && line_start
+                    && self.index > start
+                    && (matches!(
+                        self.current_kind(),
+                        TokenKind::Pub | TokenKind::Test | TokenKind::Builtin
+                    ) || (self.at(&TokenKind::Ident)
+                        && self.peek_kind() == Some(&TokenKind::DoubleColon)))
+                {
+                    break;
+                }
+            }
+            update_depth(&mut depth, self.current_kind());
             self.bump();
         }
     }
 
     pub(crate) fn synchronize_brace(&mut self) {
-        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+        let mut depth = 0usize;
+        while !self.at(&TokenKind::Eof) {
+            match self.current_kind() {
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace if depth == 0 => break,
+                TokenKind::RBrace => depth -= 1,
+                _ => {}
+            }
             self.bump();
         }
+    }
+}
+
+fn update_depth(depth: &mut [usize; 3], kind: &TokenKind) {
+    match kind {
+        TokenKind::LBrace => depth[0] += 1,
+        TokenKind::LParen => depth[1] += 1,
+        TokenKind::LBracket => depth[2] += 1,
+        TokenKind::RBrace => depth[0] = depth[0].saturating_sub(1),
+        TokenKind::RParen => depth[1] = depth[1].saturating_sub(1),
+        TokenKind::RBracket => depth[2] = depth[2].saturating_sub(1),
+        _ => {}
     }
 }
 

@@ -1,7 +1,8 @@
 # Networking
 
-`std.net` provides synchronous Linux IPv4 TCP listeners and streams, UDP
-sockets, and timeout-based readiness checks.
+`std.net` provides synchronous IPv4 TCP listeners and streams, UDP sockets, and
+timeout-based readiness checks on every target in the
+[platform support matrix](../README.md#platform-support).
 Addresses are host-order `u32` values. `any_ipv4` and `loopback_ipv4` cover the
 common bind and local-connect cases. Ports are host-order `u16` values.
 
@@ -40,7 +41,7 @@ IO errors distinguish `address_in_use`, `connection_refused`, `connection_reset`
 and `in_progress`. Socket sends use Linux
 [`MSG_NOSIGNAL`](https://github.com/torvalds/linux/blob/master/include/linux/socket.h)
 so broken-pipe errors return to the caller without delivering SIGPIPE.
-The executable `e2e/cases/stdlib/net_typed_control_shared.ysa` example covers
+The executable `e2e/cases/stdlib/_support/net_typed_control_shared.ysa` example covers
 socket setup, nonblocking accept, failure cleanup, and typed errors in hosted
 and kernel-direct builds.
 

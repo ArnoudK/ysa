@@ -38,13 +38,13 @@ pub(super) fn eval_rvalue(
             let element_value = coerce_runtime_value(
                 eval_operand(module, operand, frame, state)?,
                 element,
-                module.source_path.clone(),
+                state.source_path(module, frame).map(str::to_owned),
                 Some(source.span),
             )?;
             let len = usize::try_from(*len).map_err(|error| {
                 RuntimeError::message(
                     error.to_string(),
-                    module.source_path.clone(),
+                    state.source_path(module, frame).map(str::to_owned),
                     Some(source.span),
                 )
             })?;
@@ -52,7 +52,7 @@ pub(super) fn eval_rvalue(
             values.try_reserve_exact(len).map_err(|error| {
                 RuntimeError::message(
                     error.to_string(),
-                    module.source_path.clone(),
+                    state.source_path(module, frame).map(str::to_owned),
                     Some(source.span),
                 )
             })?;
@@ -87,7 +87,7 @@ pub(super) fn eval_rvalue(
         // MIR runtime does not model; they are native-code only.
         Rvalue::VolatileLoad { .. } | Rvalue::VolatileStore { .. } => Err(RuntimeError::message(
             "@volatileLoad/@volatileStore cannot run in the MIR runtime; build natively instead",
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(value.source().span),
         )),
         Rvalue::Call { .. } | Rvalue::CallPtr { .. } | Rvalue::ProtocolCall { .. } => {
@@ -103,7 +103,7 @@ pub(super) fn eval_rvalue(
             else {
                 return Err(RuntimeError::message(
                     "closure environment did not evaluate to a pointer",
-                    module.source_path.clone(),
+                    state.source_path(module, frame).map(str::to_owned),
                     Some(value.source().span),
                 ));
             };
@@ -152,7 +152,7 @@ fn eval_scalar_rvalue(
             coerce_runtime_value(
                 value,
                 effective_ty,
-                module.source_path.clone(),
+                state.source_path(module, frame).map(str::to_owned),
                 Some(source.span),
             )
         }
@@ -166,7 +166,14 @@ fn eval_scalar_rvalue(
             let lhs = eval_operand(module, lhs, frame, state)?;
             let rhs = eval_operand(module, rhs, frame, state)?;
             let effective_ty = runtime_effective_type(ty, expected_ty);
-            eval_binary(module, source.span, effective_ty, *op, lhs, rhs)
+            eval_binary(
+                state.source_path(module, frame),
+                source.span,
+                effective_ty,
+                *op,
+                lhs,
+                rhs,
+            )
         }
         Rvalue::Compare {
             source,
@@ -177,7 +184,14 @@ fn eval_scalar_rvalue(
         } => {
             let lhs = eval_operand(module, lhs, frame, state)?;
             let rhs = eval_operand(module, rhs, frame, state)?;
-            eval_compare(module, source.span, ty, *op, lhs, rhs)
+            eval_compare(
+                state.source_path(module, frame),
+                source.span,
+                ty,
+                *op,
+                lhs,
+                rhs,
+            )
         }
         _ => Err(invalid_rvalue_category(module, value, "scalar")),
     }
@@ -213,7 +227,7 @@ fn eval_aggregate_rvalue(
             place,
             frame,
             state,
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         )?)),
         Rvalue::Cast {
@@ -224,13 +238,20 @@ fn eval_aggregate_rvalue(
             value,
         } => {
             let value = eval_operand(module, value, frame, state)?;
-            eval_cast(module, source.span, *kind, ty, source_ty, value)
+            eval_cast(
+                state.source_path(module, frame),
+                source.span,
+                *kind,
+                ty,
+                source_ty,
+                value,
+            )
         }
         Rvalue::Not { source, operand } => {
             let RuntimeValue::Bool(value) = eval_operand(module, operand, frame, state)? else {
                 return Err(RuntimeError::message(
                     "runtime logical `not` requires a bool operand",
-                    module.source_path.clone(),
+                    state.source_path(module, frame).map(str::to_owned),
                     Some(source.span),
                 ));
             };
@@ -258,7 +279,7 @@ fn eval_aggregate_struct_rvalue(
                     len,
                     fields.len()
                 ),
-                module.source_path.clone(),
+                state.source_path(module, frame).map(str::to_owned),
                 Some(source.span),
             ));
         }
@@ -268,7 +289,7 @@ fn eval_aggregate_struct_rvalue(
             values.push(coerce_runtime_value(
                 value,
                 element,
-                module.source_path.clone(),
+                state.source_path(module, frame).map(str::to_owned),
                 Some(source.span),
             )?);
         }
@@ -278,14 +299,14 @@ fn eval_aggregate_struct_rvalue(
     let Type::Aggregate(aggregate) = runtime_effective_type(ty, expected_ty) else {
         return Err(RuntimeError::message(
             "runtime aggregate rvalue requires a struct type",
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         ));
     };
     let shape = aggregate_shape(module, aggregate).ok_or_else(|| {
         RuntimeError::message(
             format!("runtime struct shape missing for `{}`", aggregate.name),
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         )
     })?;
@@ -300,7 +321,7 @@ fn eval_aggregate_struct_rvalue(
                 shape.field_types.len(),
                 fields.len()
             ),
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         ));
     }
@@ -310,7 +331,7 @@ fn eval_aggregate_struct_rvalue(
         values.push(coerce_runtime_value(
             value,
             field_ty,
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         )?);
     }
@@ -338,7 +359,7 @@ fn eval_union_literal(
                 "runtime union literal must carry exactly one member operand, found {}",
                 fields.len()
             ),
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         ));
     }
@@ -360,7 +381,7 @@ fn eval_union_literal(
         _ => {
             return Err(RuntimeError::message(
                 "runtime union member must be scalar plain data",
-                module.source_path.clone(),
+                state.source_path(module, frame).map(str::to_owned),
                 Some(source.span),
             ));
         }

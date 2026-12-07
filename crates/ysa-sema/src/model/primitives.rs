@@ -117,7 +117,7 @@ pub struct ModuleId(pub u32);
 /// Semantic container id representation.
 pub struct ContainerId(pub u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 /// Semantic decl id representation.
 pub struct DeclId(pub u32);
 
@@ -147,6 +147,23 @@ impl PartialEq for AggregateKey {
 }
 
 impl Eq for AggregateKey {}
+
+impl Ord for AggregateKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (&self.generated_identity, &other.generated_identity) {
+            (Some(left), Some(right)) => left.cmp(right),
+            (None, None) => (&self.module, self.decl_id).cmp(&(&other.module, other.decl_id)),
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+        }
+    }
+}
+
+impl PartialOrd for AggregateKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 impl Hash for AggregateKey {
     fn hash<H: Hasher>(&self, state: &mut H) {

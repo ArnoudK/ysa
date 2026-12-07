@@ -6,6 +6,8 @@ hash_set :: @import("../hash_set.ysa")
 
 hash_table :: @import("../hash_table.ysa")
 
+hash :: @import("../hash.ysa")
+
 iter :: @import("../iter.ysa")
 
 search :: @import("../search.ysa")
@@ -85,7 +87,7 @@ test "std hash collections update, deduplicate, collide, and grow" {
     map.put(byte_alloc.allocator(), 16, 99) catch |_| { @assert(false, "allocation failed") return }
     set.insert(byte_alloc.allocator(), 16) catch |_| { @assert(false, "allocation failed") return }
     @assert(map.len == 20)
-    @assert(set.len == 20)
+    @assert(set.len() == 20)
     map_has_sixteen :: map.contains(16)
     set_has_152 :: set.contains(152)
     @assert(map_has_sixteen)
@@ -143,4 +145,136 @@ test "std iter, search, sort, and hash table handle boundaries" {
     @assert(not occupied[0])
     @assert(not occupied[1])
     @assert(not occupied[2])
+    @assert(hash_table.next_slot(7, 8) == 0)
+    @assert(hash_table.probe_distance(6, 1, 8) == 3)
+    @assert(hash_table.max_load(8) == 6)
+}
+
+; Sends every key to one of four home slots so probe runs overlap and wrap.
+hash_four_homes :: proc(value: u64) u64 {
+    return value % 4
+}
+
+test "std.hash fnv1a_64 and mix64 have stable known vectors" {
+    empty_high :: hash.fnv1a_64("") bShr 32
+    a_high :: hash.fnv1a_64("a") bShr 32
+    hello :: hash.fnv1a_64("hello")
+    hello_high :: hello bShr 32
+    hello_low :: hello bAnd 4294967295
+    @assert(empty_high == 3421674724)
+    @assert(a_high == 2942557260)
+    @assert(hello_high == 2754664518)
+    @assert(hello_low == 2158673163)
+    @assert(hash.mix64(0) == 0)
+    mixed_equal :: hash.mix64(1) == hash.mix64(2)
+    @assert(not mixed_equal)
+}
+
+test "std.hash_map removes with backward shift and keeps colliding keys reachable" {
+    alloc :: mem.default_allocator()
+    map : mut hash_map.Map(u64, u64) = hash_map.Map(u64, u64).init(hash_four_homes, equal_u64)
+    defer { map.deinit(alloc) }
+    index : u64 = 0
+    while index < 200 {
+        map.put(alloc, index, index + 1000) catch |_| { @assert(false, "allocation failed") return }
+        index = index + 1
+    }
+    @assert(map.len == 200)
+    index = 0
+    while index < 200 {
+        match map.remove(index) {
+            Some(value) => { @assert(value == index + 1000) }
+            None => { @assert(false, "present key was not removed") }
+        }
+        index = index + 2
+    }
+    @assert(map.len == 100)
+    match map.remove(0) {
+        Some(_) => { @assert(false, "removed key was found twice") }
+        None => {}
+    }
+    index = 0
+    while index < 200 {
+        present :: map.contains(index)
+        odd :: index % 2 == 1
+        @assert(present == odd)
+        match map.get(index) {
+            Some(value) => { @assert(value == index + 1000) }
+            None => { @assert(index % 2 == 0) }
+        }
+        index = index + 1
+    }
+    match map.get_ptr(3) {
+        Some(value) => { value^ = 7 }
+        None => { @assert(false) }
+    }
+    match map.get(3) {
+        Some(value) => { @assert(value == 7) }
+        None => { @assert(false) }
+    }
+}
+
+test "std.hash_map clears, iterates, and keeps capacity" {
+    alloc :: mem.default_allocator()
+    map : mut hash_map.Map(u64, u64) = hash_map.Map(u64, u64).init(hash_u64, equal_u64)
+    defer { map.deinit(alloc) }
+    index : u64 = 1
+    while index <= 10 {
+        map.put(alloc, index, index * 3) catch |_| { @assert(false, "allocation failed") return }
+        index = index + 1
+    }
+    key_sum : u64 = 0
+    value_sum : u64 = 0
+    seen : u64 = 0
+    entries : mut hash_map.Entries(u64, u64) = map.iterator()
+    while entries.next() {
+        key_sum = key_sum + entries.key()
+        value_sum = value_sum + entries.value()
+        seen = seen + 1
+    }
+    @assert(seen == 10)
+    @assert(key_sum == 55)
+    @assert(value_sum == 165)
+    capacity :: map.occupied.len
+    map.clear()
+    @assert(map.len == 0)
+    @assert(map.occupied.len == capacity)
+    absent :: map.contains(4)
+    @assert(not absent)
+    empty : mut hash_map.Entries(u64, u64) = map.iterator()
+    has_entry :: empty.next()
+    @assert(not has_entry, "cleared map yielded an entry")
+    map.put(alloc, 4, 40) catch |_| { @assert(false, "allocation failed") return }
+    @assert(map.occupied.len == capacity)
+    @assert(map.len == 1)
+}
+
+test "std.hash_set removes, clears, and iterates members" {
+    alloc :: mem.default_allocator()
+    set : mut hash_set.Set(u64) = hash_set.Set(u64).init(hash_u64, equal_u64)
+    defer { set.deinit(alloc) }
+    index : u64 = 0
+    while index < 12 {
+        set.insert(alloc, index) catch |_| { @assert(false, "allocation failed") return }
+        index = index + 1
+    }
+    removed_three :: set.remove(3)
+    removed_again :: set.remove(3)
+    @assert(removed_three)
+    @assert(not removed_again)
+    @assert(set.len() == 11)
+    sum : u64 = 0
+    members : mut hash_set.Values(u64) = set.iterator()
+    keep_going : bool = true
+    while keep_going {
+        match members.next() {
+            Some(value) => { sum = sum + value }
+            None => { keep_going = false }
+        }
+    }
+    @assert(sum == 63)
+    set.clear()
+    @assert(set.len() == 0)
+    has_zero :: set.contains(0)
+    @assert(not has_zero)
 }

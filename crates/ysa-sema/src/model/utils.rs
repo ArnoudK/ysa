@@ -120,65 +120,137 @@ pub fn specialization_key_for_type(ty: &Type) -> String {
             element,
             zero_terminated,
             mutable,
-        } => format!(
-            "{}{}{}",
-            if *zero_terminated { "[:0]" } else { "[]" },
-            if *mutable { "mut " } else { "" },
-            specialization_key_for_type(element)
+        } => identity_parts(
+            "slice",
+            [
+                zero_terminated.to_string(),
+                mutable.to_string(),
+                specialization_key_for_type(element),
+            ],
         ),
         Type::UnknownArray {
             element,
             zero_terminated,
             mutable,
-        } => format!(
-            "{}{}{}",
-            if *zero_terminated { "[*:0]" } else { "[*]" },
-            if *mutable { "mut " } else { "" },
-            specialization_key_for_type(element)
+        } => identity_parts(
+            "many",
+            [
+                zero_terminated.to_string(),
+                mutable.to_string(),
+                specialization_key_for_type(element),
+            ],
         ),
-        Type::FixedArray { element, len } => {
-            format!("[{len}]{}", specialization_key_for_type(element))
-        }
-        Type::Pointer { pointee, mutable } => format!(
-            "^{}{}",
-            if *mutable { "mut " } else { "" },
-            specialization_key_for_type(pointee)
+        Type::FixedArray { element, len } => identity_parts(
+            "array",
+            [len.to_string(), specialization_key_for_type(element)],
         ),
-        Type::Option(inner) => format!("?{}", specialization_key_for_type(inner)),
-        Type::ErrorUnion { error, payload } => format!(
-            "{}!{}",
-            specialization_key_for_type(error),
-            specialization_key_for_type(payload)
+        Type::Pointer { pointee, mutable } => identity_parts(
+            "ptr",
+            [mutable.to_string(), specialization_key_for_type(pointee)],
         ),
-        Type::Atomic(inner) => format!("@atomic({})", specialization_key_for_type(inner)),
+        Type::Option(inner) => identity_parts("option", [specialization_key_for_type(inner)]),
+        Type::ErrorUnion { error, payload } => identity_parts(
+            "error",
+            [
+                specialization_key_for_type(error),
+                specialization_key_for_type(payload),
+            ],
+        ),
+        Type::Atomic(inner) => identity_parts("atomic", [specialization_key_for_type(inner)]),
         Type::Proc {
             params,
             return_type,
-            ..
-        } => {
-            let mut key = String::from("proc(");
-            for (index, param) in params.iter().enumerate() {
-                if index > 0 {
-                    key.push(',');
-                }
-                key.push_str(&param.name);
-                key.push(':');
-                key.push_str(&specialization_key_for_type(&param.ty));
-            }
-            key.push(')');
-            key.push_str(&specialization_key_for_type(return_type));
-            key
+        } => identity_parts(
+            "proc",
+            params
+                .iter()
+                .map(|param| specialization_key_for_type(&param.ty))
+                .chain(std::iter::once(specialization_key_for_type(return_type))),
+        ),
+        Type::Aggregate(aggregate) => {
+            identity_parts("aggregate", [aggregate_identity_key(aggregate)])
         }
-        Type::Aggregate(aggregate) => match &aggregate.module_key {
-            Some(module_key) => format!(
-                "aggregate({:?},decl:{},name:{})",
-                module_key, aggregate.decl_id.0, aggregate.name
-            ),
-            None => format!("aggregate(unresolved:{})", aggregate.name),
-        },
-        Type::Module(path) => format!("module({})", path.mangle()),
-        _ => ty.display(),
+        Type::DynamicProtocol(aggregate) => {
+            identity_parts("protocol", [aggregate_identity_key(aggregate)])
+        }
+        Type::Flags { aggregate, repr } => identity_parts(
+            "flags",
+            [
+                aggregate_identity_key(aggregate),
+                repr.storage_type().display(),
+            ],
+        ),
+        Type::Module(path) => identity_parts("module", [canonical_path_identity_key(path)]),
+        Type::Type
+        | Type::Abi
+        | Type::Link
+        | Type::LinkSet
+        | Type::MemoryOrder
+        | Type::Bool
+        | Type::I8
+        | Type::I16
+        | Type::I32
+        | Type::I64
+        | Type::U8
+        | Type::U16
+        | Type::U32
+        | Type::U64
+        | Type::USize
+        | Type::ISize
+        | Type::F32
+        | Type::F64
+        | Type::String
+        | Type::ConstInt
+        | Type::ConstFloat
+        | Type::Unit
+        | Type::Unknown => ty.display(),
     }
+}
+
+pub(crate) fn identity_parts(kind: &str, parts: impl IntoIterator<Item = String>) -> String {
+    use std::fmt::Write;
+    let mut key = format!("{kind}[");
+    for part in parts {
+        let _ = write!(key, "{}:{part}", part.len());
+    }
+    key.push(']');
+    key
+}
+
+pub(crate) fn canonical_path_identity_key(path: &crate::CanonicalPath) -> String {
+    identity_parts(
+        "path",
+        std::iter::once(module_identity_key(&path.module))
+            .chain(path.segments.iter().map(ToString::to_string))
+            .chain(std::iter::once(identity_parts(
+                "instantiation",
+                path.instantiation.iter().map(ToString::to_string),
+            ))),
+    )
+}
+
+fn module_identity_key(module: &crate::ModuleKey) -> String {
+    let (kind, name) = match module {
+        crate::ModuleKey::SourcePath(name) => ("source", name),
+        crate::ModuleKey::Builtin(name) => ("builtin", name),
+        crate::ModuleKey::Synthetic(name) => ("synthetic", name),
+    };
+    identity_parts(kind, [name.to_string()])
+}
+
+fn aggregate_identity_key(aggregate: &AggregateType) -> String {
+    if let Some(identity) = &aggregate.generated_identity {
+        return identity_parts("generated", [canonical_path_identity_key(identity)]);
+    }
+    if let Some(module) = &aggregate.module_key
+        && aggregate.decl_id != AggregateType::UNRESOLVED_DECL_ID
+    {
+        return identity_parts(
+            "decl",
+            [module_identity_key(module), aggregate.decl_id.0.to_string()],
+        );
+    }
+    identity_parts("unresolved", [aggregate.name.to_string()])
 }
 
 impl AbiKind {

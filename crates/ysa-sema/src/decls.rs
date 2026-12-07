@@ -283,13 +283,10 @@ fn push_container_member(
 }
 
 fn classify_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
-    if proc_is_comptime {
+    if proc_is_comptime || ty.is_compile_time_only() {
         ParamMode::Comptime
     } else {
-        match ty {
-            Type::Type | Type::Abi => ParamMode::Comptime,
-            _ => ParamMode::Runtime,
-        }
+        ParamMode::Runtime
     }
 }
 
@@ -736,17 +733,11 @@ impl DeclCollector<'_> {
 struct AggregateResolver {
     container_parents: ContainerParentsById,
     container_aggregates: ContainerAggregatesById,
-    protocols: ProtocolDeclsByName,
 }
 
 #[derive(Default)]
 struct ContainerAggregatesById {
     entries: Vec<HashMap<String, Type>>,
-}
-
-#[derive(Default)]
-struct ProtocolDeclsByName {
-    entries: HashMap<String, (ModuleKey, DeclId)>,
 }
 
 impl ContainerAggregatesById {
@@ -765,22 +756,11 @@ impl ContainerAggregatesById {
     }
 }
 
-impl ProtocolDeclsByName {
-    fn insert(&mut self, name: String, module_key: ModuleKey, decl_id: DeclId) {
-        self.entries.insert(name, (module_key, decl_id));
-    }
-
-    fn get(&self, name: &str) -> Option<&(ModuleKey, DeclId)> {
-        self.entries.get(name)
-    }
-}
-
 impl AggregateResolver {
     fn from_heads<'a>(heads: impl IntoIterator<Item = &'a DeclHead>) -> Self {
         let mut container_parents = ContainerParentsById::default();
         container_parents.insert(ContainerId(0), None);
         let mut container_aggregates = ContainerAggregatesById::default();
-        let mut protocols = ProtocolDeclsByName::default();
 
         for head in heads {
             match head {
@@ -807,11 +787,6 @@ impl AggregateResolver {
                 }
                 DeclHead::Protocol(item) => {
                     container_parents.insert(item.container_id, Some(item.parent_container_id));
-                    protocols.insert(
-                        item.name.to_string(),
-                        item.canonical_path.module.clone(),
-                        item.decl_id,
-                    );
                 }
                 DeclHead::Const(_) | DeclHead::Proc(_) => {}
             }
@@ -820,7 +795,6 @@ impl AggregateResolver {
         Self {
             container_parents,
             container_aggregates,
-            protocols,
         }
     }
 
@@ -850,7 +824,6 @@ fn normalize_decl_head(head: &mut DeclHead, resolver: &AggregateResolver) {
                 for param in &mut method.params {
                     normalize_type(&mut param.binding.ty, method.container_id, resolver);
                     param.mode = classify_param_mode(method.comptime, &param.binding.ty);
-                    normalize_protocol_constraints(&mut param.constraints, resolver);
                 }
                 normalize_type(&mut method.return_type, method.container_id, resolver);
             }
@@ -861,7 +834,6 @@ fn normalize_decl_head(head: &mut DeclHead, resolver: &AggregateResolver) {
             for param in &mut item.params {
                 normalize_type(&mut param.binding.ty, item.container_id, resolver);
                 param.mode = classify_param_mode(item.comptime, &param.binding.ty);
-                normalize_protocol_constraints(&mut param.constraints, resolver);
             }
             normalize_type(&mut item.return_type, item.container_id, resolver);
         }
@@ -907,24 +879,13 @@ fn protocol_constraints_from_type(
         .collect()
 }
 
-fn normalize_protocol_constraints(
-    constraints: &mut [ProtocolConstraint],
-    resolver: &AggregateResolver,
-) {
-    for constraint in constraints {
-        if let Some((module_key, decl_id)) = resolver.protocols.get(&constraint.protocol_name) {
-            constraint.protocol_module_key = Some(module_key.clone());
-            constraint.protocol_decl_id = Some(*decl_id);
-        }
-    }
-}
-
 fn normalize_type(ty: &mut Type, container_id: ContainerId, resolver: &AggregateResolver) {
     match ty {
         Type::Slice { element, .. }
         | Type::UnknownArray { element, .. }
         | Type::FixedArray { element, .. }
-        | Type::Option(element) => {
+        | Type::Option(element)
+        | Type::Atomic(element) => {
             normalize_type(Arc::make_mut(element), container_id, resolver);
         }
         Type::ErrorUnion { error, payload } => {

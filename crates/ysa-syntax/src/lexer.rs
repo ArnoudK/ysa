@@ -103,12 +103,14 @@ pub(crate) struct Token {
 pub(crate) struct LexResult {
     pub(crate) tokens: Vec<Token>,
     pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) comments: Vec<Span>,
 }
 
 pub(crate) struct Lexer<'a> {
     input: &'a str,
     pos: usize,
     diagnostics: Vec<Diagnostic>,
+    comments: Vec<Span>,
 }
 
 impl<'a> Lexer<'a> {
@@ -117,6 +119,7 @@ impl<'a> Lexer<'a> {
             input,
             pos: 0,
             diagnostics: Vec::new(),
+            comments: Vec::new(),
         }
     }
 
@@ -142,6 +145,7 @@ impl<'a> Lexer<'a> {
         LexResult {
             tokens,
             diagnostics: self.diagnostics,
+            comments: self.comments,
         }
     }
 
@@ -227,6 +231,16 @@ impl<'a> Lexer<'a> {
                     span: Span::new(start, self.pos),
                 };
             };
+            if !value.is_finite() {
+                self.diagnostics.push(Diagnostic::parse_error(
+                    "float literal is outside the finite f64 range",
+                    Some(Span::new(start, self.pos)),
+                ));
+                return Token {
+                    kind: TokenKind::Invalid,
+                    span: Span::new(start, self.pos),
+                };
+            }
             return Token {
                 kind: TokenKind::Float(value.to_bits()),
                 span: Span::new(start, self.pos),
@@ -269,6 +283,9 @@ impl<'a> Lexer<'a> {
         self.pos += 1;
         let mut escaped = false;
         while let Some(ch) = self.peek() {
+            if ch == '\n' || ch == '\r' {
+                break;
+            }
             self.pos += ch.len_utf8();
             if escaped {
                 escaped = false;
@@ -349,9 +366,11 @@ impl<'a> Lexer<'a> {
     }
 
     fn skip_comment(&mut self) {
+        let start = self.pos;
         self.pos += self.input[self.pos..]
             .find('\n')
             .unwrap_or(self.input.len() - self.pos);
+        self.comments.push(Span::new(start, self.pos));
     }
 
     fn invalid_character_token(&mut self) -> Token {

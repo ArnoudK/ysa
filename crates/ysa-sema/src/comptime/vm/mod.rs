@@ -45,6 +45,18 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
         }
     }
 
+    pub(super) fn failure(
+        &mut self,
+        module: &crate::ModuleKey,
+        span: crate::Span,
+        message: impl Into<String>,
+    ) -> VmExit {
+        self.diagnostics.push(
+            Diagnostic::compile_error(message, Some(span)).with_source_path(module.display()),
+        );
+        VmExit::Abort
+    }
+
     pub(in crate::comptime) fn execute_call(
         &mut self,
         call: &ComptimeCall<'a>,
@@ -90,67 +102,104 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 .iter()
                 .all(|param| param.mode == ParamMode::Comptime)
         {
+            self.failure(
+                &call.caller_module_key,
+                call.call_span,
+                format!(
+                    "compile-time procedure `{}` requires {} compile-time arguments; received {}",
+                    call.proc_head.name,
+                    call.proc_head.params.len(),
+                    call.args.len()
+                ),
+            );
             return None;
         }
 
         let body = call
             .lowered_body
             .get_or_init(|| lower_comptime_body(&call.proc_syntax.body))
-            .as_deref()?;
-
-        let mut frame = ComptimeFrame {
-            proc_head: call.proc_head.clone(),
-            scope_module: call.proc_head.canonical_path.module.clone(),
-            scope_container_id: call.proc_head.container_id,
-            locals: call
-                .proc_head
-                .params
-                .iter()
-                .zip(call.args.iter())
-                .map(|(param, arg)| (param.binding.name.clone(), arg.clone()))
-                .collect(),
-            local_type_syntaxes: call
-                .proc_head
-                .params
-                .iter()
-                .zip(call.arg_type_syntaxes.iter())
-                .filter_map(|(param, ty)| Some((param.binding.name.clone(), ty.clone()?)))
-                .collect(),
-            give_type: None,
-            loop_path: Vec::new(),
-            arg_displays: call.arg_displays.clone(),
-            call_span: call.call_span,
+            .as_deref();
+        let Some(body) = body else {
+            self.failure(&call.proc_head.canonical_path.module, call.proc_syntax.name_span, "procedure body contains an operation that is not supported during compile-time evaluation");
+            return None;
         };
+
+        let mut frame = ComptimeFrame::for_call(call);
         let mut effects = Vec::new();
         for (param, syntax) in call.proc_head.params.iter().zip(&call.proc_syntax.params) {
             let name = &param.binding.name;
-            let value = frame.locals.get(name)?.clone();
-            let ty = type_syntax_from_semantic_type(&param.binding.ty, syntax.name_span)?;
+            let Some(value) = frame.locals.get(name).cloned() else {
+                self.failure(
+                    &frame.scope_module,
+                    syntax.name_span,
+                    format!("compiler did not bind compile-time parameter `{name}`"),
+                );
+                return None;
+            };
+            let Some(ty) = type_syntax_from_semantic_type(&param.binding.ty, syntax.name_span)
+                .and_then(|ty| lower_comptime_type(&ty))
+            else {
+                self.failure(
+                    &frame.scope_module,
+                    syntax.name_span,
+                    format!(
+                        "unsupported compile-time parameter type `{}`",
+                        param.binding.ty.display()
+                    ),
+                );
+                return None;
+            };
             let ty = self
-                .lower_type_in_frame(&lower_comptime_type(&ty)?, &mut frame, &mut effects)
+                .lower_type_in_frame(&ty, &mut frame, &mut effects)
                 .ok()?;
             let value = self
                 .contextualize_comptime_value(value, &ty, &mut frame, &mut effects)
                 .ok()?;
             frame.locals.insert(name.clone(), value);
         }
-        let return_type = type_syntax_from_semantic_type(
+        let Some(return_type) = type_syntax_from_semantic_type(
             &call.proc_head.return_type,
             call.proc_head.source_name.span,
-        )?;
+        )
+        .and_then(|ty| lower_comptime_type(&ty)) else {
+            self.failure(
+                &frame.scope_module,
+                call.proc_head.source_name.span,
+                format!(
+                    "unsupported compile-time return type `{}`",
+                    call.proc_head.return_type.display()
+                ),
+            );
+            return None;
+        };
         frame.proc_head.return_type = self
-            .lower_type_in_frame(
-                &lower_comptime_type(&return_type)?,
-                &mut frame,
-                &mut effects,
-            )
+            .lower_type_in_frame(&return_type, &mut frame, &mut effects)
             .ok()?;
         let result = self.execute_block(body, &mut frame, &mut effects);
+        let value = self.proc_exit_value(result, &frame, call)?;
+        Some(ComptimeVmResult { value, effects })
+    }
 
+    /// Maps how a compile-time procedure body exited to its result value, reporting
+    /// exits that cannot leave a procedure.
+    fn proc_exit_value(
+        &mut self,
+        result: VmResult<()>,
+        frame: &ComptimeFrame,
+        call: &ComptimeCall<'a>,
+    ) -> Option<ComptimeValue> {
         let value = match result {
             Err(VmExit::Return(value)) => *value,
             Ok(()) if frame.proc_head.return_type == Type::Unit => ComptimeValue::Unit,
-            Ok(()) | Err(VmExit::Abort) => return None,
+            Err(VmExit::Abort) => return None,
+            Ok(()) => {
+                self.failure(
+                    &frame.scope_module,
+                    call.proc_head.source_name.span,
+                    "compile-time procedure reached the end without returning its result",
+                );
+                return None;
+            }
             Err(VmExit::Break { label, span } | VmExit::Continue { label, span }) => {
                 self.diagnostics.push(
                     Diagnostic::compile_error(
@@ -175,6 +224,36 @@ impl<'a, 'b> ComptimeVm<'a, 'b> {
                 return None;
             }
         };
-        Some(ComptimeVmResult { value, effects })
+        Some(value)
+    }
+}
+
+impl ComptimeFrame {
+    /// The frame for one call: parameters bound to the call's argument values.
+    fn for_call(call: &ComptimeCall<'_>) -> Self {
+        ComptimeFrame {
+            proc_head: call.proc_head.clone(),
+            scope_module: call.proc_head.canonical_path.module.clone(),
+            scope_container_id: call.proc_head.container_id,
+            locals: call
+                .proc_head
+                .params
+                .iter()
+                .zip(call.args.iter())
+                .map(|(param, arg)| (param.binding.name.clone(), arg.clone()))
+                .collect(),
+            local_type_syntaxes: call
+                .proc_head
+                .params
+                .iter()
+                .zip(call.arg_type_syntaxes.iter())
+                .filter_map(|(param, ty)| Some((param.binding.name.clone(), ty.clone()?)))
+                .collect(),
+            give_type: None,
+            loop_path: Vec::new(),
+            arg_displays: call.arg_displays.clone(),
+            arg_keys: call.arg_keys.clone(),
+            call_span: call.call_span,
+        }
     }
 }

@@ -124,7 +124,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             Terminator::Goto {
                 target: condition_block,
             },
-        );
+        )?;
         self.push_statement(
             condition_block,
             Statement::Assign {
@@ -165,7 +165,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 arms: vec![(Constant::Bool(true), body_block)],
                 otherwise: Some(join_block),
             },
-        );
+        )?;
         self.push_statement(
             body_block,
             Statement::Assign {
@@ -264,7 +264,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             Terminator::Goto {
                 target: condition_block,
             },
-        );
+        )?;
 
         let mut condition_current = condition_block;
         let discr =
@@ -279,7 +279,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 arms: vec![(Constant::Bool(true), body_block)],
                 otherwise: Some(join_block),
             },
-        );
+        )?;
 
         let mut body_locals = local_ids.clone();
         self.loop_targets.push(LoopTarget {
@@ -297,7 +297,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 Terminator::Goto {
                     target: condition_block,
                 },
-            );
+            )?;
         }
         Ok(join_block)
     }
@@ -423,7 +423,7 @@ impl<'a> FunctionLowerer<'a, '_> {
         statement: &'a ysa_sema::ForStmt,
         ty: &'a Type,
         state: &RangeUpdateState,
-    ) {
+    ) -> Result<(), MirLowerError> {
         if let Some(increment_block) = state.increment {
             self.push_statement(
                 state.update,
@@ -465,7 +465,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                     arms: vec![(Constant::Bool(true), increment_block)],
                     otherwise: Some(state.join),
                 },
-            );
+            )?;
         }
         let increment_target = state.increment.unwrap_or(state.update);
         self.push_statement(
@@ -497,7 +497,8 @@ impl<'a> FunctionLowerer<'a, '_> {
             Terminator::Goto {
                 target: state.condition,
             },
-        );
+        )?;
+        Ok(())
     }
     pub(super) fn lower_for_range(
         &mut self,
@@ -539,7 +540,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             Terminator::Goto {
                 target: condition_block,
             },
-        );
+        )?;
         self.push_statement(
             condition_block,
             Statement::Assign {
@@ -580,7 +581,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 arms: vec![(Constant::Bool(true), body_block)],
                 otherwise: Some(join_block),
             },
-        );
+        )?;
 
         let mut body_locals = local_ids.clone();
         body_locals.insert(binding_name, loop_local);
@@ -599,9 +600,9 @@ impl<'a> FunctionLowerer<'a, '_> {
                 Terminator::Goto {
                     target: update_block,
                 },
-            );
+            )?;
         }
-        self.lower_range_update(statement, ty, &update_state);
+        self.lower_range_update(statement, ty, &update_state)?;
         Ok(join_block)
     }
 
@@ -657,7 +658,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 Terminator::Goto {
                     target: update_block,
                 },
-            );
+            )?;
         }
         self.push_statement(
             update_block,
@@ -688,7 +689,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             Terminator::Goto {
                 target: condition_block,
             },
-        );
+        )?;
 
         Ok(join_block)
     }

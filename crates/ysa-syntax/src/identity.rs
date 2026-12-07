@@ -3,7 +3,7 @@
 use smallvec::SmallVec;
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 /// Semantic module key alternatives.
 pub enum ModuleKey {
     /// Represents the source path semantic form.
@@ -14,7 +14,7 @@ pub enum ModuleKey {
     Synthetic(Arc<str>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 /// Semantic canonical path representation.
 pub struct CanonicalPath {
     /// The `module` component of this semantic value.

@@ -1,7 +1,54 @@
 mem :: @import("./mem.ysa")
 table :: @import("./hash_table.ysa")
 
+; Iterates the entries of a map in slot order. `next()` advances to the next
+; entry and reports whether one exists; `key()` and `value()` read it.
+; Mutating the map while iterating invalidates the iterator.
+pub Entries :: comptime proc(K: type, V: type) type {
+    return struct {
+        slots: table.Slots,
+        keys: []K,
+        values: []V,
+        current: ?u64,
+
+        next :: proc(self: ^mut @This()) bool {
+            self^.current = self^.slots.next()
+            match self^.current {
+                Some(_) => { return true }
+                None => { return false }
+            }
+        }
+
+        key :: proc(self: @This()) K {
+            return self.keys[self.slot()]
+        }
+
+        value :: proc(self: @This()) V {
+            return self.values[self.slot()]
+        }
+
+        slot :: proc(self: @This()) u64 {
+            match self.current {
+                Some(index) => { return index }
+                None => {
+                    @assert(false, "map entry read before next() returned true")
+                    return 0
+                }
+            }
+        }
+    }
+}
+
+; Open-addressing hash map with linear probing and backward-shift deletion.
+; The hash is mixed with `std.hash.mix64` before masking, so identity hashes
+; still spread across the power-of-two capacity.
 pub Map :: comptime proc(K: type, V: type) type {
+    return MapCore(K, V, Entries(K, V))
+}
+
+; `I` is `Entries(K, V)`. It is a parameter because a generated struct can only
+; name the types it receives.
+MapCore :: comptime proc(K: type, V: type, I: type) type {
     return struct {
         len: u64,
         occupied: []mut bool,
@@ -10,7 +57,7 @@ pub Map :: comptime proc(K: type, V: type) type {
         hash: proc(key: K) u64,
         equal: proc(left: K, right: K) bool,
 
-        init :: proc(hash: proc(key: K) u64, equal: proc(left: K, right: K) bool) @This() {
+        pub init :: proc(hash: proc(key: K) u64, equal: proc(left: K, right: K) bool) @This() {
             return @This().{
                 len: 0,
                 occupied: @sliceFromPtr(@null([*]mut bool), 0),
@@ -22,22 +69,18 @@ pub Map :: comptime proc(K: type, V: type) type {
         }
 
         put :: proc(self: ^mut @This(), alloc: mem.Allocator, key: K, value: V) mem.Error!void {
-            match self^.occupied.len > 0 {
-                true => {
-                    existing :: table.find_slot(K, self^.occupied, self^.keys, self^.hash, self^.equal, key)
-                    match self^.occupied[existing] {
-                        true => { self^.values[existing] = value return }
-                        false => {}
-                    }
+            match self^.find(key) {
+                Some(index) => {
+                    self^.values[index] = value
+                    return
                 }
-                false => {}
+                None => {}
             }
-            threshold :: self^.occupied.len - self^.occupied.len / 4
-            match self^.len >= threshold {
+            match self^.len >= table.max_load(self^.occupied.len) {
                 true => { try self^.grow(alloc) }
                 false => {}
             }
-            index :: table.find_slot(K, self^.occupied, self^.keys, self^.hash, self^.equal, key)
+            index :: self^.empty_slot(key)
             self^.occupied[index] = true
             self^.keys[index] = key
             self^.values[index] = value
@@ -45,35 +88,119 @@ pub Map :: comptime proc(K: type, V: type) type {
             return
         }
 
-        get :: proc(self: ^mut @This(), key: K) ?V {
-            match self^.occupied.len == 0 {
+        get :: proc(self: @This(), key: K) ?V {
+            match self.find(key) {
+                Some(index) => { return Some(self.values[index]) }
+                None => { return None }
+            }
+        }
+
+        get_ptr :: proc(self: ^mut @This(), key: K) ?^mut V {
+            match self^.find(key) {
+                Some(index) => { return Some(^self^.values[index]) }
+                None => { return None }
+            }
+        }
+
+        contains :: proc(self: @This(), key: K) bool {
+            match self.find(key) {
+                Some(_) => { return true }
+                None => { return false }
+            }
+        }
+
+        ; Removes `key` and returns its value. Later entries of the same probe
+        ; run shift back into the hole, so no tombstones are left behind.
+        remove :: proc(self: ^mut @This(), key: K) ?V {
+            hole : u64 = 0
+            match self^.find(key) {
+                Some(index) => { hole = index }
+                None => { return None }
+            }
+            removed :: self^.values[hole]
+            capacity :: self^.occupied.len
+            hasher :: self^.hash
+            next : u64 = table.next_slot(hole, capacity)
+            while self^.occupied[next] {
+                home :: table.slot_for(hasher(self^.keys[next]), capacity)
+                match table.probe_distance(home, next, capacity) >= table.probe_distance(hole, next, capacity) {
+                    true => {
+                        self^.keys[hole] = self^.keys[next]
+                        self^.values[hole] = self^.values[next]
+                        hole = next
+                    }
+                    false => {}
+                }
+                next = table.next_slot(next, capacity)
+            }
+            self^.occupied[hole] = false
+            self^.len = self^.len - 1
+            return Some(removed)
+        }
+
+        ; Removes every entry and keeps the allocated capacity.
+        clear :: proc(self: ^mut @This()) void {
+            table.clear_occupied(self^.occupied)
+            self^.len = 0
+        }
+
+        iterator :: proc(self: @This()) I {
+            return I.{ slots: table.slots(self.occupied), keys: self.keys, values: self.values, current: None }
+        }
+
+        find :: proc(self: @This(), key: K) ?u64 {
+            capacity :: self.occupied.len
+            match capacity == 0 {
                 true => { return None }
                 false => {}
             }
-            index :: table.find_slot(K, self^.occupied, self^.keys, self^.hash, self^.equal, key)
-            match self^.occupied[index] {
-                true => { return Some(self^.values[index]) }
-                false => { return None }
+            hasher :: self.hash
+            equal :: self.equal
+            index : u64 = table.slot_for(hasher(key), capacity)
+            scanned : u64 = 0
+            while scanned < capacity {
+                match self.occupied[index] {
+                    false => { return None }
+                    true => {
+                        match equal(self.keys[index], key) {
+                            true => { return Some(index) }
+                            false => {}
+                        }
+                    }
+                }
+                index = table.next_slot(index, capacity)
+                scanned = scanned + 1
             }
+            @assert(false, "hash map has no empty slot; the load limit was violated")
+            return None
         }
 
-        contains :: proc(self: ^mut @This(), key: K) bool {
-            match self^.occupied.len == 0 {
-                true => { return false }
-                false => {}
+        empty_slot :: proc(self: @This(), key: K) u64 {
+            capacity :: self.occupied.len
+            hasher :: self.hash
+            index : u64 = table.slot_for(hasher(key), capacity)
+            scanned : u64 = 0
+            while scanned < capacity {
+                match self.occupied[index] {
+                    false => { return index }
+                    true => {}
+                }
+                index = table.next_slot(index, capacity)
+                scanned = scanned + 1
             }
-            index :: table.find_slot(K, self^.occupied, self^.keys, self^.hash, self^.equal, key)
-            return self^.occupied[index]
+            @assert(false, "hash map has no empty slot; the load limit was violated")
+            return index
         }
 
         grow :: proc(self: ^mut @This(), alloc: mem.Allocator) mem.Error!void {
-            match self^.occupied.len > 4611686018427387903 {
+            old_capacity :: self^.occupied.len
+            match old_capacity >= table.MAX_CAPACITY {
                 true => { return mem.Error.size_overflow }
                 false => {}
             }
-            capacity : u64 = self^.occupied.len * 2
+            capacity : u64 = old_capacity * 2
             match capacity == 0 {
-                true => { capacity = 8 }
+                true => { capacity = table.INITIAL_CAPACITY }
                 false => {}
             }
             new_occupied :: try alloc.alloc(bool, capacity)
@@ -81,13 +208,15 @@ pub Map :: comptime proc(K: type, V: type) type {
             new_keys :: try alloc.alloc(K, capacity)
             errdefer { alloc.free(K, new_keys) }
             new_values :: try alloc.alloc(V, capacity)
-            errdefer { alloc.free(V, new_values) }
-            old_len :: self^.len
+            hasher :: self^.hash
             index : u64 = 0
-            while index < self^.occupied.len {
+            while index < old_capacity {
                 match self^.occupied[index] {
                     true => {
-                        slot :: table.find_slot(K, new_occupied, new_keys, self^.hash, self^.equal, self^.keys[index])
+                        slot : u64 = table.slot_for(hasher(self^.keys[index]), capacity)
+                        while new_occupied[slot] {
+                            slot = table.next_slot(slot, capacity)
+                        }
                         new_occupied[slot] = true
                         new_keys[slot] = self^.keys[index]
                         new_values[slot] = self^.values[index]
@@ -96,8 +225,7 @@ pub Map :: comptime proc(K: type, V: type) type {
                 }
                 index = index + 1
             }
-            self^.deinit(alloc)
-            self^.len = old_len
+            self^.release(alloc)
             self^.occupied = new_occupied
             self^.keys = new_keys
             self^.values = new_values
@@ -105,6 +233,11 @@ pub Map :: comptime proc(K: type, V: type) type {
         }
 
         deinit :: proc(self: ^mut @This(), alloc: mem.Allocator) void {
+            self^.release(alloc)
+            self^.len = 0
+        }
+
+        release :: proc(self: ^mut @This(), alloc: mem.Allocator) void {
             match self^.occupied.len > 0 {
                 true => {
                     alloc.free(bool, self^.occupied)
@@ -113,7 +246,6 @@ pub Map :: comptime proc(K: type, V: type) type {
                 }
                 false => {}
             }
-            self^.len = 0
             self^.occupied = @sliceFromPtr(@null([*]mut bool), 0)
             self^.keys = @sliceFromPtr(@null([*]mut K), 0)
             self^.values = @sliceFromPtr(@null([*]mut V), 0)

@@ -93,7 +93,6 @@ fn extract_and_check_bundle(
     let launcher = bundle.join("bin/ysa");
     let output = Command::new(&launcher)
         .current_dir(&fixture)
-        .env_remove("YSA_STD_ROOT")
         .env_remove("LD_LIBRARY_PATH")
         .args(["check", "main.ysa"])
         .output()
@@ -107,7 +106,6 @@ fn extract_and_check_bundle(
 
     let output = Command::new(&launcher)
         .current_dir(&fixture)
-        .env_remove("YSA_STD_ROOT")
         .env_remove("LD_LIBRARY_PATH")
         .arg("lsp")
         .output()

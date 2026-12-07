@@ -9,7 +9,6 @@ use std::{
 
 use serde::Deserialize;
 
-#[derive(Deserialize)]
 struct ToolchainPin {
     rust: String,
     llvm: String,
@@ -24,7 +23,7 @@ struct ReleaseOptions {
 pub(super) fn run(args: Vec<String>) -> Result<(), String> {
     let options = parse_options(args)?;
     verify_native_host(&options.target)?;
-    let root = workspace_root()?;
+    let root = crate::support::repo_root()?;
     let pin = read_pin(&root)?;
     verify_toolchain(&pin)?;
     let bundle_name = format!("ysa-{}-{}", env!("CARGO_PKG_VERSION"), options.target);
@@ -89,16 +88,34 @@ fn parse_options(args: Vec<String>) -> Result<ReleaseOptions, String> {
     })
 }
 
-fn workspace_root() -> Result<PathBuf, String> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "xtask manifest has no workspace parent".to_string())
+#[derive(Deserialize)]
+struct ReleasePin {
+    llvm: String,
 }
 
+#[derive(Deserialize)]
+struct RustToolchainFile {
+    toolchain: RustToolchain,
+}
+
+#[derive(Deserialize)]
+struct RustToolchain {
+    channel: String,
+}
+
+/// Rust comes from `rust-toolchain.toml` (shared with development and CI);
+/// LLVM comes from `release/toolchain.toml`.
 fn read_pin(root: &Path) -> Result<ToolchainPin, String> {
-    let path = root.join("release/toolchain.toml");
-    let source = fs::read_to_string(&path)
+    let rust: RustToolchainFile = read_toml(&root.join("rust-toolchain.toml"))?;
+    let release: ReleasePin = read_toml(&root.join("release/toolchain.toml"))?;
+    Ok(ToolchainPin {
+        rust: rust.toolchain.channel,
+        llvm: release.llvm,
+    })
+}
+
+fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let source = fs::read_to_string(path)
         .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
     toml::from_str(&source).map_err(|error| format!("failed to parse {}: {error}", path.display()))
 }
@@ -189,7 +206,7 @@ fn assemble_bundle(
         .join(&options.rust_target)
         .join("release/ysa");
     fs::copy(&compiler, libexec.join("ysa")).map_err(display_io("copy", &compiler))?;
-    copy_llvm_library(&lib, &pin.llvm)?;
+    copy_llvm_library(&lib)?;
     copy_tree(&root.join("std"), &libexec.join("std"))?;
     copy_tree(&root.join("docs"), &share.join("docs"))?;
     write_launcher(&bin.join("ysa"))?;
@@ -205,7 +222,7 @@ fn assemble_bundle(
     Ok(())
 }
 
-fn copy_llvm_library(destination: &Path, _version: &str) -> Result<(), String> {
+fn copy_llvm_library(destination: &Path) -> Result<(), String> {
     let libdir = PathBuf::from(command_stdout("llvm-config", &["--libdir"])?);
     let names = command_stdout("llvm-config", &["--libnames"])?;
     let linked_name = names

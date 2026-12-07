@@ -1,9 +1,10 @@
 # YSA
 
-YSA is a compiled language for native Linux on x86_64 and AArch64.
+YSA is a compiled language for native Linux and Windows targets.
 The compiler includes an interpreter, an LLVM backend, an LSP server, and a formatter.
 
-YSA 0.1.0 is an alpha release. It supports Linux on x86_64 and AArch64.
+YSA 0.1.0 is an alpha release. [Platform support](#platform-support) lists the
+targets and how each one is tested.
 Source and ABI compatibility can change before 1.0. C FFI is the only boundary
 where safety depends on external code.
 
@@ -23,6 +24,25 @@ Read the [language overview](docs/language.md) and the
 [language reference](docs/reference.md) for the current language.
 Read [Getting Started](docs/getting-started.md) for the project workflow.
 The [VS Code extension](editors/vscode/) connects the editor to `ysa lsp`.
+
+## Platform support
+
+The compiler runs on Linux x86_64 and Linux AArch64 hosts. It cross-builds every
+native target. This table is the single list of supported targets.
+
+| Target | Status | Compiler host | How it is tested |
+| --- | --- | --- | --- |
+| `x86_64-linux` | Supported | Yes | Workspace tests, the e2e matrix, and the native runtime matrix run natively. |
+| `aarch64-linux` | Tested under emulation | Yes | Native e2e tests run under `qemu-aarch64`. Kernel-direct programs run under `qemu-system-aarch64` through `scripts/arm-qemu-test.sh`. |
+| `x86_64-windows` | Tested under emulation | No | The native runtime matrix and the `tests::windows` driver tests run under Wine with MinGW. Running the matrix on native Windows is a manual step. |
+
+`cargo run -p xtask -- test-all-platforms` runs the checks for all three targets.
+[Native runtime tests](docs/native-testing.md) describes the Wine and native
+Windows runs.
+
+Windows does not support POSIX signal masks or kernel-direct startup. It
+rejects ELF SONAMEs, ELF interpreters, weak exports, and export aliases.
+Release bundles exist only for the two Linux hosts.
 
 ## Develop
 

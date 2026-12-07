@@ -258,7 +258,7 @@ fn imported_factories_keep_their_origin_and_ignore_import_aliases() {
 #[test]
 fn imported_factory_parse_errors_keep_their_source_location() {
     let mut db = Database::new();
-    let imported = "pub Make :: comptime proc() type { return struct { value: i32, pub get :: proc() i32 { return 7 } } }";
+    let imported = "pub Make :: comptime proc() type { return struct { value: i32, comptime get :: proc() i32 { return 7 } } }";
     db.insert_source("src/broken.ysa", imported);
     let root = db.insert_source(
         "src/main.ysa",
@@ -271,10 +271,41 @@ fn imported_factory_parse_errors_keep_their_source_location() {
             ysa_diagnostics::DiagnosticKind::ParseError { .. }
         ) && diagnostic
             .span
-            .is_some_and(|span| &imported[span.start..span.end] == "pub")
+            .is_some_and(|span| &imported[span.start..span.end] == "comptime")
     });
     let Some(primary) = primary else {
         panic!("{diagnostics:?}");
     };
     assert_eq!(primary.source_path.as_deref(), Some("src/broken.ysa"));
+}
+
+#[test]
+fn forwarded_factories_distinguish_same_named_types_from_different_modules() {
+    let mut db = Database::new();
+    db.insert_source("src/left.ysa", "pub Foo :: struct { value: i32 }");
+    db.insert_source("src/right.ysa", "pub Foo :: struct { value: bool }");
+    db.insert_source(
+        "src/factory.ysa",
+        r"
+        pub Wrap :: comptime proc(T: type) type { return struct { value: T } }
+        pub Forward :: comptime proc(T: type) type { return Wrap(T) }
+    ",
+    );
+    let root = db.insert_source(
+        "src/main.ysa",
+        r#"
+        left :: @import("./left.ysa")
+        right :: @import("./right.ysa")
+        factory :: @import("./factory.ysa")
+        main :: proc() i32 {
+            number :: factory.Forward(left.Foo).{ value: left.Foo.{ value: 41 } }
+            flag :: factory.Forward(right.Foo).{ value: right.Foo.{ value: true } }
+            @assert(flag.value.value)
+            return number.value.value
+        }
+    "#,
+    );
+    let result = db.mir(root);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    assert!(result.value.is_some());
 }

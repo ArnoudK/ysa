@@ -44,11 +44,11 @@ fn rejects_top_level_non_proc_main_during_native_build() {
         },
     ) {
         Err(NativeBuildError::Diagnostics(diagnostics)) => {
-            assert!(
-                diagnostics
-                    .iter()
-                    .any(|diag| diag.message.contains("reserved for the program entry proc"))
-            );
+            assert!(diagnostics.iter().any(|diag| {
+                diag.diagnostic
+                    .message
+                    .contains("reserved for the program entry proc")
+            }));
         }
         other => panic!("expected reserved main diagnostics, got {other:?}"),
     }

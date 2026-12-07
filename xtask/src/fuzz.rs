@@ -1,4 +1,17 @@
-//! Deterministic front-end and malformed-MIR fuzz smoke commands.
+//! Deterministic front-end and malformed-MIR fuzz smoke commands, and front-end replay of the
+//! `cargo fuzz` regression corpus.
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+use crate::support::{command_output_with_timeout, repo_root};
+
+/// Per-input limit for corpus replay; corpus inputs are small, so hitting it means a hang.
+const DEFAULT_CORPUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) fn run_mir(args: Vec<String>) -> Result<(), String> {
     let (iterations, initial_seed) = parse_seeded_iterations(args, 10_000, 0x5953_4120_4d49_5221)?;
@@ -56,6 +69,92 @@ pub(super) fn run_front_end(args: Vec<String>) -> Result<(), String> {
         let _output = ysa_driver::compile_text(path, source).map_err(|error| error.to_string())?;
     }
     println!("front-end fuzz: {iterations} inputs passed with seed {initial_seed}");
+    Ok(())
+}
+
+/// Replays every file under `fuzz/corpus/` through the front end, one child process per input
+/// so a hang is killed at the timeout and a crash names its input.
+pub(super) fn run_corpus(args: Vec<String>) -> Result<(), String> {
+    let mut timeout = DEFAULT_CORPUS_TIMEOUT;
+    let mut iter = args.into_iter();
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--timeout-secs" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "missing value after `--timeout-secs`".to_string())?;
+                let seconds: u64 = value
+                    .parse()
+                    .map_err(|error| format!("invalid timeout `{value}`: {error}"))?;
+                if seconds == 0 {
+                    return Err("corpus timeout must be greater than zero".to_string());
+                }
+                timeout = Duration::from_secs(seconds);
+            }
+            other => return Err(format!("unknown fuzz-corpus option `{other}`")),
+        }
+    }
+    let corpus = repo_root()?.join("fuzz/corpus");
+    let mut inputs = Vec::new();
+    collect_files(&corpus, &mut inputs)?;
+    if inputs.is_empty() {
+        return Err(format!("no corpus inputs found under {}", corpus.display()));
+    }
+    inputs.sort();
+    let executable = env::current_exe()
+        .map_err(|error| format!("failed to locate the xtask executable: {error}"))?;
+    for input in &inputs {
+        let mut command = Command::new(&executable);
+        command.arg("fuzz-corpus-input").arg(input);
+        let output = command_output_with_timeout(&mut command, timeout)
+            .map_err(|error| format!("corpus input {} failed: {error}", input.display()))?;
+        if !output.status.success() {
+            return Err(format!(
+                "corpus input {} failed ({})\n{}{}",
+                input.display(),
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+    }
+    println!(
+        "fuzz corpus: {} input(s) replayed through the front end",
+        inputs.len()
+    );
+    Ok(())
+}
+
+/// Child half of [`run_corpus`]: compiles one corpus input. Non-UTF-8 inputs are reported and
+/// skipped because the `cargo fuzz` front-end targets ignore them too.
+pub(super) fn run_corpus_input(args: &[String]) -> Result<(), String> {
+    let [path] = args else {
+        return Err("fuzz-corpus-input requires exactly one input path".to_string());
+    };
+    let bytes = fs::read(path).map_err(|error| format!("failed to read {path}: {error}"))?;
+    let Ok(source) = String::from_utf8(bytes) else {
+        println!("skipped non-UTF-8 corpus input {path}");
+        return Ok(());
+    };
+    ysa_driver::compile_text(path.as_str(), source)
+        .map(|_| ())
+        .map_err(|error| format!("front end failed on {path}: {error}"))
+}
+
+fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries =
+        fs::read_dir(dir).map_err(|error| format!("failed to read {}: {error}", dir.display()))?;
+    for entry in entries {
+        let path = entry
+            .map_err(|error| format!("failed to read an entry of {}: {error}", dir.display()))?
+            .path();
+        if path.is_dir() {
+            collect_files(&path, files)?;
+        } else {
+            files.push(path);
+        }
+    }
     Ok(())
 }
 

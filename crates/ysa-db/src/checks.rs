@@ -43,12 +43,12 @@ impl Database {
         checks: BuildChecks,
         package: Option<String>,
     ) {
-        let source = self.lookup_source(source_id);
-        if source.check_package(self) != package {
-            source.set_check_package(self).to(package);
+        let input = self.lookup_source(source_id).input(self);
+        if input.check_package(self) != package {
+            input.set_check_package(self).to(package);
         }
-        if source.checks(self) != checks {
-            source.set_checks(self).to(checks);
+        if input.checks(self) != checks {
+            input.set_checks(self).to(checks);
         }
     }
 

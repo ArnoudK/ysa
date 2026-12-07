@@ -7,10 +7,7 @@ use std::{
 use ysa_syntax as syntax;
 
 use super::{ComptimeCall, ComptimeInstantiation, ComptimeVm, VmEffect};
-use crate::{
-    AggregateType, CanonicalPath, Diagnostic, InstantiationKey, ModuleKey, RegistrationRequest,
-    Type,
-};
+use crate::{AggregateType, CanonicalPath, Diagnostic, ModuleKey, RegistrationRequest, Type};
 
 pub(super) fn module_alias_const_syntax(
     name: &str,
@@ -157,8 +154,7 @@ pub(super) fn rewrite_exported_local_struct(
         }
     }
     vm.seen_instantiations.insert(
-        public_canonical_path.module.clone(),
-        InstantiationKey::new(public_name.to_string()),
+        public_canonical_path.clone(),
         ComptimeInstantiation {
             decl_id,
             container_id,

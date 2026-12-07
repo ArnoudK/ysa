@@ -1,4 +1,4 @@
-pub math :: @import("./math_qualified_error_union.ysa")
+pub math :: @import("./_support/math_qualified_error_union.ysa")
 
 pub run :: proc() math.ParseError!i32 {
     return math.parse()

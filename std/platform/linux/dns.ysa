@@ -1,7 +1,7 @@
 allocator_backend :: @import("./allocator.ysa").backend
 mem :: @import("../../mem.ysa")
 
-pub sys :: @import("./arch.ysa").sys
+sys :: @import("./arch.ysa").sys
 
 types :: @import("./types.ysa")
 event :: @import("./event.ysa")

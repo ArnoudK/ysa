@@ -4,7 +4,6 @@ use std::path::Path;
 
 use ysa_mir::MirAggregateKind;
 
-use inkwell::llvm_sys::debuginfo::LLVMDIBuilderInsertDeclareRecordBefore;
 use inkwell::{
     AddressSpace,
     debug_info::{
@@ -13,7 +12,7 @@ use inkwell::{
     module::FlagBehavior,
     module::Module,
     types::{AnyType, StructType},
-    values::{AsValueRef, InstructionValue, PointerValue},
+    values::{InstructionValue, PointerValue},
 };
 
 use super::{
@@ -69,7 +68,28 @@ pub(super) fn create_debug_info<'ctx>(
     })
 }
 
-pub(super) fn function_debug_line(function: &MirFunction, mir: &MirModule) -> u32 {
+pub(super) fn function_debug_file<'ctx>(
+    debug: &ModuleDebugInfo<'ctx>,
+    function: &MirFunction,
+) -> Result<inkwell::debug_info::DIFile<'ctx>, BackendError> {
+    let path = function
+        .source_path()
+        .ok_or_else(|| BackendError::InvalidMir("debug function has no source path".into()))?;
+    let path = Path::new(path);
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            BackendError::InvalidMir("debug function has an invalid source filename".into())
+        })?;
+    let directory = path
+        .parent()
+        .and_then(|directory| directory.to_str())
+        .unwrap_or(".");
+    Ok(debug.builder.create_file(filename, directory))
+}
+
+pub(super) fn function_debug_line(function: &MirFunction, _mir: &MirModule) -> u32 {
     for block in &function.blocks {
         if let Some(statement) = block.statements.first() {
             let span = match statement {
@@ -77,7 +97,7 @@ pub(super) fn function_debug_line(function: &MirFunction, mir: &MirModule) -> u3
                 | Statement::Eval { source, .. }
                 | Statement::Asm { source, .. } => source.span,
             };
-            return mir.line_col(span.start).0.max(1);
+            return function.line_col(span.start).0.max(1);
         }
         if let Terminator::Return {
             source: Some(source),
@@ -85,7 +105,7 @@ pub(super) fn function_debug_line(function: &MirFunction, mir: &MirModule) -> u3
         }
         | Terminator::Switch { source, .. } = &block.terminator
         {
-            return mir.line_col(source.span.start).0.max(1);
+            return function.line_col(source.span.start).0.max(1);
         }
     }
     1
@@ -98,21 +118,13 @@ pub(super) fn insert_debug_declare<'ctx>(
     location: inkwell::debug_info::DILocation<'ctx>,
     instruction: InstructionValue<'ctx>,
 ) {
-    let expression = debug.builder.create_expression(vec![]);
-    // SAFETY: LLVM 21 returns debug records from declare insertion, but Inkwell's wrapper
-    // still tries to reinterpret that result as an InstructionValue and panics. We call the
-    // raw LLVM C API directly and intentionally ignore the returned debug record because we
-    // only need the side effect of attaching the declaration to the instruction stream.
-    unsafe {
-        LLVMDIBuilderInsertDeclareRecordBefore(
-            debug.builder.as_mut_ptr(),
-            storage.as_value_ref(),
-            variable.as_mut_ptr(),
-            expression.as_mut_ptr(),
-            location.as_mut_ptr(),
-            instruction.as_value_ref(),
-        );
-    }
+    debug.builder.insert_declare_before_instruction(
+        storage,
+        Some(variable),
+        None,
+        location,
+        instruction,
+    );
 }
 
 pub(super) fn debug_type_for<'ctx>(
@@ -578,7 +590,7 @@ pub(super) fn debug_subroutine_type<'ctx>(
         parameter_types.push(debug_type_for(module, &local.ty)?);
     }
     Ok(debug.builder.create_subroutine_type(
-        debug.file,
+        function_debug_file(debug, function)?,
         return_type,
         &parameter_types,
         DIFlags::PUBLIC,
@@ -587,19 +599,20 @@ pub(super) fn debug_subroutine_type<'ctx>(
 
 pub(super) fn lexical_scope_for_span<'ctx>(
     module: &ModuleLowerer<'ctx, '_, '_>,
+    function: &MirFunction,
     debug_scope: DISubprogram<'ctx>,
     lexical_blocks: &RefCell<HashMap<(u32, u32), DILexicalBlock<'ctx>>>,
     span: ysa_diagnostics::Span,
 ) -> Option<inkwell::debug_info::DIScope<'ctx>> {
     let debug = module.debug.as_ref()?;
-    let (line, column) = module.mir.line_col(span.start);
+    let (line, column) = function.line_col(span.start);
     let key = (line.max(1), column.max(1));
     if let Some(scope) = lexical_blocks.borrow().get(&key).copied() {
         return Some(scope.as_debug_info_scope());
     }
     let scope = debug.builder.create_lexical_block(
         debug_scope.as_debug_info_scope(),
-        debug.file,
+        function_debug_file(debug, function).ok()?,
         key.0,
         key.1,
     );

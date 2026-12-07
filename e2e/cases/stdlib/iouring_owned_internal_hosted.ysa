@@ -1,4 +1,4 @@
-shared :: @import("./iouring_owned_internal_shared.ysa")
+shared :: @import("./_support/iouring_owned_internal_shared.ysa")
 
 pub main :: proc() i32 {
     return shared.run()

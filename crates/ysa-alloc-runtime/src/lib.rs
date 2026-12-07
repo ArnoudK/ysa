@@ -30,7 +30,6 @@ struct GcRuntime {
     next_thread_id: AtomicUsize,
     allocations: Mutex<HashMap<usize, AllocationRecord>>,
     live_ranges: Mutex<BTreeMap<usize, usize>>,
-    threads: Mutex<HashMap<usize, ThreadRecord>>,
     spawned_threads: Mutex<HashMap<u64, JoinHandle<()>>>,
     collection_lock: Mutex<()>,
     ffi_exclusion: Mutex<FfiExclusionState>,
@@ -54,7 +53,6 @@ impl Default for GcRuntime {
             next_thread_id: AtomicUsize::new(0),
             allocations: Mutex::new(HashMap::new()),
             live_ranges: Mutex::new(BTreeMap::new()),
-            threads: Mutex::new(HashMap::new()),
             spawned_threads: Mutex::new(HashMap::new()),
             collection_lock: Mutex::new(()),
             ffi_exclusion: Mutex::new(FfiExclusionState::default()),
@@ -131,11 +129,13 @@ struct ThreadRecord {
     roots: Vec<usize>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct SafepointState {
     requested_epoch: usize,
-    parked_threads: usize,
     collector_active: bool,
+    // Registration and safepoint transitions share this lock. A collector must
+    // observe every currently registered thread before deciding it can proceed.
+    threads: HashMap<usize, ThreadRecord>,
 }
 
 #[derive(Default)]
@@ -558,23 +558,24 @@ fn with_allocations_mut<R>(
     f(&mut guard)
 }
 
+fn lock_safepoint(runtime: &GcRuntime) -> std::sync::MutexGuard<'_, SafepointState> {
+    runtime
+        .safepoint
+        .lock()
+        .unwrap_or_else(|_| panic!("GC safepoint lock poisoned"))
+}
+
 fn with_threads<R>(runtime: &GcRuntime, f: impl FnOnce(&HashMap<usize, ThreadRecord>) -> R) -> R {
-    let guard = match runtime.threads.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    f(&guard)
+    let guard = lock_safepoint(runtime);
+    f(&guard.threads)
 }
 
 fn with_threads_mut<R>(
     runtime: &GcRuntime,
     f: impl FnOnce(&mut HashMap<usize, ThreadRecord>) -> R,
 ) -> R {
-    let mut guard = match runtime.threads.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    f(&mut guard)
+    let mut guard = lock_safepoint(runtime);
+    f(&mut guard.threads)
 }
 
 fn current_thread() -> Option<RegisteredThread> {
@@ -602,18 +603,12 @@ fn registered_thread_count(runtime: &GcRuntime) -> usize {
 
 #[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 fn current_safepoint_epoch(runtime: &GcRuntime) -> usize {
-    let guard = match runtime.safepoint.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let guard = lock_safepoint(runtime);
     guard.requested_epoch
 }
 
 fn active_safepoint_epoch(runtime: &GcRuntime) -> Option<usize> {
-    let guard = match runtime.safepoint.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let guard = lock_safepoint(runtime);
     guard.collector_active.then_some(guard.requested_epoch)
 }
 
@@ -663,7 +658,17 @@ fn maybe_trigger_background_collection(runtime: &GcRuntime, allocated_size: usiz
 
 fn start_background_worker(runtime: &Arc<GcRuntime>) {
     let worker_runtime = Arc::clone(runtime);
-    let handle = thread::spawn(move || background_worker_loop(&worker_runtime));
+    let handle = thread::spawn(move || {
+        // A failed collector may leave mutators parked and heap metadata incomplete.
+        // Continuing after unwinding this worker would hang or use a corrupt heap.
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            background_worker_loop(&worker_runtime);
+        }))
+        .is_err()
+        {
+            std::process::abort();
+        }
+    });
     let mut worker = match runtime.background_worker.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -723,44 +728,31 @@ fn background_worker_loop(runtime: &GcRuntime) {
 }
 
 fn request_safepoint(runtime: &GcRuntime) -> usize {
-    let epoch = {
-        let mut state = match runtime.safepoint.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+    let mut state = lock_safepoint(runtime);
+    assert!(
+        !state.collector_active,
+        "ysa GC runtime does not support nested collections"
+    );
+    state.collector_active = true;
+    state.requested_epoch = state
+        .requested_epoch
+        .checked_add(1)
+        .unwrap_or_else(|| panic!("GC safepoint epoch exhausted"));
+    let epoch = state.requested_epoch;
+    for record in state.threads.values_mut() {
         assert!(
-            !state.collector_active,
-            "ysa GC runtime does not support nested collections"
+            !record.parked,
+            "GC thread remained parked after the previous safepoint"
         );
-        state.collector_active = true;
-        state.requested_epoch = state.requested_epoch.saturating_add(1);
-        state.requested_epoch
-    };
-    let mut newly_parked = 0usize;
-    with_threads_mut(runtime, |threads| {
-        for record in threads.values_mut() {
+        if record.exited {
             assert!(
-                !record.parked || record.local_epoch == epoch,
-                "GC thread remained parked at epoch {} after safepoint {}",
-                record.local_epoch,
-                epoch.saturating_sub(1),
+                record.context.is_some(),
+                "exited GC thread is missing its frozen root context"
             );
-            if record.exited && !record.parked {
-                assert!(
-                    record.context.is_some(),
-                    "exited GC thread is missing its frozen root context"
-                );
-                record.parked = true;
-                record.local_epoch = epoch;
-                newly_parked = newly_parked.saturating_add(1);
-            }
+            record.parked = true;
+            record.local_epoch = epoch;
         }
-    });
-    let mut state = match runtime.safepoint.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    state.parked_threads = state.parked_threads.saturating_add(newly_parked);
+    }
     runtime.safepoint_cv.notify_all();
     epoch
 }
@@ -771,81 +763,45 @@ fn await_all_threads_parked(
     requesting_thread: usize,
     context: SafepointContext,
 ) {
-    let thread_count = registered_thread_count(runtime);
-    if thread_count == 0 {
-        return;
-    }
-
-    let mut parked_self = false;
-    with_threads_mut(runtime, |threads| {
-        let Some(record) = threads.get_mut(&requesting_thread) else {
-            panic!("ysa GC runtime collect requested by an unregistered thread");
-        };
-        if record.parked {
-            record.context = Some(context);
-        } else {
-            record.parked = true;
-            record.local_epoch = epoch;
-            record.context = Some(context);
-            parked_self = true;
-        }
-    });
-
-    let mut state = match runtime.safepoint.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    if parked_self {
-        state.parked_threads = state.parked_threads.saturating_add(1);
-    }
+    let mut state = lock_safepoint(runtime);
+    let record = state
+        .threads
+        .get_mut(&requesting_thread)
+        .unwrap_or_else(|| panic!("ysa GC runtime collect requested by an unregistered thread"));
+    record.parked = true;
+    record.local_epoch = epoch;
+    record.context = Some(context);
     runtime.safepoint_cv.notify_all();
-
-    while state.parked_threads < thread_count {
-        state = match runtime.safepoint_cv.wait(state) {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+    while state.threads.values().any(|record| !record.parked) {
+        state = runtime
+            .safepoint_cv
+            .wait(state)
+            .unwrap_or_else(|_| panic!("GC safepoint lock poisoned"));
     }
 }
 
 fn await_all_threads_parked_by_background(runtime: &GcRuntime) -> bool {
-    let thread_count = registered_thread_count(runtime);
-    if thread_count == 0 {
-        return true;
-    }
-
-    let mut state = match runtime.safepoint.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    while state.parked_threads < thread_count {
+    let mut state = lock_safepoint(runtime);
+    while state.threads.values().any(|record| !record.parked) {
         if runtime.background_shutdown.load(Ordering::Acquire) {
             return false;
         }
-        state = match runtime.safepoint_cv.wait(state) {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        state = runtime
+            .safepoint_cv
+            .wait(state)
+            .unwrap_or_else(|_| panic!("GC safepoint lock poisoned"));
     }
     true
 }
 
 fn release_safepoint(runtime: &GcRuntime, epoch: usize) {
-    let mut state = match runtime.safepoint.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    with_threads_mut(runtime, |threads| {
-        for record in threads.values_mut() {
-            if record.local_epoch == epoch {
-                record.parked = false;
-                // A native-boundary poll may rendezvous with this collection before its
-                // immediately following managed-exit hook runs. Retain that exact captured
-                // context so the exit can publish it after the collector releases the thread.
-            }
+    let mut state = lock_safepoint(runtime);
+    for record in state.threads.values_mut() {
+        if record.local_epoch == epoch {
+            record.parked = false;
+            // Retain the exact roots until a following managed-exit hook can publish them.
         }
-    });
-    state.parked_threads = 0;
+    }
     state.collector_active = false;
     runtime.safepoint_cv.notify_all();
 }
@@ -877,11 +833,6 @@ fn collect_concurrently(
     let Some(_permission) = acquire_collection_permission(runtime) else {
         return 0;
     };
-    let mark_state = Arc::new(CollectorMarkState::new(with_allocations(
-        runtime,
-        Clone::clone,
-    )));
-
     let initial_epoch = request_safepoint(runtime);
     let rendezvous_complete = match requesting_thread {
         Some((thread_id, context)) => {
@@ -894,6 +845,12 @@ fn collect_concurrently(
         release_safepoint(runtime, initial_epoch);
         return 0;
     }
+    // Freeze allocation metadata only after every managed thread has rendezvoused.
+    // The FFI exclusion guard keeps allocation shims out until this cycle ends.
+    let mark_state = Arc::new(CollectorMarkState::new(with_allocations(
+        runtime,
+        Clone::clone,
+    )));
     publish_active_mark(runtime, Arc::clone(&mark_state));
     collect_parked_roots(runtime, &mark_state);
     release_safepoint(runtime, initial_epoch);

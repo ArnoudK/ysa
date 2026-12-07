@@ -18,7 +18,9 @@ fn windows_configuration_selects_mingw_and_wine() {
     "#,
     )
     .required();
-    let defaults = build_defaults_for_input(directory.to_str().required()).required();
+    let defaults =
+        build_defaults_for_input(&BuildInput::resolve(directory.to_str().required()).required())
+            .required();
     assert_eq!(defaults.target, Target::WINDOWS_X86_64);
     assert_eq!(defaults.profile, BuildProfile::Release);
     let project = resolve_project(&directory).required();
@@ -155,9 +157,9 @@ fn windows_rejects_elf_interpreter_configuration() {
     match resolve_project(&directory) {
         Err(NativeBuildError::Diagnostics(diagnostics)) => {
             assert!(diagnostics.iter().any(|diagnostic| {
-                diagnostic.message.contains("ELF dynamic linker")
-                    && diagnostic.span.is_some()
-                    && diagnostic.source_path.as_deref() == path.to_str()
+                diagnostic.diagnostic.message.contains("ELF dynamic linker")
+                    && diagnostic.diagnostic.span.is_some()
+                    && diagnostic.diagnostic.source_path.as_deref() == path.to_str()
             }));
         }
         other => panic!("expected a located configuration error, got {other:?}"),

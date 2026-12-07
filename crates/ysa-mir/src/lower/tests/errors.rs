@@ -125,3 +125,63 @@ fn lower_to_mir_preserves_source_path_and_binary_span() {
     };
     assert_eq!(source.span, expr.span);
 }
+
+#[test]
+fn rejects_unknown_runtime_values_instead_of_erasing_statements() {
+    let parsed = parse("main :: proc() i32 { value := 1 return value }");
+    let module = analyze(&parsed.module).module;
+    for nested in [false, true] {
+        let mut module = module.clone();
+        let Some(Decl::Proc(proc)) = module
+            .decls
+            .iter_mut()
+            .find(|decl| matches!(decl, Decl::Proc(_)))
+        else {
+            panic!("missing proc");
+        };
+        let Stmt::Bind { binding, value, .. } = &mut Arc::make_mut(proc).body.statements[0] else {
+            panic!("missing binding");
+        };
+        binding.ty = if nested {
+            ysa_sema::Type::FixedArray {
+                element: Arc::new(ysa_sema::Type::Unknown),
+                len: 1,
+            }
+        } else {
+            ysa_sema::Type::Unknown
+        };
+        value.ty = binding.ty.clone();
+        let error = lower_to_mir(&module).required_error();
+        assert!(error.message.contains("cannot be lowered"), "{error}");
+        assert!(error.span.is_some());
+    }
+}
+
+#[test]
+fn reports_missing_give_target_in_the_imported_procedure_file() {
+    let parsed = parse("main :: proc() i32 { return 1 }");
+    let mut module = analyze(&parsed.module).module;
+    let Some(Decl::Proc(proc)) = module
+        .decls
+        .iter_mut()
+        .find(|decl| matches!(decl, Decl::Proc(_)))
+    else {
+        panic!("missing proc");
+    };
+    let proc = Arc::make_mut(proc);
+    proc.canonical_path.module = ysa_sema::ModuleKey::SourcePath("imported.ysa".into());
+    let Stmt::Return {
+        value: Some(value), ..
+    } = proc.body.statements.remove(0)
+    else {
+        panic!("missing return");
+    };
+    proc.body.statements.push(Stmt::Give {
+        span: value.span,
+        value,
+    });
+    let error = lower_to_mir(&module).required_error();
+    assert_eq!(error.source_path.as_deref(), Some("imported.ysa"));
+    assert!(error.message.contains("give has no enclosing"));
+    assert!(error.span.is_some());
+}

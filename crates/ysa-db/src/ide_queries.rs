@@ -284,9 +284,10 @@ impl Database {
                 reference.span.start <= byte_offset && byte_offset < reference.span.end
             })
         {
-            return Some(
-                self.definition_location(current_module.clone(), reference.definition_span),
-            );
+            return Some(self.definition_location(
+                reference.definition_module.clone(),
+                reference.definition_span,
+            ));
         }
         for (index, decl) in typed.module.decls.iter().enumerate() {
             if matches!(decl, Decl::Proc(_)) {
@@ -326,9 +327,10 @@ impl Database {
                 .filter(|reference| reference.span.end <= byte_offset)
                 .max_by_key(|reference| reference.span.start)
         {
-            return Some(
-                self.definition_location(current_module.clone(), reference.definition_span),
-            );
+            return Some(self.definition_location(
+                reference.definition_module.clone(),
+                reference.definition_span,
+            ));
         }
         None
     }

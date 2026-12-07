@@ -49,7 +49,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             Terminator::Unreachable {
                 source: SourceInfo { span },
             },
-        );
+        )?;
         let mut next = Some(unmatched);
         for arm in arms.iter().rev() {
             let arm_block = self.try_alloc_block(Some(span))?;
@@ -59,7 +59,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 self.lower_block_with_give(&arm.block, arm_block, &mut arm_locals, give_target)?;
             if !self.is_terminated(arm_end) {
                 let join_block = self.ensure_join_block(&mut join, span)?;
-                self.set_terminator(arm_end, Terminator::Goto { target: join_block });
+                self.set_terminator(arm_end, Terminator::Goto { target: join_block })?;
             }
             let matched = if let Some(guard) = &arm.guard {
                 let guard_entry = self.try_alloc_block(Some(guard.span))?;
@@ -73,7 +73,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                         arms: vec![(Constant::Bool(true), arm_block)],
                         otherwise: next,
                     },
-                );
+                )?;
                 guard_entry
             } else {
                 arm_block
@@ -90,7 +90,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             )?);
         }
         if let Some(entry) = next {
-            self.set_terminator(current, Terminator::Goto { target: entry });
+            self.set_terminator(current, Terminator::Goto { target: entry })?;
         }
         Ok(join.unwrap_or(current))
     }
@@ -155,7 +155,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                     Terminator::Goto {
                         target: targets.matched,
                     },
-                );
+                )?;
                 Ok(entry)
             }
             MatchPattern::Binding(binding) => {
@@ -281,7 +281,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             Terminator::Goto {
                 target: targets.matched,
             },
-        );
+        )?;
         Ok(entry)
     }
 
@@ -382,7 +382,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 arms: vec![(constant, matched)],
                 otherwise,
             },
-        );
+        )?;
         Ok(entry)
     }
 
@@ -432,7 +432,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 arms: vec![(Constant::Bool(true), upper_test)],
                 otherwise,
             },
-        );
+        )?;
 
         self.push_statement(
             upper_test,
@@ -460,7 +460,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 arms: vec![(Constant::Bool(true), matched)],
                 otherwise,
             },
-        );
+        )?;
         Ok(lower_test)
     }
 }

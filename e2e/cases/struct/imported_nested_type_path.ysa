@@ -1,4 +1,4 @@
-pub math :: @import("./math_nested_type_path.ysa")
+pub math :: @import("./_support/math_nested_type_path.ysa")
 
 pub sum_node :: proc(node: math.List.Node) i32 {
     return node.value

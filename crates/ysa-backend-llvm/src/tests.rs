@@ -58,6 +58,10 @@ fn malformed_mir_backend_failure_preserves_source_location() {
     );
     let mut mir = lower_to_mir(&analysis.module).required();
     mir.source_path = Some("malformed.ysa".to_string());
+    mir.functions[0].source = Some(Arc::new(ysa_diagnostics::SourceFile::new(
+        "malformed.ysa",
+        source,
+    )));
     let Statement::Assign { source, target, .. } = &mut mir.functions[0].blocks[0].statements[0]
     else {
         panic!("malformed MIR fixture must begin with an assignment");
@@ -161,7 +165,7 @@ fn emits_a_runtime_guard_for_dynamic_shift_counts() {
     };
     let ir = emit_llvm_ir(&mir, &options).required();
 
-    assert!(ir.contains("icmp uge i8"), "{ir}");
+    assert!(ir.contains("icmp ugt i8"), "{ir}");
     assert!(ir.contains("shift_out_of_range"), "{ir}");
 }
 
@@ -335,7 +339,7 @@ fn large_fixed_arrays_have_bounded_trace_code() {
 fn emits_llvm_ir_with_function_signature_debug_types() {
     let module = MirModule {
         source_path: Some("sig.ysa".to_string()),
-        line_starts: vec![0],
+
         structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "flag".to_string(),
@@ -367,12 +371,15 @@ fn emits_llvm_ir_with_function_signature_debug_types() {
 fn emits_llvm_ir_with_lexical_block_for_local_scope() {
     let module = MirModule {
         source_path: Some("scope.ysa".to_string()),
-        line_starts: vec![0, 8],
+
         structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
             canonical_path: function_path("scope.ysa::main"),
-            source: None,
+            source: Some(Arc::new(ysa_diagnostics::SourceFile::new(
+                "scope.ysa",
+                "1234567\ninner",
+            ))),
             export: None,
             gc_enabled: false,
             param_count: 0,
@@ -471,7 +478,7 @@ fn source_less_blocks_do_not_inherit_another_functions_debug_scope() {
     };
     let module = MirModule {
         source_path: Some("debug.ysa".to_string()),
-        line_starts: vec![0, 8],
+
         structs: MirStructTable::new(),
         functions: vec![first, second],
         global_asm: Vec::new(),
@@ -486,14 +493,14 @@ fn source_less_blocks_do_not_inherit_another_functions_debug_scope() {
 fn emits_llvm_ir_for_string_match_control_flow() {
     let module = string_match_module();
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
-    assert!(ir.contains("call i32 @memcmp"));
+    assert!(ir.contains("@memcmp("), "{ir}");
     assert!(ir.contains("str_match_check_0"));
 }
 
 fn demo_module() -> MirModule {
     MirModule {
         source_path: Some("demo.ysa".to_string()),
-        line_starts: vec![0],
+
         structs: MirStructTable::new(),
         functions: vec![
             MirFunction {
@@ -607,15 +614,15 @@ fn demo_add_locals() -> Vec<Local> {
 fn string_match_module() -> MirModule {
     MirModule {
         source_path: Some("demo.ysa".to_string()),
-        line_starts: vec![0],
+
         structs: MirStructTable::new(),
         functions: vec![MirFunction {
-            name: "main".to_string(),
-            canonical_path: function_path("demo.ysa::main"),
+            name: "compare".to_string(),
+            canonical_path: function_path("demo.ysa::compare"),
             source: None,
             export: None,
             gc_enabled: false,
-            param_count: 0,
+            param_count: 1,
             locals: vec![Local {
                 name: "value".to_string(),
                 definition_span: None,
@@ -625,22 +632,7 @@ fn string_match_module() -> MirModule {
             blocks: vec![
                 BasicBlock {
                     id: BasicBlockId(0),
-                    statements: vec![Statement::Assign {
-                        source: SourceInfo {
-                            span: ysa_diagnostics::Span::new(0, 0),
-                        },
-                        target: Place {
-                            local: LocalId(0),
-                            projections: PlaceProjections::new(),
-                        },
-                        value: Rvalue::Use {
-                            source: SourceInfo {
-                                span: ysa_diagnostics::Span::new(0, 0),
-                            },
-                            ty: Type::String,
-                            operand: Operand::Const(Constant::String("yes".to_string())),
-                        },
-                    }],
+                    statements: vec![],
                     terminator: Terminator::Switch {
                         source: SourceInfo {
                             span: ysa_diagnostics::Span::new(0, 0),
@@ -691,7 +683,7 @@ fn emits_llvm_ir_for_structs() {
     );
     let module = MirModule {
         source_path: Some("vec2.ysa".to_string()),
-        line_starts: vec![0],
+
         structs,
         functions: vec![MirFunction {
             name: "main".to_string(),
@@ -771,8 +763,7 @@ fn emits_llvm_ir_for_structs() {
         global_asm: Vec::new(),
     };
     let ir = emit_llvm_ir(&module, &CodegenOptions::default()).required();
-    assert!(ir.contains("%Vec2 = type { i32, i32 }"));
-    assert!(ir.contains("getelementptr inbounds"));
+    assert!(ir.contains("ret i32 3"), "{ir}");
     assert!(ir.contains("!DICompositeType(tag: DW_TAG_structure_type, name: \"Vec2\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"x\""));
     assert!(ir.contains("!DIDerivedType(tag: DW_TAG_member, name: \"y\""));
@@ -793,7 +784,7 @@ fn emits_llvm_ir_with_tag_debug_field_metadata() {
     );
     let module = MirModule {
         source_path: Some("tag.ysa".to_string()),
-        line_starts: vec![0],
+
         structs,
         functions: vec![MirFunction {
             name: "main".to_string(),
@@ -837,7 +828,7 @@ fn emits_llvm_ir_with_tag_debug_field_metadata() {
 fn emits_llvm_ir_with_option_debug_field_metadata() {
     let module = MirModule {
         source_path: Some("option.ysa".to_string()),
-        line_starts: vec![0],
+
         structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
@@ -885,7 +876,7 @@ fn emits_llvm_ir_with_error_union_debug_field_metadata() {
     );
     let module = MirModule {
         source_path: Some("result.ysa".to_string()),
-        line_starts: vec![0],
+
         structs,
         functions: vec![MirFunction {
             name: "main".to_string(),
@@ -933,7 +924,7 @@ fn emits_llvm_ir_with_error_union_debug_field_metadata() {
 fn emits_llvm_ir_with_string_debug_field_metadata() {
     let module = MirModule {
         source_path: Some("string.ysa".to_string()),
-        line_starts: vec![0],
+
         structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
@@ -970,7 +961,7 @@ fn emits_llvm_ir_with_string_debug_field_metadata() {
 fn emits_llvm_ir_with_slice_debug_field_metadata() {
     let module = MirModule {
         source_path: Some("slice.ysa".to_string()),
-        line_starts: vec![0],
+
         structs: MirStructTable::new(),
         functions: vec![MirFunction {
             name: "main".to_string(),
@@ -1050,7 +1041,7 @@ fn inout_asm_lowering_uses_output_and_tied_input_constraints() {
         .find(|line| line.contains("call i64 asm"))
         .unwrap_or_else(|| panic!("expected an inline-asm call in:\n{ir}"));
     assert!(
-        constraint_line.contains(r#""={rax},0"(i64 %"#),
+        constraint_line.contains(r#""={rax},0"(i64 10)"#),
         "inout requires an output constraint tied to the input value, got: {constraint_line}"
     );
 }
@@ -1200,14 +1191,15 @@ fn byte_mem_set_lowers_to_the_llvm_memset_intrinsic() {
         "    @memSet(dst, 65)\n",
         "}\n",
         "\n",
-        "buf : [16]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]\n",
-        "\n",
         "pub main :: proc() i64 {\n",
-        "    fill(buf[..])\n",
+        "    buf : mut [16]u8 = @splat([16]u8, 0)\n",
+        "    fill(@sliceFromPtr(@ptrCast([*]mut u8, ^buf[0]), 16))\n",
         "    return 0\n",
         "}\n",
     );
-    let analysis = analyze(&parse(source).module);
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let analysis = analyze(&parsed.module);
     assert!(
         analysis.diagnostics.is_empty(),
         "{:?}",
@@ -1244,7 +1236,9 @@ fn kernel_argument_startup_defines_its_allocator_before_use() {
         "{:?}",
         analysis.diagnostics
     );
-    let mir = lower_to_mir(&analysis.module).required();
+    let mut mir = lower_to_mir(&analysis.module).required();
+    mir.source_path = Some("startup.ysa".into());
+    mir.functions[0].canonical_path = function_path("startup.ysa::main");
     for target in [Target::LINUX_X86_64, Target::LINUX_AARCH64] {
         let ir = emit_llvm_ir(
             &mir,

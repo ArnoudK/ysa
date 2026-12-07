@@ -267,7 +267,13 @@ impl Analyzer {
                 env,
             );
         }
-        let (proc, resolved_to) = find_method_proc_head(&base, &member_name.name, ctx)?;
+        let (proc, resolved_to) = find_method_proc_head(
+            &base,
+            &member_name.name,
+            ctx,
+            member_name.span,
+            &mut self.diagnostics,
+        )?;
         let first_param = proc.params.first()?;
         let receiver = self.method_receiver_expr(
             expr_id,
@@ -886,7 +892,7 @@ fn protocol_identity(protocol: &Expr, ctx: &ExprAnalysisCtx<'_>) -> Option<Aggre
 
 fn type_mentions_protocol_self(ty: &Type) -> bool {
     match ty {
-        Type::Aggregate(aggregate) => aggregate.name.as_ref() == "Self",
+        Type::Aggregate(aggregate) => !aggregate.is_resolved() && aggregate.name.as_ref() == "Self",
         Type::Slice { element, .. }
         | Type::UnknownArray { element, .. }
         | Type::FixedArray { element, .. }

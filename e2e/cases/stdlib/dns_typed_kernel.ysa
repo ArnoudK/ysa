@@ -1,4 +1,4 @@
-shared :: @import("./dns_typed_shared.ysa")
+shared :: @import("./_support/dns_typed_shared.ysa")
 
 pub main :: proc() i32 {
     return shared.run()

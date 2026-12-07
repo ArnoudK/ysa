@@ -5,24 +5,13 @@ use super::{
     format_comptime_arg_syntax, lower_builtin_type_syntax, syntax,
 };
 
-pub(crate) fn is_compile_time_only_type(ty: &Type) -> bool {
-    match ty {
-        Type::Type | Type::Abi | Type::Link | Type::LinkSet | Type::Module(_) => true,
-        Type::Option(inner) => is_compile_time_only_type(inner),
-        Type::ErrorUnion { error, payload } => {
-            is_compile_time_only_type(error) || is_compile_time_only_type(payload)
-        }
-        _ => false,
-    }
-}
-
 pub(crate) fn proc_is_runtime_lowerable(head: &ProcHead) -> bool {
     !head.comptime
         && head
             .params
             .iter()
             .all(|param| matches!(param.mode, ParamMode::Runtime))
-        && !is_compile_time_only_type(&head.return_type)
+        && !head.return_type.is_compile_time_only()
 }
 
 pub(crate) fn current_proc_error_type(current_proc: Option<&ProcHead>) -> Option<&Type> {
@@ -409,29 +398,8 @@ pub(crate) fn types_compatible_with_value(
     if expected == actual {
         return true;
     }
-    if let (Some(expected), Some(actual)) = (sequence_parts(expected), sequence_parts(actual)) {
-        return expected.0 == actual.0
-            && expected.2 == actual.2
-            && (!expected.3 || actual.3)
-            && types_compatible_with_value(expected.1, actual.1, None);
-    }
-    if let (
-        Type::Proc {
-            params: expected_params,
-            return_type: expected_return,
-        },
-        Type::Proc {
-            params: actual_params,
-            return_type: actual_return,
-        },
-    ) = (expected, actual)
-    {
-        return proc_types_compatible(
-            expected_params,
-            expected_return,
-            actual_params,
-            actual_return,
-        );
+    if representation_compatible(expected, actual) {
+        return true;
     }
     if let Some(compatible) = fixed_array_compatibility(expected, actual, const_value) {
         return compatible;
@@ -442,41 +410,10 @@ pub(crate) fn types_compatible_with_value(
             match const_value {
                 Some(Value::OptionNone) => true,
                 Some(Value::OptionSome(inner_value)) => {
-                    types_compatible_with_value(expected_inner, actual_inner, Some(inner_value))
+                    constant_element_compatible(expected_inner, actual_inner, inner_value)
                 }
-                _ => {
-                    matches!(actual_inner.as_ref(), Type::Unknown)
-                        || types_compatible_with_value(expected_inner, actual_inner, None)
-                }
+                _ => representation_compatible(expected_inner, actual_inner),
             }
-        }
-        (
-            Type::Pointer {
-                pointee: expected_pointee,
-                mutable: expected_mutable,
-            },
-            Type::Pointer {
-                pointee: actual_pointee,
-                mutable: actual_mutable,
-            },
-            _,
-        ) => {
-            (!*expected_mutable || *actual_mutable)
-                && types_compatible_with_value(expected_pointee, actual_pointee, None)
-        }
-        (
-            Type::ErrorUnion {
-                error: expected_error,
-                payload: expected_payload,
-            },
-            Type::ErrorUnion {
-                error: actual_error,
-                payload: actual_payload,
-            },
-            _,
-        ) => {
-            types_compatible_with_value(expected_error, actual_error, None)
-                && types_compatible_with_value(expected_payload, actual_payload, None)
         }
         (Type::ErrorUnion { error, payload }, actual, _) => {
             types_compatible_with_value(payload, actual, const_value)
@@ -515,25 +452,64 @@ fn fixed_array_compatibility(
         Some(Value::Array(values)) => {
             values.len() as u64 == *actual_len
                 && values.iter().all(|value| {
-                    types_compatible_with_value(expected_element, actual_element, Some(value))
+                    constant_element_compatible(expected_element, actual_element, value)
                 })
         }
-        _ => types_compatible_with_value(expected_element, actual_element, None),
+        _ => expected_element == actual_element,
     })
 }
 
-fn proc_types_compatible(
-    expected_params: &[ProcTypeParam],
-    expected_return: &Type,
-    actual_params: &[ProcTypeParam],
-    actual_return: &Type,
-) -> bool {
-    expected_params.len() == actual_params.len()
-        && expected_params
-            .iter()
-            .zip(actual_params)
-            .all(|(expected, actual)| types_compatible_with_value(&expected.ty, &actual.ty, None))
-        && types_compatible_with_value(expected_return, actual_return, None)
+// This relation permits only representation-preserving value conversions. A conversion
+// beneath storage indirection must preserve the complete element type, including mutability.
+pub(super) fn representation_compatible(expected: &Type, actual: &Type) -> bool {
+    if expected == actual {
+        return true;
+    }
+    if let (Some(expected), Some(actual)) = (sequence_parts(expected), sequence_parts(actual)) {
+        return expected.0 == actual.0
+            && expected.1 == actual.1
+            && expected.2 == actual.2
+            && (!expected.3 || actual.3);
+    }
+    match (expected, actual) {
+        (
+            Type::Pointer {
+                pointee: expected,
+                mutable: expected_mutable,
+            },
+            Type::Pointer {
+                pointee: actual,
+                mutable: actual_mutable,
+            },
+        ) => (!*expected_mutable || *actual_mutable) && expected == actual,
+        (
+            Type::Proc {
+                params: expected_params,
+                return_type: expected_return,
+            },
+            Type::Proc {
+                params: actual_params,
+                return_type: actual_return,
+            },
+        ) => {
+            expected_params.len() == actual_params.len()
+                && expected_params
+                    .iter()
+                    .zip(actual_params.iter())
+                    .all(|(expected, actual)| representation_compatible(&actual.ty, &expected.ty))
+                && representation_compatible(expected_return, actual_return)
+        }
+        _ => false,
+    }
+}
+
+fn constant_element_compatible(expected: &Type, actual: &Type, value: &Value) -> bool {
+    representation_compatible(expected, actual)
+        || match (actual, value) {
+            (Type::ConstInt, Value::Int(value)) => can_coerce_const_int(*value, expected),
+            (Type::ConstFloat, Value::Float(value)) => can_coerce_const_float(*value, expected),
+            _ => false,
+        }
 }
 
 type SequenceParts<'a> = (u8, &'a Type, bool, bool);
@@ -934,3 +910,7 @@ fn format_pointer_type(pointee: &syntax::TypeSyntax, mutable: bool) -> String {
     let mutability = if mutable { "mut " } else { "" };
     format!("^{mutability}{}", format_type_syntax(pointee))
 }
+
+#[cfg(test)]
+#[path = "../tests/type_compatibility.rs"]
+mod tests;

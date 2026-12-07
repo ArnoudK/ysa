@@ -348,6 +348,43 @@ fn renumber_asm_template(template: &str, llvm_index_of: &[usize]) -> Result<Stri
                 result.push_str("$$");
                 chars.next();
             }
+            Some('{') => {
+                chars.next();
+                let mut number = String::new();
+                while let Some(digit) = chars.peek() {
+                    if !digit.is_ascii_digit() {
+                        break;
+                    }
+                    number.push(*digit);
+                    chars.next();
+                }
+                let declared: usize = number.parse().map_err(|_| {
+                    BackendError::InvalidMir(format!(
+                        "inline-assembly operand reference `${{{number}}}` is invalid"
+                    ))
+                })?;
+                let mapped = llvm_index_of.get(declared).ok_or_else(|| {
+                    BackendError::InvalidMir(format!(
+                        "inline-assembly references operand `${{{declared}}}`, but only {} operands exist",
+                        llvm_index_of.len()
+                    ))
+                })?;
+                result.push_str("${");
+                result.push_str(&mapped.to_string());
+                let mut closed = false;
+                for modifier in chars.by_ref() {
+                    result.push(modifier);
+                    if modifier == '}' {
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return Err(BackendError::InvalidMir(
+                        "inline-assembly operand reference is missing `}`".into(),
+                    ));
+                }
+            }
             Some(digit) if digit.is_ascii_digit() => {
                 let mut number = String::new();
                 while let Some(digit) = chars.peek() {
@@ -375,4 +412,21 @@ fn renumber_asm_template(template: &str, llvm_index_of: &[usize]) -> Result<Stri
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::renumber_asm_template;
+
+    #[test]
+    fn renumbers_plain_and_modified_references_and_preserves_escaped_dollars() {
+        let result = renumber_asm_template("mov ${0:w}, $1; $$12; ${1:x}", &[1, 0]);
+        assert_eq!(result.ok().as_deref(), Some("mov ${1:w}, $0; $$12; ${0:x}"));
+        for template in ["${2:w}", "${0:w", "${:w}"] {
+            assert!(
+                renumber_asm_template(template, &[1, 0]).is_err(),
+                "{template}"
+            );
+        }
+    }
 }

@@ -14,7 +14,7 @@ use crate::{
     ModuleRegistry, Name, ParamMode, Place, PlaceProjection, PlaceProjections, ProcBodyResult,
     ProcDecl, ProcHead, ProcParam, ProcTypeParam, ProtocolConstraint, ProtocolDecl, ResolvedKind,
     ResolvedName, SemanticModule, SpecializationUse, Stmt, StructTable, Symbol, SymbolInterner,
-    Type, TypeReference, TypedModule, Value, WhileStmt, builtin_module_registry,
+    Type, TypeReference, TypedModule, Value, WhileStmt,
     builtins::resolve_import_target,
     collect_decl_table,
     comptime::format_comptime_arg_syntax,
@@ -160,16 +160,15 @@ use self::{
     types::{
         analyze_binary_expr, analyze_compare_expr, block_guarantees_exit,
         block_guarantees_give_or_return, current_proc_error_type, integer_bit_width,
-        is_compile_time_only_type, proc_is_runtime_lowerable, resolve_for_range_type,
-        statement_guarantees_exit, type_mismatch_guidance, types_compatible_with_value,
-        wrap_expr_for_expected_type,
+        proc_is_runtime_lowerable, resolve_for_range_type, statement_guarantees_exit,
+        type_mismatch_guidance, types_compatible_with_value, wrap_expr_for_expected_type,
     },
 };
 pub(crate) use self::{
     scope::{syntax_expr_span, syntax_type_span},
     types::lower_type,
 };
-pub use type_refs::collect_type_references_with_heads;
+pub use type_refs::{TypeReferenceModule, collect_type_references};
 
 pub use analysis::{analyze_proc_body, analyze_proc_body_with_context};
 pub use headers::resolve_proc_head_syntax_types;

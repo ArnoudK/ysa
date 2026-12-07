@@ -25,7 +25,7 @@ pub(super) fn eval_protocol_object(
     let RuntimeValue::Pointer(object) = eval_operand(module, object, frame, state)? else {
         return Err(RuntimeError::message(
             "protocol object did not evaluate to a pointer",
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(value.source().span),
         ));
     };
@@ -58,28 +58,28 @@ pub(super) fn eval_protocol_call_rvalue(
     else {
         return Err(RuntimeError::message(
             "runtime protocol call receiver is not a protocol object",
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         ));
     };
     let method_slot = usize::try_from(*method_index).map_err(|_| {
         RuntimeError::message(
             "runtime protocol method index exceeds the host address space",
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         )
     })?;
     let target = methods.get(method_slot).copied().ok_or_else(|| {
         RuntimeError::message(
             format!("runtime protocol method slot {method_index} is missing"),
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         )
     })?;
     let target_function = module.function(target).ok_or_else(|| {
         RuntimeError::message(
             format!("runtime protocol method function `{target:?}` not found"),
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         )
     })?;
@@ -98,14 +98,14 @@ pub(super) fn eval_protocol_call_rvalue(
                         index + 1,
                         target_function.name
                     ),
-                    module.source_path.clone(),
+                    state.source_path(module, frame).map(str::to_owned),
                     Some(source.span),
                 )
             })?;
         values.push(coerce_runtime_value(
             argument,
             param_ty,
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(source.span),
         )?);
     }
@@ -113,7 +113,7 @@ pub(super) fn eval_protocol_call_rvalue(
     coerce_runtime_value(
         result,
         runtime_effective_type(ty, expected_ty),
-        module.source_path.clone(),
+        state.source_path(module, frame).map(str::to_owned),
         Some(source.span),
     )
 }

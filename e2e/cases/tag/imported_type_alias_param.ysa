@@ -1,4 +1,4 @@
-pub math :: @import("./math_type_alias_param.ysa")
+pub math :: @import("./_support/math_type_alias_param.ysa")
 pub Answer :: math.Answer
 
 pub unwrap :: proc(value: Answer) i32 {

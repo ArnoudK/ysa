@@ -1,0 +1,9 @@
+kind = "compile_error"
+messages = [
+  "/e2e/cases/error/std_pointer_forging_private.ysa:6:50: error: declaration `sys` is private to module",
+  "`std:/platform/linux/signal.ysa`",
+  "/e2e/cases/error/std_pointer_forging_private.ysa:8:52: error: declaration `sys` is private to module",
+  "`std:/platform/linux/file.ysa`",
+  "/e2e/cases/error/std_pointer_forging_private.ysa:10:42: error: module",
+  "`std:/platform/linux/memory.ysa` has no member `attach`",
+]

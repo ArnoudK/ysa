@@ -44,6 +44,22 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         self.define_kernel_memmove()?;
         self.define_kernel_memcmp()?;
         self.define_kernel_strlen_symbol()?;
+        // These implementations must not become calls to their own libc symbols.
+        for symbol in [
+            "memset",
+            "memcpy",
+            "memmove",
+            "memcmp",
+            "strlen",
+            "ysa_kernel_strlen",
+        ] {
+            if let Some(function) = self.module.get_function(symbol) {
+                function.add_attribute(
+                    inkwell::attributes::AttributeLoc::Function,
+                    self.context.create_string_attribute("no-builtins", ""),
+                );
+            }
+        }
         // GC optimization runs before statepoint rewriting. Keep syscall-backed allocator
         // assembly behind leaf calls so LLVM never tries to turn inline assembly into a
         // statepoint after inlining it into managed code.
@@ -1193,6 +1209,10 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             KERNEL_STRLEN_SYMBOL,
             i64_ty.fn_type(&[pointer_ty.into()], false),
             None,
+        );
+        function.add_attribute(
+            inkwell::attributes::AttributeLoc::Function,
+            self.context.create_string_attribute("no-builtins", ""),
         );
         let entry = self.context.append_basic_block(function, "entry");
         let builder = self.context.create_builder();

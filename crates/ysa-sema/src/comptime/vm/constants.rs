@@ -31,10 +31,22 @@ impl ComptimeVm<'_, '_> {
         let module = &member.canonical_path.module;
         let syntax = envs
             .get(module)
-            .ok_or(VmExit::Abort)?
+            .ok_or_else(|| {
+                self.failure(
+                    &caller.scope_module,
+                    span,
+                    "compiler could not find the constant's declaring module",
+                )
+            })?
             .const_defs
             .get(&member.decl_id)
-            .ok_or(VmExit::Abort)?;
+            .ok_or_else(|| {
+                self.failure(
+                    &caller.scope_module,
+                    span,
+                    format!("`{}` has no compile-time constant value", member.name),
+                )
+            })?;
         if self
             .const_stack
             .iter()
@@ -71,6 +83,7 @@ impl ComptimeVm<'_, '_> {
             give_type: None,
             loop_path: Vec::new(),
             arg_displays: caller.arg_displays.clone(),
+            arg_keys: caller.arg_keys.clone(),
             call_span: syntax.name_span,
         };
         frame.proc_head.return_type = Type::Unit;

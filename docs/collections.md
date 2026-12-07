@@ -24,7 +24,9 @@ The [standard-library design](std-design.md) defines this convention.
   `std.sort.lower_bound` and `std.search.find` provide ordered and linear search.
 
 Call `deinit(alloc)` when an owning collection is no longer needed. It releases
-storage and resets the collection to empty. `clear()` retains capacity.
+storage and resets the collection to empty. `Vec(T)` and `std.buffer.Buffer`
+also provide `clear()`, which sets the length to zero and retains capacity.
+`Queue(T)`, `Map(K, V)`, and `Set(T)` have no `clear()`.
 Allocation failures leave containers valid. Capacity overflow returns
 `std.mem.Error.size_overflow` before allocating or changing contents.
 

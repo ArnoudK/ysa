@@ -31,7 +31,7 @@ pub(super) fn finish_lowered_function(
                 source: None,
                 value: None,
             },
-        );
+        )?;
     }
 
     Ok(MirFunction {

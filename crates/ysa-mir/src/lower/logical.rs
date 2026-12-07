@@ -41,7 +41,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 arms: vec![(Constant::Bool(deciding), decided_block)],
                 otherwise: Some(rhs_block),
             },
-        );
+        )?;
         self.push_statement(
             decided_block,
             Statement::Assign {
@@ -54,7 +54,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 },
             },
         );
-        self.set_terminator(decided_block, Terminator::Goto { target: join_block });
+        self.set_terminator(decided_block, Terminator::Goto { target: join_block })?;
 
         let mut rhs_current = rhs_block;
         let right =
@@ -72,7 +72,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             },
         );
         if !self.is_terminated(rhs_current) {
-            self.set_terminator(rhs_current, Terminator::Goto { target: join_block });
+            self.set_terminator(rhs_current, Terminator::Goto { target: join_block })?;
         }
         *current = join_block;
         Ok(Operand::Copy(result))

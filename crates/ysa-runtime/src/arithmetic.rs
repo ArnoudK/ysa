@@ -1,5 +1,4 @@
 use ysa_diagnostics::Span;
-use ysa_mir::MirModule;
 use ysa_sema::{BinaryOp, Type};
 
 use crate::{
@@ -8,7 +7,7 @@ use crate::{
 };
 
 pub(crate) fn eval_binary(
-    module: &MirModule,
+    source_path: Option<&str>,
     span: Span,
     ty: &Type,
     op: BinaryOp,
@@ -17,11 +16,11 @@ pub(crate) fn eval_binary(
 ) -> Result<RuntimeValue, RuntimeError> {
     if ysa_sema::integer::layout(ty).is_some() {
         let (RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) = (lhs, rhs) else {
-            return Err(invalid_binary_operands(module, span, ty));
+            return Err(invalid_binary_operands(source_path, span, ty));
         };
         return ysa_sema::integer::binary(ty, op, lhs, rhs)
             .map(RuntimeValue::Int)
-            .map_err(|error| integer_error(module, span, op, error));
+            .map_err(|error| integer_error(source_path, span, op, error));
     }
     match (ty, lhs, rhs) {
         (Type::Flags { repr, .. }, RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)) => {
@@ -29,69 +28,81 @@ pub(crate) fn eval_binary(
                 BinaryOp::BitAnd => lhs & rhs,
                 BinaryOp::BitOr => lhs | rhs,
                 BinaryOp::BitXor => lhs ^ rhs,
-                _ => return Err(invalid_binary_operands(module, span, ty)),
+                _ => return Err(invalid_binary_operands(source_path, span, ty)),
             };
             let mask = match repr.bit_width() {
                 8 => 0xff,
                 16 => 0xffff,
                 32 => 0xffff_ffff,
                 64 => -1,
-                _ => return Err(invalid_binary_operands(module, span, ty)),
+                _ => return Err(invalid_binary_operands(source_path, span, ty)),
             };
             Ok(RuntimeValue::Int(value & mask))
         }
-        (Type::F32, RuntimeValue::F32(lhs), RuntimeValue::F32(rhs)) => {
-            eval_float_bin_f32(module, span, op, f32::from_bits(lhs), f32::from_bits(rhs))
-                .map(|value| RuntimeValue::F32(value.to_bits()))
-        }
-        (Type::F64, RuntimeValue::F64(lhs), RuntimeValue::F64(rhs)) => {
-            eval_float_bin(module, span, op, f64::from_bits(lhs), f64::from_bits(rhs))
-                .map(|value| RuntimeValue::F64(value.to_bits()))
-        }
-        _ => Err(invalid_binary_operands(module, span, ty)),
+        (Type::F32, RuntimeValue::F32(lhs), RuntimeValue::F32(rhs)) => eval_float_bin_f32(
+            source_path,
+            span,
+            op,
+            f32::from_bits(lhs),
+            f32::from_bits(rhs),
+        )
+        .map(|value| RuntimeValue::F32(value.to_bits())),
+        (Type::F64, RuntimeValue::F64(lhs), RuntimeValue::F64(rhs)) => eval_float_bin(
+            source_path,
+            span,
+            op,
+            f64::from_bits(lhs),
+            f64::from_bits(rhs),
+        )
+        .map(|value| RuntimeValue::F64(value.to_bits())),
+        _ => Err(invalid_binary_operands(source_path, span, ty)),
     }
 }
 
 fn integer_error(
-    module: &MirModule,
+    source_path: Option<&str>,
     span: Span,
     op: BinaryOp,
     error: ysa_sema::integer::IntegerError,
 ) -> RuntimeError {
     use ysa_sema::integer::IntegerError;
     match error {
-        IntegerError::Overflow => overflow_error(module, span, op),
-        IntegerError::DivideByZero => divide_by_zero_error(module, span, op),
+        IntegerError::Overflow => overflow_error(source_path, span, op),
+        IntegerError::DivideByZero => divide_by_zero_error(source_path, span, op),
         IntegerError::InvalidShift { count, width } => RuntimeError::message(
             format!("shift count `{count}` is outside the valid range `0..{width}`"),
-            module.source_path.clone(),
+            source_path.map(str::to_owned),
             Some(span),
         ),
         IntegerError::InvalidOperation => RuntimeError::message(
             "invalid integer operation",
-            module.source_path.clone(),
+            source_path.map(str::to_owned),
             Some(span),
         ),
     }
 }
 
-fn invalid_binary_operands(module: &MirModule, span: Span, ty: &Type) -> RuntimeError {
+fn invalid_binary_operands(source_path: Option<&str>, span: Span, ty: &Type) -> RuntimeError {
     RuntimeError::message(
         format!(
             "runtime binary operands do not match `{}`",
             display_type(ty)
         ),
-        module.source_path.clone(),
+        source_path.map(str::to_owned),
         Some(span),
     )
 }
 
-pub(crate) fn overflow_error(module: &MirModule, span: Span, op: BinaryOp) -> RuntimeError {
-    RuntimeError::overflow(op_name(op), module.source_path.clone(), Some(span))
+pub(crate) fn overflow_error(source_path: Option<&str>, span: Span, op: BinaryOp) -> RuntimeError {
+    RuntimeError::overflow(op_name(op), source_path.map(str::to_owned), Some(span))
 }
 
-pub(crate) fn divide_by_zero_error(module: &MirModule, span: Span, op: BinaryOp) -> RuntimeError {
-    RuntimeError::divide_by_zero(op_name(op), module.source_path.clone(), Some(span))
+pub(crate) fn divide_by_zero_error(
+    source_path: Option<&str>,
+    span: Span,
+    op: BinaryOp,
+) -> RuntimeError {
+    RuntimeError::divide_by_zero(op_name(op), source_path.map(str::to_owned), Some(span))
 }
 
 fn op_name(op: BinaryOp) -> &'static str {
@@ -123,7 +134,7 @@ fn op_name(op: BinaryOp) -> &'static str {
 }
 
 fn eval_float_bin_f32(
-    module: &MirModule,
+    source_path: Option<&str>,
     span: Span,
     op: BinaryOp,
     lhs: f32,
@@ -157,14 +168,14 @@ fn eval_float_bin_f32(
                 "runtime float binary operation `{}` is not supported",
                 op_name(op)
             ),
-            module.source_path.clone(),
+            source_path.map(str::to_owned),
             Some(span),
         )),
     }
 }
 
 fn eval_float_bin(
-    module: &MirModule,
+    source_path: Option<&str>,
     span: Span,
     op: BinaryOp,
     lhs: f64,
@@ -198,7 +209,7 @@ fn eval_float_bin(
                 "runtime float binary operation `{}` is not supported",
                 op_name(op)
             ),
-            module.source_path.clone(),
+            source_path.map(str::to_owned),
             Some(span),
         )),
     }
@@ -206,7 +217,6 @@ fn eval_float_bin(
 
 #[cfg(test)]
 mod tests {
-    use ysa_mir::{MirModule, MirStructTable};
 
     use super::*;
     use crate::RuntimeErrorKind;
@@ -226,16 +236,9 @@ mod tests {
 
     #[test]
     fn rejects_runtime_shift_counts_outside_the_integer_width() {
-        let module = MirModule {
-            source_path: Some("shift.ysa".to_string()),
-            line_starts: vec![0],
-            structs: MirStructTable::new(),
-            functions: vec![],
-            global_asm: Vec::new(),
-        };
         let span = Span::new(3, 9);
         let error = eval_binary(
-            &module,
+            Some("shift.ysa"),
             span,
             &Type::U8,
             BinaryOp::BitShl,

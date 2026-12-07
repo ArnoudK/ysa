@@ -37,7 +37,9 @@ use program_graph::{duplicate_native_export_diagnostics, program_graph_query};
 use salsa::Setter;
 use semantic_context::{module_context_query, procedure_input_query};
 pub use source::{QueryResult, SourceId};
-use source::{SourceCatalog, SourceProgram, SourcePrograms, diagnostic_source_path, parse_query};
+use source::{
+    SourceCatalog, SourceInput, SourceProgram, SourcePrograms, diagnostic_source_path, parse_query,
+};
 use ysa_diagnostics::{Diagnostic, ProcSyntaxAction, SourceFile, Span};
 use ysa_midend::optimize;
 use ysa_mir::MirModule;
@@ -46,10 +48,10 @@ use ysa_sema::{
     BuiltinRuntime, CanonicalPath, ComptimeModuleInput, Decl, DeclHead, DeclaredModule,
     ElaboratedModule, ElaborationResult, Expr, ExprFact, GeneratedDeclSyntax, ModuleId, ModuleKey,
     ModuleRegistry, ParamMode, ProcBodyAnalysisContext, ProcBodyResult, ProcHead,
-    RequestCollectionResult, Type, TypeReference, TypedModule, Value, analyze_proc_body,
-    analyze_proc_body_with_context, build_declared_module, builtin_module_path,
-    builtin_module_source_for_runtime, collect_registration_requests_with_modules,
-    collect_struct_table_from_heads, collect_type_references_with_heads,
+    RequestCollectionResult, StdRoot, StructTable, Type, TypeReference, TypeReferenceModule,
+    TypedModule, Value, analyze_proc_body, analyze_proc_body_with_context, build_declared_module,
+    builtin_module_path, builtin_module_source_for_runtime,
+    collect_registration_requests_with_modules, collect_type_references,
     elaborate_declared_module_with_requests, elaborated_heads, extend_struct_table_from_decls,
     package_source_path, source_module_decl_table, standard_library_source_path,
     struct_table_from_decls_with_imports, typecheck_elaborated_module,
@@ -483,13 +485,25 @@ fn is_member_name_at(text: &str, byte_offset: usize) -> bool {
 #[salsa::tracked]
 fn type_references_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<TypeReference>> {
     let parsed = parse_query(db, source);
-    let elaborated = elaborated_module_query(db, source);
-    let heads = elaborated_heads(&elaborated.module);
-    let struct_table = collect_struct_table_from_heads(heads.iter());
-    Arc::new(collect_type_references_with_heads(
+    let typed = typed_module_query(db, source);
+    // The module context's declaration table carries the module's real
+    // `ModuleId` and header-typed import constants, which qualified type paths
+    // such as `geometry.Point` resolve through.
+    let context = module_context_query(db, source);
+    let mut imported_structs = StructTable::default();
+    imported_structs.extend_from_module_registry(&context.imports);
+    // Local aggregates only: imported aggregates resolve through the import
+    // registry, so a reference always reports the module that declares its target.
+    let local_structs =
+        struct_table_from_decls_with_imports(typed.module.decls.iter(), &imported_structs);
+    Arc::new(collect_type_references(
         &parsed.module,
-        &struct_table,
-        heads.iter(),
+        &local_structs,
+        &context.declarations,
+        TypeReferenceModule {
+            module_key: &typed.module.module_key,
+            imports: &context.imports,
+        },
     ))
 }
 
@@ -513,7 +527,6 @@ fn mir_query(db: &dyn Db, source: SourceProgram) -> Arc<MirPipelineResult> {
             });
         }
     };
-    mir.line_starts = compute_line_starts(&source.text(db));
     if let Err(diagnostic) = mir_source::resolve_sources(db, &graph, &mut mir) {
         return Arc::new(MirPipelineResult {
             mir: None,
@@ -564,7 +577,12 @@ fn mir_diagnostics_query(db: &dyn Db, source: SourceProgram) -> Arc<Vec<Diagnost
     diagnostics.extend(validate_reference_safety(
         graph.modules.iter().map(|module| &module.typed.module),
     ));
-    if let Some(diagnostic) = mir_query(db, source).diagnostic.clone() {
+    // MIR lowering requires a well-typed program; lowering after a semantic error
+    // only repeats it as an internal lowering failure.
+    let semantically_valid = diagnostics
+        .iter()
+        .all(|diagnostic| diagnostic.severity != ysa_diagnostics::Severity::Error);
+    if semantically_valid && let Some(diagnostic) = mir_query(db, source).diagnostic.clone() {
         diagnostics.push(diagnostic);
     }
     Arc::new(dedup_diagnostics(diagnostics))
@@ -734,7 +752,7 @@ impl<'a> SyntaxVisitor<'a> for ImportPathCollector<'_> {
             && let [ysa_syntax::ExprSyntax::String(path, _)] = args.as_slice()
         {
             if path == "std" {
-                self.imports.push(standard_library_source_path());
+                self.imports.push(standard_library_source_path().to_owned());
             } else if path == "builtin" {
                 self.imports.push(builtin_module_path().to_string());
             } else if is_package_import_name(path) {
@@ -744,8 +762,10 @@ impl<'a> SyntaxVisitor<'a> for ImportPathCollector<'_> {
                     .extension()
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("ysa"))
             {
-                self.imports
-                    .push(normalize_relative_import_path(self.current_path, path));
+                self.imports.push(ysa_sema::relative_import_module_path(
+                    self.current_path,
+                    path,
+                ));
             }
         }
         syntax_visit::walk_expr(self, expr);
@@ -758,14 +778,6 @@ fn is_package_import_name(name: &str) -> bool {
         .next()
         .is_some_and(|character| character.is_ascii_alphabetic() || character == '_')
         && chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
-}
-
-fn normalize_relative_import_path(current_path: &str, target: &str) -> String {
-    let current_path = std::path::Path::new(current_path);
-    let base_dir = current_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new(""));
-    project::normalize_path(&base_dir.join(target))
 }
 
 fn nth_proc_syntax<'a>(
@@ -809,16 +821,6 @@ fn nth_proc_syntax<'a>(
     None
 }
 
-fn compute_line_starts(text: &str) -> Vec<usize> {
-    let mut starts = vec![0];
-    for (index, ch) in text.char_indices() {
-        if ch == '\n' {
-            starts.push(index + 1);
-        }
-    }
-    starts
-}
-
 #[salsa::db]
 pub(crate) trait Db: salsa::Database {
     fn source_by_path(&self, path: &str) -> Option<SourceProgram>;
@@ -835,6 +837,7 @@ pub struct Database {
     source_programs: SourcePrograms,
     target: Option<Target>,
     runtime: BuiltinRuntime,
+    std_root: StdRoot,
 }
 
 impl Default for Database {
@@ -846,6 +849,7 @@ impl Default for Database {
             source_programs: SourcePrograms::default(),
             target: None,
             runtime: BuiltinRuntime::default(),
+            std_root: StdRoot::locate(),
         };
         db.source_catalog = Some(SourceCatalog::new(&db, db.source_catalog_generation));
         db
@@ -924,15 +928,15 @@ impl Database {
     /// Performs the database `insert_source` operation.
     pub fn insert_source(&mut self, path: impl Into<String>, text: impl Into<String>) -> SourceId {
         let path = path.into();
-        let source = SourceProgram::new(
+        let input = SourceInput::new(
             self,
             path.clone(),
             path.clone(),
             text.into(),
-            None,
             BuildChecks::default(),
             None,
         );
+        let source = SourceProgram::new(self, input, None);
         let source_id = self.source_programs.insert(path, source);
         self.bump_source_catalog();
         source_id
@@ -940,8 +944,8 @@ impl Database {
 
     /// Performs the database `update_source` operation.
     pub fn update_source(&mut self, source_id: SourceId, text: impl Into<String>) {
-        let source = self.lookup_source(source_id);
-        source.set_text(self).to(text.into());
+        let input = self.lookup_source(source_id).input(self);
+        input.set_text(self).to(text.into());
     }
 
     /// Performs the database `source` operation.

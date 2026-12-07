@@ -41,7 +41,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 arms: vec![(Constant::Bool(true), success_block)],
                 otherwise: Some(fallback_block),
             },
-        );
+        )?;
         self.push_statement(
             success_block,
             Statement::Assign {
@@ -60,7 +60,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 },
             },
         );
-        self.set_terminator(success_block, Terminator::Goto { target: join_block });
+        self.set_terminator(success_block, Terminator::Goto { target: join_block })?;
         Ok((source_place, result_local, fallback_block, join_block))
     }
 
@@ -115,7 +115,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                     projections: PlaceProjections::new(),
                 })),
             },
-        );
+        )?;
         *current = join_block;
         Ok(Operand::Copy(Place {
             local: result_local,
@@ -192,7 +192,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             }),
         )?;
         if !self.is_terminated(err_end) {
-            self.set_terminator(err_end, Terminator::Goto { target: join_block });
+            self.set_terminator(err_end, Terminator::Goto { target: join_block })?;
         }
         *current = join_block;
         Ok(Operand::Copy(Place {
@@ -241,7 +241,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             },
         );
         if !self.is_terminated(none_current) {
-            self.set_terminator(none_current, Terminator::Goto { target: join_block });
+            self.set_terminator(none_current, Terminator::Goto { target: join_block })?;
         }
         *current = join_block;
         Ok(Operand::Copy(Place {

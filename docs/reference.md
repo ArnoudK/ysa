@@ -6,8 +6,9 @@ conflict with this reference, this reference wins. A rule marked **planned** is
 not part of the accepted language yet and must not be silently approximated by
 the compiler.
 
-YSA is currently defined for native Linux on x86_64 and AArch64. Version 0 may
-change source and ABI rules without compatibility support.
+YSA is defined for the native targets in the
+[platform support matrix](../README.md#platform-support). Version 0 may change
+source and ABI rules without compatibility support.
 
 ## Source, declarations, and modules
 
@@ -57,6 +58,13 @@ rule applies to nested declarations; private declarations are excluded from
 member completion and cross-module use produces a located diagnostic suggesting
 `pub`.
 
+`pub` only selects what a module exports through its module value. It is not an
+access-control or safety boundary. Struct fields have no visibility: every field
+is readable and writable wherever the value is. Import paths are unrestricted: a
+relative import may name any `.ysa` file, including another package's or the
+standard library's internal files. Invariants are kept with types, constructors,
+and `@assert`, not by hiding fields or modules.
+
 ## Names and scopes
 
 Shadowing is a language error. A declaration or binding cannot hide an enclosing name or reuse a name in its current scope.
@@ -101,9 +109,15 @@ evaluated only when the left operand does not decide the result: `false and _`
 is `false` and `true or _` is `true` without evaluating `_`. Otherwise the result
 is the right operand. Native code, the MIR interpreter, and the compile-time
 interpreter all follow this rule. `not` binds tightest, then comparisons, then
-`and`, then `or`; `and` and `or` associate left, so `a or b and c` means
+`and`, then `or`; `and` and `or` associate left, so `a or b and c` groups as
 `a or (b and c)`. A line may end after `and` or `or` to continue the condition
 on the next line. YSA branches only with `match`; there is no `if`/`else`.
+
+YSA has no grouping parentheses. Parentheses appear only around call
+arguments, parameter lists and `Some(...)` patterns, so `(a + b) * c` is a
+located parse error. A form such as `a or (b and c)` in this document only
+shows how operators group. To group differently, bind the inner expression to
+a name first: `sum :: a + b`, then `sum * c`.
 
 Procedure calls complete before the surrounding expression continues. YSA has
 no implicit asynchronous execution or hidden exception control flow.
@@ -142,7 +156,7 @@ the first missing capability at the assignment target.
 ## Integers and arithmetic
 
 Integer types have the exact width and signedness in their name. `usize` and
-`isize` are pointer-sized integers; both supported targets give them 64-bit
+`isize` are pointer-sized integers; every native target gives them 64-bit
 storage. Integer conversions that can change value require an explicit cast.
 
 Ordinary integer arithmetic is checked. Overflow, division by zero, invalid
@@ -328,6 +342,10 @@ operation's error before performing cleanup that could overwrite platform
 state.
 
 ## Matching
+
+`match` is the only branching construct. YSA has no `if`/`else`: a condition is a
+`match` on `true` and `false`, and combined conditions use `and`/`or` (see
+Evaluation order). `if` appears only as a guard on a match arm.
 
 Patterns are tested in source order and the first matching arm executes. `_` is
 the wildcard. Integer ranges use `start..<end` for an exclusive boundary and
@@ -645,30 +663,6 @@ and compare-exchange failure ordering cannot contain release semantics or be
 stronger than its success ordering. The compiler preserves the requested
 ordering and never silently weakens it.
 
-## Volatile memory access
-
-`@volatileLoad(ptr)` and `@volatileStore(ptr, value)` perform single accesses
-that the optimizer must keep exactly where the source places them. They are
-the tools for memory-mapped device registers and signal-shared flags; ordinary
-variables do not need them.
-
-The pointer must reference a scalar: a boolean, integer, flags value, float, or
-pointer. Aggregates and atomic wrappers are rejected. Stores require a mutable
-pointer. Both operations require native code; the MIR interpreter rejects them.
-When the collector is enabled, pointer loads and stores also use acquire and
-release ordering. Pointer stores publish through the collector barrier.
-Volatile access alone does not synchronize ordinary data between threads.
-
-## Memory block operations
-
-`@memCopy(dst, src)`, `@memCopyN(dst, src, count)`, and `@memSet(dst, value)`
-operate on whole slices instead of raw pointers. Both slice storage classes
-must match, source bounds and (for `@memCopy`) overlap are checked at runtime,
-and known-overlapping copies are compile errors. Byte slices fill with a
-single machine memset; garbage-collected element copies run write barriers.
-These builtins lower to LLVM memory intrinsics so implementing the system
-layer's own `memcpy` or `memset` on top of them does not recurse into itself.
-
 Each atomic object has a single modification order. A release operation
 synchronizes with an acquire operation that observes it; synchronizes-with plus
 sequenced-before forms happens-before. Sequentially consistent operations also
@@ -714,6 +708,30 @@ every spawned handle before its `Gc` value leaves scope. `@gcJoin(gc, handle)`
 joins a handle directly. Ordinary native calls
 made by registered threads publish exact roots and leave managed execution even
 when the immediate wrapper itself does not allocate through the GC.
+
+## Volatile memory access
+
+`@volatileLoad(ptr)` and `@volatileStore(ptr, value)` perform single accesses
+that the optimizer must keep exactly where the source places them. They are
+the tools for memory-mapped device registers and signal-shared flags; ordinary
+variables do not need them.
+
+The pointer must reference a scalar: a boolean, integer, flags value, float, or
+pointer. Aggregates and atomic wrappers are rejected. Stores require a mutable
+pointer. Both operations require native code; the MIR interpreter rejects them.
+When the collector is enabled, pointer loads and stores also use acquire and
+release ordering. Pointer stores publish through the collector barrier.
+Volatile access alone does not synchronize ordinary data between threads.
+
+## Memory block operations
+
+`@memCopy(dst, src)`, `@memCopyN(dst, src, count)`, and `@memSet(dst, value)`
+operate on whole slices instead of raw pointers. Both slice storage classes
+must match, source bounds and (for `@memCopy`) overlap are checked at runtime,
+and known-overlapping copies are compile errors. Byte slices fill with a
+single machine memset; garbage-collected element copies run write barriers.
+These builtins lower to LLVM memory intrinsics so implementing the system
+layer's own `memcpy` or `memset` on top of them does not recurse into itself.
 
 ## Foreign function interface
 

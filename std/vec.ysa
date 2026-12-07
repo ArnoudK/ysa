@@ -10,6 +10,66 @@ pub Vec :: comptime proc(T: type) type {
         }
 
         append :: proc(self: ^mut @This(), alloc: mem.Allocator, value: T) mem.Error!void {
+            try self^.grow_for_one(alloc)
+            self^.storage[self^.len] = value
+            self^.len = self^.len + 1
+            return
+        }
+
+        ; Inserts `value` before `index`, shifting later elements up.
+        ; `index` may equal `len`; a larger index is an assertion failure.
+        insert :: proc(self: ^mut @This(), alloc: mem.Allocator, index: u64, value: T) mem.Error!void {
+            @assert(index <= self^.len, "Vec.insert index is past the end")
+            try self^.grow_for_one(alloc)
+            cursor : u64 = self^.len
+            while cursor > index {
+                self^.storage[cursor] = self^.storage[cursor - 1]
+                cursor = cursor - 1
+            }
+            self^.storage[index] = value
+            self^.len = self^.len + 1
+            return
+        }
+
+        ; Removes and returns the element at `index`, preserving order.
+        remove :: proc(self: ^mut @This(), index: u64) T {
+            @assert(index < self^.len, "Vec.remove index is out of bounds")
+            value :: self^.storage[index]
+            cursor : u64 = index + 1
+            while cursor < self^.len {
+                self^.storage[cursor - 1] = self^.storage[cursor]
+                cursor = cursor + 1
+            }
+            self^.len = self^.len - 1
+            return value
+        }
+
+        ; Removes and returns the element at `index` by moving the last
+        ; element into its place. Constant time; does not preserve order.
+        swap_remove :: proc(self: ^mut @This(), index: u64) T {
+            @assert(index < self^.len, "Vec.swap_remove index is out of bounds")
+            value :: self^.storage[index]
+            last :: self^.len - 1
+            self^.storage[index] = self^.storage[last]
+            self^.len = last
+            return value
+        }
+
+        ; Ensures storage for at least `capacity` elements without changing
+        ; the length. On failure the contents and capacity are unchanged.
+        reserve :: proc(self: ^mut @This(), alloc: mem.Allocator, capacity: u64) mem.Error!void {
+            match capacity <= self^.storage.len {
+                true => { return }
+                false => {}
+            }
+            match self^.storage.len == 0 {
+                true => { self^.storage = try alloc.alloc(T, capacity) }
+                false => { self^.storage = try alloc.realloc(T, self^.storage, capacity) }
+            }
+            return
+        }
+
+        grow_for_one :: proc(self: ^mut @This(), alloc: mem.Allocator) mem.Error!void {
             match self^.len == self^.storage.len {
                 true => {
                     max_capacity : u64 = 4611686018427387903
@@ -17,16 +77,10 @@ pub Vec :: comptime proc(T: type) type {
                         true => { return mem.Error.size_overflow }
                         false => {}
                     }
-                    capacity : u64 = self^.storage.len * 2 + 1
-                    match self^.storage.len == 0 {
-                        true => { self^.storage = try alloc.alloc(T, capacity) }
-                        false => { self^.storage = try alloc.realloc(T, self^.storage, capacity) }
-                    }
+                    try self^.reserve(alloc, self^.storage.len * 2 + 1)
                 }
                 false => {}
             }
-            self^.storage[self^.len] = value
-            self^.len = self^.len + 1
             return
         }
 

@@ -133,7 +133,9 @@ fn resolves_this_inside_struct_containers_only() {
         panic!("expected return");
     };
     assert_eq!(expr.ty, Type::Type);
-    assert_eq!(expr.const_value, Some(Value::Type(aggregate("Vec2"))));
+    assert!(
+        matches!(expr.const_value, Some(Value::Type(Type::Aggregate(ref aggregate))) if aggregate.is_resolved() && aggregate.name.as_ref() == "Vec2")
+    );
 }
 #[test]
 fn resolves_container_const_values() {
@@ -233,9 +235,13 @@ fn dynamic_protocol_erasure_rejects_stack_objects_and_missing_methods() {
     ";
     let parsed = parse(source);
     let analyzed = analyze(&parsed.module);
-    assert!(analyzed.diagnostics.iter().any(|diagnostic| {
-        diagnostic.message.contains("non-stack object pointer") && diagnostic.span.is_some()
-    }));
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| {
+            diagnostic.message.contains("non-stack object pointer") && diagnostic.span.is_some()
+        }),
+        "{:?}",
+        analyzed.diagnostics
+    );
     assert!(analyzed.diagnostics.iter().any(|diagnostic| matches!(
         &diagnostic.kind,
         DiagnosticKind::ProtocolMissingMethod { protocol, method, .. }
@@ -352,14 +358,26 @@ fn collects_type_references_to_struct_containers() {
         ";
 
     let parsed = parse(source);
-    let heads = collect_decl_heads(
-        &parsed.module,
-        &ModuleKey::SourcePath("src/test.ysa".to_string().into()),
-    );
+    let module_key = ModuleKey::SourcePath("src/test.ysa".to_string().into());
+    let heads = collect_decl_heads(&parsed.module, &module_key);
     let struct_table = collect_struct_table_from_heads(heads.iter());
-    let refs = collect_type_references_with_heads(&parsed.module, &struct_table, heads.iter());
+    let decl_table = collect_decl_table(heads.iter(), ModuleId(0));
+    let imports = ModuleRegistry::new();
+    let refs = collect_type_references(
+        &parsed.module,
+        &struct_table,
+        &decl_table,
+        TypeReferenceModule {
+            module_key: &module_key,
+            imports: &imports,
+        },
+    );
     assert_eq!(refs.len(), 3);
     assert!(refs.iter().all(|reference| reference.name == "Vec2"));
+    assert!(
+        refs.iter()
+            .all(|reference| reference.definition_module == module_key)
+    );
     assert!(refs.iter().all(
         |reference| reference.definition_span.start == source.find("Vec2 :: struct").required()
     ));
@@ -842,4 +860,105 @@ fn classifies_native_c_aggregate_returns_by_target() {
         .required(),
         NativeCAggregateReturnMode::Indirect { size: 24, align: 8 }
     );
+}
+
+#[test]
+fn protocol_constraints_resolve_in_their_lexical_container() {
+    let source = r"
+        Outer :: struct {
+            Rule :: protocol { check :: proc() i32 }
+            apply :: proc(T: @conforms(Rule)) void {}
+        }
+        Other :: struct {
+            Rule :: protocol { check :: proc() bool }
+        }
+    ";
+    let analyzed = analyze(&parse(source).module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    let rule = analyzed
+        .module
+        .decls
+        .iter()
+        .find_map(|decl| match decl {
+            Decl::Protocol(protocol) if protocol.methods[0].return_type == Type::I32 => {
+                Some(protocol.decl_id)
+            }
+            _ => None,
+        })
+        .required();
+    let apply = analyzed
+        .module
+        .decls
+        .iter()
+        .find_map(|decl| match decl {
+            Decl::Proc(proc) if proc.name == "apply" => Some(proc),
+            _ => None,
+        })
+        .required();
+    assert_eq!(apply.params[0].constraints[0].protocol_decl_id, Some(rule));
+}
+
+#[test]
+fn methods_use_all_protocol_constraints_and_report_ambiguity() {
+    for (second_name, should_be_ambiguous) in [("second", false), ("first", true)] {
+        let source = format!(
+            r"
+            First :: protocol {{ first :: proc(self: Self) i32 }}
+            Second :: protocol {{ {second_name} :: proc(self: Self) i32 }}
+            apply :: proc(T: @conforms(First, Second), value: T) i32 {{
+                return value.{second_name}()
+            }}
+        "
+        );
+        let parsed = parse(&source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let analyzed = analyze(&parsed.module);
+        let heads = analyzed
+            .module
+            .decls
+            .iter()
+            .map(DeclHead::from)
+            .collect::<Vec<_>>();
+        let head = heads
+            .iter()
+            .find_map(|head| match head {
+                DeclHead::Proc(proc) => Some(proc),
+                _ => None,
+            })
+            .required();
+        let syntax = parsed
+            .module
+            .items
+            .iter()
+            .find_map(|item| match item {
+                ysa_syntax::ItemSyntax::Proc(proc) => Some(proc),
+                _ => None,
+            })
+            .required();
+        let body = analyze_proc_body(
+            syntax,
+            head,
+            &collect_struct_table_from_heads(heads.iter()),
+            &collect_decl_table(heads.iter(), analyzed.module.module_id),
+            &heads,
+            analyzed.module.module_id,
+            &builtin_module_registry(),
+        );
+        if should_be_ambiguous {
+            assert!(
+                body.diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.span.is_some()
+                        && diagnostic.message.contains("ambiguous")),
+                "{:?}",
+                body.diagnostics
+            );
+        } else {
+            assert!(body.diagnostics.is_empty(), "{:?}", body.diagnostics);
+        }
+    }
 }

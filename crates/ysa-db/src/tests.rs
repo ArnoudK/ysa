@@ -4,7 +4,7 @@ mod incremental;
 mod integers;
 mod nesting;
 mod source_limits;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 trait RequiredOption<T> {
     fn required(self) -> T;
@@ -87,7 +87,9 @@ fn missing_disk_source_returns_path_aware_io_error() {
     let path = missing_path.to_string_lossy();
     let mut db = Database::new();
 
-    let Err(error) = db.load_source_tree_from_disk(&path) else {
+    let Err(error) =
+        crate::source_loading::load_source_graph(&mut db, &path, &mut HashSet::new(), None)
+    else {
         panic!("missing source should return an I/O error");
     };
 
@@ -897,6 +899,61 @@ fn mir_analyzes_imported_bodies_with_resolved_header_types() {
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
 
+/// A file reached through a relative path into the standard-library directory is the
+/// standard-library module itself, so its types are the same types `@import("std")` exposes.
+#[cfg(target_os = "linux")]
+#[test]
+fn relative_imports_into_std_share_the_std_module_identity() {
+    let std_root = ysa_sema::StdRoot::locate();
+    let repo_root = std::path::Path::new(std_root.directory())
+        .parent()
+        .required()
+        .to_path_buf();
+    let path = repo_root.join("relative-std-probe.ysa");
+    let source = r#"
+            std :: @import("std")
+            linux_file :: @import("./std/platform/linux/file.ysa")
+            main :: proc() i32 {
+                spec : linux_file.Timespec = std.platform.linux.file.Timespec.{ seconds: 0, nanoseconds: 0 }
+                _ = spec
+                return 0
+            }
+        "#;
+
+    let (db, source_id) =
+        Database::from_source(path.to_string_lossy().into_owned(), source).required();
+    let result = db.mir(source_id);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    assert!(result.value.is_some());
+}
+
+#[test]
+fn body_semantic_errors_do_not_cascade_into_mir_lowering_failures() {
+    let source = r#"
+            std :: @import("std")
+            main :: proc() i32 {
+                mapping :: std.platform.linux.memory.attach(4096, 4096)
+                _ = mapping
+                return 0
+            }
+        "#;
+
+    let (db, source_id) = Database::from_source("<test>", source).required();
+    let diagnostics = db.mir_diagnostics(source_id);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diag| diag.message.contains("has no member `attach`")),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diag| !diag.message.contains("failed to lower MIR")),
+        "{diagnostics:?}"
+    );
+}
+
 #[test]
 fn invalid_place_diagnostics_have_source_locations() {
     let source = r"
@@ -1089,6 +1146,74 @@ fn goto_definition_and_hover_work_for_struct_type_references() {
                 source_path: Some("<test>".to_string()),
                 span: Span::new(struct_def, struct_def + "Vec2".len()),
             }),
+        })
+    );
+}
+
+#[test]
+fn type_references_target_local_and_imported_struct_definitions() {
+    let main = r#"
+            geometry :: @import("./geometry.ysa")
+
+            Local :: struct {
+                value : i64,
+            }
+
+            main :: proc(local: Local, point: geometry.Point) i64 {
+                return local.value + point.x
+            }
+        "#;
+    let geometry = r"
+            pub Point :: struct {
+                x : i64,
+            }
+        ";
+    let mut db = Database::new();
+    let main_id = db.insert_source("src/main.ysa", main);
+    db.insert_source("src/geometry.ysa", geometry);
+    let diagnostics = db.diagnostics(main_id);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let main_key = ModuleKey::SourcePath("src/main.ysa".to_string().into());
+    let geometry_key = ModuleKey::SourcePath("src/geometry.ysa".to_string().into());
+    let local_def = main.find("Local :: struct").required();
+    let point_def = geometry.find("Point :: struct").required();
+    let local_use = main.find("Local,").required();
+    let point_use = main.find("geometry.Point").required();
+    let references = super::type_references_query(&db, db.lookup_source(main_id));
+    let summary = references
+        .iter()
+        .map(|reference| {
+            (
+                reference.span.start,
+                reference.name.as_str(),
+                &reference.definition_module,
+                reference.definition_span.start,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        summary,
+        vec![
+            (local_use, "Local", &main_key, local_def),
+            (point_use, "geometry.Point", &geometry_key, point_def),
+        ]
+    );
+
+    assert_eq!(
+        db.definition_at(main_id, point_use + "geometry.".len()),
+        Some(DefinitionLocation {
+            module_key: geometry_key,
+            source_path: Some("src/geometry.ysa".to_string()),
+            span: Span::new(point_def, point_def + "Point".len()),
+        })
+    );
+    assert_eq!(
+        db.definition_at(main_id, local_use),
+        Some(DefinitionLocation {
+            module_key: main_key,
+            source_path: Some("src/main.ysa".to_string()),
+            span: Span::new(local_def, local_def + "Local".len()),
         })
     );
 }
@@ -1836,4 +1961,35 @@ fn reports_inferred_lifetime_errors_with_the_source_path() {
         }),
         "{diagnostics:?}"
     );
+}
+
+#[test]
+fn forgotten_sources_leave_the_live_source_catalog() {
+    let mut db = Database::new();
+    let first = db.insert_source("first.ysa", "");
+    let second = db.insert_source("second.ysa", "");
+    db.source_programs.forget(first);
+    assert!(!db.all_source_ids().contains(&first));
+    assert!(db.all_source_ids().contains(&second));
+    assert!(db.source_id_for_path("first.ysa").is_none());
+    let replacement = db.insert_source("first.ysa", "main :: proc() {}");
+    assert_ne!(first, replacement);
+    assert!(db.source_programs.get(first).is_none());
+}
+
+#[test]
+fn independent_databases_emit_the_same_generated_procedure_order() {
+    let source = "identity :: proc(T: type, value: T) T { return value }\nmain :: proc() i32 { _ = identity(u64, 1) return identity(i32, 2) }";
+    let mut expected = None;
+    for _ in 0..4 {
+        let (db, root) = Database::from_source("stable.ysa", source).required();
+        let result = db.mir(root);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let mir = result.value.required();
+        if let Some(expected) = &expected {
+            assert_eq!(expected, &mir);
+        } else {
+            expected = Some(mir);
+        }
+    }
 }

@@ -406,6 +406,9 @@ pub extern "C" fn ysa_gc_runtime_destroy(runtime: *mut c_void) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ysa_gc_register_current_thread(runtime: *mut c_void) {
+    if !current_tls().is_null() {
+        fail_with(b"ysa kernel GC thread registered twice\n");
+    }
     let Some(runtime) = valid_runtime(runtime) else {
         fail();
     };
@@ -448,6 +451,10 @@ pub extern "C" fn ysa_gc_unregister_current_thread(runtime: *mut c_void) {
         if !(*tls).root_frame.is_null() {
             fail();
         }
+        // A collector may already be waiting for this RUNNING record. Publish
+        // completion before waiting for that collection to finish.
+        (*tls).record.state.store(THREAD_FINISHED, Ordering::Release);
+        futex_wake(ptr::addr_of!((*tls).record.state), usize::MAX);
         remove_thread((*tls).runtime, ptr::addr_of_mut!((*tls).record));
         release_root_snapshot(ptr::addr_of_mut!((*tls).record));
         let previous = (*tls).previous_thread_pointer;
@@ -784,7 +791,7 @@ extern "C" fn ysa_gc_collect_impl(context: *const SafepointContext) -> usize {
     let acquired = unsafe {
         (*runtime.as_ptr())
             .collecting
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
     };
     if !acquired {
@@ -1178,8 +1185,10 @@ unsafe fn enter_managed(tls: *mut ThreadLocal, clear_snapshot: bool) {
         let runtime = (*tls).runtime;
         loop {
             wait_for_collection(runtime);
-            (*tls).record.state.store(THREAD_RUNNING, Ordering::Release);
-            if (*runtime).collecting.load(Ordering::Acquire) == 0 {
+            // The collector publishes `collecting` before inspecting RUNNING.
+            // Sequential consistency forbids both sides missing the other store.
+            (*tls).record.state.store(THREAD_RUNNING, Ordering::SeqCst);
+            if (*runtime).collecting.load(Ordering::SeqCst) == 0 {
                 if clear_snapshot {
                     (*tls).record.context_valid.store(0, Ordering::Release);
                     (*(*tls).record.roots.get()).len = 0;
@@ -1287,7 +1296,7 @@ fn wait_for_other_threads(runtime: *mut Runtime, collector: *mut ThreadRecord) {
             let mut thread = (*runtime).threads;
             while let Some(record) = NonNull::new(thread) {
                 if record.as_ptr() != collector
-                    && (*record.as_ptr()).state.load(Ordering::Acquire) == THREAD_RUNNING
+                    && (*record.as_ptr()).state.load(Ordering::SeqCst) == THREAD_RUNNING
                 {
                     waiting = ptr::addr_of!((*record.as_ptr()).state);
                     break;

@@ -3,7 +3,7 @@ use std::{cell::RefCell, collections::HashMap};
 use inkwell::{
     basic_block::BasicBlock,
     debug_info::{AsDIScope, DIFlags, DIFlagsConstants, DILexicalBlock, DISubprogram},
-    types::{AnyType, BasicTypeEnum, StructType},
+    types::{BasicTypeEnum, StructType},
     values::{
         BasicValue, BasicValueEnum, FunctionValue, InstructionValue, IntValue, PointerValue,
         StructValue,
@@ -35,7 +35,7 @@ fn create_function_debug_scope<'ctx>(
         debug.compile_unit.as_debug_info_scope(),
         &function.name,
         Some(&symbol_name),
-        debug.file,
+        super::debug_info::function_debug_file(debug, function)?,
         line,
         subroutine_type,
         true,
@@ -81,7 +81,7 @@ fn declare_debug_locals<'ctx>(
                 debug_scope.as_debug_info_scope(),
                 &local.name,
                 crate::llvm_index(index + 1, "function parameter index")?,
-                debug.file,
+                super::debug_info::function_debug_file(debug, function)?,
                 line,
                 ty,
                 true,
@@ -90,12 +90,14 @@ fn declare_debug_locals<'ctx>(
         } else {
             let scope = local
                 .definition_span
-                .and_then(|span| lexical_scope_for_span(module, debug_scope, lexical_blocks, span))
+                .and_then(|span| {
+                    lexical_scope_for_span(module, function, debug_scope, lexical_blocks, span)
+                })
                 .unwrap_or_else(|| debug_scope.as_debug_info_scope());
             debug.builder.create_auto_variable(
                 scope,
                 &local.name,
-                debug.file,
+                super::debug_info::function_debug_file(debug, function)?,
                 line,
                 ty,
                 true,
@@ -236,18 +238,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
         ty: BasicTypeEnum<'ctx>,
         name: &str,
     ) -> Result<PointerValue<'ctx>, BackendError> {
-        let entry = self.llvm_function.get_first_basic_block().ok_or_else(|| {
-            BackendError::InvalidMir("temporary storage requires a function entry block".into())
-        })?;
-        let builder = self.context().create_builder();
-        if let Some(first) = entry.get_first_instruction() {
-            builder.position_before(&first);
-        } else {
-            builder.position_at_end(entry);
-        }
-        builder
-            .build_alloca(ty, name)
-            .map_err(|error| BackendError::Llvm(error.to_string()))
+        self.module.entry_alloca(self.llvm_function, ty, name)
     }
 
     fn lower_statement(&mut self, statement: &Statement) -> Result<(), BackendError> {
@@ -438,7 +429,13 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
         let Some(debug_scope) = self
             .debug_scope
             .and_then(|scope| {
-                lexical_scope_for_span(self.module, scope, &self.lexical_blocks, span)
+                lexical_scope_for_span(
+                    self.module,
+                    self.function,
+                    scope,
+                    &self.lexical_blocks,
+                    span,
+                )
             })
             .or_else(|| {
                 self.debug_scope
@@ -450,7 +447,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
         let Some(debug) = self.module.debug.as_ref() else {
             return;
         };
-        let (line, column) = self.module.mir.line_col(span.start);
+        let (line, column) = self.function.line_col(span.start);
         let location = debug.builder.create_debug_location(
             self.module.context,
             line.max(1),
@@ -761,34 +758,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
         value: BasicValueEnum<'ctx>,
         expected_ty: BasicTypeEnum<'ctx>,
     ) -> Result<BasicValueEnum<'ctx>, BackendError> {
-        let actual_ty = value.get_type();
-        let actual_size = self
-            .module
-            .target_data
-            .get_store_size(&actual_ty.as_any_type_enum());
-        let expected_size = self
-            .module
-            .target_data
-            .get_store_size(&expected_ty.as_any_type_enum());
-        if actual_size != expected_size {
-            return Err(BackendError::InvalidMir(format!(
-                "cannot reinterpret LLVM value from `{}` ({} bytes) to `{}` ({} bytes)",
-                actual_ty.print_to_string().to_string(),
-                actual_size,
-                expected_ty.print_to_string().to_string(),
-                expected_size
-            )));
-        }
-
-        let slot = self
-            .builder
-            .build_alloca(expected_ty, "abi_coerce_slot")
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        self.builder
-            .build_store(slot, value)
-            .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        self.builder
-            .build_load(expected_ty, slot, "abi_coerce_load")
-            .map_err(|error| BackendError::Llvm(error.to_string()))
+        self.module
+            .reinterpret_aggregate_prefix(self.builder, value, expected_ty, "abi_coerce")
     }
 }

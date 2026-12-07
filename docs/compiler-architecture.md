@@ -293,7 +293,8 @@ not define language behavior and must not trigger a fallback implementation.
 
 The workspace uses unit tests, discovered end-to-end cases, front-end fuzzing,
 MIR fuzzing, sanitizers, benchmark budgets, and repeated threaded-GC stress.
-Native validation runs on Linux x86_64 and AArch64.
+The [platform support matrix](../README.md#platform-support) lists how each
+native target is validated.
 
 See [Compiler Benchmarks](compiler-benchmarks.md) for performance commands and measurements.
 See [LLVM Backend](llvm-backend.md) for native lowering. See

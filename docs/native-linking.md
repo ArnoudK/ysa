@@ -148,18 +148,20 @@ after the active cycle and futex broadcasts wake every parked managed thread.
 
 ### Kernel workers
 
-`gc.spawn` creates a worker that is registered with the garbage collector. Use
-it for every callback that allocates, collects, or keeps managed pointers.
-`gc.join(handle)` claims and joins that worker. It returns `22` (`EINVAL`) when
-the handle was not issued by the same collector or was already claimed. The
-runtime therefore rejects forged, concurrent, and repeated joins without
-dereferencing the supplied integer.
+`@gcSpawn(gc, entry, arg, ^handle)` creates a worker that is registered with
+the garbage collector and writes its handle to `handle`. Use it for every
+callback that allocates, collects, or keeps managed pointers.
+`@gcJoin(gc, handle)` claims and joins that worker. It returns `22` (`EINVAL`)
+when the handle was not issued by the same collector or was already claimed.
+The runtime therefore rejects forged, concurrent, and repeated joins without
+dereferencing the supplied integer. It returns `35` (`EDEADLK`) when a worker
+tries to join itself.
 
 `std.platform.thread.worker` is a low-level native worker backend. Its callback
 runs with an empty thread-local-storage base and cannot use the managed garbage
 collector. Join waits for the worker and releases its stack mapping. The
 integer worker ABI cannot reject forged or repeated joins; application code
-must use `std.io` or `gc.spawn` instead.
+must use `std.io` or `@gcSpawn` instead.
 
 ### io_uring
 
@@ -201,4 +203,4 @@ Run the Windows integration checks with MinGW and Wine installed:
 cargo test -p ysa-driver -j 10 tests::windows -- --include-ignored --test-threads=1
 ```
 
-See [Native runtime tests](native-testing.md) for the Docker matrix and native Windows CI checks.
+See [Native runtime tests](native-testing.md) for the Docker matrix and native Windows runs.

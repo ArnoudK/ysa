@@ -152,6 +152,17 @@ impl<'a> Targets<'a> {
                         changed |= self.invalidate(index, place);
                     }
                     changed |= self.propagate_call(index, value);
+                    // These representations do not preserve a tracked field path. Their
+                    // callable payloads escape, so their parameters must stay unknown.
+                    if let Rvalue::Variant {
+                        payload: Some(operand),
+                        ..
+                    }
+                    | Rvalue::Cast { value: operand, .. }
+                    | Rvalue::AtomicInit { value: operand, .. } = value
+                    {
+                        changed |= self.expose(&self.operand(index, operand));
+                    }
                     if let Statement::Assign { target, .. } = statement
                         && self.value_path(index, target).is_none()
                     {

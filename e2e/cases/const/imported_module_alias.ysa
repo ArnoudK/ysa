@@ -1,4 +1,4 @@
-pub math :: @import("./math.ysa")
+pub math :: @import("./_support/math.ysa")
 
 pub main :: proc() i32 {
     return math.Name.Value

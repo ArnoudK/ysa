@@ -1,0 +1,13 @@
+std :: @import("std")
+
+; Raw syscall veneers and pointer/integer conversions are std-internal: no
+; public std path may expose them to user code.
+main :: proc() i32 {
+    forged : ^mut u8 = std.platform.linux.signal.sys.int_to_pointer(4096)
+    _ = forged
+    selected : ^mut u8 = std.platform.file.backend.sys.int_to_pointer(4096)
+    _ = selected
+    mapping :: std.platform.linux.memory.attach(4096, 4096)
+    _ = mapping
+    return 0
+}

@@ -31,22 +31,22 @@ pub(super) fn eval_variant_rvalue(
             (1, Some(payload)) => Ok(RuntimeValue::Option(Some(Box::new(coerce_runtime_value(
                 eval_operand(module, payload, frame, state)?,
                 inner,
-                module.source_path.clone(),
+                state.source_path(module, frame).map(str::to_owned),
                 Some(span),
             )?)))),
             (0, Some(_)) => Err(RuntimeError::message(
                 "runtime none variant cannot carry a payload",
-                module.source_path.clone(),
+                state.source_path(module, frame).map(str::to_owned),
                 Some(span),
             )),
             (1, None) => Err(RuntimeError::message(
                 "runtime some variant requires a payload",
-                module.source_path.clone(),
+                state.source_path(module, frame).map(str::to_owned),
                 Some(span),
             )),
             _ => Err(RuntimeError::message(
                 "runtime option variant index out of bounds",
-                module.source_path.clone(),
+                state.source_path(module, frame).map(str::to_owned),
                 Some(span),
             )),
         },
@@ -60,7 +60,7 @@ pub(super) fn eval_variant_rvalue(
                     values[1] = coerce_runtime_value(
                         eval_operand(module, payload, frame, state)?,
                         error,
-                        module.source_path.clone(),
+                        state.source_path(module, frame).map(str::to_owned),
                         Some(span),
                     )?;
                     Ok(RuntimeValue::Struct(values))
@@ -69,7 +69,7 @@ pub(super) fn eval_variant_rvalue(
                     values[2] = coerce_runtime_value(
                         eval_operand(module, payload, frame, state)?,
                         ok,
-                        module.source_path.clone(),
+                        state.source_path(module, frame).map(str::to_owned),
                         Some(span),
                     )?;
                     Ok(RuntimeValue::Struct(values))
@@ -77,12 +77,12 @@ pub(super) fn eval_variant_rvalue(
                 (1, None) if ok.as_ref() == &Type::Unit => Ok(RuntimeValue::Struct(values)),
                 (0 | 1, None) => Err(RuntimeError::message(
                     "runtime error union variant requires a payload",
-                    module.source_path.clone(),
+                    state.source_path(module, frame).map(str::to_owned),
                     Some(span),
                 )),
                 _ => Err(RuntimeError::message(
                     "runtime error union variant index out of bounds",
-                    module.source_path.clone(),
+                    state.source_path(module, frame).map(str::to_owned),
                     Some(span),
                 )),
             }
@@ -92,7 +92,7 @@ pub(super) fn eval_variant_rvalue(
                 "runtime variant rvalue requires a variant type, got `{}`",
                 display_type(ty)
             ),
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(span),
         )),
     }
@@ -110,7 +110,7 @@ pub(super) fn eval_tag_variant_rvalue(
     let shape = aggregate_shape(module, aggregate).ok_or_else(|| {
         RuntimeError::message(
             format!("runtime aggregate shape missing for `{}`", aggregate.name),
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(span),
         )
     })?;
@@ -121,7 +121,7 @@ pub(super) fn eval_tag_variant_rvalue(
                 "runtime tag payload slot out of bounds for `{}`",
                 aggregate.name
             ),
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(span),
         )
     })?;
@@ -134,7 +134,7 @@ pub(super) fn eval_tag_variant_rvalue(
         values[payload_slot] = coerce_runtime_value(
             eval_operand(module, payload, frame, state)?,
             payload_ty,
-            module.source_path.clone(),
+            state.source_path(module, frame).map(str::to_owned),
             Some(span),
         )?;
     }

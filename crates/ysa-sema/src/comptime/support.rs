@@ -19,7 +19,22 @@ pub(super) fn comptime_instantiation_display(
 pub(super) fn origin_comptime_type_path(call: &ComptimeCall<'_>) -> CanonicalPath {
     call.proc_head
         .canonical_path
-        .with_instantiation(InstantiationKey::from_arg_displays(&call.arg_displays).as_str())
+        .with_instantiation(super::identity::encode_arguments(&call.arg_keys))
+}
+
+pub(super) fn public_comptime_type_path(call: &ComptimeCall<'_>) -> CanonicalPath {
+    publish_generated_path(
+        call.proc_head
+            .canonical_path
+            .with_instantiation(crate::model::utils::identity_parts(
+                "public",
+                [
+                    super::identity::encode_arguments(&call.arg_keys),
+                    InstantiationKey::from_arg_displays(&call.arg_displays).0,
+                ],
+            )),
+        &call.caller_module_key,
+    )
 }
 
 pub(super) fn publish_generated_path(
@@ -52,7 +67,9 @@ pub(super) fn call_provenance(call: &ComptimeCall<'_>) -> Provenance {
         origin_span: call.call_span,
         origin_decl_id: Some(call.proc_head.decl_id),
         origin_container_id: Some(call.proc_head.container_id),
-        instantiation_key: Some(InstantiationKey::from_arg_displays(&call.arg_displays)),
+        instantiation_key: Some(InstantiationKey::new(super::identity::encode_arguments(
+            &call.arg_keys,
+        ))),
     }
 }
 
@@ -66,6 +83,7 @@ pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
         syntax::ExprSyntax::Name(name) => name.name.clone(),
         syntax::ExprSyntax::InferredMember(name) => format!(".{}", name.name),
         syntax::ExprSyntax::Builtin(name) => format!("@{}", name.name),
+        syntax::ExprSyntax::Invalid(_) => "<invalid>".to_string(),
         syntax::ExprSyntax::AddressOf(expr, _) => {
             format!("^{}", format_comptime_arg_syntax(expr))
         }
@@ -319,13 +337,10 @@ pub(super) fn builtin_named_comptime_value(name: &str) -> Option<ComptimeValue> 
 }
 
 pub(super) fn comptime_proc_param_mode(proc_is_comptime: bool, ty: &Type) -> ParamMode {
-    if proc_is_comptime {
+    if proc_is_comptime || ty.is_compile_time_only() {
         ParamMode::Comptime
     } else {
-        match ty {
-            Type::Type | Type::Abi | Type::Link | Type::LinkSet => ParamMode::Comptime,
-            _ => ParamMode::Runtime,
-        }
+        ParamMode::Runtime
     }
 }
 
@@ -334,13 +349,26 @@ pub(super) fn substitute_this_type(ty: &mut Type, this_ty: &Type) {
         Type::Slice { element, .. }
         | Type::UnknownArray { element, .. }
         | Type::FixedArray { element, .. } => substitute_this_type(Arc::make_mut(element), this_ty),
-        Type::Option(inner) => substitute_this_type(Arc::make_mut(inner), this_ty),
+        Type::Option(inner) | Type::Atomic(inner) => {
+            substitute_this_type(Arc::make_mut(inner), this_ty);
+        }
         Type::ErrorUnion { error, payload } => {
             substitute_this_type(Arc::make_mut(error), this_ty);
             substitute_this_type(Arc::make_mut(payload), this_ty);
         }
         Type::Pointer { pointee, .. } => substitute_this_type(Arc::make_mut(pointee), this_ty),
-        Type::Aggregate(aggregate) if aggregate.name.as_ref() == "@This()" => {
+        Type::Proc {
+            params,
+            return_type,
+        } => {
+            for param in Arc::make_mut(params) {
+                substitute_this_type(&mut param.ty, this_ty);
+            }
+            substitute_this_type(Arc::make_mut(return_type), this_ty);
+        }
+        Type::Aggregate(aggregate)
+            if !aggregate.is_resolved() && aggregate.name.as_ref() == "@This()" =>
+        {
             *ty = this_ty.clone();
         }
         _ => {}

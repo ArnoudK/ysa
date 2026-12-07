@@ -5,8 +5,8 @@ use ysa_syntax as syntax;
 
 use crate::{
     AggregateKey, AggregateType, ContainerId, DeclId, DeclTable, DeclaredModule, Diagnostic,
-    FieldDecl, InstantiationKey, LinkDirective, MatchPattern, ModuleKey, ProcHead,
-    RegistrationRequest, StructDecl, Type,
+    FieldDecl, LinkDirective, MatchPattern, ModuleKey, ProcHead, RegistrationRequest, StructDecl,
+    Type,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,6 +288,7 @@ pub(super) struct ComptimeFrame {
     pub(super) locals: HashMap<String, ComptimeValue>,
     pub(super) local_type_syntaxes: HashMap<String, syntax::TypeSyntax>,
     pub(super) arg_displays: Vec<String>,
+    pub(super) arg_keys: Vec<super::identity::ComptimeArgKey>,
     pub(super) call_span: Span,
     pub(super) give_type: Option<Type>,
     pub(super) loop_path: Vec<(Span, usize)>,
@@ -313,6 +314,7 @@ pub(super) struct ComptimeCall<'a> {
     pub(super) args: Vec<ComptimeValue>,
     pub(super) arg_type_syntaxes: Vec<Option<syntax::TypeSyntax>>,
     pub(super) arg_displays: Vec<String>,
+    pub(super) arg_keys: Vec<super::identity::ComptimeArgKey>,
     pub(super) call_span: Span,
 }
 
@@ -397,7 +399,7 @@ pub(super) struct ComptimeInstantiation {
 
 #[derive(Clone, Default)]
 pub(super) struct ComptimeInstantiations {
-    entries: HashMap<(ModuleKey, InstantiationKey), ComptimeInstantiation>,
+    entries: HashMap<crate::CanonicalPath, ComptimeInstantiation>,
     structs: HashMap<AggregateKey, std::sync::Arc<StructDecl>>,
 }
 
@@ -422,25 +424,20 @@ impl ComptimeInstantiations {
             .map(std::sync::Arc::clone)
     }
 
-    pub(super) fn contains(&self, module: &ModuleKey, key: &InstantiationKey) -> bool {
-        self.entries.contains_key(&(module.clone(), key.clone()))
+    pub(super) fn contains(&self, path: &crate::CanonicalPath) -> bool {
+        self.entries.contains_key(path)
     }
 
-    pub(super) fn get(
-        &self,
-        module: &ModuleKey,
-        key: &InstantiationKey,
-    ) -> Option<ComptimeInstantiation> {
-        self.entries.get(&(module.clone(), key.clone())).copied()
+    pub(super) fn get(&self, path: &crate::CanonicalPath) -> Option<ComptimeInstantiation> {
+        self.entries.get(path).copied()
     }
 
     pub(super) fn insert(
         &mut self,
-        module: ModuleKey,
-        key: InstantiationKey,
+        path: crate::CanonicalPath,
         instantiation: ComptimeInstantiation,
     ) {
-        self.entries.insert((module, key), instantiation);
+        self.entries.insert(path, instantiation);
     }
 
     pub(super) fn find_by_identity(
@@ -448,12 +445,9 @@ impl ComptimeInstantiations {
         module: &ModuleKey,
         decl_id: DeclId,
     ) -> Option<ComptimeInstantiation> {
-        self.entries
-            .iter()
-            .find_map(|((entry_module, _), instantiation)| {
-                (entry_module == module && instantiation.decl_id == decl_id)
-                    .then_some(*instantiation)
-            })
+        self.entries.iter().find_map(|(path, instantiation)| {
+            (&path.module == module && instantiation.decl_id == decl_id).then_some(*instantiation)
+        })
     }
 }
 

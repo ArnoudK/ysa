@@ -1,5 +1,5 @@
 std :: @import("std")
-shared :: @import("./io_allocation_errors_shared.ysa")
+shared :: @import("./_support/io_allocation_errors_shared.ysa")
 
 pub main :: proc() i32 {
     backing :: std.platform.linux.memory.MmapBytesAllocator.{}

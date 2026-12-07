@@ -82,3 +82,57 @@ fn local_generated_types_keep_their_factory_namespace() {
         generated[1].generated_identity
     );
 }
+
+#[test]
+fn nested_factory_arguments_keep_structural_value_identity() {
+    let source = r"
+        Make :: comptime proc(values: []i32) type {
+            for values |index, value| {
+                match index {
+                    0 => { match value {
+                        1 => { return struct { value: i32 } }
+                        _ => { return struct { value: bool } }
+                    } }
+                    _ => {}
+                }
+            }
+            return struct { value: bool }
+        }
+        Forward :: comptime proc(values: []i32) type { return Make(values) }
+        main :: proc() void {
+            first :: Forward([1, 2]).{ value: 7 }
+            second :: Forward([3, 4]).{ value: true }
+            _ = first
+            _ = second
+        }
+    ";
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
+
+#[test]
+fn constant_aliases_and_literals_create_the_same_nominal_type() {
+    let source = r"
+        N :: 3
+        Make :: comptime proc(value: i32) type {
+            _ = value
+            return struct { value: i32 }
+        }
+        consume :: proc(item: Make(3)) i32 { return item.value }
+        main :: proc() i32 { return consume(Make(N).{ value: 7 }) }
+    ";
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let analyzed = analyze(&parsed.module);
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}

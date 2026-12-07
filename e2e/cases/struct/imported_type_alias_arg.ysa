@@ -1,4 +1,4 @@
-pub math :: @import("./math_type_alias.ysa")
+pub math :: @import("./_support/math_type_alias.ysa")
 pub Pair :: math.Pair
 
 pub sum_pair :: proc(pair: Pair) i32 {

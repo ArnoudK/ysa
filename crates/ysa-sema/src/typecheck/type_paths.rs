@@ -448,9 +448,26 @@ fn split_top_level_qualified_name(name: &str) -> Option<Vec<String>> {
     let mut current = String::new();
     let mut segments = Vec::new();
     let mut saw_separator = false;
+    let mut quoted = false;
+    let mut escaped = false;
 
     for ch in name.chars() {
+        if quoted {
+            current.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                quoted = false;
+            }
+            continue;
+        }
         match ch {
+            '"' => {
+                quoted = true;
+                current.push(ch);
+            }
             '(' => {
                 depth += 1;
                 current.push(ch);
@@ -470,9 +487,29 @@ fn split_top_level_qualified_name(name: &str) -> Option<Vec<String>> {
         }
     }
 
-    if current.is_empty() {
+    if current.is_empty() || quoted {
         return None;
     }
     segments.push(current);
     saw_separator.then_some(segments)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_top_level_qualified_name;
+
+    #[test]
+    fn qualified_type_calls_ignore_quoted_module_paths() {
+        assert_eq!(
+            split_top_level_qualified_name(r#"source:"src/a.b.ysa"::Factory(i32)"#),
+            None
+        );
+        assert_eq!(
+            split_top_level_qualified_name(r#"source:"src/a.b.ysa"::Factory("x.y").Nested"#),
+            Some(vec![
+                r#"source:"src/a.b.ysa"::Factory("x.y")"#.into(),
+                "Nested".into()
+            ])
+        );
+    }
 }

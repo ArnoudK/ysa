@@ -1,6 +1,6 @@
 sys :: @import("./arch.ysa").sys
 
-memory :: @import("./memory.ysa")
+mappings :: @import("./mapping.ysa")
 
 types :: @import("./types.ysa")
 
@@ -45,12 +45,12 @@ pub create :: proc(
     argument: [*]mut u8,
 ) i32 {
     _ = attr
-    mapping : mut memory.Mapping = memory.map_zeroed(MAPPING_BYTES) catch |err| {
+    mapping : mut mappings.Mapping = mappings.map_zeroed(MAPPING_BYTES) catch |err| {
     return worker_error(err)
 }
-    base_bytes : [*]mut u8 = memory.view(^mapping)
+    base_bytes : [*]mut u8 = mappings.view(^mapping)
     base : ^mut u8 = @ptrCast(^mut u8, ^base_bytes[0])
-    memory.protect_range(^mapping, CONTROL_BYTES, GUARD_BYTES, memory.Protection.none{}) catch |err| {
+    mappings.protect_range(^mapping, CONTROL_BYTES, GUARD_BYTES, mappings.Protection.none{}) catch |err| {
     release_mapping(^mapping)
     return worker_error(err)
 }
@@ -82,7 +82,7 @@ pub create :: proc(
         false => {
         }
     }
-    out^ = memory.detach(^mapping)
+    out^ = mappings.detach(^mapping)
     return 0
 }
 
@@ -105,8 +105,8 @@ pub join :: proc(
         false => {
         }
     }
-    mapping : mut memory.Mapping = memory.attach(handle, MAPPING_BYTES)
-    mapping_bytes : [*]mut u8 = memory.view(^mapping)
+    mapping : mut mappings.Mapping = mappings.attach(handle, MAPPING_BYTES)
+    mapping_bytes : [*]mut u8 = mappings.view(^mapping)
     control : ^mut u8 = @ptrCast(^mut u8, ^mapping_bytes[0])
     word : ^mut types.AtomicU32 = @ptrCast(^mut types.AtomicU32, control)
     waiting : bool = true
@@ -137,7 +137,7 @@ pub join :: proc(
     return 0
 }
 
-worker_error :: proc(err: memory.Error) i32 {
+worker_error :: proc(err: mappings.Error) i32 {
     match err {
         .interrupted => {
             return 4
@@ -172,8 +172,8 @@ worker_error :: proc(err: memory.Error) i32 {
     }
 }
 
-release_mapping :: proc(mapping: ^mut memory.Mapping) void {
-    result : memory.Error!void = mapping^.deinit()
+release_mapping :: proc(mapping: ^mut mappings.Mapping) void {
+    result : mappings.Error!void = mapping^.deinit()
     match result {
         .err |_| => {
         }

@@ -22,5 +22,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         samples.sort_unstable();
         println!("parse_{size}: median {} us", samples[4].as_micros());
     }
+    for depth in [8, 16, 30] {
+        let source = format!(
+            "main :: proc() {{ return {}0{} }}",
+            "f(".repeat(depth),
+            ")".repeat(depth)
+        );
+        let start = Instant::now();
+        let parsed = black_box(ysa_syntax::parse(black_box(&source)));
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        println!("nested_calls_{depth}: {} us", start.elapsed().as_micros());
+    }
     Ok(())
 }

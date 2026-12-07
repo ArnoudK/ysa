@@ -11,6 +11,15 @@ use ysa_diagnostics::Span;
 
 impl Parser<'_> {
     pub(crate) fn parse_item(&mut self) -> Option<ItemSyntax> {
+        if !self.enter_nesting() {
+            return None;
+        }
+        let result = self.parse_item_inner();
+        self.nesting_depth -= 1;
+        result
+    }
+
+    fn parse_item_inner(&mut self) -> Option<ItemSyntax> {
         let public_span = if self.at(&TokenKind::Pub) {
             let span = self.current_span();
             self.bump();
@@ -30,7 +39,7 @@ impl Parser<'_> {
                 self.error_here("`pub` can only export a named declaration");
                 return None;
             }
-            let expr = self.parse_expr()?;
+            let expr = self.parse_expr();
             return Some(ItemSyntax::Directive(DirectiveSyntax { expr }));
         }
         if self.at(&TokenKind::Comptime) {
@@ -89,7 +98,7 @@ impl Parser<'_> {
                 None
             }
             TokenKind::Proc => Some(ItemSyntax::Proc(self.parse_proc(name, name_span, comptime))),
-            _ if !comptime => Some(ItemSyntax::Const(self.parse_const(name, name_span)?)),
+            _ if !comptime => Some(ItemSyntax::Const(self.parse_const(name, name_span))),
             _ => {
                 self.error_here(
                     "expected `struct`, `tag`, `union`, `flags`, `error`, `protocol`, `opaque`, `proc`, or a comptime value after `::`",
@@ -122,194 +131,20 @@ impl Parser<'_> {
         })
     }
 
-    pub(crate) fn parse_const(&mut self, name: String, name_span: Span) -> Option<ConstSyntax> {
-        let value = self.parse_expr()?;
-        Some(ConstSyntax {
+    pub(crate) fn parse_const(&mut self, name: String, name_span: Span) -> ConstSyntax {
+        let value = self.parse_expr();
+        ConstSyntax {
             name,
             name_span,
             note: None,
             value,
-        })
+        }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "struct member recovery is kept beside member dispatch so every recovery path is explicit"
-    )]
     pub(crate) fn parse_struct(&mut self, name: String, name_span: Span) -> StructSyntax {
         self.bump();
         self.expect(TokenKind::LBrace, "expected `{` after `struct`");
-        self.skip_newlines();
-
-        let mut members = Vec::new();
-        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-            self.skip_newlines();
-            if self.at(&TokenKind::RBrace) || self.at(&TokenKind::Eof) {
-                break;
-            }
-            let public_span = if self.at(&TokenKind::Pub) {
-                let span = self.current_span();
-                self.bump();
-                Some(span)
-            } else {
-                None
-            };
-            if self.at(&TokenKind::Comptime) {
-                self.error_here(
-                    "`comptime` is not allowed before the member name; declare a comptime-only procedure as `name :: comptime proc(...)`",
-                );
-                self.synchronize_brace();
-                break;
-            }
-            let Some((member_name, member_name_span)) =
-                self.expect_ident_with_span("expected member name")
-            else {
-                self.synchronize_brace();
-                break;
-            };
-
-            match self.current_kind() {
-                TokenKind::Colon => {
-                    if public_span.is_some() {
-                        self.error_here("`pub` can only export a nested declaration, not a field");
-                    }
-                    self.bump();
-                    let mutable = if self.at(&TokenKind::Mut) {
-                        self.bump();
-                        true
-                    } else {
-                        true
-                    };
-                    let ty = self.parse_type();
-                    members.push(StructMemberSyntax::Field(FieldSyntax {
-                        name: member_name,
-                        name_span: member_name_span,
-                        mutable,
-                        ty,
-                    }));
-                    if self.at(&TokenKind::Comma) {
-                        self.bump();
-                    }
-                }
-                TokenKind::DoubleColon => {
-                    self.bump();
-                    let comptime = if self.at(&TokenKind::Comptime) {
-                        self.bump();
-                        true
-                    } else {
-                        false
-                    };
-                    if self.at_flags_keyword() {
-                        if comptime {
-                            self.error_here("`comptime` is only allowed before `proc`");
-                            self.synchronize_brace();
-                            break;
-                        }
-                        members.push(StructMemberSyntax::Item(with_visibility(
-                            ItemSyntax::Flags(self.parse_flags(member_name, member_name_span)),
-                            public_span,
-                        )));
-                        self.skip_newlines();
-                        continue;
-                    }
-                    match self.current_kind() {
-                        TokenKind::Struct if !comptime => {
-                            members.push(StructMemberSyntax::Item(with_visibility(
-                                ItemSyntax::Struct(
-                                    self.parse_struct(member_name, member_name_span),
-                                ),
-                                public_span,
-                            )));
-                        }
-                        TokenKind::Tag if !comptime => {
-                            members.push(StructMemberSyntax::Item(with_visibility(
-                                ItemSyntax::Tag(self.parse_tag(member_name, member_name_span)),
-                                public_span,
-                            )));
-                        }
-                        TokenKind::Error if !comptime => {
-                            members.push(StructMemberSyntax::Item(with_visibility(
-                                ItemSyntax::Error(self.parse_error(member_name, member_name_span)),
-                                public_span,
-                            )));
-                        }
-                        TokenKind::Protocol if !comptime => {
-                            members.push(StructMemberSyntax::Item(with_visibility(
-                                ItemSyntax::Protocol(
-                                    self.parse_protocol(member_name, member_name_span),
-                                ),
-                                public_span,
-                            )));
-                        }
-                        TokenKind::Opaque if !comptime => {
-                            self.bump();
-                            members.push(StructMemberSyntax::Item(with_visibility(
-                                ItemSyntax::Opaque(OpaqueSyntax {
-                                    name: member_name,
-                                    name_span: member_name_span,
-                                    note: None,
-                                }),
-                                public_span,
-                            )));
-                        }
-                        TokenKind::Struct
-                        | TokenKind::Tag
-                        | TokenKind::Error
-                        | TokenKind::Protocol
-                        | TokenKind::Opaque => {
-                            self.error_here("`comptime` is only allowed before `proc`");
-                            self.synchronize_brace();
-                            break;
-                        }
-                        TokenKind::Proc => {
-                            members.push(StructMemberSyntax::Item(with_visibility(
-                                ItemSyntax::Proc(self.parse_proc(
-                                    member_name,
-                                    member_name_span,
-                                    comptime,
-                                )),
-                                public_span,
-                            )));
-                        }
-                        _ if !comptime => {
-                            if let Some(item) =
-                                self.parse_const(member_name.clone(), member_name_span)
-                            {
-                                members.push(StructMemberSyntax::Item(with_visibility(
-                                    ItemSyntax::Const(item),
-                                    public_span,
-                                )));
-                            } else {
-                                members.push(StructMemberSyntax::Item(ItemSyntax::Error(
-                                    ErrorSyntax {
-                                        name: member_name,
-                                        name_span: member_name_span,
-                                        note: None,
-                                        variants: Vec::new(),
-                                    },
-                                )));
-                                self.synchronize_brace();
-                                break;
-                            }
-                        }
-                        _ => {
-                            self.error_here(
-                                "expected `struct`, `tag`, `flags`, `error`, `protocol`, `proc`, or a comptime value after `::`",
-                            );
-                            self.synchronize_brace();
-                            break;
-                        }
-                    }
-                }
-                _ => {
-                    self.error_here("expected `:` for field or `::` for nested item");
-                    self.synchronize_brace();
-                    break;
-                }
-            }
-            self.skip_newlines();
-        }
-
+        let members = self.parse_struct_members();
         self.expect(TokenKind::RBrace, "expected `}` after struct body");
         StructSyntax {
             name,
@@ -317,6 +152,56 @@ impl Parser<'_> {
             note: None,
             members,
         }
+    }
+
+    pub(crate) fn parse_struct_members(&mut self) -> Vec<StructMemberSyntax> {
+        let mut members = Vec::new();
+        self.skip_newlines();
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let checkpoint = self.checkpoint();
+            if let Some(member) = self.parse_struct_member() {
+                members.push(member);
+                self.skip_rest_after_kept_error(checkpoint, Self::synchronize_member);
+            } else {
+                self.synchronize_member(checkpoint.index);
+            }
+            self.skip_newlines();
+        }
+        members
+    }
+
+    fn parse_struct_member(&mut self) -> Option<StructMemberSyntax> {
+        let public = self.at(&TokenKind::Pub);
+        let offset = usize::from(public);
+        if self.peek_kind_n(offset) == Some(&TokenKind::Ident)
+            && self.peek_kind_n(offset + 1) == Some(&TokenKind::Colon)
+        {
+            if public {
+                self.error_here("`pub` can only export a nested declaration, not a field");
+                self.bump();
+            }
+            let (name, name_span) = self.expect_ident_with_span("expected field name")?;
+            self.bump();
+            if self.at(&TokenKind::Mut) {
+                self.error_here("fields are always mutable; remove `mut`");
+                self.bump();
+            }
+            let ty = self.parse_type();
+            if self.at(&TokenKind::Comma) {
+                self.bump();
+            }
+            return Some(StructMemberSyntax::Field(FieldSyntax {
+                name,
+                name_span,
+                mutable: true,
+                ty,
+            }));
+        }
+        if self.peek_kind_n(offset) == Some(&TokenKind::Ident) {
+            return self.parse_item().map(StructMemberSyntax::Item);
+        }
+        self.error_here("expected field or nested declaration");
+        None
     }
 
     pub(crate) fn parse_tag(&mut self, name: String, name_span: Span) -> TagSyntax {

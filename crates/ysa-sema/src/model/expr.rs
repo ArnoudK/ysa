@@ -61,6 +61,8 @@ pub struct TypeReference {
     pub span: Span,
     /// The `name` component of this semantic value.
     pub name: String,
+    /// Module that declares the referenced type; `definition_span` is in its source.
+    pub definition_module: ModuleKey,
     /// The `definition_span` component of this semantic value.
     pub definition_span: Span,
 }

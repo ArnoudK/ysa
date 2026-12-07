@@ -142,6 +142,10 @@ fn run_main_preserves_invalid_mir_source_location() {
     let source = "main :: proc() i32 {\n    value : i32 : 1\n    return value\n}\n";
     let mut mir = checked_mir(source);
     mir.source_path = Some("malformed.ysa".to_string());
+    mir.functions[0].source = Some(std::sync::Arc::new(SourceFile::new(
+        "malformed.ysa",
+        source,
+    )));
     let statement = &mut mir.functions[0].blocks[0].statements[0];
     let Statement::Assign { source, target, .. } = statement else {
         panic!("expected assignment in malformed MIR regression fixture");
@@ -546,7 +550,10 @@ fn runtime_arithmetic_errors_retain_source_locations() {
             "check :: proc(value: {ty}) {ty} {{\n    return value {operation}\n}}\nmain :: proc() {ty} {{ return check({value}) }}"
         );
         let mut mir = checked_mir(&source);
-        mir.source_path = Some("runtime-error.ysa".into());
+        for function in &mut mir.functions {
+            function.source = Some(Arc::new(SourceFile::new("runtime-error.ysa", &source)));
+        }
+
         let error = run_main(&mir).required_error();
         let file = SourceFile::new("runtime-error.ysa", &source);
         assert_eq!(
@@ -554,4 +561,61 @@ fn runtime_arithmetic_errors_retain_source_locations() {
             format!("runtime-error.ysa:2:18: panic: {message}")
         );
     }
+}
+
+#[test]
+fn interpreter_limits_report_locations_instead_of_hanging_or_overflowing_the_stack() {
+    for (source, config, message) in [
+        (
+            "main :: proc() { while true {} }",
+            crate::RuntimeConfig {
+                max_steps: 20,
+                ..crate::RuntimeConfig::default()
+            },
+            "step limit",
+        ),
+        (
+            "again :: proc() { again() }\nmain :: proc() { again() }",
+            crate::RuntimeConfig {
+                max_call_depth: 4,
+                ..crate::RuntimeConfig::default()
+            },
+            "call-depth limit",
+        ),
+    ] {
+        let mir = checked_mir(source);
+        let error = crate::run_main_with_config(&mir, config).required_error();
+        assert!(error.render(None).contains(message), "{error:?}");
+        assert!(error.span.is_some());
+        assert!(error.source_path.is_some());
+    }
+}
+
+#[test]
+fn imported_runtime_traps_use_the_callee_source_path() {
+    let source = "divide :: proc(value: i32) i32 { return value / 0 }\nmain :: proc() i32 { return divide(1) }";
+    let mut mir = checked_mir(source);
+    mir.functions[0].source = Some(std::sync::Arc::new(SourceFile::new("imported.ysa", source)));
+    let error = run_main(&mir).required_error();
+    assert_eq!(error.source_path.as_deref(), Some("imported.ysa"));
+    assert!(error.span.is_some());
+}
+
+#[test]
+fn interpreter_entry_uses_the_root_canonical_main() {
+    let mut mir = checked_mir("main :: proc() i32 { return 7 }");
+    mir.source_path = Some("root.ysa".into());
+    mir.functions[0].canonical_path =
+        ysa_sema::CanonicalPath::new(ysa_sema::ModuleKey::SourcePath("root.ysa".into()))
+            .child("main");
+    let mut dependency = mir.functions[0].clone();
+    dependency.canonical_path =
+        ysa_sema::CanonicalPath::new(ysa_sema::ModuleKey::SourcePath("dependency.ysa".into()))
+            .child("main");
+    let ysa_mir::Terminator::Return { value, .. } = &mut dependency.blocks[0].terminator else {
+        panic!("fixture must return an integer");
+    };
+    *value = Some(ysa_mir::Operand::Const(ysa_mir::Constant::Int(9)));
+    mir.functions.insert(0, dependency);
+    assert_eq!(run_main(&mir).required(), RuntimeValue::Int(7));
 }

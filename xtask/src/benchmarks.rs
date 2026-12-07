@@ -1,12 +1,22 @@
 use std::{
     env, fs,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 use serde::Deserialize;
 use ysa_db::LspWorkspace;
+
+use crate::support::{TempDir, repo_root};
+
+/// A source file of a leaf crate (nothing in the workspace depends on `ysa-cli`); touching it
+/// makes the incremental check re-check one crate without cascading through the workspace.
+const INCREMENTAL_TOUCH_PATH: &str = "apps/ysa-cli/src/main.rs";
+
+/// Incremental check samples; the median is reported so one noisy run cannot pass or fail
+/// the budget on its own.
+const INCREMENTAL_SAMPLES: usize = 5;
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 struct Budgets {
@@ -43,7 +53,7 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
         }
     }
 
-    let root = workspace_root()?;
+    let root = repo_root()?;
     let budgets = read_budgets(&root)?;
     let source_path = root.join("examples/file_indexer/main.ysa");
     let source = fs::read_to_string(&source_path)
@@ -78,22 +88,15 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
     let (clean_check_ms, incremental_check_ms) = if quick {
         (None, None)
     } else {
-        let target_dir = benchmark_target_dir();
-        fs::create_dir_all(&target_dir).map_err(|error| {
-            format!(
-                "failed to create benchmark target `{}`: {error}",
-                target_dir.display()
-            )
-        })?;
-        let clean = measure_cargo_check(&root, &target_dir)?;
-        let incremental = measure_cargo_check(&root, &target_dir)?;
-        fs::remove_dir_all(&target_dir).map_err(|error| {
-            format!(
-                "failed to remove benchmark target `{}`: {error}",
-                target_dir.display()
-            )
-        })?;
-        (Some(clean), Some(incremental))
+        // The guard removes the multi-gigabyte target directory on every exit path.
+        let target_dir = TempDir::new("ysa-benchmark-target")?;
+        let clean = measure_cargo_check(&root, target_dir.path())?;
+        let mut samples = Vec::with_capacity(INCREMENTAL_SAMPLES);
+        for _ in 0..INCREMENTAL_SAMPLES {
+            touch(&root.join(INCREMENTAL_TOUCH_PATH))?;
+            samples.push(measure_cargo_check(&root, target_dir.path())?);
+        }
+        (Some(clean), Some(median(&mut samples)?))
     };
 
     let measurements = Measurements {
@@ -284,20 +287,32 @@ fn print_measurements(value: Measurements) {
     }
 }
 
-fn workspace_root() -> Result<PathBuf, String> {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "xtask manifest has no workspace parent".to_string())
+/// Bumps the modification time of `path` so cargo treats its crate as dirty.
+fn touch(path: &Path) -> Result<(), String> {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(SystemTime::now()))
+        .map_err(|error| format!("failed to touch `{}`: {error}", path.display()))
 }
 
-fn benchmark_target_dir() -> PathBuf {
-    env::temp_dir().join(format!("ysa-benchmark-{}", std::process::id()))
+fn median(samples: &mut [u128]) -> Result<u128, String> {
+    samples.sort_unstable();
+    samples
+        .get(samples.len() / 2)
+        .copied()
+        .ok_or_else(|| "median requires at least one sample".to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Budgets, Measurements, enforce_budgets};
+    use super::{Budgets, Measurements, enforce_budgets, median};
+
+    #[test]
+    fn median_ignores_outlier_samples() {
+        assert_eq!(median(&mut [900, 10, 12, 11, 13]), Ok(12));
+        assert!(median(&mut []).is_err());
+    }
 
     #[test]
     fn budget_failures_name_the_regressed_measurement() {

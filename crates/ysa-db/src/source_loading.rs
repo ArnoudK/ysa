@@ -3,7 +3,10 @@
 use std::{collections::HashSet, fs, path::Path};
 
 use crate::{Database, SourceId};
-use ysa_sema::{builtin_module_path, standard_library_source_path};
+use ysa_sema::{
+    builtin_module_path, relative_import_file, relative_import_module_path,
+    standard_library_source_path,
+};
 use ysa_syntax::{ExprSyntax, MatchPatternSyntax, ModuleSyntax, StmtSyntax};
 use ysa_target::{Target, TargetArch, TargetKind, TargetOs};
 
@@ -117,10 +120,11 @@ fn load_source_graph_source_as<S: std::hash::BuildHasher>(
             }
             visited.insert(builtin_module_path().to_string());
         } else if import == standard_library_source_path() {
-            load_source_graph_as(db, &import, &import, visited, target)?;
+            let entry_file = db.std_root.entry_file();
+            load_source_graph_as(db, &entry_file, &import, visited, target)?;
         } else {
-            let import_source_path = normalize_relative_import(source_path, &import);
-            let import_module_path = normalize_relative_import(module_path, &import);
+            let import_source_path = relative_import_file(source_path, &import);
+            let import_module_path = relative_import_module_path(module_path, &import);
             load_source_graph_as(
                 db,
                 &import_source_path,
@@ -191,7 +195,7 @@ impl<'a> ysa_syntax::syntax_visit::SyntaxVisitor<'a> for ImportCollector {
             if path == "builtin" {
                 self.imports.push(builtin_module_path().to_owned());
             } else if path == "std" {
-                self.imports.push(standard_library_source_path());
+                self.imports.push(standard_library_source_path().to_owned());
             } else if path.starts_with('.')
                 && Path::new(path)
                     .extension()
@@ -252,13 +256,6 @@ fn source_id_by_path(db: &Database, path: &str) -> Option<SourceId> {
     db.source_id_for_path(path)
 }
 
-fn normalize_relative_import(current_path: &str, import: &str) -> String {
-    let base_dir = Path::new(current_path)
-        .parent()
-        .unwrap_or_else(|| Path::new(""));
-    normalize_path(&base_dir.join(import))
-}
-
 pub use crate::project::normalize_path;
 
 impl Database {
@@ -275,11 +272,15 @@ impl Database {
     }
 
     pub(super) fn load_standard_library_sources(&mut self) -> std::io::Result<()> {
-        self.load_source_tree_from_disk(&standard_library_source_path())
-    }
-
-    pub(super) fn load_source_tree_from_disk(&mut self, path: &str) -> std::io::Result<()> {
-        load_source_graph(self, path, &mut HashSet::new(), self.target).map(|_| ())
+        let entry_file = self.std_root.entry_file();
+        load_source_graph_as(
+            self,
+            &entry_file,
+            standard_library_source_path(),
+            &mut HashSet::new(),
+            self.target,
+        )
+        .map(|_| ())
     }
 
     pub(super) fn load_source_imports_from_disk(
@@ -299,9 +300,9 @@ impl Database {
 
     fn set_source_origin(&mut self, source_id: SourceId, path: &str) {
         use salsa::Setter;
-        let source = self.lookup_source(source_id);
-        if source.origin_path(self) != path {
-            source.set_origin_path(self).to(path.to_owned());
+        let input = self.lookup_source(source_id).input(self);
+        if input.origin_path(self) != path {
+            input.set_origin_path(self).to(path.to_owned());
             self.source_programs.set_origin(path.to_owned(), source_id);
             self.bump_source_catalog();
         }

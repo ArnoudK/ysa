@@ -49,8 +49,19 @@ impl FunctionLowerer<'_, '_> {
         self.blocks[block.0 as usize].statements.push(statement);
     }
 
-    pub(super) fn set_terminator(&mut self, block: BasicBlockId, terminator: Terminator) {
+    pub(super) fn set_terminator(
+        &mut self,
+        block: BasicBlockId,
+        terminator: Terminator,
+    ) -> Result<(), super::MirLowerError> {
+        if self.is_terminated(block) {
+            return Err(self.error(
+                Some(self.definition_span),
+                format!("basic block {} already has a terminator", block.0),
+            ));
+        }
         self.blocks[block.0 as usize].terminator = Some(terminator);
+        Ok(())
     }
 
     pub(super) fn is_terminated(&self, block: BasicBlockId) -> bool {

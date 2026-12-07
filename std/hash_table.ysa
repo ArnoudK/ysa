@@ -1,3 +1,38 @@
+hash :: @import("./hash.ysa")
+
+; Open-addressing probe arithmetic shared by `Map` and `Set`. Capacities are
+; nonzero powers of two, so a mixed hash selects its home slot with a mask.
+
+pub INITIAL_CAPACITY :: 8
+
+pub MAX_CAPACITY :: 4611686018427387904
+
+pub slot_for :: proc(value_hash: u64, capacity: u64) u64 {
+    @assert(capacity > 0, "hash table capacity must be nonzero")
+    mask :: capacity - 1
+    @assert(capacity bAnd mask == 0, "hash table capacity must be a power of two")
+    return hash.mix64(value_hash) bAnd mask
+}
+
+pub next_slot :: proc(index: u64, capacity: u64) u64 {
+    next :: index + 1
+    mask :: capacity - 1
+    return next bAnd mask
+}
+
+; Number of probe steps from `from` forward to `to`, wrapping at `capacity`.
+pub probe_distance :: proc(from: u64, to: u64, capacity: u64) u64 {
+    distance :: to -% from
+    mask :: capacity - 1
+    return distance bAnd mask
+}
+
+; Largest entry count kept before growing. At least one quarter of the slots
+; stays empty, so every probe sequence reaches an empty slot.
+pub max_load :: proc(capacity: u64) u64 {
+    return capacity - capacity / 4
+}
+
 pub clear_occupied :: proc(occupied: []mut bool) void {
     index : u64 = 0
     while index < occupied.len {
@@ -6,26 +41,25 @@ pub clear_occupied :: proc(occupied: []mut bool) void {
     }
 }
 
-pub find_slot :: proc(T: type, occupied: []bool, values: []T, hash: proc(value: T) u64, equal: proc(left: T, right: T) bool, value: T) u64 {
-    index : u64 = hash(value) % occupied.len
-    scanned : u64 = 0
-    while scanned < occupied.len {
-        match occupied[index] {
-            false => {
-                return index
-            }
-            true => {
-                match equal(values[index], value) {
-                    true => {
-                        return index
-                    }
-                    false => {}
-                }
+; Yields the occupied slot indexes of a table in slot order. `Map` and `Set`
+; iterators wrap it. Mutating the table while iterating invalidates it.
+pub Slots :: struct {
+    occupied: []bool,
+    cursor: u64,
+
+    next :: proc(self: ^mut Slots) ?u64 {
+        while self^.cursor < self^.occupied.len {
+            index :: self^.cursor
+            self^.cursor = index + 1
+            match self^.occupied[index] {
+                true => { return Some(index) }
+                false => {}
             }
         }
-        next_index :: index + 1
-        index = next_index % occupied.len
-        scanned = scanned + 1
+        return None
     }
-    return index
+}
+
+pub slots :: proc(occupied: []bool) Slots {
+    return Slots.{ occupied: occupied, cursor: 0 }
 }

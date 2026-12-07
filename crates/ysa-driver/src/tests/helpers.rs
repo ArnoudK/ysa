@@ -17,6 +17,7 @@ pub(crate) use crate::{
         merge_link_options, merge_llvm_options, merge_toolchain_options, resolve_project,
         target_config_key, write_project_lockfile,
     },
+    input::BuildInput,
     native_validation::persist_backend_failure,
     toolchain::{
         host_target, host_target_for, parse_profile_name, parse_target_name, resolve_toolchain,

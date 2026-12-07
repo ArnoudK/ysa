@@ -1,5 +1,5 @@
 use ysa_diagnostics::Span;
-use ysa_mir::{CastKind, MirModule};
+use ysa_mir::CastKind;
 use ysa_sema::Type;
 
 use crate::types::{RuntimeError, RuntimeValue};
@@ -7,7 +7,7 @@ use crate::types::{RuntimeError, RuntimeValue};
 use crate::eval::display_type;
 
 pub(super) fn eval_cast(
-    module: &MirModule,
+    source_path: Option<&str>,
     span: Span,
     kind: CastKind,
     target_ty: &Type,
@@ -15,8 +15,8 @@ pub(super) fn eval_cast(
     value: RuntimeValue,
 ) -> Result<RuntimeValue, RuntimeError> {
     match kind {
-        CastKind::Int => return eval_int_cast(module, span, target_ty, value_ty, &value),
-        CastKind::Truncate => return eval_truncate(module, span, target_ty, value_ty, &value),
+        CastKind::Int => return eval_int_cast(source_path, span, target_ty, value_ty, &value),
+        CastKind::Truncate => return eval_truncate(source_path, span, target_ty, value_ty, &value),
         CastKind::Ptr => {}
     }
     match (target_ty, value_ty, value) {
@@ -35,14 +35,14 @@ pub(super) fn eval_cast(
                 display_type(actual),
                 display_type(target)
             ),
-            module.source_path.clone(),
+            source_path.map(str::to_owned),
             Some(span),
         )),
     }
 }
 
 fn eval_int_cast(
-    module: &MirModule,
+    source_path: Option<&str>,
     span: Span,
     target_ty: &Type,
     source_ty: &Type,
@@ -51,7 +51,7 @@ fn eval_int_cast(
     let RuntimeValue::Int(value) = value else {
         return Err(RuntimeError::message(
             "@intCast requires an integer value",
-            module.source_path.clone(),
+            source_path.map(str::to_owned),
             Some(span),
         ));
     };
@@ -60,14 +60,14 @@ fn eval_int_cast(
         .map_err(|_| {
             RuntimeError::message(
                 "@intCast value out of range",
-                module.source_path.clone(),
+                source_path.map(str::to_owned),
                 Some(span),
             )
         })
 }
 
 fn eval_truncate(
-    module: &MirModule,
+    source_path: Option<&str>,
     span: Span,
     target_ty: &Type,
     source_ty: &Type,
@@ -76,7 +76,7 @@ fn eval_truncate(
     let RuntimeValue::Int(value) = value else {
         return Err(RuntimeError::message(
             "@truncate requires an integer value",
-            module.source_path.clone(),
+            source_path.map(str::to_owned),
             Some(span),
         ));
     };
@@ -85,7 +85,7 @@ fn eval_truncate(
         .map_err(|_| {
             RuntimeError::message(
                 "invalid integer truncation",
-                module.source_path.clone(),
+                source_path.map(str::to_owned),
                 Some(span),
             )
         })

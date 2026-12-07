@@ -157,6 +157,7 @@ fn project_commands_render_build_script_diagnostics() -> Result<(), Box<dyn Erro
         vec!["test"],
         vec!["fmt"],
         vec!["build", "src/main.ysa"],
+        vec!["check", "src/main.ysa"],
     ] {
         let output = ysa(&directory, &args)?;
         assert_eq!(output.status.code(), Some(1), "{args:?}");
@@ -166,6 +167,39 @@ fn project_commands_render_build_script_diagnostics() -> Result<(), Box<dyn Erro
             "{args:?}: {errors}"
         );
         assert!(errors.contains("build.ysa:2:"), "{args:?}: {errors}");
+    }
+    fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[test]
+fn check_of_source_file_renders_build_script_type_errors() -> Result<(), Box<dyn Error>> {
+    let directory = temp_project("build-script-type-error")?;
+    fs::create_dir_all(directory.join("src"))?;
+    fs::write(directory.join("src/main.ysa"), "main :: proc() void {}\n")?;
+    fs::write(
+        directory.join("build.ysa"),
+        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {\n    graph : mut std.build.Graph = std.build.graph(\"app\", config)\n    broken : i32 = \"not an integer\"\n    return graph\n}\n",
+    )?;
+    for args in [
+        vec!["check", "src/main.ysa"],
+        vec!["dump-mir", "src/main.ysa"],
+    ] {
+        let output = ysa(&directory, &args)?;
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let errors = String::from_utf8(output.stderr)?;
+        assert!(
+            errors.contains("build.ysa:4:20: error: Binding `broken` expects `i32`"),
+            "{args:?}: {errors}"
+        );
+        assert!(
+            errors.contains("broken : i32 = \"not an integer\""),
+            "{args:?}: {errors}"
+        );
+        assert!(
+            !errors.contains("compiler diagnostic(s)"),
+            "{args:?}: {errors}"
+        );
     }
     fs::remove_dir_all(directory)?;
     Ok(())

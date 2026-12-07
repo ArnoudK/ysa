@@ -1,5 +1,5 @@
 std :: @import("std")
-shared :: @import("./environment_typed_shared.ysa")
+shared :: @import("./_support/environment_typed_shared.ysa")
 
 pub main :: proc() i32 {
     backing :: std.platform.linux.memory.MmapBytesAllocator.{}

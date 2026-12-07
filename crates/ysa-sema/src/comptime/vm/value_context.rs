@@ -109,10 +109,18 @@ impl ComptimeVm<'_, '_> {
             return Ok(value);
         }
         let Type::ErrorUnion { error, payload } = expected else {
-            return Err(VmExit::Abort);
+            return Err(self.failure(
+                &frame.scope_module,
+                frame.proc_head.source_name.span,
+                "compiler attempted to wrap a compile-time value in a non-error-union type",
+            ));
         };
         let Type::Aggregate(error_tag) = error.as_ref() else {
-            return Err(VmExit::Abort);
+            return Err(self.failure(
+                &frame.scope_module,
+                frame.proc_head.source_name.span,
+                "compile-time error union requires a resolved error declaration",
+            ));
         };
         let Some(error_key) = error_tag.resolved_key() else {
             self.diagnostics.push(
@@ -147,7 +155,11 @@ impl ComptimeVm<'_, '_> {
     ) -> VmResult<ComptimeValue> {
         let head = self.aggregate_definition(aggregate, frame)?;
         if head.kind != AggregateKind::Struct {
-            return Err(VmExit::Abort);
+            return Err(self.failure(
+                &frame.scope_module,
+                frame.proc_head.source_name.span,
+                format!("`{}` is not a compile-time struct value type", head.name),
+            ));
         }
         let mut type_frame = aggregate_type_frame(&head, frame);
         let values = fields
@@ -157,14 +169,32 @@ impl ComptimeVm<'_, '_> {
                     .fields
                     .iter()
                     .find(|field| field.name == name)
-                    .ok_or(VmExit::Abort)?;
+                    .ok_or_else(|| {
+                        self.failure(
+                            &frame.scope_module,
+                            frame.proc_head.source_name.span,
+                            format!("unknown compile-time field `{name}`"),
+                        )
+                    })?;
                 let syntax = type_syntax_from_semantic_type(&field.ty, field.definition_span)
-                    .ok_or(VmExit::Abort)?;
-                let ty = self.lower_type_in_frame(
-                    &lower_comptime_type(&syntax).ok_or(VmExit::Abort)?,
-                    &mut type_frame,
-                    effects,
-                )?;
+                    .ok_or_else(|| {
+                        self.failure(
+                            &frame.scope_module,
+                            field.definition_span,
+                            format!(
+                                "unsupported compile-time field type `{}`",
+                                field.ty.display()
+                            ),
+                        )
+                    })?;
+                let ir = lower_comptime_type(&syntax).ok_or_else(|| {
+                    self.failure(
+                        &frame.scope_module,
+                        field.definition_span,
+                        "unsupported compile-time field type syntax",
+                    )
+                })?;
+                let ty = self.lower_type_in_frame(&ir, &mut type_frame, effects)?;
                 Ok((
                     name,
                     self.contextualize_comptime_value(value, &ty, frame, effects)?,
@@ -190,11 +220,33 @@ impl ComptimeVm<'_, '_> {
                     .fields
                     .iter()
                     .find(|field| field.name == name)
-                    .ok_or(VmExit::Abort)?;
+                    .ok_or_else(|| {
+                        self.failure(
+                            &frame.scope_module,
+                            frame.proc_head.source_name.span,
+                            format!("unknown compile-time tag variant `{name}`"),
+                        )
+                    })?;
                 let syntax = type_syntax_from_semantic_type(&field.ty, field.definition_span)
-                    .ok_or(VmExit::Abort)?;
+                    .ok_or_else(|| {
+                        self.failure(
+                            &frame.scope_module,
+                            field.definition_span,
+                            format!(
+                                "unsupported compile-time tag payload type `{}`",
+                                field.ty.display()
+                            ),
+                        )
+                    })?;
+                let ir = lower_comptime_type(&syntax).ok_or_else(|| {
+                    self.failure(
+                        &frame.scope_module,
+                        field.definition_span,
+                        "unsupported compile-time tag payload syntax",
+                    )
+                })?;
                 let ty = self.lower_type_in_frame(
-                    &lower_comptime_type(&syntax).ok_or(VmExit::Abort)?,
+                    &ir,
                     &mut aggregate_type_frame(&head, frame),
                     effects,
                 )?;
@@ -252,6 +304,7 @@ fn aggregate_type_frame(head: &StructDecl, frame: &ComptimeFrame) -> ComptimeFra
         locals: std::collections::HashMap::new(),
         local_type_syntaxes: std::collections::HashMap::new(),
         arg_displays: Vec::new(),
+        arg_keys: Vec::new(),
         call_span: frame.call_span,
         give_type: None,
         loop_path: Vec::new(),
