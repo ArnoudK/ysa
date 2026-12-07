@@ -108,8 +108,15 @@ fn source_limits_follow_guard_imports_and_use_each_packages_own_limits() {
         "local.ysa",
         "pub ready :: proc() bool { value : usize = 0\n; comment\nwhile false { while false {} }\nreturn true\n}",
     );
+    let mut roots = ysa_sema::ModuleRoots::new(db.module_roots().std().clone());
+    assert_eq!(
+        roots.add_package("dep", std::path::Path::new("dep/lib.ysa")),
+        Ok(())
+    );
+    let dep_module = roots.package_module_path("dep");
+    db.set_module_roots(roots);
     let dep = db.insert_source(
-        ysa_sema::package_source_path("dep"),
+        dep_module.unwrap_or_else(|| panic!("package `dep` is registered")),
         format!("; {}", "x".repeat(100)),
     );
     for source in [root, local, dep] {

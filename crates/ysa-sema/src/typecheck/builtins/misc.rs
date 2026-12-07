@@ -376,8 +376,13 @@ pub(crate) fn evaluate_import_builtin(
         ));
         return (Type::Unknown, None, None);
     };
-    let Some(module_key) = resolve_import_target(ctx.local_module, target, arg.span, diagnostics)
-    else {
+    let Some(module_key) = resolve_import_target(
+        ctx.module_registry.roots(),
+        ctx.local_module,
+        target,
+        arg.span,
+        diagnostics,
+    ) else {
         return (Type::Unknown, None, None);
     };
     let module_id = if module_key == *ctx.local_module {

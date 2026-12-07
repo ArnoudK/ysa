@@ -230,6 +230,11 @@ pub enum DiagnosticKind {
     ThisRequiresTypeContainer,
     /// Reports invalid import path.
     InvalidImportPath,
+    /// Reports a named import of a package the project does not declare.
+    UnknownPackage {
+        /// Package name the import requested.
+        name: String,
+    },
     /// Reports top level main reserved.
     TopLevelMainReserved,
     /// Reports top level main not unique.

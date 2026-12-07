@@ -25,7 +25,7 @@ pub(crate) fn find_build_script_path(
     input_path: &Path,
 ) -> Result<Option<PathBuf>, ProjectError> {
     let input_path = PathBuf::from(super::normalize_path(&std::path::absolute(input_path)?));
-    if is_standard_build_module(&input_path) {
+    if is_standard_build_module(db, &input_path) {
         return Ok(None);
     }
     if input_path
@@ -48,7 +48,7 @@ pub(crate) fn find_build_script_path(
     };
     loop {
         let candidate = dir.join(BUILD_SCRIPT_FILE);
-        if !is_standard_build_module(&candidate)
+        if !is_standard_build_module(db, &candidate)
             && (candidate.is_file()
                 || db
                     .source_id_for_path(&super::normalize_path(&candidate))
@@ -64,13 +64,11 @@ pub(crate) fn find_build_script_path(
 }
 
 // The compiler's standard build API is a module, not a project build entry.
-fn is_standard_build_module(path: &Path) -> bool {
-    let Some(standard) = ysa_sema::StdRoot::locate()
-        .module_file(&ysa_sema::standard_library_module_path(BUILD_SCRIPT_FILE))
-    else {
-        return false;
-    };
-    std::path::absolute(path).is_ok_and(|path| super::normalize_path(&path) == standard)
+fn is_standard_build_module(db: &Database, path: &Path) -> bool {
+    path.to_str().is_some_and(|path| {
+        db.module_roots().module_path_for_file(path)
+            == ysa_sema::standard_library_module_path(BUILD_SCRIPT_FILE)
+    })
 }
 
 /// A build graph returned by an evaluated build script.
@@ -201,6 +199,7 @@ pub(crate) fn evaluate_build_graph(
     let evaluation = evaluate_comptime_proc_with_modules(
         current,
         &module_inputs,
+        db.module_roots(),
         proc_syntax,
         proc_head,
         arguments,

@@ -13,6 +13,7 @@ mod generated_names;
 pub mod integer;
 mod layout;
 mod model;
+mod module_identity;
 mod native_c_abi;
 mod operators;
 pub(crate) use operators::{LoweredBinarySyntax, lower_binary_syntax};
@@ -25,11 +26,9 @@ mod specialization;
 mod typecheck;
 
 pub use builtins::{
-    BuiltinRuntime, StdRoot, builtin_module_path, builtin_module_registry, builtin_module_source,
+    BuiltinRuntime, builtin_module_registry, builtin_module_source,
     builtin_module_source_for_runtime, decl_table_from_decls, extend_decl_table_from_decls,
-    is_standard_library_module, normalize_path, package_source_path, relative_import_file,
-    relative_import_module_path, source_module_decl_table, source_module_info,
-    source_module_info_with_imports, standard_library_module_path, standard_library_source_path,
+    source_module_decl_table, source_module_info, source_module_info_with_imports,
 };
 pub use comptime::{
     ComptimeModuleInput, ComptimeValue, collect_link_directives_with_modules,
@@ -50,6 +49,11 @@ pub use layout::{
     validate_struct_layouts_from_heads, validate_struct_layouts_from_heads_with_imports,
 };
 pub use model::*;
+pub use module_identity::{
+    ModuleRoots, StdRoot, builtin_module_path, is_package_import_name, is_relative_import,
+    is_standard_library_module, normalize_path, package_alias, relative_import_file,
+    standard_library_module_path, standard_library_source_path,
+};
 pub use native_c_abi::{
     NativeCAbiRegisterKind, NativeCAggregateFields, NativeCAggregatePassMode,
     NativeCAggregateReturnMode, classify_native_c_aggregate_fields_pass_mode,
@@ -96,7 +100,7 @@ pub fn analyze_with_registry(
     let RequestCollectionResult {
         requests,
         diagnostics: collected_diagnostics,
-    } = collect_registration_requests(module, &declared);
+    } = collect_registration_requests(module, &declared, module_registry.roots());
     let elaborated = elaborate_declared_module_with_requests(&declared, requests);
     let typed = typecheck_elaborated_module(module, &elaborated.module, module_registry);
     let reserved_name_diagnostics = validate_semantic_module(&typed.module);

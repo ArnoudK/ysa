@@ -1,6 +1,6 @@
 use crate::{
     AbiKind, CanonicalPath, ContainerId, Decl, DeclHead, DeclId, DeclTable, ModuleId, ModuleKey,
-    ProcHeadsById, ProtocolHeadsById, RecursionContract, StructTable,
+    ModuleRoots, ProcHeadsById, ProtocolHeadsById, RecursionContract, StructTable,
 };
 use smallvec::SmallVec;
 use std::{collections::HashMap, sync::Arc};
@@ -155,18 +155,29 @@ pub struct ModuleInfo {
     pub protocol_heads: ProtocolHeadsById,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-/// Semantic module registry representation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// The modules one analysis can reach, and the roots that name their files.
 pub struct ModuleRegistry {
     entries: Vec<Option<Arc<ModuleInfo>>>,
     ids_by_key: HashMap<ModuleKey, ModuleId>,
+    roots: Arc<ModuleRoots>,
 }
 
 impl ModuleRegistry {
-    /// Performs the `new` operation for this semantic value.
+    /// Creates an empty registry whose imports resolve through `roots`.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(roots: Arc<ModuleRoots>) -> Self {
+        Self {
+            entries: Vec::new(),
+            ids_by_key: HashMap::new(),
+            roots,
+        }
+    }
+
+    /// Returns the roots that name the files of registered modules.
+    #[must_use]
+    pub fn roots(&self) -> &ModuleRoots {
+        &self.roots
     }
 
     /// Returns the next available module identifier.

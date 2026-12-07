@@ -64,9 +64,12 @@ impl SourceProgram {
     }
 }
 
+/// The set of loaded sources and the roots that name their files.
 #[salsa::input]
 pub(super) struct SourceCatalog {
     pub(super) generation: u32,
+    #[returns(ref)]
+    pub(super) module_roots: Arc<ysa_sema::ModuleRoots>,
 }
 
 #[derive(Default)]
@@ -97,27 +100,6 @@ impl SourcePrograms {
     pub(super) fn id_for_origin(&self, path: &str) -> Option<SourceId> {
         self.id_for_path(path)
             .or_else(|| self.origins.get(path).copied())
-    }
-
-    pub(super) fn retain_packages(&mut self, aliases: &std::collections::HashSet<String>) {
-        let packages = aliases
-            .iter()
-            .filter_map(|alias| alias.split_once('/').map(|(package, _)| package))
-            .collect::<std::collections::HashSet<_>>();
-        let removed: Vec<_> = self
-            .paths
-            .iter()
-            .filter_map(|(path, id)| {
-                (path.starts_with("package:")
-                    && !path
-                        .split_once('/')
-                        .is_some_and(|(package, _)| packages.contains(package)))
-                .then_some(*id)
-            })
-            .collect();
-        for id in removed {
-            self.forget(id);
-        }
     }
 
     pub(super) fn forget(&mut self, id: SourceId) {

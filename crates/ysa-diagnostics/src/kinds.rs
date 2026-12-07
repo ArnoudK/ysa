@@ -197,8 +197,11 @@ impl DiagnosticKind {
                 "`@This()` is only valid inside a type container".to_string()
             }
             Self::InvalidImportPath => {
-                "@import paths must start with `.` and end with `.ysa`; only builtin imports like `std` may omit that form".to_string()
+                "@import takes `std`, `builtin`, a package name, or a relative path that starts with `.` and ends with `.ysa`".to_string()
             }
+            Self::UnknownPackage { name } => format!(
+                "unknown package `{name}`; declare it as a dependency in build.ysa"
+            ),
             Self::TopLevelMainReserved => {
                 "top-level `main` is reserved for the program entry proc".to_string()
             }

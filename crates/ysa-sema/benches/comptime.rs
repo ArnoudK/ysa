@@ -3,12 +3,13 @@
 use std::{fmt::Write, hint::black_box, time::Instant};
 
 use ysa_sema::{
-    ComptimeModuleInput, DeclHead, ModuleKey, build_declared_module, builtin_module_registry,
-    evaluate_comptime_proc_with_modules,
+    ComptimeModuleInput, DeclHead, ModuleKey, ModuleRoots, StdRoot, build_declared_module,
+    builtin_module_registry, evaluate_comptime_proc_with_modules,
 };
 use ysa_syntax::ItemSyntax;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let roots = ModuleRoots::new(StdRoot::locate());
     for statements in [1, 32, 128] {
         for calls in [0, 1, 1_000] {
             let mut source = "step :: comptime proc(seed: i64) i64 {\n".to_owned();
@@ -48,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         declared: black_box(&declared),
                     },
                     &[],
+                    &roots,
                     syntax,
                     head,
                     vec![],

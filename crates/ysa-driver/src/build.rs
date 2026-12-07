@@ -298,7 +298,7 @@ fn prepare_native_modules(
 
     let link_directives = collect_link_directives(&output.db, &output.source_ids)
         .map_err(|diagnostics| NativeBuildError::Diagnostics(output.locate(&diagnostics)))?;
-    let link_inputs = collect_native_link_inputs(&link_directives, project)
+    let link_inputs = collect_native_link_inputs(&link_directives, output.db.module_roots())
         .map_err(|diagnostics| NativeBuildError::Diagnostics(output.locate(&diagnostics)))?;
 
     Ok(PreparedNativeModules {

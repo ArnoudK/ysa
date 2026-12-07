@@ -242,7 +242,8 @@ pub(crate) fn build_program_graph(
 ) -> ProgramGraph {
     let (headers, elaborated_modules) = collect_program_modules(db, root);
     let mut source_by_module_id = SourceProgramsByModuleId::default();
-    let mut program_registry = ysa_sema::ModuleRegistry::new();
+    let mut program_registry =
+        ysa_sema::ModuleRegistry::new(std::sync::Arc::clone(db.module_roots()));
     for (source, typed) in &headers {
         source_by_module_id.insert(typed.module.module_id, *source);
         program_registry.insert_shared(super::module_registry::source_module_info_query(
@@ -843,6 +844,7 @@ fn collect_generated_type_decls_for_specialization(
                 module: &parsed.module,
                 declared,
             }),
+        db.module_roots(),
     );
     let elaborated = elaborate_declared_module_with_requests(&declared, collected.requests);
     let generated_heads = elaborated_heads(&elaborated.module);

@@ -4,21 +4,22 @@ use std::collections::{HashMap, HashSet};
 use ysa_syntax::{self as syntax, syntax_visit::SyntaxVisitor};
 
 use super::{ComptimeModuleEnv, ComptimeModuleEnvs, ComptimeModuleInput, ComptimeProcDef, model};
-use crate::builtins::resolve_import_target;
+use crate::module_identity::resolve_import_target;
 use crate::typecheck::syntax_expr_span;
 use crate::{
     AggregateType, CanonicalPath, ConstHead, ContainerId, DeclHead, DeclId, DeclInfo, DeclTable,
-    DeclaredModule, Diagnostic, ModuleKey, ProcHead, Type, Value, collect_decl_table,
+    DeclaredModule, Diagnostic, ModuleKey, ModuleRoots, ProcHead, Type, Value, collect_decl_table,
 };
 
 pub(super) fn build_comptime_module_env<'a>(
     input: ComptimeModuleInput<'a>,
+    roots: &ModuleRoots,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> ComptimeModuleEnv<'a> {
     let mut decl_table =
         collect_decl_table(input.declared.source_heads.iter(), input.declared.module_id);
     let mut const_defs = HashMap::new();
-    collect_comptime_const_values(input, &mut decl_table, &mut const_defs, diagnostics);
+    collect_comptime_const_values(input, roots, &mut decl_table, &mut const_defs, diagnostics);
     let mut proc_defs = model::ComptimeProcDefsById::default();
     collect_comptime_proc_defs(input, &mut proc_defs, diagnostics);
 
@@ -33,6 +34,7 @@ pub(super) fn build_comptime_module_env<'a>(
 
 struct ComptimeConstValueCollector<'a, 'b> {
     input: ComptimeModuleInput<'a>,
+    roots: &'b ModuleRoots,
     heads: &'a [DeclHead],
     matched: HashSet<DeclId>,
     decl_table: &'b mut DeclTable,
@@ -96,6 +98,7 @@ impl<'a> SyntaxVisitor<'a> for ComptimeConstValueCollector<'a, '_> {
             &item.value,
             const_head,
             self.input.declared,
+            self.roots,
             self.diagnostics,
         ) {
             let ty = match &value {
@@ -113,12 +116,14 @@ impl<'a> SyntaxVisitor<'a> for ComptimeConstValueCollector<'a, '_> {
 
 fn collect_comptime_const_values<'a>(
     input: ComptimeModuleInput<'a>,
+    roots: &ModuleRoots,
     decl_table: &mut DeclTable,
     const_defs: &mut HashMap<DeclId, &'a syntax::ConstSyntax>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let mut collector = ComptimeConstValueCollector {
         input,
+        roots,
         heads: &input.declared.source_heads,
         matched: HashSet::new(),
         decl_table,
@@ -216,6 +221,7 @@ fn comptime_decl_const_value(
     expr: &syntax::ExprSyntax,
     const_head: &ConstHead,
     declared: &DeclaredModule,
+    roots: &ModuleRoots,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Value> {
     match expr {
@@ -230,7 +236,7 @@ fn comptime_decl_const_value(
                     return None;
                 };
                 let module_key =
-                    resolve_import_target(&declared.module_key, target, *span, diagnostics)?;
+                    resolve_import_target(roots, &declared.module_key, target, *span, diagnostics)?;
                 let path = CanonicalPath::new(module_key);
                 Some(Value::Type(Type::Module(path)))
             }

@@ -3,15 +3,13 @@
 use std::{collections::HashSet, path::Path, time::Instant};
 
 use ysa_db::{Database, SourceId};
-use ysa_sema::{BuiltinRuntime, builtin_module_path, package_source_path};
+use ysa_sema::{BuiltinRuntime, ModuleRoots, builtin_module_path};
 use ysa_target::Target;
 
 use crate::{
     alloc_metrics::allocation_metrics,
     input::{BuildInput, IntoBuildInput},
-    source::{
-        load_package_source_graph, load_source_graph, load_test_source_graph, normalize_path,
-    },
+    source::{load_source_graph, load_source_text_graph, normalize_path},
     types::{CompileMetrics, CompileOutput, NativeBuildError, ProjectManifest},
 };
 
@@ -116,23 +114,21 @@ pub(crate) fn compile_root(
     let root_path = normalize_path(Path::new(input.path()));
     let mut visited = HashSet::new();
     if let Some(project) = input.project() {
-        load_project_packages(&mut db, project, input, target, &mut visited)?;
+        load_project_packages(&mut db, project, target, &mut visited)?;
     }
     let source_id = match root {
         RootSource::File => load_source_graph(&mut db, &root_path, &mut visited, Some(target))?,
         RootSource::Text(text) => {
-            match db.source_id_for_path(&root_path) {
-                Some(id) if db.source(id).text != text => db.update_source(id, text),
-                Some(_) => {}
-                None => {
-                    db.insert_source(root_path.clone(), text);
-                }
-            }
-            load_source_graph(&mut db, &root_path, &mut visited, Some(target))?
+            load_source_text_graph(&mut db, &root_path, text, None, &mut visited, Some(target))?
         }
-        RootSource::Test { text, name } => {
-            load_test_source_graph(&mut db, &root_path, text, name, &mut visited, Some(target))?
-        }
+        RootSource::Test { text, name } => load_source_text_graph(
+            &mut db,
+            &root_path,
+            text,
+            Some(name),
+            &mut visited,
+            Some(target),
+        )?,
     };
     if let Some(project) = input.project() {
         db.set_project_checks(source_id, project);
@@ -143,32 +139,27 @@ pub(crate) fn compile_root(
     Ok(output)
 }
 
+/// Names the project's package libraries and loads them. A root inside a package library is
+/// that package's module, so it shares one identity with every import of its file.
 fn load_project_packages(
     db: &mut Database,
     project: &ProjectManifest,
-    input: &BuildInput,
     target: Target,
     visited: &mut HashSet<String>,
 ) -> Result<(), NativeBuildError> {
-    if let Some(library) = &project.library
-        && !input.names(&library.path)
-    {
-        load_package_source_graph(
-            db,
-            &library.path,
-            &package_source_path(&project.package_name),
-            visited,
-            Some(target),
-        )?;
-    }
-    for (alias, dependency) in &project.dependencies {
-        load_package_source_graph(
-            db,
-            &dependency.library_path,
-            &package_source_path(alias),
-            visited,
-            Some(target),
-        )?;
+    let mut roots = ModuleRoots::new(db.module_roots().std().clone());
+    project
+        .register_packages(&mut roots)
+        .map_err(NativeBuildError::Config)?;
+    db.set_module_roots(roots);
+    let libraries = project.library.iter().map(|library| &library.path).chain(
+        project
+            .dependencies
+            .values()
+            .map(|dependency| &dependency.library_path),
+    );
+    for library in libraries {
+        load_source_graph(db, &normalize_path(library), visited, Some(target))?;
     }
     Ok(())
 }

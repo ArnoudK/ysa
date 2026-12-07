@@ -444,6 +444,59 @@ fn compiles_explicit_named_package_imports() {
     );
 }
 #[test]
+fn a_package_file_is_one_module_however_it_is_imported() {
+    let project_dir = unique_temp_dir("ysa-driver-package-identity-test").required();
+    fs::create_dir_all(project_dir.join("src")).required();
+    fs::write(
+        project_dir.join("build.ysa"),
+        r#"
+            std :: @import("std")
+
+            build :: comptime proc(config: std.build.Config) std.build.Graph {
+                graph : mut std.build.Graph = std.build.graph("demo", config)
+                graph.library = Some(std.build.library("lib.ysa", ""))
+                return graph
+            }
+        "#,
+    )
+    .required();
+    fs::write(
+        project_dir.join("src/lib.ysa"),
+        "pub Point :: struct { x: i32, y: i32 }\npub origin :: proc() Point { return Point.{ x: 3, y: 4 } }",
+    )
+    .required();
+    fs::write(
+        project_dir.join("src/main.ysa"),
+        r#"
+            lib :: @import("./lib.ysa")
+            pkg :: @import("demo")
+
+            main :: proc() i32 {
+                p : lib.Point = pkg.origin()
+                return p.x + p.y
+            }
+        "#,
+    )
+    .required();
+
+    let output = compile_path(
+        project_dir
+            .join("src/main.ysa")
+            .to_string_lossy()
+            .into_owned(),
+    )
+    .required();
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let paths = output
+        .source_ids
+        .iter()
+        .map(|source_id| output.db.source(*source_id).path)
+        .filter(|path| path.ends_with("lib.ysa"))
+        .collect::<Vec<_>>();
+    assert_eq!(paths, ["package:demo/lib.ysa"]);
+}
+
+#[test]
 fn project_defaults_to_package_named_main_target() {
     let temp_dir = unique_temp_dir("ysa-driver-project-default-target-test").required();
     fs::create_dir_all(temp_dir.join("src")).required();

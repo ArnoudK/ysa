@@ -31,6 +31,23 @@ pub struct ProjectManifest {
     pub build: ProjectBuildConfig,
 }
 
+impl ProjectManifest {
+    /// Registers the project's own library and every dependency library as
+    /// package roots, so their files are named `package:<alias>/…`.
+    ///
+    /// # Errors
+    /// Returns a message when an alias already names a different library.
+    pub fn register_packages(&self, roots: &mut ysa_sema::ModuleRoots) -> Result<(), String> {
+        if let Some(library) = &self.library {
+            roots.add_package(&self.package_name, &library.path)?;
+        }
+        for (alias, dependency) in &self.dependencies {
+            roots.add_package(alias, &dependency.library_path)?;
+        }
+        Ok(())
+    }
+}
+
 /// Build defaults and per-target configuration from the build script.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectBuildConfig {

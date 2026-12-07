@@ -157,7 +157,7 @@ fn generated_struct_methods_resolve_receiver_and_binding_types() {
         standalone_source_module_id(),
         ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
-    let collected = collect_registration_requests(&parsed.module, &declared);
+    let collected = collect_registration_requests(&parsed.module, &declared, &test_module_roots());
     assert!(
         collected
             .requests

@@ -210,7 +210,7 @@ fn generated_declarations_follow_all_protocol_method_ids() {
         })
         .max()
         .required();
-    let requests = collect_registration_requests(&parsed.module, &declared);
+    let requests = collect_registration_requests(&parsed.module, &declared, &test_module_roots());
     assert!(
         requests.diagnostics.is_empty(),
         "{:?}",

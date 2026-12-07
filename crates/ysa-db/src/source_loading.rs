@@ -3,14 +3,12 @@
 use std::{collections::HashSet, fs, path::Path};
 
 use crate::{Database, SourceId};
-use ysa_sema::{
-    builtin_module_path, relative_import_file, relative_import_module_path,
-    standard_library_source_path,
-};
+use ysa_sema::{builtin_module_path, relative_import_file, standard_library_source_path};
 use ysa_syntax::{ExprSyntax, MatchPatternSyntax, ModuleSyntax, StmtSyntax};
 use ysa_target::{Target, TargetArch, TargetKind, TargetOs};
 
-/// Loads a source graph while preserving existing editor buffers.
+/// Loads the source graph rooted at the file `path` while preserving existing
+/// editor buffers. Every file is named by the database's module roots.
 ///
 /// # Errors
 /// Returns an I/O error when an active source cannot be read.
@@ -20,42 +18,28 @@ pub fn load_source_graph<S: std::hash::BuildHasher>(
     visited: &mut HashSet<String, S>,
     target: Option<Target>,
 ) -> Result<SourceId, std::io::Error> {
-    load_source_graph_as(db, path, path, visited, target)
+    let file = normalize_path(Path::new(path));
+    let module_path = db.module_roots().module_path_for_file(&file);
+    load_source_graph_as(db, &file, &module_path, visited, target)
 }
 
-/// Loads a source graph while preserving existing editor buffers.
+/// Loads the source graph rooted at the file `path` with `source` as the root's
+/// text, optionally with the declaration test `test_name` selected as the
+/// executable entry. Imports still load from disk.
 ///
 /// # Errors
-/// Returns an I/O error when an active source cannot be read.
-pub fn load_test_source_graph<S: std::hash::BuildHasher>(
+/// Returns an I/O error when an imported source cannot be read.
+pub fn load_source_text_graph<S: std::hash::BuildHasher>(
     db: &mut Database,
     path: &str,
     source: &str,
-    test_name: &str,
+    test_name: Option<&str>,
     visited: &mut HashSet<String, S>,
     target: Option<Target>,
 ) -> Result<SourceId, std::io::Error> {
-    load_source_graph_source_as(db, path, path, source, Some(test_name), visited, target)
-}
-
-/// Loads a source graph while preserving existing editor buffers.
-///
-/// # Errors
-/// Returns an I/O error when an active source cannot be read.
-pub fn load_package_source_graph<S: std::hash::BuildHasher>(
-    db: &mut Database,
-    source_path: &Path,
-    module_path: &str,
-    visited: &mut HashSet<String, S>,
-    target: Option<Target>,
-) -> Result<SourceId, std::io::Error> {
-    load_source_graph_as(
-        db,
-        &normalize_path(source_path),
-        module_path,
-        visited,
-        target,
-    )
+    let file = normalize_path(Path::new(path));
+    let module_path = db.module_roots().module_path_for_file(&file);
+    load_source_graph_source_as(db, &file, &module_path, source, test_name, visited, target)
 }
 
 fn load_source_graph_as<S: std::hash::BuildHasher>(
@@ -120,18 +104,12 @@ fn load_source_graph_source_as<S: std::hash::BuildHasher>(
             }
             visited.insert(builtin_module_path().to_string());
         } else if import == standard_library_source_path() {
-            let entry_file = db.std_root.entry_file();
+            let entry_file = db.module_roots().std().entry_file();
             load_source_graph_as(db, &entry_file, &import, visited, target)?;
         } else {
-            let import_source_path = relative_import_file(source_path, &import);
-            let import_module_path = relative_import_module_path(module_path, &import);
-            load_source_graph_as(
-                db,
-                &import_source_path,
-                &import_module_path,
-                visited,
-                target,
-            )?;
+            let import_file = relative_import_file(source_path, &import);
+            let import_module_path = db.module_roots().module_path_for_file(&import_file);
+            load_source_graph_as(db, &import_file, &import_module_path, visited, target)?;
         }
     }
 
@@ -196,11 +174,7 @@ impl<'a> ysa_syntax::syntax_visit::SyntaxVisitor<'a> for ImportCollector {
                 self.imports.push(builtin_module_path().to_owned());
             } else if path == "std" {
                 self.imports.push(standard_library_source_path().to_owned());
-            } else if path.starts_with('.')
-                && Path::new(path)
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("ysa"))
-            {
+            } else if ysa_sema::is_relative_import(path) {
                 self.imports.push(path.clone());
             }
         }
@@ -272,7 +246,7 @@ impl Database {
     }
 
     pub(super) fn load_standard_library_sources(&mut self) -> std::io::Result<()> {
-        let entry_file = self.std_root.entry_file();
+        let entry_file = self.module_roots().std().entry_file();
         load_source_graph_as(
             self,
             &entry_file,

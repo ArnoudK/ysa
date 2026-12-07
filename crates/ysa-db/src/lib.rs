@@ -47,15 +47,15 @@ use ysa_sema::sema_visit::SemaVisitor;
 use ysa_sema::{
     BuiltinRuntime, CanonicalPath, ComptimeModuleInput, Decl, DeclHead, DeclaredModule,
     ElaboratedModule, ElaborationResult, Expr, ExprFact, GeneratedDeclSyntax, ModuleId, ModuleKey,
-    ModuleRegistry, ParamMode, ProcBodyAnalysisContext, ProcBodyResult, ProcHead,
+    ModuleRegistry, ModuleRoots, ParamMode, ProcBodyAnalysisContext, ProcBodyResult, ProcHead,
     RequestCollectionResult, StdRoot, StructTable, Type, TypeReference, TypeReferenceModule,
     TypedModule, Value, analyze_proc_body, analyze_proc_body_with_context, build_declared_module,
     builtin_module_path, builtin_module_source_for_runtime,
     collect_registration_requests_with_modules, collect_type_references,
     elaborate_declared_module_with_requests, elaborated_heads, extend_struct_table_from_decls,
-    package_source_path, source_module_decl_table, standard_library_source_path,
-    struct_table_from_decls_with_imports, typecheck_elaborated_module,
-    typecheck_elaborated_module_headers, validate_reference_safety, validate_semantic_module,
+    source_module_decl_table, standard_library_source_path, struct_table_from_decls_with_imports,
+    typecheck_elaborated_module, typecheck_elaborated_module_headers, validate_reference_safety,
+    validate_semantic_module,
 };
 use ysa_syntax::ModuleSyntax;
 use ysa_syntax::syntax_visit::{self, SyntaxVisitor};
@@ -120,6 +120,7 @@ fn registration_requests_query(db: &dyn Db, source: SourceProgram) -> Arc<Reques
                 module: &parsed.module,
                 declared,
             }),
+        db.module_roots(),
     ))
 }
 
@@ -691,6 +692,7 @@ fn proc_syntax_for_head<'a>(
 fn collect_import_paths(db: &dyn Db, source: SourceProgram) -> Vec<String> {
     let current_path = source.path(db);
     let mut collector = ImportPathCollector {
+        roots: db.module_roots(),
         current_path: &current_path,
         imports: Vec::new(),
     };
@@ -734,6 +736,7 @@ fn collect_imported_source_programs_recursive(
 }
 
 struct ImportPathCollector<'a> {
+    roots: &'a ModuleRoots,
     current_path: &'a str,
     imports: Vec<String>,
 }
@@ -751,33 +754,21 @@ impl<'a> SyntaxVisitor<'a> for ImportPathCollector<'_> {
             && builtin.kind == ysa_syntax::BuiltinKind::Import
             && let [ysa_syntax::ExprSyntax::String(path, _)] = args.as_slice()
         {
-            if path == "std" {
-                self.imports.push(standard_library_source_path().to_owned());
-            } else if path == "builtin" {
-                self.imports.push(builtin_module_path().to_string());
-            } else if is_package_import_name(path) {
-                self.imports.push(package_source_path(path));
-            } else if path.starts_with('.')
-                && std::path::Path::new(path.as_str())
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("ysa"))
-            {
-                self.imports.push(ysa_sema::relative_import_module_path(
-                    self.current_path,
-                    path,
-                ));
-            }
+            let module_path = match path.as_str() {
+                "std" => Some(standard_library_source_path().to_owned()),
+                "builtin" => Some(builtin_module_path().to_owned()),
+                package if ysa_sema::is_package_import_name(package) => {
+                    self.roots.package_module_path(package)
+                }
+                relative if ysa_sema::is_relative_import(relative) => self
+                    .roots
+                    .relative_import_module_path(self.current_path, relative),
+                _ => None,
+            };
+            self.imports.extend(module_path);
         }
         syntax_visit::walk_expr(self, expr);
     }
-}
-
-fn is_package_import_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|character| character.is_ascii_alphabetic() || character == '_')
-        && chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
 fn nth_proc_syntax<'a>(
@@ -826,6 +817,8 @@ pub(crate) trait Db: salsa::Database {
     fn source_by_path(&self, path: &str) -> Option<SourceProgram>;
     fn source_id_by_path(&self, path: &str) -> Option<SourceId>;
     fn source_catalog(&self) -> SourceCatalog;
+    /// Roots that name source files; reading them inside a query tracks them.
+    fn module_roots(&self) -> &Arc<ModuleRoots>;
 }
 
 #[salsa::db]
@@ -837,7 +830,6 @@ pub struct Database {
     source_programs: SourcePrograms,
     target: Option<Target>,
     runtime: BuiltinRuntime,
-    std_root: StdRoot,
 }
 
 impl Default for Database {
@@ -849,9 +841,12 @@ impl Default for Database {
             source_programs: SourcePrograms::default(),
             target: None,
             runtime: BuiltinRuntime::default(),
-            std_root: StdRoot::locate(),
         };
-        db.source_catalog = Some(SourceCatalog::new(&db, db.source_catalog_generation));
+        db.source_catalog = Some(SourceCatalog::new(
+            &db,
+            db.source_catalog_generation,
+            Arc::new(ModuleRoots::new(StdRoot::locate())),
+        ));
         db
     }
 }
@@ -873,6 +868,10 @@ impl Db for Database {
     fn source_catalog(&self) -> SourceCatalog {
         self.source_catalog
             .unwrap_or_else(|| panic!("source catalog is not initialized"))
+    }
+
+    fn module_roots(&self) -> &Arc<ModuleRoots> {
+        self.source_catalog().module_roots(self)
     }
 }
 
@@ -1130,6 +1129,38 @@ impl Database {
     ) -> Option<Value> {
         let source = self.lookup_source(source_id);
         (*comptime_value_query(self, source, proc_index, expr_id)).clone()
+    }
+
+    /// Returns the roots that name every source file of this database.
+    #[must_use]
+    pub fn module_roots(&self) -> &Arc<ModuleRoots> {
+        Db::module_roots(self)
+    }
+
+    /// Names source files through `roots`. Sources loaded under a standard-library
+    /// or package identity that `roots` no longer gives their file are forgotten,
+    /// so the next load names them anew.
+    pub fn set_module_roots(&mut self, roots: ModuleRoots) {
+        if **self.module_roots() == roots {
+            return;
+        }
+        let stale = self
+            .all_source_ids()
+            .into_iter()
+            .filter(|source_id| {
+                let source = self.lookup_source(*source_id);
+                let path = source.path(self);
+                (ysa_sema::is_standard_library_module(&path)
+                    || ysa_sema::package_alias(&path).is_some())
+                    && roots.module_path_for_file(&source.origin_path(self)) != path
+            })
+            .collect::<Vec<_>>();
+        for source_id in stale {
+            self.source_programs.forget(source_id);
+        }
+        let source_catalog = Db::source_catalog(self);
+        source_catalog.set_module_roots(self).to(Arc::new(roots));
+        self.bump_source_catalog();
     }
 
     fn bump_source_catalog(&mut self) {

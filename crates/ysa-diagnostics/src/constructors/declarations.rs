@@ -20,6 +20,16 @@ impl Diagnostic {
         Self::from_kind(Severity::Error, DiagnosticKind::InvalidImportPath, span)
     }
 
+    /// Creates a diagnostic for a named import of an undeclared package.
+    #[must_use]
+    pub fn unknown_package(name: impl Into<String>, span: Option<Span>) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::UnknownPackage { name: name.into() },
+            span,
+        )
+    }
+
     /// Creates a structured diagnostic for top level main reserved.
     #[must_use]
     /// Creates a structured diagnostic for top level main reserved.

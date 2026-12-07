@@ -31,7 +31,7 @@ fn accepts_relative_dot_ysa_imports() {
         module_registry.next_module_id(),
         ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
-    let collected = collect_registration_requests(&parsed.module, &declared);
+    let collected = collect_registration_requests(&parsed.module, &declared, &test_module_roots());
     let elaborated = elaborate_declared_module_with_requests(&declared, collected.requests);
     let analyzed =
         typecheck_elaborated_module(&parsed.module, &elaborated.module, &module_registry);
@@ -85,7 +85,7 @@ fn rejects_opaque_pointer_casts_outside_the_defining_module() {
         registry.next_module_id(),
         ModuleKey::SourcePath("src/main.ysa".to_string().into()),
     );
-    let collected = collect_registration_requests(&parsed.module, &declared);
+    let collected = collect_registration_requests(&parsed.module, &declared, &test_module_roots());
     let elaborated = elaborate_declared_module_with_requests(&declared, collected.requests);
     let analyzed = typecheck_elaborated_module(&parsed.module, &elaborated.module, &registry);
     assert!(
@@ -115,8 +115,8 @@ fn reports_unknown_named_package_imports() {
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| matches!(
             &diagnostic.kind,
-            DiagnosticKind::UnknownModule { module }
-                if module == "package:math/lib.ysa" && diagnostic.span.is_some()
+            DiagnosticKind::UnknownPackage { name }
+                if name == "math" && diagnostic.span.is_some()
         )),
         "{:?}",
         analyzed.diagnostics

@@ -12,8 +12,10 @@ impl Database {
             project.build.checks,
             Some(project.package_name.clone()),
         );
-        if let Some(library) =
-            self.source_id_for_path(&ysa_sema::package_source_path(&project.package_name))
+        if let Some(library) = self
+            .module_roots()
+            .package_module_path(&project.package_name)
+            .and_then(|library| self.source_id_for_path(&library))
         {
             self.set_package_checks(
                 library,
@@ -22,7 +24,11 @@ impl Database {
             );
         }
         for (alias, dependency) in &project.dependencies {
-            if let Some(library) = self.source_id_for_path(&ysa_sema::package_source_path(alias)) {
+            if let Some(library) = self
+                .module_roots()
+                .package_module_path(alias)
+                .and_then(|library| self.source_id_for_path(&library))
+            {
                 self.set_package_checks(library, dependency.checks, Some(alias.clone()));
             }
         }

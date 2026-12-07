@@ -213,7 +213,7 @@ fn comptime_proc_syntax_is_resolved_by_source_identity_not_head_order() {
         ModuleKey::SourcePath("identity.ysa".to_string().into()),
     );
     declared.source_heads.reverse();
-    let collected = collect_registration_requests(&parsed.module, &declared);
+    let collected = collect_registration_requests(&parsed.module, &declared, &test_module_roots());
     assert!(
         collected.diagnostics.is_empty(),
         "{:?}",
@@ -320,7 +320,7 @@ fn comptime_type_calls_feed_elaboration_without_hidden_runtime_filtering() {
         standalone_source_module_id(),
         module_key.clone(),
     );
-    let collected = collect_registration_requests(&parsed.module, &declared);
+    let collected = collect_registration_requests(&parsed.module, &declared, &test_module_roots());
     assert!(
         collected.diagnostics.is_empty(),
         "{:?}",
@@ -501,7 +501,7 @@ fn assertion_requests(source: &str) -> RequestCollectionResult {
         standalone_source_module_id(),
         ModuleKey::SourcePath("assert-comptime.ysa".into()),
     );
-    collect_registration_requests(&parsed.module, &declared)
+    collect_registration_requests(&parsed.module, &declared, &test_module_roots())
 }
 
 #[test]
@@ -554,6 +554,7 @@ fn direct_comptime_entry_uses_supplied_revision_and_generated_syntax() {
                 declared: &declared,
             },
             &[],
+            &test_module_roots(),
             proc_syntax,
             head,
             vec![],

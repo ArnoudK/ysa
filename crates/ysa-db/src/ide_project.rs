@@ -5,10 +5,10 @@ use std::{collections::HashSet, path::Path};
 use crate::{
     BuildChecks, Database, LspWorkspace,
     project::{ProjectError, ProjectManifest, normalize_path, resolve_project_in},
-    source_loading::{load_package_source_graph, load_source_graph},
+    source_loading::load_source_graph,
 };
 use ysa_diagnostics::{Diagnostic, DiagnosticKind, Severity, Span};
-use ysa_sema::package_source_path;
+use ysa_sema::ModuleRoots;
 
 impl LspWorkspace {
     /// Lists open documents in stable order for diagnostic publication.
@@ -101,27 +101,21 @@ impl LspWorkspace {
         scripts: &mut Database,
         paths: Vec<String>,
     ) -> Vec<(String, Result<ProjectManifest, ProjectError>)> {
-        let mut aliases = std::collections::HashMap::<String, String>::new();
-        let projects = paths.into_iter().map(|path| {
-            let project = resolve_project_in(scripts, Path::new(&path)).and_then(|project| {
-                let libraries = project.library.iter().map(|library| (&project.package_name, &library.path))
-                    .chain(project.dependencies.iter().map(|(alias, dependency)| (alias, &dependency.library_path)));
-                for (alias, library) in libraries {
-                    let module = package_source_path(alias);
-                    let physical = normalize_path(library);
-                    if let Some(previous) = aliases.get(&module) && previous != &physical {
-                        return Err(ProjectError::Config(format!("dependency alias `{alias}` resolves to both `{previous}` and `{physical}`; aliases must identify one package per language-server workspace")));
-                    }
-                    aliases.insert(module, physical);
-                }
-                Ok(project)
-            });
-            (path, project)
-        }).collect();
-        self.db
-            .source_programs
-            .retain_packages(&aliases.into_keys().collect());
-        self.db.bump_source_catalog();
+        let mut roots = ModuleRoots::new(self.db.module_roots().std().clone());
+        let projects = paths
+            .into_iter()
+            .map(|path| {
+                let project = resolve_project_in(scripts, Path::new(&path)).and_then(|project| {
+                    // Open projects share one package namespace per language-server workspace.
+                    project
+                        .register_packages(&mut roots)
+                        .map_err(ProjectError::Config)?;
+                    Ok(project)
+                });
+                (path, project)
+            })
+            .collect();
+        self.db.set_module_roots(roots);
         projects
     }
 
@@ -155,25 +149,14 @@ impl LspWorkspace {
     ) -> std::io::Result<()> {
         let target = self.db.target;
         let mut visited = HashSet::new();
-        if let Some(library) = &project.library
-            && normalize_path(&library.path) != path
-        {
-            load_package_source_graph(
-                &mut self.db,
-                &library.path,
-                &package_source_path(&project.package_name),
-                &mut visited,
-                target,
-            )?;
-        }
-        for (alias, dependency) in &project.dependencies {
-            load_package_source_graph(
-                &mut self.db,
-                &dependency.library_path,
-                &package_source_path(alias),
-                &mut visited,
-                target,
-            )?;
+        let libraries = project.library.iter().map(|library| &library.path).chain(
+            project
+                .dependencies
+                .values()
+                .map(|dependency| &dependency.library_path),
+        );
+        for library in libraries {
+            load_source_graph(&mut self.db, &normalize_path(library), &mut visited, target)?;
         }
         load_source_graph(&mut self.db, path, &mut visited, target)?;
         Ok(())

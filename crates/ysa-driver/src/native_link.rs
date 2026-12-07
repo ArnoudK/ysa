@@ -10,7 +10,7 @@ use std::{
 use ysa_db::Database;
 use ysa_diagnostics::Diagnostic;
 use ysa_sema::{
-    ComptimeModuleInput, LinkDirective, LinkDirectiveKind, ModuleKey,
+    ComptimeModuleInput, LinkDirective, LinkDirectiveKind, ModuleKey, ModuleRoots,
     collect_link_directives_with_modules,
 };
 use ysa_target::{Target, TargetOs};
@@ -22,7 +22,7 @@ use crate::{
     toolchain::native_target_triple,
     types::{
         BuildProfile, CompileOutput, NativeBuildError, NativeBuildOptions, NativeLibraryKind,
-        NativeToolchain, ProjectManifest,
+        NativeToolchain,
     },
 };
 
@@ -185,7 +185,7 @@ pub(crate) fn collect_link_directives(
             declared: &entry.1,
         })
         .collect::<Vec<_>>();
-    let result = collect_link_directives_with_modules(current, &imported);
+    let result = collect_link_directives_with_modules(current, &imported, db.module_roots());
     if result.diagnostics.is_empty() {
         Ok(result.directives)
     } else {
@@ -202,7 +202,7 @@ pub(crate) struct NativeLinkInputs {
 
 pub(crate) fn collect_native_link_inputs(
     directives: &[LinkDirective],
-    project: Option<&ProjectManifest>,
+    roots: &ModuleRoots,
 ) -> Result<NativeLinkInputs, Vec<Diagnostic>> {
     let mut inputs = NativeLinkInputs::default();
     let mut seen = HashSet::new();
@@ -225,7 +225,7 @@ pub(crate) fn collect_native_link_inputs(
                 );
             }
             LinkDirectiveKind::ObjectFile | LinkDirectiveKind::LibraryFile => {
-                match resolve_native_link_file(directive, project) {
+                match resolve_native_link_file(directive, roots) {
                     Ok(path) => {
                         if seen.insert(path.to_string_lossy().into_owned()) {
                             if matches!(directive.kind, LinkDirectiveKind::ObjectFile) {
@@ -257,50 +257,23 @@ pub(crate) fn collect_native_link_inputs(
 
 fn resolve_native_link_file(
     directive: &LinkDirective,
-    project: Option<&crate::types::ProjectManifest>,
+    roots: &ModuleRoots,
 ) -> Result<PathBuf, String> {
     let declared = Path::new(&directive.name);
     if declared.is_absolute() {
         return Err("paths must be relative to the declaring YSA module".to_string());
     }
-    let base_dir = match &directive.module_key {
-        ModuleKey::SourcePath(source_path) => {
-            let source_path = source_path.as_ref();
-            if let Some(package_path) = source_path.strip_prefix("package:") {
-                let alias = package_path.split('/').next().ok_or_else(|| {
-                    "package module identity does not contain an alias".to_string()
-                })?;
-                let project = project.ok_or_else(|| {
-                    format!("package `{alias}` has no containing project manifest")
-                })?;
-                if alias == project.package_name {
-                    project
-                        .library
-                        .as_ref()
-                        .and_then(|library| library.path.parent())
-                        .map(Path::to_path_buf)
-                        .ok_or_else(|| format!("package `{alias}` has no library target"))?
-                } else {
-                    project
-                        .dependencies
-                        .get(alias)
-                        .and_then(|dependency| dependency.library_path.parent())
-                        .map(Path::to_path_buf)
-                        .ok_or_else(|| format!("package dependency `{alias}` is not resolved"))?
-                }
-            } else {
-                Path::new(source_path)
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .ok_or_else(|| {
-                        format!("source module `{source_path}` has no containing directory")
-                    })?
-            }
-        }
+    let module_file = match &directive.module_key {
+        ModuleKey::SourcePath(module_path) => roots
+            .file_for_module_path(module_path)
+            .ok_or_else(|| format!("module `{module_path}` has no source file"))?,
         ModuleKey::Builtin(name) | ModuleKey::Synthetic(name) => {
             return Err(format!("module `{name}` cannot declare native files"));
         }
     };
+    let base_dir = Path::new(&module_file)
+        .parent()
+        .ok_or_else(|| format!("source file `{module_file}` has no containing directory"))?;
     let resolved = PathBuf::from(normalize_path(&base_dir.join(declared)));
     if !resolved.is_file() {
         return Err(format!(

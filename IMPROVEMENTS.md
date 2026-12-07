@@ -61,6 +61,7 @@ Generated 2026-11-14 on branch `clinking-gc-std`.
   - build-script diagnostics keep their message and `build.ysa:line:col`.
 - §5 LSP: bad frames, `exit`/`shutdown` handling, URI handling.
 - §5 std location: `std` modules have stable `std:/…` identities. Each `Database` resolves one `StdRoot` when it is built, and the loader maps identities to files. The env/`current_exe`/manifest fallback chain and `YSA_STD_ROOT` are gone.
+- §5 Module identity: one `ModuleRoots` table (std dir + every package library dir, on the salsa `SourceCatalog`) names each file, used by both the loader and sema import resolution. A file is one module whether it is the root, `@import("pkg")`, or a relative import, so a library imported both ways no longer splits into two `Point` types. `../` out of a package, package entries not named `lib.ysa`, and `@link` paths in package subdirectories now resolve correctly; an undeclared package reports `unknown package` and a dependency alias that reuses the project's own name is an error instead of a silent collision. `package_source_path`, `load_package_source_graph`, and the root-is-library special cases are gone.
 - §5 Test entries: a selected declaration test is its own interned compilation unit (`SourceProgram` = file input + test entry), so selecting a test never invalidates the plain module.
 - §5 Driver: each command resolves its project once into a `BuildInput`. Defaults, compilation, link inputs, soname, and the object cache all read that value.
 - §5 CLI error rendering: the driver returns `SourceDiagnostic`s that carry their source, and backend failures carry a located diagnostic. The CLI no longer recompiles to render errors and has one rendering path.
@@ -103,6 +104,7 @@ Generated 2026-11-14 on branch `clinking-gc-std`.
 - **[med]** A caller cannot read fields of a value whose type comes from another module's comptime factory (`boxed.value` gives "type that cannot be lowered: `_`"). The caller's type checker still sees that aggregate as unresolved.
 - **[med]** `std.platform.thread.worker.join(handle: u64)` (kernel) turns a user integer into a mapping. Worker handles should be an opaque type. `MmapBytesAllocator.free` unmaps any slice it is given.
 - **[low]** A failed member lookup on a module adds a second, misleading "type that cannot be lowered to MIR: `_`" error.
+- **[low]** Two distinct types with the same name render identically in mismatch errors ("expects `Point`. Found `Point`"). Qualify the type with its module when the names collide.
 - **[low]** The docs still claim sanitizer jobs that don't exist (`docs/llvm-backend.md`, `docs/compiler-architecture.md`).
 
 ---

@@ -32,6 +32,7 @@ pub(super) fn evaluate(source: &str, args: Vec<ComptimeValue>) -> DirectComptime
             declared: &declared,
         },
         &[],
+        &test_module_roots(),
         proc_syntax,
         proc_head,
         args,

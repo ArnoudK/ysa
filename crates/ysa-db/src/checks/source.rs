@@ -20,6 +20,7 @@ pub(super) fn diagnostics_query(db: &dyn Db, root: SourceProgram) -> Arc<Vec<Dia
         diagnostics.extend(file_diagnostics(db, source, checks).iter().cloned());
         let path = source.path(db);
         let mut imports = ImportPathCollector {
+            roots: db.module_roots(),
             current_path: &path,
             imports: Vec::new(),
         };
@@ -31,15 +32,13 @@ pub(super) fn diagnostics_query(db: &dyn Db, root: SourceProgram) -> Arc<Vec<Dia
                 continue;
             }
             if let Some(imported) = db.source_by_path(&path) {
-                let imported_package = path
-                    .strip_prefix("package:")
-                    .and_then(|path| path.split_once('/'))
-                    .map(|(name, _)| name);
-                if let Some(name) = imported_package
+                if let Some(name) = ysa_sema::package_alias(&path)
                     && package.as_deref() != Some(name)
                 {
                     let checks = db
-                        .source_by_path(&ysa_sema::package_source_path(name))
+                        .module_roots()
+                        .package_module_path(name)
+                        .and_then(|library| db.source_by_path(&library))
                         .map(|root| root.checks(db))
                         .unwrap_or_default();
                     pending.push((imported, checks, Some(name.to_owned())));

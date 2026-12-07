@@ -49,8 +49,17 @@ matching. The module is generated from the requested target and is never read
 from the host file system.
 
 Relative imports must begin with `.` and end in `.ysa`. A bare identifier names
-a dependency declared in `build.ysa`. Declaring a dependency never imports it.
-The same canonical module has one identity even when referenced more than once.
+a dependency declared in `build.ysa`, or the project's own library by its package
+name; any other identifier is reported as an unknown package. Declaring a
+dependency never imports it.
+
+Every source file is exactly one module, however it is reached. A file is the
+same module whether it is the compiled root, a package imported by name, or the
+target of a relative import from anywhere, so its types are the same types on
+every path. Files of the standard library are named `std:/<path>` and files in a
+package's library directory `package:<alias>/<path>`; these names appear in
+diagnostics and generated symbols and do not depend on where the files are
+installed. When directories nest, the innermost library directory names a file.
 
 Declarations are private to their defining module by default. Prefix a
 declaration with `pub` to export it through an imported module value. The same

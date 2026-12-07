@@ -362,7 +362,7 @@ fn collects_type_references_to_struct_containers() {
     let heads = collect_decl_heads(&parsed.module, &module_key);
     let struct_table = collect_struct_table_from_heads(heads.iter());
     let decl_table = collect_decl_table(heads.iter(), ModuleId(0));
-    let imports = ModuleRegistry::new();
+    let imports = ModuleRegistry::new(std::sync::Arc::new(test_module_roots()));
     let refs = collect_type_references(
         &parsed.module,
         &struct_table,

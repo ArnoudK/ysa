@@ -9,8 +9,8 @@ use crate::typecheck::syntax_expr_span;
 use crate::{
     AggregateKind, AggregateType, Binding, CanonicalPath, ConstHead, Container, ContainerId,
     ContainerKind, DeclHead, DeclId, DeclaredModule, FieldDecl, InstantiationKey,
-    LinkCollectionResult, LinkDirective, LinkDirectiveKind, ParamMode, ProcHead, ProcParam,
-    ProcParams, ProcTypeParam, ProtocolConstraints, Provenance, RegistrationRequest,
+    LinkCollectionResult, LinkDirective, LinkDirectiveKind, ModuleRoots, ParamMode, ProcHead,
+    ProcParam, ProcParams, ProcTypeParam, ProtocolConstraints, Provenance, RegistrationRequest,
     RequestCollectionResult, StructDecl, SymbolInterner, Type, Visibility,
 };
 
@@ -329,6 +329,7 @@ fn comptime_result_frame(call: &ComptimeCall<'_>) -> ComptimeFrame {
 pub fn collect_registration_requests_with_modules<'a>(
     current: ComptimeModuleInput<'_>,
     imported: impl IntoIterator<Item = ComptimeModuleInput<'a>>,
+    roots: &ModuleRoots,
 ) -> RequestCollectionResult {
     let mut requests = Vec::new();
     let mut diagnostics = Vec::new();
@@ -339,12 +340,12 @@ pub fn collect_registration_requests_with_modules<'a>(
 
     module_envs.insert(
         current.declared.module_key.clone(),
-        build_comptime_module_env(current, &mut diagnostics),
+        build_comptime_module_env(current, roots, &mut diagnostics),
     );
     for input in imported {
         module_envs.insert(
             input.declared.module_key.clone(),
-            build_comptime_module_env(input, &mut diagnostics),
+            build_comptime_module_env(input, roots, &mut diagnostics),
         );
     }
 
@@ -370,10 +371,12 @@ pub fn collect_registration_requests_with_modules<'a>(
 pub fn collect_registration_requests(
     module: &syntax::ModuleSyntax,
     declared: &DeclaredModule,
+    roots: &ModuleRoots,
 ) -> RequestCollectionResult {
     collect_registration_requests_with_modules(
         ComptimeModuleInput { module, declared },
         std::iter::empty(),
+        roots,
     )
 }
 
@@ -383,6 +386,7 @@ pub fn collect_registration_requests_for_proc_with_modules<'a>(
     head: &ProcHead,
     current: ComptimeModuleInput<'_>,
     imported: impl IntoIterator<Item = ComptimeModuleInput<'a>>,
+    roots: &ModuleRoots,
 ) -> RequestCollectionResult {
     let mut declared = current.declared.clone();
     for source_head in &mut declared.source_heads {
@@ -408,13 +412,14 @@ pub fn collect_registration_requests_for_proc_with_modules<'a>(
                 module: current.module,
                 declared: &declared,
             },
+            roots,
             &mut diagnostics,
         ),
     );
     for input in imported {
         module_envs.insert(
             input.declared.module_key.clone(),
-            build_comptime_module_env(input, &mut diagnostics),
+            build_comptime_module_env(input, roots, &mut diagnostics),
         );
     }
 
@@ -440,6 +445,7 @@ pub fn collect_registration_requests_for_proc_with_modules<'a>(
 pub fn collect_link_directives_with_modules(
     current: ComptimeModuleInput<'_>,
     imported: &[ComptimeModuleInput<'_>],
+    roots: &ModuleRoots,
 ) -> LinkCollectionResult {
     let mut directives = Vec::new();
     let mut diagnostics = Vec::new();
@@ -451,7 +457,7 @@ pub fn collect_link_directives_with_modules(
     for input in std::iter::once(current).chain(imported.iter().copied()) {
         module_envs.insert(
             input.declared.module_key.clone(),
-            build_comptime_module_env(input, &mut diagnostics),
+            build_comptime_module_env(input, roots, &mut diagnostics),
         );
     }
 
@@ -527,6 +533,7 @@ pub struct DirectComptimeEvaluation {
 pub fn evaluate_comptime_proc_with_modules(
     current: ComptimeModuleInput<'_>,
     imported: &[ComptimeModuleInput<'_>],
+    roots: &ModuleRoots,
     proc_syntax: &syntax::ProcSyntax,
     proc_head: &ProcHead,
     args: Vec<ComptimeValue>,
@@ -549,7 +556,7 @@ pub fn evaluate_comptime_proc_with_modules(
     for input in std::iter::once(current).chain(imported.iter().copied()) {
         module_envs.insert(
             input.declared.module_key.clone(),
-            build_comptime_module_env(input, &mut diagnostics),
+            build_comptime_module_env(input, roots, &mut diagnostics),
         );
     }
 

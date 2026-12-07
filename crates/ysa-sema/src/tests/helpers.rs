@@ -44,6 +44,11 @@ impl<T, E: std::fmt::Debug> RequiredTestValue<T> for Result<T, E> {
 pub static TEST_SOURCE_MODULE_ID: LazyLock<ModuleId> =
     LazyLock::new(|| builtin_module_registry().next_module_id());
 
+/// Roots of a test compilation: this compiler build's standard library and no packages.
+pub fn test_module_roots() -> crate::ModuleRoots {
+    crate::ModuleRoots::new(crate::StdRoot::locate())
+}
+
 pub fn standalone_source_module_id() -> ModuleId {
     *TEST_SOURCE_MODULE_ID
 }
