@@ -51,9 +51,10 @@ YSA pins an Inkwell revision with LLVM 23 support. YSA supports LLVM 23.1.x. We 
 
 Make sure that `llvm-config` is on `PATH`. If LLVM uses a different prefix, set `LLVM_SYS_231_PREFIX` before you build YSA.
 
-Run the full gate before you commit. It runs formatting, clippy, the workspace
-tests, the end-to-end corpus, the standard library tests, and the fuzz smoke
-runs, and stops at the first failure:
+Run the full gate before you commit. It runs the Rust and YSA formatting
+checks, clippy, the workspace tests, the end-to-end corpus, the standard library
+tests, the native runtime tests for the host, and the fuzz smoke runs, and
+stops at the first failure:
 
 ```text
 cargo run --locked -p xtask -- ci

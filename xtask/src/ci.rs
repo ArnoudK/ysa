@@ -57,6 +57,10 @@ const STEPS: &[Step] = &[
         run: std_tests,
     },
     Step {
+        name: "native tests",
+        run: native_tests,
+    },
+    Step {
         name: "fuzz-front-end",
         run: || {
             crate::fuzz::run_front_end(strings(&[
@@ -143,6 +147,19 @@ pub(super) fn run(args: Vec<String>) -> Result<(), String> {
         seconds(started.elapsed())
     );
     Ok(())
+}
+
+/// Builds and runs the `tests/native` fixtures for the host in debug and
+/// release. The native matrix supports `x86_64` Linux and Windows hosts.
+fn native_tests() -> Result<(), String> {
+    let target = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "x86_64-linux"
+    } else if cfg!(all(windows, target_arch = "x86_64")) {
+        "x86_64-windows"
+    } else {
+        return Err("the native test matrix runs on x86_64 Linux and Windows hosts".to_string());
+    };
+    crate::native_matrix::run(strings(&["--target", target]))
 }
 
 /// Source trees whose `.ysa` files must already be in `ysa fmt` form. The e2e

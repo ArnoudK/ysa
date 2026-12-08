@@ -17,17 +17,22 @@ process through the driver, so it needs no separately built `ysa` executable.
 (`.github/workflows/ci.yml`) runs. It stops at the first failing step and names it:
 
 1. `cargo fmt --all --check`
-2. `cargo clippy --workspace --all-targets --locked -- -D warnings`
-3. `cargo test --workspace --locked --no-fail-fast`
-4. `xtask e2e` on the host target
-5. `xtask fuzz-front-end` and `xtask fuzz-mir` with fixed seeds and small iteration counts
-6. `xtask fuzz-corpus`: every file under `fuzz/corpus/` through the front end, one
+2. `ysa fmt` check: every `.ysa` file in `std`, `examples`, `tests/native`, and
+   `crates` is already formatted
+3. `cargo clippy --workspace --all-targets --locked -- -D warnings`
+4. `cargo test --workspace --locked --no-fail-fast`
+5. `xtask e2e` on the host target
+6. `ysa test` on every file in `std/tests`
+7. the native matrix for the host target only (`xtask native-matrix --target
+   x86_64-linux` on Linux); it fails on hosts other than x86_64 Linux or Windows
+8. `xtask fuzz-front-end` and `xtask fuzz-mir` with fixed seeds and small iteration counts
+9. `xtask fuzz-corpus`: every file under `fuzz/corpus/` through the front end, one
    process per input with a 10-second timeout
-7. clippy (`-D warnings`) and a build of `crates/ysa-kernel-gc-runtime` through its own manifest
+10. clippy (`-D warnings`) and a build of `crates/ysa-kernel-gc-runtime` through its own manifest
 
 The manifest sets `warnings = "warn"` so local builds are not blocked; the gate
-enforces `-D warnings` through clippy. The native matrix is not part of the gate
-because it needs MinGW and Wine.
+enforces `-D warnings` through clippy. The gate does not build the Windows side
+of the matrix, which needs MinGW and Wine; run `xtask native-matrix` for it.
 
 ## Host linker
 
