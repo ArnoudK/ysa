@@ -1,0 +1,36 @@
+# The C ABI bridge between the ysa Tasks app and Rune. It is its own workspace:
+# Rune pins its own toolchain and needs the `[patch.crates-io]` entries below in
+# the root manifest of whatever builds it, and the ysa workspace should not build
+# a GPU UI framework. Bump `rev` in every Rune line together (Rune's README,
+# "Bumping Rune").
+[package]
+name = "ysa-rune-bridge"
+version = "0.1.0"
+edition = "2024"
+license = "0BSD"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+test = false
+doctest = false
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "40da3c0d2b0d8a1bb8f34e13a39c4f874a0d0767" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "40da3c0d2b0d8a1bb8f34e13a39c4f874a0d0767", default-features = false }
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "40da3c0d2b0d8a1bb8f34e13a39c4f874a0d0767" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "40da3c0d2b0d8a1bb8f34e13a39c4f874a0d0767" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "40da3c0d2b0d8a1bb8f34e13a39c4f874a0d0767" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "40da3c0d2b0d8a1bb8f34e13a39c4f874a0d0767" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "40da3c0d2b0d8a1bb8f34e13a39c4f874a0d0767" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "40da3c0d2b0d8a1bb8f34e13a39c4f874a0d0767" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "40da3c0d2b0d8a1bb8f34e13a39c4f874a0d0767" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "40da3c0d2b0d8a1bb8f34e13a39c4f874a0d0767" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "40da3c0d2b0d8a1bb8f34e13a39c4f874a0d0767" }
+
+[workspace]
+
+[profile.release]
+codegen-units = 16

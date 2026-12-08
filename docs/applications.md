@@ -15,8 +15,11 @@ work in a focused module beside it.
   into a software framebuffer and encodes it as a PNG. It needs no windowing
   system: scripted mouse and keyboard input drives each scene, so a scene
   renders to the same bytes on every run.
+- `examples/rune` is a task list whose window [Rune](https://github.com/anomalyco/rune)
+  draws, through a small Rust bridge with a C ABI. The same scripted input
+  runs headless and renders to PNG snapshots.
 
-The checks in `examples/tests/apps` compile all five applications. The checks
+The checks in `examples/tests/apps` compile the first five applications. The checks
 also run the file, thread, and process paths on native targets.
 
 ## GUI snapshots
@@ -31,7 +34,8 @@ also run the file, thread, and process paths on native targets.
   slider, progress bar, text field, and list box). Widgets track the hot,
   active, and focused widget by id.
 - `png.ysa`: a PNG encoder with its own zlib stream (fixed Huffman codes with
-  run and row matches), CRC-32, and Adler-32.
+  run and row matches), CRC-32, and Adler-32, and a decoder for 8-bit RGB and
+  RGBA PNGs (stored, fixed, and dynamic Huffman blocks, and all row filters).
 - `app.ysa`: the settings window and the input script of each scene.
 - `cli.ysa`: the `render` and `check` commands.
 
@@ -44,3 +48,29 @@ ysa build examples/gui/main.ysa -o gui
 Both commands print each scene's event log. The `apps/gui_snapshots` e2e case
 runs `check`, so a change that alters a rendered pixel or the event log fails
 until the snapshots are rendered again and reviewed.
+
+## Rune snapshots
+
+`examples/rune` builds its window with Rune, a GPU-rendered Rust UI framework:
+
+- `bridge/`: a Rust static library that exports Rune's elements, rune-kit
+  controls, windows, and headless sessions as C functions. It pins Rune's
+  revision and Rust toolchain.
+- `rune.ysa`: the ysa bindings. A program owns its state and gives Rune a view
+  callback that describes the element tree with builder calls, and an event
+  callback that receives each action a control fires.
+- `tasks.ysa`: the task list's state, view, and event handling.
+- `cli.ysa`: the `window`, `render`, and `check` commands. `check` decodes each
+  snapshot with `examples/gui/png.ysa`.
+
+```sh
+cargo run -p xtask -- rune-example          # build the bridge and the app, then check
+cargo run -p xtask -- rune-example render   # rewrite tasks.png and edited.png
+```
+
+The `edited` scene clicks controls by their keys (`task3/done`,
+`filter/segment1`) and types into the text field, and both commands print the
+event log. GPU adapters blend a little differently, so `check` accepts each
+channel within 4 of the snapshot and otherwise reports how many pixels differ
+and by how much. The command needs the bridge's toolchain, network access on
+the first build, and a GPU adapter (llvmpipe works), so `ci` does not run it.

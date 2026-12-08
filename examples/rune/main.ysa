@@ -1,0 +1,7 @@
+; A task list whose window Rune draws. See `cli.ysa` for the commands and
+; `rune.ysa` for building the bridge first.
+cli :: @import("./cli.ysa")
+
+pub main :: proc(arguments: []string) u8 {
+    return cli.run(arguments)
+}

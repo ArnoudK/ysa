@@ -1,0 +1,3 @@
+# Rune's toolchain at the pinned revision (its rust-toolchain.toml).
+[toolchain]
+channel = "1.99.1"

@@ -9,6 +9,7 @@ mod native_matrix;
 mod platforms;
 mod release;
 mod release_validation;
+mod rune_example;
 mod support;
 
 use std::{env, process::ExitCode};
@@ -42,6 +43,7 @@ fn run() -> Result<(), String> {
         Some("gc-stress") => gc_stress::run(args.collect()),
         Some("benchmark") => benchmarks::run(args.collect()),
         Some("release-bundle") => release::run(args.collect()),
+        Some("rune-example") => rune_example::run(&args.collect::<Vec<_>>()),
         Some("benchmark-compile-child") => benchmarks::run_compile_child(args.collect()),
         None | Some("help" | "--help" | "-h") => {
             print_usage();
@@ -77,6 +79,7 @@ fn print_usage() {
     println!(
         "  cargo run -p xtask -- release-bundle --target <x86_64-linux|aarch64-linux> [--output <directory>]"
     );
+    println!("  cargo run -p xtask -- rune-example [check|render]");
     println!();
     println!("notes:");
     println!(

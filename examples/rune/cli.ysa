@@ -1,0 +1,336 @@
+; The task list's command line: opens it in a window, or renders its scenes
+; headless and writes or checks PNG snapshots.
+;
+;     rune window              opens the task list in a window
+;     rune render <directory>  writes <directory>/<scene>.png for each scene
+;     rune check <directory>   compares each scene with <directory>/<scene>.png
+;
+; `render` and `check` print each scene's event log. GPU adapters round
+; blending slightly differently, so `check` accepts a pixel when each of its
+; channels is within `TOLERANCE` of the snapshot. It exits with status 1 when
+; a pixel is further off, and says how many are and by how much.
+std :: @import("std")
+png :: @import("../gui/png.ysa")
+rune :: @import("./rune.ysa")
+tasks :: @import("./tasks.ysa")
+
+Buffer :: std.buffer.Buffer
+Allocator :: std.mem.Allocator
+text :: std.bytes.of_string
+
+TOLERANCE : u32 : 4
+SCALE : f32 : 1.0
+SNAPSHOT_LIMIT : u64 : 16777216
+
+Scene :: tag {
+    ; The task list as it starts.
+    tasks,
+    ; After a scripted edit that uses every control.
+    edited,
+}
+
+SCENES : [2]Scene : [Scene.tasks, Scene.edited]
+
+; The clicks the edited scene makes after it adds a task.
+EDIT_CLICKS : [7]string : ["task1/remove", "clear", "task3/done", "task4/done", "filter/segment1", "filter/segment0", "dark"]
+
+SceneError :: error {
+    out_of_memory,
+    no_gpu,
+    missing_control,
+    render_failed,
+}
+
+; One rendered scene as `0xRRGGBB` pixels, top row first.
+Frame :: struct {
+    width: u32,
+    height: u32,
+    pixels: []mut u32,
+}
+
+Mode :: tag {
+    render,
+    check,
+}
+
+pub run :: proc(arguments: []string) u8 {
+    backing :: std.mem.CBytesAllocator.{}
+    alloc :: backing.allocator()
+    io :: std.io.sync()
+    streams : mut std.file.Process = std.file.process()
+    match arguments.len == 1 and std.bytes.equal(text(arguments[0]), text("window")) {
+        true => { return open_window(alloc, io, ^streams.stderr) }
+        false => {}
+    }
+    match arguments.len == 2 {
+        true => {}
+        false => {
+            write_out(io, ^streams.stderr, text("usage: rune window | rune render|check <directory>\n"))
+            return 2
+        }
+    }
+    mode : mut Mode = Mode.render
+    match std.bytes.equal(text(arguments[0]), text("render")) {
+        true => {}
+        false => {
+            match std.bytes.equal(text(arguments[0]), text("check")) {
+                true => { mode = Mode.check }
+                false => {
+                    write_out(io, ^streams.stderr, text("unknown command; use window, render, or check\n"))
+                    return 2
+                }
+            }
+        }
+    }
+    cwd : mut std.file.Dir = std.file.cwd()
+    directory : mut std.file.Dir = cwd.open_dir(io, arguments[1]) catch |_| {
+        write_out(io, ^streams.stderr, text("cannot open the snapshot directory\n"))
+        return 2
+    }
+    defer {
+        directory.close(io) catch |_| { give }
+    }
+
+    all_match : mut bool = true
+    scenes :: SCENES
+    for scenes[0..2] |scene| {
+        name :: text(scene_name(scene))
+        log : mut Buffer = std.buffer.init()
+        defer { log.deinit(alloc) }
+        frame :: render_scene(alloc, scene, ^log) catch |failure| {
+            write_out(io, ^streams.stdout, log.bytes())
+            write_out(io, ^streams.stderr, name)
+            match failure {
+                .no_gpu => { write_out(io, ^streams.stderr, text(": no GPU adapter can render\n")) }
+                .missing_control => { write_out(io, ^streams.stderr, text(": the script clicked a control that is not on screen\n")) }
+                .render_failed => { write_out(io, ^streams.stderr, text(": rendering failed\n")) }
+                .out_of_memory => { write_out(io, ^streams.stderr, text(": out of memory\n")) }
+            }
+            return 3
+        }
+        defer { alloc.free(u32, frame.pixels) }
+
+        report : mut Buffer = std.buffer.init()
+        defer { report.deinit(alloc) }
+        match mode {
+            .render => {
+                encoded : mut Buffer = std.buffer.init()
+                defer { encoded.deinit(alloc) }
+                png.encode(alloc, ^encoded, frame.width, frame.height, frame.pixels) catch |_| { return 3 }
+                write_snapshot(io, ^directory, scene, encoded.bytes()) catch |_| {
+                    write_out(io, ^streams.stderr, text("cannot write a snapshot\n"))
+                    return 2
+                }
+                report_line(alloc, ^report, name, text(": wrote snapshot")) catch |_| { return 3 }
+            }
+            .check => {
+                matches :: check_scene(alloc, io, ^directory, scene, frame, ^report) catch |_| { return 3 }
+                match matches {
+                    true => {}
+                    false => { all_match = false }
+                }
+            }
+        }
+        report.append(alloc, log.bytes()) catch |_| { return 3 }
+        write_out(io, ^streams.stdout, report.bytes())
+    }
+    match all_match {
+        true => { return 0 }
+        false => { return 1 }
+    }
+}
+
+open_window :: proc(alloc: Allocator, io: std.io.Io, stderr: ^mut std.file.File) u8 {
+    app :: tasks.create(alloc) catch |_| { return 3 }
+    defer { tasks.destroy(app) }
+    title :: text("Tasks")
+    match rune.run_window(title.ptr, title.len, tasks.WIDTH, tasks.HEIGHT, tasks.build_view, tasks.handle_event, @ptrCast([*]mut u8, app)) == 0 {
+        true => { return 0 }
+        false => {
+            write_out(io, stderr, text("cannot open a window\n"))
+            return 3
+        }
+    }
+}
+
+; Runs `scene` in a headless session and renders its last frame. The scene's
+; event log is appended to `log`, also when the scene fails.
+render_scene :: proc(alloc: Allocator, scene: Scene, log: ^mut Buffer) SceneError!Frame {
+    app :: tasks.create(alloc) catch |_| { return SceneError.out_of_memory }
+    defer { tasks.destroy(app) }
+    session :: rune.open_session(tasks.WIDTH, tasks.HEIGHT, SCALE, tasks.build_view, tasks.handle_event, @ptrCast([*]mut u8, app))
+    match session == @null(^mut rune.Session) {
+        true => { return SceneError.no_gpu }
+        false => {}
+    }
+    defer { rune.close(session) }
+    played :: play(session, scene)
+    log^.append(alloc, app^.log.bytes()) catch |_| { return SceneError.out_of_memory }
+    try played
+
+    size :: rune.frame_size(session)
+    count :: @intCast(u64, size.width) * @intCast(u64, size.height)
+    rgba :: alloc.alloc(u8, count * 4) catch |_| { return SceneError.out_of_memory }
+    defer { alloc.free(u8, rgba) }
+    match rune.render(session, rgba) {
+        true => {}
+        false => { return SceneError.render_failed }
+    }
+    pixels :: alloc.alloc(u32, count) catch |_| { return SceneError.out_of_memory }
+    for 0..<count |index| {
+        at :: index * 4
+        @assert(rgba[at + 3] == 255, "the task list's page background is opaque")
+        pixels[index] = (@intCast(u32, rgba[at]) bShl 16) bOr (@intCast(u32, rgba[at + 1]) bShl 8) bOr @intCast(u32, rgba[at + 2])
+    }
+    return Frame.{width: size.width, height: size.height, pixels: pixels}
+}
+
+; Drives the session through the scene's input.
+play :: proc(session: ^mut rune.Session, scene: Scene) SceneError!void {
+    match scene {
+        .tasks => { return }
+        .edited => {}
+    }
+    try click(session, "draft")
+    rune.type_text(session, text("Render with Rune"))
+    rune.press(session, rune.NamedKey.enter)
+    clicks :: EDIT_CLICKS
+    for clicks[0..7] |key| {
+        try click(session, key)
+    }
+    return
+}
+
+click :: proc(session: ^mut rune.Session, key: string) SceneError!void {
+    match rune.click(session, text(key)) {
+        true => { return }
+        false => { return SceneError.missing_control }
+    }
+}
+
+; Compares a scene with its snapshot and reports the result; true when every
+; pixel is within `TOLERANCE`.
+check_scene :: proc(alloc: Allocator, io: std.io.Io, directory: ^mut std.file.Dir, scene: Scene, frame: Frame, report: ^mut Buffer) std.mem.Error!bool {
+    name :: text(scene_name(scene))
+    stored :: read_snapshot(io, directory, scene, alloc) catch |_| {
+        try report_line(alloc, report, name, text(": snapshot missing"))
+        return false
+    }
+    defer { alloc.free(u8, stored) }
+    expected :: png.decode(alloc, stored) catch |_| {
+        try report_line(alloc, report, name, text(": snapshot is not a PNG this decoder reads"))
+        return false
+    }
+    defer { alloc.free(u32, expected.pixels) }
+    match expected.width == frame.width and expected.height == frame.height {
+        true => {}
+        false => {
+            try report^.append(alloc, name)
+            try report^.append(alloc, text(": snapshot is "))
+            try append_size(alloc, report, expected.width, expected.height)
+            try report^.append(alloc, text(", render is "))
+            try append_size(alloc, report, frame.width, frame.height)
+            try report^.append_byte(alloc, 10)
+            return false
+        }
+    }
+    differing : mut u64 = 0
+    largest : mut u32 = 0
+    for 0..<frame.pixels.len |index| {
+        difference :: channel_difference(expected.pixels[index], frame.pixels[index])
+        match difference > TOLERANCE {
+            true => { differing = differing + 1 }
+            false => {}
+        }
+        match difference > largest {
+            true => { largest = difference }
+            false => {}
+        }
+    }
+    match differing == 0 {
+        true => {
+            try report_line(alloc, report, name, text(": matches snapshot"))
+            return true
+        }
+        false => {
+            try report^.append(alloc, name)
+            try report^.append(alloc, text(": "))
+            try std.format.append_u64(report, alloc, differing)
+            try report^.append(alloc, text(" pixels differ from the snapshot, by up to "))
+            try std.format.append_u64(report, alloc, @intCast(u64, largest))
+            try report^.append_byte(alloc, 10)
+            return false
+        }
+    }
+}
+
+; The largest difference between the two pixels in any one channel.
+channel_difference :: proc(expected: u32, actual: u32) u32 {
+    largest : mut u32 = 0
+    for 0..<3 |channel| {
+        shift :: @intCast(u32, channel) * 8
+        from :: (expected bShr shift) bAnd 0xFF
+        to :: (actual bShr shift) bAnd 0xFF
+        difference : mut u32 = 0
+        match from > to {
+            true => { difference = from - to }
+            false => { difference = to - from }
+        }
+        match difference > largest {
+            true => { largest = difference }
+            false => {}
+        }
+    }
+    return largest
+}
+
+append_size :: proc(alloc: Allocator, report: ^mut Buffer, width: u32, height: u32) std.mem.Error!void {
+    try std.format.append_u64(report, alloc, @intCast(u64, width))
+    try report^.append_byte(alloc, 120)
+    try std.format.append_u64(report, alloc, @intCast(u64, height))
+    return
+}
+
+report_line :: proc(alloc: Allocator, report: ^mut Buffer, name: []u8, message: []u8) std.mem.Error!void {
+    try report^.append(alloc, name)
+    try report^.append(alloc, message)
+    try report^.append_byte(alloc, 10)
+    return
+}
+
+write_out :: proc(io: std.io.Io, stream: ^mut std.file.File, bytes: []u8) void {
+    std.io.transfers.write_all(std.file.File, io, stream, bytes) catch |_| { give }
+}
+
+scene_name :: proc(scene: Scene) string {
+    match scene {
+        .tasks => { return "tasks" }
+        .edited => { return "edited" }
+    }
+}
+
+; Snapshot files are named after their scene. Paths are compile-time strings
+; because the standard library opens files only by `string` path.
+snapshot_path :: proc(scene: Scene) string {
+    match scene {
+        .tasks => { return "tasks.png" }
+        .edited => { return "edited.png" }
+    }
+}
+
+write_snapshot :: proc(io: std.io.Io, directory: ^mut std.file.Dir, scene: Scene, bytes: []u8) std.io.Error!void {
+    file : mut std.file.File = try directory^.create(io, snapshot_path(scene), std.file.create_write_truncate())
+    defer {
+        file.close(io) catch |_| { give }
+    }
+    try std.io.transfers.write_all(std.file.File, io, ^file, bytes)
+    return
+}
+
+read_snapshot :: proc(io: std.io.Io, directory: ^mut std.file.Dir, scene: Scene, alloc: Allocator) std.io.Error![]mut u8 {
+    file : mut std.file.File = try directory^.open(io, snapshot_path(scene), std.file.open_read_only())
+    defer {
+        file.close(io) catch |_| { give }
+    }
+    return try std.io.transfers.read_all_alloc(std.file.File, io, ^file, alloc, std.io.limit_limited(SNAPSHOT_LIMIT))
+}

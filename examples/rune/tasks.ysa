@@ -1,0 +1,386 @@
+; A task list drawn by Rune: the state, the view Rune builds from it, and the
+; events its controls fire. Every event appends a line to the state's log, so
+; a scripted run shows what each click and key did.
+std :: @import("std")
+rune :: @import("./rune.ysa")
+
+Allocator :: std.mem.Allocator
+Buffer :: std.buffer.Buffer
+Vec :: std.vec.Vec
+bytes :: std.bytes.of_string
+
+pub WIDTH : f32 : 520.0
+pub HEIGHT : f32 : 400.0
+
+; What a control fired. The bridge passes actions as integers; `code` and
+; `action_from_code` are the only places that number them.
+Action :: tag {
+    edit_draft,
+    add,
+    toggle,
+    remove,
+    filter,
+    dark_mode,
+    clear_done,
+}
+
+code :: proc(action: Action) u32 {
+    match action {
+        .edit_draft => { return 1 }
+        .add => { return 2 }
+        .toggle => { return 3 }
+        .remove => { return 4 }
+        .filter => { return 5 }
+        .dark_mode => { return 6 }
+        .clear_done => { return 7 }
+    }
+}
+
+action_from_code :: proc(value: u32) ?Action {
+    match value {
+        1 => { return Some(Action.edit_draft) }
+        2 => { return Some(Action.add) }
+        3 => { return Some(Action.toggle) }
+        4 => { return Some(Action.remove) }
+        5 => { return Some(Action.filter) }
+        6 => { return Some(Action.dark_mode) }
+        7 => { return Some(Action.clear_done) }
+        _ => { return None }
+    }
+}
+
+Filter :: tag {
+    all,
+    active,
+    done,
+}
+
+FILTER_NAMES : [3]string : ["All", "Active", "Done"]
+
+filter_index :: proc(filter: Filter) u32 {
+    match filter {
+        .all => { return 0 }
+        .active => { return 1 }
+        .done => { return 2 }
+    }
+}
+
+; A task keeps its id for its whole life, so its row key (`task<id>`) and
+; the events its controls fire stay the same when other tasks come and go.
+Task :: struct {
+    id: u32,
+    title: Buffer,
+    done: bool,
+}
+
+pub App :: struct {
+    alloc: Allocator,
+    tasks: Vec(Task),
+    next_id: u32,
+    draft: Buffer,
+    filter: Filter,
+    dark: bool,
+    log: Buffer,
+
+    ; Whether the filter shows `task`.
+    shows :: proc(self: ^App, task: Task) bool {
+        match self^.filter {
+            .all => { return true }
+            .active => { return not task.done }
+            .done => { return task.done }
+        }
+    }
+
+    done_count :: proc(self: ^App) u64 {
+        count : mut u64 = 0
+        for 0..<self^.tasks.len |index| {
+            match self^.tasks.storage[index].done {
+                true => { count = count + 1 }
+                false => {}
+            }
+        }
+        return count
+    }
+
+    ; The index of the task with `id`, if it still exists.
+    find :: proc(self: ^App, id: u32) ?u64 {
+        for 0..<self^.tasks.len |index| {
+            match self^.tasks.storage[index].id == id {
+                true => { return Some(index) }
+                false => {}
+            }
+        }
+        return None
+    }
+
+    push_task :: proc(self: ^mut App, title: []u8, done: bool) std.mem.Error!void {
+        owned : mut Buffer = std.buffer.init()
+        try owned.append(self^.alloc, title)
+        task :: Task.{id: self^.next_id, title: owned, done: done}
+        self^.tasks.append(self^.alloc, task) catch |failure| {
+            owned.deinit(self^.alloc)
+            return failure
+        }
+        self^.next_id = self^.next_id + 1
+        return
+    }
+
+    note :: proc(self: ^mut App, first: []u8, second: []u8) std.mem.Error!void {
+        try self^.log.append(self^.alloc, first)
+        try self^.log.append(self^.alloc, second)
+        try self^.log.append_byte(self^.alloc, 10)
+        return
+    }
+}
+
+; Allocates the starting task list. Rune keeps a pointer to it while a window
+; or session runs, so it does not live on the stack; free it with `destroy`.
+pub create :: proc(alloc: Allocator) std.mem.Error!^mut App {
+    storage :: try alloc.alloc(App, 1)
+    storage[0] = App.{
+        alloc: alloc,
+        tasks: Vec(Task).init(),
+        next_id: 1,
+        draft: std.buffer.init(),
+        filter: Filter.all,
+        dark: false,
+        log: std.buffer.init(),
+    }
+    app :: ^storage[0]
+    errdefer { destroy(app) }
+    try app^.push_task(bytes("Write the lexer"), true)
+    try app^.push_task(bytes("Parse match arms"), true)
+    try app^.push_task(bytes("Check pointer lifetimes"), false)
+    try app^.push_task(bytes("Lower to MIR"), false)
+    try app^.push_task(bytes("Emit LLVM IR"), false)
+    return app
+}
+
+pub destroy :: proc(app: ^mut App) void {
+    alloc :: app^.alloc
+    for 0..<app^.tasks.len |index| {
+        app^.tasks.storage[index].title.deinit(alloc)
+    }
+    app^.tasks.deinit(alloc)
+    app^.draft.deinit(alloc)
+    app^.log.deinit(alloc)
+    alloc.free(App, @sliceFromPtr(@ptrCast([*]mut App, app), 1))
+}
+
+; The callbacks Rune calls. Neither can return an error to Rune, so running
+; out of memory while handling one stops the program.
+pub build_view :: proc(ui: ^mut rune.Ui, app: [*]mut u8) void {
+    view(ui, @ptrCast(^App, app))
+}
+
+pub handle_event :: proc(app: [*]mut u8, action: u32, item: u32, payload: [*]u8, payload_len: u64) void {
+    match action_from_code(action) {
+        Some(known) => {
+            update(@ptrCast(^mut App, app), known, item, @sliceFromPtr(payload, payload_len)) catch |_| {
+                @assert(false, "out of memory while handling a task list event")
+                give
+            }
+        }
+        None => { @assert(false, "Rune reported an action the task list never registered") }
+    }
+}
+
+update :: proc(app: ^mut App, action: Action, item: u32, payload: []u8) std.mem.Error!void {
+    match action {
+        .edit_draft => {
+            app^.draft.clear()
+            try app^.draft.append(app^.alloc, payload)
+        }
+        .add => {
+            match app^.draft.bytes().len == 0 {
+                true => { return }
+                false => {}
+            }
+            try app^.push_task(app^.draft.bytes(), false)
+            try app^.note(bytes("added "), app^.draft.bytes())
+            app^.draft.clear()
+        }
+        .toggle => {
+            match app^.find(item) {
+                Some(index) => {
+                    task :: ^app^.tasks.storage[index]
+                    task^.done = not task^.done
+                    match task^.done {
+                        true => { try app^.note(bytes("done "), task^.title.bytes()) }
+                        false => { try app^.note(bytes("reopened "), task^.title.bytes()) }
+                    }
+                }
+                None => {}
+            }
+        }
+        .remove => {
+            match app^.find(item) {
+                Some(index) => {
+                    removed : mut Task = app^.tasks.remove(index)
+                    defer { removed.title.deinit(app^.alloc) }
+                    try app^.note(bytes("removed "), removed.title.bytes())
+                }
+                None => {}
+            }
+        }
+        .filter => {
+            match item {
+                0 => { app^.filter = Filter.all }
+                1 => { app^.filter = Filter.active }
+                _ => { app^.filter = Filter.done }
+            }
+            names :: FILTER_NAMES
+            try app^.note(bytes("showing "), bytes(names[filter_index(app^.filter)]))
+        }
+        .dark_mode => {
+            app^.dark = not app^.dark
+            match app^.dark {
+                true => { try app^.note(bytes("dark mode "), bytes("on")) }
+                false => { try app^.note(bytes("dark mode "), bytes("off")) }
+            }
+        }
+        .clear_done => {
+            cleared : mut u64 = 0
+            index : mut u64 = 0
+            while index < app^.tasks.len {
+                match app^.tasks.storage[index].done {
+                    true => {
+                        removed : mut Task = app^.tasks.remove(index)
+                        removed.title.deinit(app^.alloc)
+                        cleared = cleared + 1
+                    }
+                    false => { index = index + 1 }
+                }
+            }
+            count : mut Buffer = std.buffer.init()
+            defer { count.deinit(app^.alloc) }
+            try std.format.append_u64(^count, app^.alloc, cleared)
+            try count.append(app^.alloc, bytes(" done"))
+            try app^.note(bytes("cleared "), count.bytes())
+        }
+    }
+    return
+}
+
+; Text the view builds, such as row keys and counts. The bridge copies what
+; it keeps, so one buffer is reused for each piece.
+Scratch :: struct {
+    alloc: Allocator,
+    buffer: Buffer,
+
+    start :: proc(self: ^mut Scratch, part: []u8) void {
+        self^.buffer.clear()
+        self^.add(part)
+    }
+
+    add :: proc(self: ^mut Scratch, part: []u8) void {
+        self^.buffer.append(self^.alloc, part) catch |_| {
+            @assert(false, "out of memory while building the task list view")
+            give
+        }
+    }
+
+    add_count :: proc(self: ^mut Scratch, value: u64) void {
+        std.format.append_u64(^self^.buffer, self^.alloc, value) catch |_| {
+            @assert(false, "out of memory while building the task list view")
+            give
+        }
+    }
+}
+
+view :: proc(ui: ^mut rune.Ui, app: ^App) void {
+    scratch : mut Scratch = Scratch.{alloc: app^.alloc, buffer: std.buffer.init()}
+    defer { scratch.buffer.deinit(app^.alloc) }
+    total :: app^.tasks.len
+    done :: app^.done_count()
+
+    rune.theme(ui, app^.dark)
+    rune.column(ui, bytes("root"), 14.0)
+    rune.page(ui, 24.0)
+
+    rune.row(ui, bytes("header"), 12.0)
+    rune.text(ui, bytes("Tasks"), rune.TextStyle.title)
+    rune.spacer(ui)
+    rune.toggle(ui, bytes("dark"), bytes("Dark mode"), app^.dark, code(Action.dark_mode), 0)
+    rune.end(ui)
+
+    rune.row(ui, bytes("summary"), 8.0)
+    scratch.start(bytes(""))
+    scratch.add_count(done)
+    scratch.add(bytes(" of "))
+    scratch.add_count(total)
+    scratch.add(bytes(" done"))
+    rune.text(ui, scratch.buffer.bytes(), rune.TextStyle.muted)
+    rune.spacer(ui)
+    match total > 0 and done == total {
+        true => { rune.badge(ui, bytes("All done"), rune.BadgeVariant.success) }
+        false => {
+            scratch.start(bytes(""))
+            scratch.add_count(total - done)
+            scratch.add(bytes(" open"))
+            rune.badge(ui, scratch.buffer.bytes(), rune.BadgeVariant.accent)
+        }
+    }
+    rune.end(ui)
+    fraction : mut f32 = 0.0
+    scratch.start(bytes(""))
+    match total > 0 {
+        true => {
+            fraction = @floatFromInt(f32, done) /. @floatFromInt(f32, total)
+            scratch.add_count(done * 100 / total)
+        }
+        false => { scratch.add_count(0) }
+    }
+    scratch.add(bytes("%"))
+    rune.progress(ui, fraction, scratch.buffer.bytes())
+
+    rune.row(ui, bytes("new"), 8.0)
+    rune.input(ui, bytes("draft"), app^.draft.bytes(), bytes("What needs doing?"), code(Action.edit_draft), code(Action.add))
+    rune.button(ui, bytes("add"), bytes("Add"), rune.ButtonVariant.primary, code(Action.add), 0)
+    rune.end(ui)
+
+    rune.segmented(ui, bytes("filter"), filter_index(app^.filter), code(Action.filter))
+    names :: FILTER_NAMES
+    for names[0..3] |name| {
+        rune.segment(ui, bytes(name))
+    }
+    rune.end(ui)
+
+    rune.column(ui, bytes("list"), 2.0)
+    rune.panel(ui, 6.0)
+    shown : mut u64 = 0
+    for 0..<total |index| {
+        task :: app^.tasks.storage[index]
+        match app^.shows(task) {
+            true => {
+                shown = shown + 1
+                scratch.start(bytes("task"))
+                scratch.add_count(@intCast(u64, task.id))
+                rune.row(ui, scratch.buffer.bytes(), 10.0)
+                rune.checkbox(ui, bytes("done"), task.title.bytes(), false, task.done, code(Action.toggle), task.id)
+                rune.column(ui, bytes(""), 0.0)
+                rune.grow(ui)
+                match task.done {
+                    true => { rune.text(ui, task.title.bytes(), rune.TextStyle.done) }
+                    false => { rune.text(ui, task.title.bytes(), rune.TextStyle.body) }
+                }
+                rune.end(ui)
+                rune.button(ui, bytes("remove"), bytes("Remove"), rune.ButtonVariant.ghost, code(Action.remove), task.id)
+                rune.end(ui)
+            }
+            false => {}
+        }
+    }
+    match shown == 0 {
+        true => { rune.text(ui, bytes("Nothing to show"), rune.TextStyle.muted) }
+        false => {}
+    }
+    rune.end(ui)
+
+    rune.row(ui, bytes("footer"), 8.0)
+    rune.spacer(ui)
+    rune.button(ui, bytes("clear"), bytes("Clear done"), rune.ButtonVariant.neutral, code(Action.clear_done), 0)
+    rune.end(ui)
+
+    rune.end(ui)
+}

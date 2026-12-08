@@ -1,0 +1,252 @@
+; Bindings to Rune, a GPU-rendered UI framework, through the C ABI bridge in
+; `bridge/`. Build the bridge before a program that imports this module, from
+; inside `bridge/` so rustup picks the toolchain it pins:
+;
+;     cd examples/rune/bridge && cargo build --release
+;
+; `cargo run -p xtask -- rune-example` builds the bridge and the task list,
+; then checks the task list's snapshots.
+;
+; A program owns its state and gives Rune two callbacks with a pointer to it.
+; `view` describes the window with the builder procedures below whenever Rune
+; needs the element tree, and `event` receives each action a control fires.
+; Rune keeps the callbacks and the pointer until the window closes or the
+; session is closed, so the state must be allocated, not a local. Callbacks
+; receive it as `[*]mut u8`; cast it back with `@ptrCast`.
+;
+; Every text parameter is UTF-8 and only borrowed for the call: Rune copies
+; what it keeps. Builder calls are valid only inside the running `view`
+; callback. A misused builder (an unbalanced `end`, two root elements) makes
+; the bridge print what went wrong and abort.
+@link(@libraryFile("bridge/target/release/libysa_rune_bridge.a"))
+@link(@systemLibrary("gcc_s"))
+@link(@systemLibrary("util"))
+@link(@systemLibrary("rt"))
+@link(@systemLibrary("pthread"))
+@link(@systemLibrary("m"))
+@link(@systemLibrary("dl"))
+
+; The element tree one `view` call is building.
+pub Ui :: opaque
+; A headless window: scripted input in, RGBA frames out.
+pub Session :: opaque
+
+pub TextStyle :: tag {
+    body,
+    muted,
+    title,
+    ; Faint and struck through, for finished items.
+    done,
+}
+
+pub ButtonVariant :: tag {
+    neutral,
+    primary,
+    ghost,
+    danger,
+}
+
+pub BadgeVariant :: tag {
+    neutral,
+    accent,
+    warning,
+    danger,
+    success,
+}
+
+pub NamedKey :: tag {
+    enter,
+    escape,
+    tab,
+    backspace,
+}
+
+ffi_column :: @extern(.c, "ysa_rune_column", proc(ui: ^mut Ui, key: [*]u8, key_len: u64, gap: f32) void)
+ffi_row :: @extern(.c, "ysa_rune_row", proc(ui: ^mut Ui, key: [*]u8, key_len: u64, gap: f32) void)
+ffi_end :: @extern(.c, "ysa_rune_end", proc(ui: ^mut Ui) void)
+ffi_theme :: @extern(.c, "ysa_rune_theme", proc(ui: ^mut Ui, dark: bool) void)
+ffi_page :: @extern(.c, "ysa_rune_page", proc(ui: ^mut Ui, padding: f32) void)
+ffi_panel :: @extern(.c, "ysa_rune_panel", proc(ui: ^mut Ui, padding: f32) void)
+ffi_grow :: @extern(.c, "ysa_rune_grow", proc(ui: ^mut Ui) void)
+ffi_text :: @extern(.c, "ysa_rune_text", proc(ui: ^mut Ui, content: [*]u8, content_len: u64, style: u32) void)
+ffi_spacer :: @extern(.c, "ysa_rune_spacer", proc(ui: ^mut Ui) void)
+ffi_button :: @extern(.c, "ysa_rune_button", proc(ui: ^mut Ui, key: [*]u8, key_len: u64, caption: [*]u8, caption_len: u64, variant: u32, action: u32, item: u32) void)
+ffi_checkbox :: @extern(.c, "ysa_rune_checkbox", proc(ui: ^mut Ui, key: [*]u8, key_len: u64, caption: [*]u8, caption_len: u64, show_caption: bool, checked: bool, action: u32, item: u32) void)
+ffi_switch :: @extern(.c, "ysa_rune_switch", proc(ui: ^mut Ui, key: [*]u8, key_len: u64, caption: [*]u8, caption_len: u64, on: bool, action: u32, item: u32) void)
+ffi_badge :: @extern(.c, "ysa_rune_badge", proc(ui: ^mut Ui, caption: [*]u8, caption_len: u64, variant: u32) void)
+ffi_progress :: @extern(.c, "ysa_rune_progress", proc(ui: ^mut Ui, value: f32, caption: [*]u8, caption_len: u64) void)
+ffi_input :: @extern(.c, "ysa_rune_input", proc(ui: ^mut Ui, key: [*]u8, key_len: u64, value: [*]u8, value_len: u64, placeholder: [*]u8, placeholder_len: u64, change_action: u32, submit_action: u32) void)
+ffi_segmented :: @extern(.c, "ysa_rune_segmented", proc(ui: ^mut Ui, key: [*]u8, key_len: u64, selected: u32, action: u32) void)
+ffi_segment :: @extern(.c, "ysa_rune_segment", proc(ui: ^mut Ui, caption: [*]u8, caption_len: u64) void)
+
+; Opens a window and runs it until it closes; 0 when it ran. `build` and
+; `handle` are the view and event callbacks, which C calls only during this
+; call, so they must be named procedures.
+pub run_window :: @extern(.c, "ysa_rune_run_window", proc(title: [*]u8, title_len: u64, width: f32, height: f32, build: proc(ui: ^mut Ui, app: [*]mut u8) void, handle: proc(app: [*]mut u8, action: u32, item: u32, payload: [*]u8, payload_len: u64) void, app: [*]mut u8) i32, @callbackBorrowed("build", "app"), @callbackBorrowed("handle", "app"))
+; Opens a headless session `width` by `height` points at `scale` pixels per
+; point. It returns null, after Rune says why, when no GPU adapter can
+; render. The session keeps `build`, `handle`, and `app` until `close`.
+pub open_session :: @extern(.c, "ysa_rune_session_open", proc(width: f32, height: f32, scale: f32, build: proc(ui: ^mut Ui, app: [*]mut u8) void, handle: proc(app: [*]mut u8, action: u32, item: u32, payload: [*]u8, payload_len: u64) void, app: [*]mut u8) ^mut Session, @callbackRetained("build", "app"), @callbackRetained("handle", "app"))
+ffi_session_close :: @extern(.c, "ysa_rune_session_close", proc(session: ^mut Session) void)
+ffi_click :: @extern(.c, "ysa_rune_click", proc(session: ^mut Session, key: [*]u8, key_len: u64) bool)
+ffi_type :: @extern(.c, "ysa_rune_type", proc(session: ^mut Session, typed: [*]u8, typed_len: u64) void)
+ffi_press :: @extern(.c, "ysa_rune_press", proc(session: ^mut Session, named: u32) void)
+ffi_frame_size :: @extern(.c, "ysa_rune_frame_size", proc(session: ^mut Session, width: ^mut u32, height: ^mut u32) void)
+ffi_render :: @extern(.c, "ysa_rune_render", proc(session: ^mut Session, pixels: [*]mut u8, pixels_len: u64) bool)
+
+; --- Building a view --------------------------------------------------------
+
+; Opens a column whose children stack `gap` points apart. An empty key leaves
+; it unkeyed; a keyed container scopes its children's keys (`task3/done`).
+pub column :: proc(ui: ^mut Ui, key: []u8, gap: f32) void {
+    ffi_column(ui, key.ptr, key.len, gap)
+}
+
+; Opens a row whose children sit side by side, centred vertically.
+pub row :: proc(ui: ^mut Ui, key: []u8, gap: f32) void {
+    ffi_row(ui, key.ptr, key.len, gap)
+}
+
+; Closes the innermost open column, row, or segmented control.
+pub end :: proc(ui: ^mut Ui) void {
+    ffi_end(ui)
+}
+
+; Selects the light or dark theme for every element built after it.
+pub theme :: proc(ui: ^mut Ui, dark: bool) void {
+    ffi_theme(ui, dark)
+}
+
+; Makes the innermost container fill the window with the page background.
+pub page :: proc(ui: ^mut Ui, padding: f32) void {
+    ffi_page(ui, padding)
+}
+
+; Draws the innermost container as a raised, bordered panel.
+pub panel :: proc(ui: ^mut Ui, padding: f32) void {
+    ffi_panel(ui, padding)
+}
+
+; Lets the innermost container take the free space in its parent.
+pub grow :: proc(ui: ^mut Ui) void {
+    ffi_grow(ui)
+}
+
+pub text :: proc(ui: ^mut Ui, content: []u8, style: TextStyle) void {
+    code : mut u32 = 0
+    match style {
+        .body => { code = 0 }
+        .muted => { code = 1 }
+        .title => { code = 2 }
+        .done => { code = 3 }
+    }
+    ffi_text(ui, content.ptr, content.len, code)
+}
+
+; Takes the free space, pushing later siblings to the far edge.
+pub spacer :: proc(ui: ^mut Ui) void {
+    ffi_spacer(ui)
+}
+
+; A press fires `action` with `item`.
+pub button :: proc(ui: ^mut Ui, key: []u8, caption: []u8, variant: ButtonVariant, action: u32, item: u32) void {
+    code : mut u32 = 0
+    match variant {
+        .neutral => { code = 0 }
+        .primary => { code = 1 }
+        .ghost => { code = 2 }
+        .danger => { code = 3 }
+    }
+    ffi_button(ui, key.ptr, key.len, caption.ptr, caption.len, code, action, item)
+}
+
+; A toggle fires `action` with `item`; the state decides `checked`. A hidden
+; caption still names the checkbox for assistive technology.
+pub checkbox :: proc(ui: ^mut Ui, key: []u8, caption: []u8, show_caption: bool, checked: bool, action: u32, item: u32) void {
+    ffi_checkbox(ui, key.ptr, key.len, caption.ptr, caption.len, show_caption, checked, action, item)
+}
+
+; A toggle fires `action` with `item`; the state decides `on`.
+pub toggle :: proc(ui: ^mut Ui, key: []u8, caption: []u8, on: bool, action: u32, item: u32) void {
+    ffi_switch(ui, key.ptr, key.len, caption.ptr, caption.len, on, action, item)
+}
+
+pub badge :: proc(ui: ^mut Ui, caption: []u8, variant: BadgeVariant) void {
+    code : mut u32 = 0
+    match variant {
+        .neutral => { code = 0 }
+        .accent => { code = 1 }
+        .warning => { code = 2 }
+        .danger => { code = 3 }
+        .success => { code = 4 }
+    }
+    ffi_badge(ui, caption.ptr, caption.len, code)
+}
+
+; A bar at `value`, from 0 to 1, read out as `caption`.
+pub progress :: proc(ui: ^mut Ui, value: f32, caption: []u8) void {
+    ffi_progress(ui, value, caption.ptr, caption.len)
+}
+
+; A text field showing `value`, which the state owns. Each edit fires
+; `change_action` and Enter fires `submit_action`, both with the field's text.
+pub input :: proc(ui: ^mut Ui, key: []u8, value: []u8, placeholder: []u8, change_action: u32, submit_action: u32) void {
+    ffi_input(ui, key.ptr, key.len, value.ptr, value.len, placeholder.ptr, placeholder.len, change_action, submit_action)
+}
+
+; Opens a segmented control selecting segment `selected`; picking one fires
+; `action` with its index. Add segments, then `end` it. Segment `i` is
+; clickable as `<key>/segment<i>`.
+pub segmented :: proc(ui: ^mut Ui, key: []u8, selected: u32, action: u32) void {
+    ffi_segmented(ui, key.ptr, key.len, selected, action)
+}
+
+pub segment :: proc(ui: ^mut Ui, caption: []u8) void {
+    ffi_segment(ui, caption.ptr, caption.len)
+}
+
+; --- Running ----------------------------------------------------------------
+
+pub close :: proc(session: ^mut Session) void {
+    ffi_session_close(session)
+}
+
+; Clicks the element `key` names; false, sending no input, when nothing
+; visible has that key.
+pub click :: proc(session: ^mut Session, key: []u8) bool {
+    return ffi_click(session, key.ptr, key.len)
+}
+
+; Types into the focused field, one key event per character.
+pub type_text :: proc(session: ^mut Session, typed: []u8) void {
+    ffi_type(session, typed.ptr, typed.len)
+}
+
+pub press :: proc(session: ^mut Session, named: NamedKey) void {
+    code : mut u32 = 0
+    match named {
+        .enter => { code = 0 }
+        .escape => { code = 1 }
+        .tab => { code = 2 }
+        .backspace => { code = 3 }
+    }
+    ffi_press(session, code)
+}
+
+pub FrameSize :: struct {
+    width: u32,
+    height: u32,
+}
+
+pub frame_size :: proc(session: ^mut Session) FrameSize {
+    width : mut u32 = 0
+    height : mut u32 = 0
+    ffi_frame_size(session, ^width, ^height)
+    return FrameSize.{width: width, height: height}
+}
+
+; Settles every animation and writes the frame as straight sRGB RGBA bytes,
+; top row first. `pixels` must hold exactly width × height × 4 bytes.
+pub render :: proc(session: ^mut Session, pixels: []mut u8) bool {
+    return ffi_render(session, pixels.ptr, pixels.len)
+}
