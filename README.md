@@ -3,6 +3,8 @@
 YSA is a compiled language for native Linux and Windows targets.
 The compiler includes an interpreter, an LLVM backend, an LSP server, and a formatter.
 
+Note: very experimental AI-made for fun.
+
 YSA 0.1.0 is an alpha release. [Platform support](#platform-support) lists the
 targets and how each one is tested.
 Source and ABI compatibility can change before 1.0. C FFI is the only boundary
