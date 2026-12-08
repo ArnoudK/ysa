@@ -18,9 +18,8 @@ fn build_edits_republish_policy_diagnostics_and_clear_stale_errors() -> Result<(
         .to_string_lossy()
         .into_owned();
     let build = directory.join("build.ysa").to_string_lossy().into_owned();
-    let script = "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph { graph : mut std.build.Graph = std.build.graph(\"app\", config) graph.checks.forbid_recursion = true graph.checks.require_fixed_width_integers = true graph.checks.max_nesting = Some(1) return graph }";
-    let source =
-        "main :: proc() i32 { value : usize = 0 while false { while false {} } return main() }";
+    let script = "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {\n    graph : mut std.build.Graph = std.build.graph(\"app\", config)\n    graph.checks.forbid_recursion = true\n    graph.checks.require_fixed_width_integers = true\n    graph.checks.max_nesting = Some(1)\n    return graph\n}";
+    let source = "main :: proc() i32 {\n    value : usize = 0\n    while false { while false {} }\n    return main()\n}";
     fs::write(&build, script)?;
     let mut server = LspServer::new(Vec::new())?;
     server.workspace.open_document(&main, source);
@@ -47,10 +46,9 @@ fn build_edits_republish_policy_diagnostics_and_clear_stale_errors() -> Result<(
                 .contains("checks.max_nesting")
         })
         .required();
-    let start = source.rfind("while").required();
     assert_eq!(
         nesting["range"],
-        json!({"start": {"line": 0, "character": start}, "end": {"line": 0, "character": start + 5}})
+        json!({"start": {"line": 2, "character": 18}, "end": {"line": 2, "character": 23}})
     );
     let integer = diagnostics
         .iter()
@@ -61,10 +59,9 @@ fn build_edits_republish_policy_diagnostics_and_clear_stale_errors() -> Result<(
                 .contains("checks.require_fixed_width_integers")
         })
         .required();
-    let start = source.find("usize").required();
     assert_eq!(
         integer["range"],
-        json!({"start": {"line": 0, "character": start}, "end": {"line": 0, "character": start + 5}})
+        json!({"start": {"line": 1, "character": 12}, "end": {"line": 1, "character": 17}})
     );
     server.writer.clear();
     server.handle_document_message("textDocument/didChange", &json!({"params": {"textDocument": {"uri": format!("file://{build}")}, "contentChanges": [{"text": script.replace("true", "false").replace("Some(1)", "Some(2)")}]}}))?;
@@ -79,7 +76,7 @@ fn build_edits_republish_policy_diagnostics_and_clear_stale_errors() -> Result<(
     assert!(String::from_utf8_lossy(&server.writer).contains("bool"));
     // Language errors remain active after all build checks are removed.
     server.workspace.change_document(&build, "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph { return std.build.graph(\"app\", config) }");
-    let shadowed = "main :: proc() void { value :: 1 value :: 2 }";
+    let shadowed = "main :: proc() void {\n    value :: 1\n    value :: 2\n}";
     server.writer.clear();
     server.handle_document_message("textDocument/didChange", &json!({"params": {"textDocument": {"uri": format!("file://{main}")}, "contentChanges": [{"text": shadowed}]}}))?;
     let messages = framed_output_messages(&server.writer);
@@ -93,13 +90,12 @@ fn build_edits_republish_policy_diagnostics_and_clear_stale_errors() -> Result<(
         diagnostics[0]["message"]
             .as_str()
             .required()
-            .contains("`value` shadows a declaration at 1:23")
+            .contains("`value` shadows a declaration at 2:5")
     );
     assert_eq!(diagnostics[0]["severity"], 1);
-    let start = shadowed.rfind("value").required();
     assert_eq!(
         diagnostics[0]["range"],
-        json!({"start": {"line": 0, "character": start}, "end": {"line": 0, "character": start + 5}})
+        json!({"start": {"line": 2, "character": 4}, "end": {"line": 2, "character": 9}})
     );
     fs::remove_dir_all(directory)?;
     Ok(())

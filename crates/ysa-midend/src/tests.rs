@@ -396,7 +396,7 @@ fn unused_checked_results_still_report_runtime_errors_at_their_source() {
         ),
     ] {
         let source = format!(
-            "check :: proc(value: {ty}) i32 {{ unused :: {expression} return 0 }}\nmain :: proc() i32 {{ return check({value}) }}"
+            "check :: proc(value: {ty}) i32 {{\n    unused :: {expression}\n    return 0\n}}\nmain :: proc() i32 {{ return check({value}) }}"
         );
         let mut mir = source_mir_at(&source, "unused.ysa");
         mir.source_path = Some("unused.ysa".into());

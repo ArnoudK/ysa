@@ -100,7 +100,12 @@ pub run :: proc(backing: std.mem.Allocator) i32 {
     queue : mut std.queue.Queue(Record) = std.queue.Queue(Record).init()
     map : mut std.hash_map.Map(Record, Box(Record)) = std.hash_map.Map(Record, Box(Record)).init(hash_record, equal_record)
     set : mut std.hash_set.Set(Record) = std.hash_set.Set(Record).init(hash_record, equal_record)
-    defer { vector.deinit(alloc) queue.deinit(alloc) map.deinit(alloc) set.deinit(alloc) }
+    defer {
+        vector.deinit(alloc)
+        queue.deinit(alloc)
+        map.deinit(alloc)
+        set.deinit(alloc)
+    }
     index : u64 = 0
     while index < 20 {
         item :: Record.{ marker: 9, value: index }

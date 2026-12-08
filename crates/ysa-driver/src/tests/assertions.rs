@@ -23,13 +23,13 @@ fn execute(source: &str, profile: BuildProfile, link_mode: LinkMode) -> std::pro
 
 #[test]
 fn native_assertion_reports_values_and_unicode_location_in_dev_and_release() {
-    let source = "check :: proc(index: i32, count: u64) void {\n    text : string = \"日本\" @assert(@intCast(i64, index) + @intCast(i64, index) > @intCast(i64, count), \"index must exceed count\")\n}\nmain :: proc() i32 { check(-12, 8) return 0 }";
+    let source = "check :: proc(index: i32, count: u64) void {\n    match \"日本\" { _ => { @assert(@intCast(i64, index) + @intCast(i64, index) > @intCast(i64, count), \"index must exceed count\") } }\n}\nmain :: proc() i32 {\n    check(-12, 8)\n    return 0\n}";
     for profile in [BuildProfile::Dev, BuildProfile::Release] {
         let output = execute(source, profile, LinkMode::Libc);
         let report = String::from_utf8(output.stderr).required();
         assert_eq!(output.status.code(), Some(134), "{report}");
         for fragment in [
-            "main.ysa:2:26: assertion failed in check",
+            "main.ysa:2:25: assertion failed in check",
             "  @intCast(i64, index) + @intCast(i64, index) > @intCast(i64, count)\n",
             "message: index must exceed count",
             "partial trace",
@@ -42,9 +42,9 @@ fn native_assertion_reports_values_and_unicode_location_in_dev_and_release() {
                 .filter(|line| line.starts_with("  index:") || line.starts_with("  count:"))
                 .collect::<Vec<_>>(),
             [
-                "  index: i32 = -12 (at 2:48)",
-                "  index: i32 = -12 (at 2:71)",
-                "  count: u64 = 8 (at 2:94)",
+                "  index: i32 = -12 (at 2:47)",
+                "  index: i32 = -12 (at 2:70)",
+                "  count: u64 = 8 (at 2:93)",
             ],
             "{report}"
         );
@@ -123,7 +123,10 @@ fn native_assertion_helpers_do_not_reuse_application_symbols() {
 #[test]
 fn native_assertion_marks_skipped_values_and_bypasses_defer() {
     let source = r#"
-        stop :: proc() bool { @assert(false, "must not execute") return true }
+        stop :: proc() bool {
+            @assert(false, "must not execute")
+            return true
+        }
         main :: proc() i32 {
             defer { @assert(false, "must not clean up") }
             present : ?bool = Some(false)
@@ -135,7 +138,7 @@ fn native_assertion_marks_skipped_values_and_bypasses_defer() {
     let report = String::from_utf8(output.stderr).required();
     assert_eq!(output.status.code(), Some(134), "{report}");
     assert!(
-        report.contains("stop(): bool = <not evaluated> (at 6:36)"),
+        report.contains("stop(): bool = <not evaluated> (at 9:36)"),
         "{report}"
     );
     assert!(report.contains("present: ?bool = Some(false)"), "{report}");
@@ -160,14 +163,14 @@ fn native_assertion_test_selection_preserves_spans_and_separates_cached_objects(
     )
     .required();
     let path = directory.join("checks.ysa");
-    let source = "test \"unselected 日本\" { unused :: @import(\"./missing.ysa\") @assert(false, \"unselected\") }\ntest \"first\" { @assert(false, \"first\") }\ntest \"second\" { @assert(false, \"second\") }\n";
+    let source = "test \"unselected 日本\" {\n    unused :: @import(\"./missing.ysa\")\n    @assert(false, \"unselected\")\n}\ntest \"first\" { @assert(false, \"first\") }\ntest \"second\" { @assert(false, \"second\") }\n";
     fs::write(&path, source).required();
     let options = NativeBuildOptions {
         target: native_e2e_target(),
         output_path: Some(directory.join("assertion")),
         ..NativeBuildOptions::default()
     };
-    for (name, line, column) in [("first", 2, 16), ("second", 3, 17), ("first", 2, 16)] {
+    for (name, line, column) in [("first", 5, 16), ("second", 6, 17), ("first", 5, 16)] {
         let artifact =
             crate::build_native_test_executable(path.to_str().required(), source, name, &options)
                 .required();
@@ -193,7 +196,7 @@ fn native_assertion_kernel_reporting_needs_no_libc() {
         return;
     }
     let output = execute(
-        "main :: proc() i32 { @assert(false, \"without libc\") return 0 }",
+        "main :: proc() i32 {\n    @assert(false, \"without libc\")\n    return 0\n}",
         BuildProfile::Release,
         LinkMode::Kernel,
     );
@@ -243,7 +246,7 @@ fn assertion_rejects_bad_arguments() {
         ("@assert(true, 3)", "compile-time string"),
         ("@assert(true, \"message\", false)", "@assert"),
     ] {
-        let source = format!("main :: proc() i32 {{ {body} return 0 }}");
+        let source = format!("main :: proc() i32 {{\n    {body}\n    return 0\n}}");
         let output = crate::compile_text("invalid-assert.ysa", source).required();
         assert!(
             output.diagnostics.iter().any(
@@ -264,7 +267,7 @@ fn assertion_rejects_excessive_captures() {
         .join(", ");
     let args = vec!["x"; 65].join(", ");
     let source = format!(
-        "check :: proc({params}) bool {{ return true }} main :: proc() i32 {{ x : i32 = 1 @assert(check({args})) return 0 }}"
+        "check :: proc({params}) bool {{ return true }}\nmain :: proc() i32 {{\n    x : i32 = 1\n    @assert(check({args}))\n    return 0\n}}"
     );
     let output = crate::compile_text("invalid-assert.ysa", source).required();
     assert!(
@@ -318,7 +321,7 @@ fn native_assertion_in_imported_generated_method_keeps_original_source() {
     let helper = directory.join("helper.ysa");
     let root = directory.join("main.ysa");
     fs::write(&helper, "pub Box :: comptime proc(T: type) type {\n    return struct {\n        value: T,\n        check :: proc(self: @This()) void {\n            @assert(self.value == 0, \"generated method\")\n        }\n    }\n}\n").required();
-    fs::write(&root, "helper :: @import(\"./helper.ysa\")\nmain :: proc() i32 { item : helper.Box(i32) = helper.Box(i32).{value: 9} item.check() return 0 }").required();
+    fs::write(&root, "helper :: @import(\"./helper.ysa\")\nmain :: proc() i32 {\n    item : helper.Box(i32) = helper.Box(i32).{value: 9}\n    item.check()\n    return 0\n}").required();
     let artifact = build_native_executable(
         root.to_str().required(),
         &NativeBuildOptions {

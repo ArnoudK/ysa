@@ -7,7 +7,7 @@ fn imported_generated_frames_follow_unsaved_source_edits() -> Result<(), Box<dyn
     let mut output = ysa_driver::compile_text("src/main.ysa", "main :: proc() i32 { return 0 }")?;
     let helper_text = "pub Box :: comptime proc(T: type) type {\n    return struct {\n        value: T,\n        check :: proc(self: @This()) void {\n            @assert(self.value == 0)\n        }\n    }\n}\npub invoke :: proc() void {\n    item : Box(i32) = Box(i32).{value: 9}\n    item.check()\n}";
     let helper = output.db.insert_source("src/helper.ysa", helper_text);
-    output.db.update_source(output.source_id, "helper :: @import(\"./helper.ysa\")\nmain :: proc() i32 {\n    text :: \"日本\" helper.invoke()\n    return 0\n}");
+    output.db.update_source(output.source_id, "helper :: @import(\"./helper.ysa\")\nmain :: proc() i32 {\n    match \"日本\" { _ => { helper.invoke() } }\n    return 0\n}");
     let mut snapshots = Vec::new();
     for shift in [0, 1] {
         output
@@ -45,7 +45,7 @@ fn imported_generated_frames_follow_unsaved_source_edits() -> Result<(), Box<dyn
             [
                 Some(check.as_str()),
                 Some(invoke.as_str()),
-                Some("src/main.ysa:3:18")
+                Some("src/main.ysa:3:25")
             ],
             "{report}"
         );

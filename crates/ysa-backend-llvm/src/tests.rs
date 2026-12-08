@@ -49,7 +49,7 @@ fn oversized_llvm_indices_return_structured_errors() {
 
 #[test]
 fn malformed_mir_backend_failure_preserves_source_location() {
-    let source = "main :: proc() i32 { value : i32 = 1 return value }";
+    let source = "main :: proc() i32 {\n    value : i32 = 1\n    return value\n}";
     let analysis = analyze(&parse(source).module);
     assert!(
         analysis.diagnostics.is_empty(),

@@ -317,7 +317,7 @@ fn nested_expression_blocks_keep_their_enclosing_indentation() {
 
 #[test]
 fn preserves_cleanup_modes() {
-    let source = "main::proc(){defer{\ncleanup()} errdefer{rollback()}}";
+    let source = "main::proc(){defer{\ncleanup()}\nerrdefer{rollback()}}";
     let formatted = format_source(source).required();
     assert_eq!(
         formatted,

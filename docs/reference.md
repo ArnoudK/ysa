@@ -13,7 +13,9 @@ source and ABI rules without compatibility support.
 ## Source, declarations, and modules
 
 Source is UTF-8. Comments begin with `;` and continue to the end of the line.
-Declarations are name-first:
+Each statement ends at a new line or at the `}` that closes its block, so
+`{ return 0 }` is one statement and `{ log() return 0 }` is an error; there is
+no statement separator to write instead. Declarations are name-first:
 
 ```ysa
 constant :: 1

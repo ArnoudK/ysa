@@ -7,7 +7,11 @@ use ysa_mir::FunctionId;
 fn runtime_effects_follow_imports_and_invalidate_after_edits() {
     let root = r#"
         helper :: @import("./helper.ysa")
-        main :: proc() i32 { value : mut i32 = 0 helper.visit(^value) return value }
+        main :: proc() i32 {
+            value : mut i32 = 0
+            helper.visit(^value)
+            return value
+        }
     "#;
     let helper = "pub visit :: proc(value: ^mut i32) void { value^ = value^ + 1 }";
     let mut db = Database::new();
@@ -78,10 +82,17 @@ fn runtime_effects_follow_imports_and_invalidate_after_edits() {
 #[test]
 fn runtime_effects_include_imported_generated_methods() {
     let mut db = Database::new();
-    let root = db.insert_source("src/main.ysa", r#"
+    let root = db.insert_source(
+        "src/main.ysa",
+        r#"
         helper :: @import("./helper.ysa")
-        main :: proc() i32 { item : helper.Box(i32) = helper.Box(i32).{value: 9} item.check() return 0 }
-    "#);
+        main :: proc() i32 {
+            item : helper.Box(i32) = helper.Box(i32).{value: 9}
+            item.check()
+            return 0
+        }
+    "#,
+    );
     let helper = "pub Box :: comptime proc(T: type) type {\n return struct {\n value: T,\n check :: proc(self: @This()) void { @assert(self.value == 0) }\n }\n}";
     db.insert_source("src/helper.ysa", helper);
     let result = db.runtime_effects(root);

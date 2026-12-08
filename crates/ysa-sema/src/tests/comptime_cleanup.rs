@@ -52,9 +52,20 @@ fn comptime_cleanup_shares_reverse_order_and_respects_successful_inner_scopes() 
             first : bool = false
             second : bool = false
             entered : bool = false
-            defer { @assert(first) @assert(second) @assert(entered) }
-            defer { @assert(second) @assert(entered) first = true }
-            errdefer { @assert(not second) second = true }
+            defer {
+                @assert(first)
+                @assert(second)
+                @assert(entered)
+            }
+            defer {
+                @assert(second)
+                @assert(entered)
+                first = true
+            }
+            errdefer {
+                @assert(not second)
+                second = true
+            }
             match fail {
                 true => {
                     errdefer { entered = true }
@@ -111,7 +122,10 @@ fn comptime_cleanup_retains_return_values_and_handles_void_exits() {
             r"
             Check :: comptime proc() {return_type} {{
                 changed : bool = false
-                defer {{ @assert(changed) defer {{ @assert(changed) }} }}
+                defer {{
+                    @assert(changed)
+                    defer {{ @assert(changed) }}
+                }}
                 defer {{ changed = true }}
                 {exit}
             }}
@@ -123,9 +137,8 @@ fn comptime_cleanup_retains_return_values_and_handles_void_exits() {
     }
 }
 
-#[test]
-fn comptime_catch_give_and_propagation_preserve_scope_state_and_cleanup() {
-    let source = r#"
+/// Every way out of a comptime `catch` block, selected by `Check`'s mode.
+const CATCH_EXITS: &str = r#"
         Failure :: error { bad }
         fetch :: comptime proc(fail: bool) Failure!i32 {
             match fail {
@@ -143,12 +156,18 @@ fn comptime_catch_give_and_propagation_preserve_scope_state_and_cleanup() {
             }
             inner_saw : bool = false
             outer_error : bool = false
-            defer { @assert(inner_saw) @assert(outer_error == expected_error) }
+            defer {
+                @assert(inner_saw)
+                @assert(outer_error == expected_error)
+            }
             errdefer { outer_error = true }
             match mode {
                 0 => {
                     inner_saw = true
-                    return fetch(false) catch |_| { @compileError("successful value must skip catch") give 0 }
+                    return fetch(false) catch |_| {
+                        @compileError("successful value must skip catch")
+                        give 0
+                    }
                 }
                 1 => {
                     result :: fetch(true) catch |failure| {
@@ -169,7 +188,10 @@ fn comptime_catch_give_and_propagation_preserve_scope_state_and_cleanup() {
                 3 => {
                     snapshot : i32 = 5
                     result :: fetch(true) catch |_| {
-                        defer { snapshot = 9 inner_saw = true }
+                        defer {
+                            snapshot = 9
+                            inner_saw = true
+                        }
                         give snapshot
                     }
                     @assert(snapshot == 9)
@@ -199,6 +221,9 @@ fn comptime_catch_give_and_propagation_preserve_scope_state_and_cleanup() {
             }
         }
     "#;
+
+#[test]
+fn comptime_catch_give_and_propagation_preserve_scope_state_and_cleanup() {
     for (mode, expected) in [
         (0, Some(42)),
         (1, Some(17)),
@@ -208,7 +233,7 @@ fn comptime_catch_give_and_propagation_preserve_scope_state_and_cleanup() {
         (5, None),
         (6, None),
     ] {
-        let result = evaluate(source, vec![ComptimeValue::integer(mode)]);
+        let result = evaluate(CATCH_EXITS, vec![ComptimeValue::integer(mode)]);
         assert!(
             result.diagnostics.is_empty(),
             "mode={mode}: {:?}",

@@ -128,7 +128,7 @@ fn lower_to_mir_preserves_source_path_and_binary_span() {
 
 #[test]
 fn rejects_unknown_runtime_values_instead_of_erasing_statements() {
-    let parsed = parse("main :: proc() i32 { value := 1 return value }");
+    let parsed = parse("main :: proc() i32 {\n    value := 1\n    return value\n}");
     let module = analyze(&parsed.module).module;
     for nested in [false, true] {
         let mut module = module.clone();

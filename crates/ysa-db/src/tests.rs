@@ -602,9 +602,9 @@ fn lsp_workspace_completes_tag_variants() {
 #[test]
 fn lsp_workspace_completes_tag_variants_from_each_expected_type_context() {
     for body in [
-        "main :: proc() Answer { value : Answer = .ye return value }",
+        "main :: proc() Answer {\n    value : Answer = .ye\n    return value\n}",
         "main :: proc() Answer { return .ye }",
-        "main :: proc() Answer { value : Answer = Answer.no value = .ye return value }",
+        "main :: proc() Answer {\n    value : Answer = Answer.no\n    value = .ye\n    return value\n}",
         "take :: proc(answer: Answer) Answer { return answer } main :: proc() Answer { return take(.ye) }",
         "Box :: struct { answer: Answer } main :: proc() Box { return Box.{answer: .ye} }",
         "main :: proc(value: Answer) i32 { match value { .ye => { return 1 } _ => { return 0 } } }",
@@ -2145,7 +2145,7 @@ fn forgotten_sources_leave_the_live_source_catalog() {
 
 #[test]
 fn independent_databases_emit_the_same_generated_procedure_order() {
-    let source = "identity :: proc(T: type, value: T) T { return value }\nmain :: proc() i32 { _ = identity(u64, 1) return identity(i32, 2) }";
+    let source = "identity :: proc(T: type, value: T) T { return value }\nmain :: proc() i32 {\n    _ = identity(u64, 1)\n    return identity(i32, 2)\n}";
     let mut expected = None;
     for _ in 0..4 {
         let (db, root) = Database::from_source("stable.ysa", source).required();

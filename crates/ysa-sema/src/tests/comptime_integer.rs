@@ -18,7 +18,10 @@ fn comptime_integers_preserve_types_through_values_and_operations() {
             values : []u8 = [250, 5]
             total : u8 = 0
             for values |item| { total = total +| item }
-            total = pass(total) catch |_| { @compileError("unexpected error") give 0 }
+            total = pass(total) catch |_| {
+                @compileError("unexpected error")
+                give 0
+            }
             @assert(total == 255)
             packet :: Packet.small{250}
             match packet { .small |payload| => { @assert(payload +| @intCast(u8, 10) == 255) } }

@@ -179,3 +179,31 @@ fn a_tag_variant_without_a_type_carries_no_payload() {
         ["expected `,`, `:` and a payload type, or `}` after variant name"]
     );
 }
+
+#[test]
+fn statements_on_one_line_need_a_separator() {
+    for (body, at) in [
+        ("@assert(false) return", "return"),
+        ("x := []u8(5)", "u8"),
+        ("defer { first() second() }", "second"),
+    ] {
+        let source = format!("main :: proc() {{\n{body}\n}}\n");
+        let parsed = parse(&source);
+        let [diagnostic] = parsed.diagnostics.as_slice() else {
+            panic!("{body}: {:?}", parsed.diagnostics);
+        };
+        let Some(span) = diagnostic.span else {
+            panic!("{body}: {diagnostic:?}");
+        };
+        assert!(
+            diagnostic
+                .message
+                .starts_with("expected a new line or `}` after this statement"),
+            "{body}: {diagnostic:?}"
+        );
+        assert_eq!(&source[span.start..span.end], at, "{body}");
+    }
+    let (parsed, statements) = parse_body("first()\nsecond()");
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert_eq!(statements.len(), 2);
+}

@@ -184,8 +184,6 @@ Done items are listed here and removed from the sections below; git history has 
 - **[low]** A payload-free tag variant has two constructor spellings: `Shape.empty` and `Shape.empty{}`.
 - **[low]** Each runtime use of a module array constant rebuilds the array; read-only static data would avoid the copy.
 - **[low]** A failed comptime instantiation is reported once per use site, followed by a generic "could not evaluate" error.
-- **[low]** `[]u8(5)` parses with `u8` alone as the callee.
-- **[low]** Statements need no separator: `{ @assert(false) return }` is two statements on one line (see §1).
 - **[med]** `ysa check` and LSP diagnostics skip `test` blocks. A test body is only analyzed when that test is selected and rewritten into `main`, so a type error in a test appears only when the test runs.
 - **[med]** `orelse` has no block form, and `match` is not an expression. Taking an option's value with an early exit (`value orelse { return }`) has to nest the rest of the procedure inside a `match` arm, while `catch` has a block form. A block form that ends in `return` or `give value`, like `catch`, would close the gap.
 - **[low]** A match pattern cannot name a constant: a bare name binds and is a shadowing error. The workaround is a guard (`value if value == LIMIT`); the shadowing error could suggest it.
@@ -292,7 +290,6 @@ These patterns show up in several crates. Fixing each one once removes many indi
   - Fix: lex into `u128`, range-check in sema against the target type, and allow `-Int` in patterns.
 - **[med] Notes are re-derived by rescanning the source.** `lib.rs` `annotate_notes`. Notes only attach to items, protocol methods and bindings, and the formatter separately rescans comments. Fix: have the lexer emit comment trivia with spans, and derive both notes and formatter comments from it.
 - **[med] `parse()` runs a semantic pass.** `lib.rs:18-28`. The shadowing checks run inside parse, so `format_source` refuses to format valid syntax that has a shadowing error, and LSP formatting returns nothing. Fix: make `parse` syntax-only and run `check_shadowing` as a separate pass.
-- **[low] No statement separator is required.** `statements.rs:18-24`. `foo() bar()` and `x := 123abc` are accepted. Fix: require a newline, `}` or EOF after each statement, with a fix-it.
 - **[low] Dead or misleading code.**
   - The unterminated-escape branch at `cursor.rs:192-197` is unreachable, and so is the `Eof` branch at `lexer.rs:355-360`.
   - `ModuleSyntax.package` is always `None`.

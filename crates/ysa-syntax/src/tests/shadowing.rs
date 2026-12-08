@@ -101,7 +101,12 @@ fn shadowing_checks_forward_declarations_guards_and_embedded_generic_methods() {
             field: Wrapped(struct { method :: proc(later: i32) void {} })
         }
         unused :: proc() void {
-            match true { captured if ready() catch { captured :: false give captured } => {} }
+            match true {
+                captured if ready() catch {
+                    captured :: false
+                    give captured
+                } => {}
+            }
         }
         later :: 1
     ";
@@ -123,11 +128,17 @@ fn sibling_scopes_fields_labels_and_initializer_scopes_do_not_shadow() {
         First :: struct { value: i32, method :: proc(value: i32) void {} }
         Second :: struct { value: i32, method :: proc(value: i32) void {} }
         main :: proc() void {
-            item :: read() catch { item :: 0 give item }
+            item :: read() catch {
+                item :: 0
+                give item
+            }
             while :item false { temporary :: 1 }
             while :item false {
                 Nested :: struct { method :: proc() void { while :item false {} } }
-                _ = read() catch { while :item false {} give 0 }
+                _ = read() catch {
+                    while :item false {}
+                    give 0
+                }
             }
             defer { temporary :: 1 }
             for 0..<1 |index| {}

@@ -39,7 +39,10 @@ fn callable_fields_parameters_and_returns_preserve_individual_targets() {
         make :: proc() Callbacks { return Callbacks.{read: pure, change: impure} }
         forward :: proc(callback: proc(value: i32) i32) proc(value: i32) i32 { return callback }
         invoke :: proc(callback: proc(value: i32) i32) i32 { return callback(42) }
-        main :: proc() i32 { callbacks :: make() return invoke(forward(callbacks.read)) }
+        main :: proc() i32 {
+            callbacks :: make()
+            return invoke(forward(callbacks.read))
+        }
     "#;
     let (mir, effects) = effects(source);
     assert!(
@@ -147,7 +150,10 @@ fn unknown_inputs_and_aliased_storage_cannot_hide_behind_a_known_target() {
             match flag { true => { selected = input } false => {} }
             selected()
         }
-        aliased :: proc(slot: ^proc() void) void { callback :: slot^ callback() }
+        aliased :: proc(slot: ^proc() void) void {
+            callback :: slot^
+            callback()
+        }
         main :: proc() void {
             callback :: pure
             aliased(^callback)
@@ -195,7 +201,10 @@ fn externally_exposed_callback_parameters_remain_unknown() {
         pure :: proc() bool { return true }
         invoke :: proc(callback: proc() bool) bool { return callback() }
         native :: @extern(.c, "native", proc(entry: proc(callback: proc() bool) bool) bool, @callbackBorrowed("entry"))
-        main :: proc() bool { _ = native(invoke) return invoke(pure) }
+        main :: proc() bool {
+            _ = native(invoke)
+            return invoke(pure)
+        }
     "#,
     );
     let invoke = &effects.functions[id(&mir, "invoke").0 as usize];
@@ -240,7 +249,10 @@ fn fixed_array_updates_and_nested_indices_keep_all_known_targets() {
         impure :: proc() void { native() }
         Grid :: struct { entries: [2][2]proc() void }
         make :: proc() Grid { return Grid.{entries: [[pure, pure], [pure, pure]]} }
-        invoke :: proc(grid: Grid, index: u64) void { callback :: grid.entries[1][index] callback() }
+        invoke :: proc(grid: Grid, index: u64) void {
+            callback :: grid.entries[1][index]
+            callback()
+        }
         main :: proc() void {
             grid : mut Grid = make()
             grid.entries[0][1] = impure
@@ -276,7 +288,10 @@ fn array_splats_pass_known_targets_through_returns_and_parameters() {
         r"
         pure :: proc() bool { return true }
         make :: proc() [131072]proc() bool { return @splat([131072]proc() bool, pure) }
-        invoke :: proc(handlers: [131072]proc() bool, index: u64) bool { callback :: handlers[index] return callback() }
+        invoke :: proc(handlers: [131072]proc() bool, index: u64) bool {
+            callback :: handlers[index]
+            return callback()
+        }
         main :: proc() bool { return invoke(make(), 17) }
     ",
     );
@@ -300,7 +315,10 @@ fn pointer_backed_tables_and_unknown_array_inputs_remain_unresolved() {
             match flag { true => { selected = input[1] } false => {} }
             selected()
         }
-        borrowed :: proc(table: []proc() void) void { callback :: table[0] callback() }
+        borrowed :: proc(table: []proc() void) void {
+            callback :: table[0]
+            callback()
+        }
         main :: proc() void {
             table :: [pure, pure]
             view :: @sliceFromPtr(@ptrCast([*]proc() void, ^table[0]), 2)
@@ -327,7 +345,10 @@ fn optional_callable_exposes_its_callback_parameters() {
         pure :: proc() void {}
         invoke :: proc(callback: proc() void) void { callback() }
         optional :: proc(callback: ?proc(callback: proc() void) void) void {}
-        main :: proc() void { invoke(pure) optional(Some(invoke)) }
+        main :: proc() void {
+            invoke(pure)
+            optional(Some(invoke))
+        }
     ",
     );
     assert!(

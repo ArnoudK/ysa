@@ -2,7 +2,7 @@ use super::helpers::*;
 
 fn write_graph(directory: &std::path::Path, body: &str) {
     fs::write(directory.join("build.ysa"), format!(
-        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {{\n    graph : mut std.build.Graph = std.build.graph(\"app\", config) {body} return graph\n}}\n"
+        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {{\n    graph : mut std.build.Graph = std.build.graph(\"app\", config)\n    {body}\n    return graph\n}}\n"
     )).required();
 }
 
@@ -28,12 +28,12 @@ fn build_script_constructs_targets_and_options() {
         ("", vec!["app"], false),
         ("graph.executables = []", vec![], false),
         (
-            "graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\"))",
+            "graph.executables = []\n    graph.library = Some(std.build.library(\"lib.ysa\", \"\"))",
             vec![],
             true,
         ),
         (
-            "graph.executables = [std.build.executable(\"cli\", \"cli.ysa\")] graph.library = Some(std.build.library(\"lib.ysa\", \"\"))",
+            "graph.executables = [std.build.executable(\"cli\", \"cli.ysa\")]\n    graph.library = Some(std.build.library(\"lib.ysa\", \"\"))",
             vec!["cli"],
             true,
         ),
@@ -52,7 +52,7 @@ fn build_script_constructs_targets_and_options() {
     }
     write_graph(
         &directory.join("math"),
-        "graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\"))",
+        "graph.executables = []\n    graph.library = Some(std.build.library(\"lib.ysa\", \"\"))",
     );
     write_graph(
         &directory,
@@ -108,11 +108,15 @@ fn build_script_rejects_invalid_configuration_before_target_selection() {
             "unknown Defaults.backend",
         ),
         (
-            r#"options : mut std.build.TargetOptions = std.build.targetOptions(config.target) options.llvm.code_model = "typo" graph.targets = [options]"#,
+            r#"options : mut std.build.TargetOptions = std.build.targetOptions(config.target)
+    options.llvm.code_model = "typo"
+    graph.targets = [options]"#,
             "unknown llvm.code_model",
         ),
         (
-            r#"options : mut std.build.TargetOptions = std.build.targetOptions(config.target) options.runner = [""] graph.targets = [options]"#,
+            r#"options : mut std.build.TargetOptions = std.build.targetOptions(config.target)
+    options.runner = [""]
+    graph.targets = [options]"#,
             "runner command must not be empty",
         ),
         (
@@ -174,7 +178,7 @@ fn build_script_assertion_reports_its_entry_without_a_synthetic_caller() {
     assert!(
         trace
             .trim_end()
-            .ends_with(&format!(" at {}:3:66", path.display())),
+            .ends_with(&format!(" at {}:4:5", path.display())),
         "{trace}"
     );
     fs::remove_dir_all(directory).required();
@@ -202,7 +206,7 @@ fn build_scripts_use_normal_type_errors_before_interpretation() {
         ),
         ("graph.runer = []", "runer"),
         (
-            "fixed :: std.build.graph(\"fixed\", config) fixed.name = \"changed\"",
+            "fixed :: std.build.graph(\"fixed\", config)\n    fixed.name = \"changed\"",
             "nonmut",
         ),
     ] {
@@ -265,7 +269,7 @@ fn build_checks_validate_ranges_and_constructor_defaults() {
         resolve_project(&directory).required().build.checks,
         ysa_db::BuildChecks::default()
     );
-    for (body, nesting) in [(3, 0), (u32::MAX, u32::MAX)] {
+    for (body, nesting) in [(5, 0), (u32::MAX, u32::MAX)] {
         write_graph(
             &directory,
             &format!(
@@ -298,22 +302,22 @@ fn git_policy_rejects_direct_and_transitive_git_before_checkout_and_allows_paths
     let forbidden = "graph.dependencies = [std.build.gitDependency(\"remote\", \"invalid-url\", \"invalid-revision\")]";
     write_graph(
         &directory,
-        &format!("graph.checks.no_external_dependencies = true {forbidden}"),
+        &format!("graph.checks.no_external_dependencies = true\n    {forbidden}"),
     );
     assert_build_error(&directory, "checks.no_external_dependencies");
     write_graph(
         &directory.join("local"),
-        "graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\"))",
+        "graph.executables = []\n    graph.library = Some(std.build.library(\"lib.ysa\", \"\"))",
     );
     write_graph(
         &directory,
-        "graph.checks.no_external_dependencies = true graph.dependencies = [std.build.pathDependency(\"local\", \"local\")]",
+        "graph.checks.no_external_dependencies = true\n    graph.dependencies = [std.build.pathDependency(\"local\", \"local\")]",
     );
     assert_eq!(resolve_project(&directory).required().dependencies.len(), 1);
     write_graph(
         &directory.join("local"),
         &format!(
-            "graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\")) {forbidden}"
+            "graph.executables = []\n    graph.library = Some(std.build.library(\"lib.ysa\", \"\"))\n    {forbidden}"
         ),
     );
     let Err(NativeBuildError::Diagnostics(diagnostics)) = resolve_project(&directory) else {
@@ -338,18 +342,18 @@ fn source_limits_govern_build_scripts_and_imports_even_with_type_errors() {
     fs::create_dir_all(directory.join("src")).required();
     write_graph(
         &directory,
-        "value : usize = 0 graph.checks.require_fixed_width_integers = true graph.checks.max_function_body_length = Some(1) graph.checks.max_nesting = Some(0) match true { _ => {} }",
+        "value : usize = 0\n    graph.checks.require_fixed_width_integers = true\n    graph.checks.max_function_body_length = Some(1)\n    graph.checks.max_nesting = Some(0)\n    match true { _ => {} }",
     );
     for expected in [
         "checks.require_fixed_width_integers",
-        "body of `build` has 3 lines",
+        "body of `build` has 9 lines",
         "checks.max_nesting: `match` body has nesting depth 1; maximum is 0",
     ] {
         assert_build_error(&directory, expected);
     }
     write_graph(
         &directory,
-        "graph.checks.max_function_body_length = Some(3)",
+        "graph.checks.max_function_body_length = Some(5)",
     );
     fs::write(
         directory.join("src/main.ysa"),
@@ -358,7 +362,7 @@ fn source_limits_govern_build_scripts_and_imports_even_with_type_errors() {
     .required();
     fs::write(
         directory.join("src/helper.ysa"),
-        "pub unused :: proc() void {\n; comment\n\n}",
+        "pub unused :: proc() void {\n; comment\n\n\n\n}",
     )
     .required();
     let output = crate::compile_path(directory.join("src/main.ysa").to_string_lossy()).required();
@@ -387,11 +391,11 @@ fn compilation_applies_dependency_source_limits_without_inheriting_parent_limits
     fs::create_dir_all(directory.join("src")).required();
     fs::create_dir_all(dependency.join("src")).required();
     let library =
-        "graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\"))";
+        "graph.executables = []\n    graph.library = Some(std.build.library(\"lib.ysa\", \"\"))";
     let imports = "graph.dependencies = [std.build.pathDependency(\"dep\", \"local\")]";
     write_graph(
         &dependency,
-        &format!("{library} graph.checks.max_function_body_length = Some(3)"),
+        &format!("{library}\n    graph.checks.max_function_body_length = Some(7)"),
     );
     write_graph(&directory, imports);
     fs::write(
@@ -401,7 +405,7 @@ fn compilation_applies_dependency_source_limits_without_inheriting_parent_limits
     .required();
     fs::write(
         dependency.join("src/lib.ysa"),
-        "pub work :: proc() void {\n; comment\n\n}",
+        "pub work :: proc() void {\n; comment\n\n\n\n\n\n\n}",
     )
     .required();
     let main = directory
@@ -422,7 +426,7 @@ fn compilation_applies_dependency_source_limits_without_inheriting_parent_limits
     write_graph(&dependency, library);
     write_graph(
         &directory,
-        &format!("{imports} graph.checks.max_function_body_length = Some(3)"),
+        &format!("{imports}\n    graph.checks.max_function_body_length = Some(7)"),
     );
     let output = crate::compile_path(main).required();
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);

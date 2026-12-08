@@ -106,7 +106,7 @@ fn source_limits_follow_guard_imports_and_use_each_packages_own_limits() {
     );
     let local = db.insert_source(
         "local.ysa",
-        "pub ready :: proc() bool { value : usize = 0\n; comment\nwhile false { while false {} }\nreturn true\n}",
+        "pub ready :: proc() bool {\nvalue : usize = 0\n; comment\nwhile false { while false {} }\nreturn true\n}",
     );
     let mut roots = ysa_sema::ModuleRoots::new(db.module_roots().std().clone());
     assert_eq!(
@@ -225,7 +225,7 @@ fn editor_updates_source_limits_and_reports_git_policy_from_unsaved_scripts()
             .required()
             .is_empty()
     );
-    workspace.change_document(&script_path, script.replace("graph.checks.max_line_width = Some(80)", "graph.checks.no_external_dependencies = true").replace("return graph", "graph.dependencies = [std.build.gitDependency(\"dep\", \"invalid\", \"bad\")] return graph"));
+    workspace.change_document(&script_path, script.replace("graph.checks.max_line_width = Some(80)", "graph.checks.no_external_dependencies = true").replace("return graph", "graph.dependencies = [std.build.gitDependency(\"dep\", \"invalid\", \"bad\")]\n    return graph"));
     let diagnostics = workspace.located_full_diagnostics(&main).required();
     assert!(
         diagnostics

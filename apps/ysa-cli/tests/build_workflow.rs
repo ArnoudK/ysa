@@ -38,7 +38,7 @@ fn build_checks_apply_to_commands_profiles_targets_and_cached_objects() -> Resul
     fs::create_dir_all(directory.join("tests"))?;
     let script = "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {\n    graph : mut std.build.Graph = std.build.graph(\"app\", config)\n    graph.checks.forbid_recursion = true\n    graph.checks.require_fixed_width_integers = true\n    graph.checks.max_line_width = Some(80)\n    graph.checks.max_function_body_length = Some(12)\n    graph.checks.max_nesting = Some(1)\n    return graph\n}";
     let body = format!(
-        "    value : usize = 0 while false {{ while false {{}} }}\n; {}\n{}    visit()\n",
+        "    value : usize = 0\n    while false {{ while false {{}} }}\n; {}\n{}    visit()\n",
         "x".repeat(80),
         "; comment\n".repeat(10)
     );
@@ -94,7 +94,7 @@ fn build_checks_apply_to_commands_profiles_targets_and_cached_objects() -> Resul
         };
         assert!(stderr.contains(&format!("{file}:3:")), "{args:?}: {stderr}");
         assert!(
-            stderr.contains(&format!("{file}:4:81")),
+            stderr.contains(&format!("{file}:5:81")),
             "{args:?}: {stderr}"
         );
     }
@@ -124,14 +124,14 @@ fn initialized_project_checks_and_runs() -> Result<(), Box<dyn Error>> {
     }
     fs::write(
         project.join("src/main.ysa"),
-        "main :: proc() i32 { return 0 }\ntest \"unused\" { value :: 1 value :: 2 }",
+        "main :: proc() i32 { return 0 }\ntest \"unused\" {\n    value :: 1\n    value :: 2\n}",
     )?;
     let output = ysa(&project, &["check"])?;
     let errors = String::from_utf8(output.stderr)?;
     assert!(
         !output.status.success()
             && errors.contains("`value` shadows")
-            && errors.contains("main.ysa:2:"),
+            && errors.contains("main.ysa:4:"),
         "{errors}"
     );
     fs::remove_dir_all(directory)?;
@@ -148,7 +148,7 @@ fn project_commands_render_build_script_diagnostics() -> Result<(), Box<dyn Erro
     )?;
     fs::write(
         directory.join("build.ysa"),
-        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph { graph : mut std.build.Graph = std.build.graph(\"app\", config) graph.defaults.profile = \"debug\" return graph }",
+        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {\n    graph : mut std.build.Graph = std.build.graph(\"app\", config)\n    graph.defaults.profile = \"debug\"\n    return graph\n}",
     )?;
     for args in [
         vec!["check"],

@@ -392,34 +392,34 @@ fn comptime_proc_type_calls_accept_mixed_type_and_value_arguments() {
 fn comptime_assertion_reports_captured_condition_and_location() {
     for (body, captures) in [
         (
-            "note :: \"日本\" @assert(echo(size) > echo( size ), \"expected failure\")",
+            "note :: \"日本\"\n    match note { _ => { @assert(echo(size) > echo( size ), \"expected failure\") } }",
             vec![
-                "size = 0 (at 6:31)",
-                "echo(size) = 0 (at 6:26)",
-                "size = 0 (at 6:45)",
-                "echo( size ) = 0 (at 6:39)",
+                "size = 0 (at 13:38)",
+                "echo(size) = 0 (at 13:33)",
+                "size = 0 (at 13:52)",
+                "echo( size ) = 0 (at 13:46)",
             ],
         ),
         (
-            "present : ?bool = Some(false) @assert(present orelse stopped(size), \"expected failure\")",
+            "present : ?bool = Some(false)\n    @assert(present orelse stopped(size), \"expected failure\")",
             vec![
-                "present = Some(false) (at 6:43)",
-                "size = <not evaluated> (at 6:66)",
-                "stopped(size) = <not evaluated> (at 6:58)",
+                "present = Some(false) (at 13:13)",
+                "size = <not evaluated> (at 13:36)",
+                "stopped(size) = <not evaluated> (at 13:28)",
             ],
         ),
         (
-            "present : ?bool = None @assert(present orelse boxed( size ).value > 0, \"expected failure\")",
+            "present : ?bool = None\n    @assert(present orelse boxed( size ).value > 0, \"expected failure\")",
             vec![
-                "present = None (at 6:36)",
-                "size = 0 (at 6:58)",
-                "boxed( size ) = { value: 0 } (at 6:51)",
-                "boxed( size ).value = 0 (at 6:51)",
+                "present = None (at 13:13)",
+                "size = 0 (at 13:35)",
+                "boxed( size ) = { value: 0 } (at 13:28)",
+                "boxed( size ).value = 0 (at 13:28)",
             ],
         ),
     ] {
         let source = format!(
-            "Boxed :: struct {{ value: i32 }}\nboxed :: comptime proc(value: i32) Boxed {{ return Boxed.{{ value: value }} }}\necho :: comptime proc(value: i32) i32 {{ @assert(value == value) return value }}\nstopped :: comptime proc(value: i32) bool {{ @compileError(\"must not execute\") return true }}\nChecked :: comptime proc(size: i32) type {{\n    {body}\n    return struct {{ value: i32 }}\n}}\nmain :: proc(item: Checked(0)) i32 {{ return item.value }}"
+            "Boxed :: struct {{ value: i32 }}\nboxed :: comptime proc(value: i32) Boxed {{ return Boxed.{{ value: value }} }}\necho :: comptime proc(value: i32) i32 {{\n    @assert(value == value)\n    return value\n}}\nstopped :: comptime proc(value: i32) bool {{\n    @compileError(\"must not execute\")\n    return true\n}}\nChecked :: comptime proc(size: i32) type {{\n    {body}\n    return struct {{ value: i32 }}\n}}\nmain :: proc(item: Checked(0)) i32 {{ return item.value }}"
         );
         let result = assertion_requests(&source);
         let diagnostic = result
@@ -440,14 +440,17 @@ fn comptime_assertion_reports_captured_condition_and_location() {
             .collect::<Vec<_>>();
         assert_eq!(actual, captures, "{report}");
         assert!(!report.contains("must not execute"), "{report}");
-        assert!(report.contains("from assert-comptime.ysa:9:20"), "{report}");
+        assert!(
+            report.contains("from assert-comptime.ysa:16:20"),
+            "{report}"
+        );
         assert!(!report.contains("(byte "), "{report}");
     }
 }
 
 #[test]
 fn comptime_assertion_rejects_generation_even_when_the_type_is_cached() {
-    let source = "Generated :: comptime proc() type { return struct { value: i32 } }\nProbe :: comptime proc() bool { generated :: Generated() return true }\nCheck :: comptime proc() type { @assert(Probe()) return struct { value: i32 } }\nHolder :: struct { item: Check() }";
+    let source = "Generated :: comptime proc() type { return struct { value: i32 } }\nProbe :: comptime proc() bool {\n    generated :: Generated()\n    return true\n}\nCheck :: comptime proc() type {\n    @assert(Probe())\n    return struct { value: i32 }\n}\nHolder :: struct { item: Check() }";
     let result = assertion_requests(source);
     let diagnostic = result
         .diagnostics
@@ -469,7 +472,7 @@ fn comptime_assertion_rejects_generation_even_when_the_type_is_cached() {
         matches!(&result.requests[0], RegistrationRequest::Struct { head, .. } if head.name.as_str() == r#"source:"assert-comptime.ysa"::Generated()"#)
     );
 
-    let allowed = "Generated :: comptime proc() type { return struct { value: i32 } }\nCheck :: comptime proc() type { generated :: Generated() @assert(true) return generated }\nHolder :: struct { item: Check() }";
+    let allowed = "Generated :: comptime proc() type { return struct { value: i32 } }\nCheck :: comptime proc() type {\n    generated :: Generated()\n    @assert(true)\n    return generated\n}\nHolder :: struct { item: Check() }";
     let result = assertion_requests(allowed);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     assert!(!result.requests.is_empty());
@@ -477,7 +480,7 @@ fn comptime_assertion_rejects_generation_even_when_the_type_is_cached() {
 
 #[test]
 fn comptime_value_calls_are_not_collected_as_type_generators() {
-    let source = "predicate :: comptime proc() bool { return true }\nmain :: proc() i32 { @assert(predicate()) return 0 }";
+    let source = "predicate :: comptime proc() bool { return true }\nmain :: proc() i32 {\n    @assert(predicate())\n    return 0\n}";
     let result = assertion_requests(source);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     assert!(result.requests.is_empty());
@@ -505,7 +508,7 @@ fn comptime_value_calls_are_not_collected_as_type_generators() {
 
 #[test]
 fn compile_time_code_may_call_value_returning_comptime_procs() {
-    let source = "double :: comptime proc(value: i32) i32 { return value * 2 }\nMake :: comptime proc() type { width :: double(2) @assert(width == 4) return struct { value: i32 } }\nHolder :: struct { item: Make() }";
+    let source = "double :: comptime proc(value: i32) i32 { return value * 2 }\nMake :: comptime proc() type {\n    width :: double(2)\n    @assert(width == 4)\n    return struct { value: i32 }\n}\nHolder :: struct { item: Make() }";
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
@@ -531,7 +534,7 @@ fn assertion_requests(source: &str) -> RequestCollectionResult {
 
 #[test]
 fn reused_comptime_body_keeps_per_call_effects_arguments_and_diagnostics() {
-    let source = "Make :: comptime proc(size: i32) type { @assert(size > 0, \"positive size\") return struct { value: i32 } }\nHolder :: struct { first: Make(1), second: Make(-1) }";
+    let source = "Make :: comptime proc(size: i32) type {\n    @assert(size > 0, \"positive size\")\n    return struct { value: i32 }\n}\nHolder :: struct { first: Make(1), second: Make(-1) }";
     let result = assertion_requests(source);
     let diagnostic = result
         .diagnostics
@@ -544,7 +547,7 @@ fn reused_comptime_body_keeps_per_call_effects_arguments_and_diagnostics() {
     );
     assert!(diagnostic.message.contains("size = -1"), "{diagnostic:?}");
     assert!(
-        diagnostic.message.contains("from assert-comptime.ysa:2:44"),
+        diagnostic.message.contains("from assert-comptime.ysa:5:44"),
         "{diagnostic:?}"
     );
     let span = diagnostic.span.required();
@@ -598,7 +601,7 @@ fn comptime_assertion_capture_budget_includes_skipped_expressions() {
         let values = vec!["value"; count - 1].join(", ");
         let skipped = format!("stopped([{values}])");
         let source = format!(
-            "stopped :: comptime proc(values: []bool) bool {{ @compileError(\"must not execute\") return false }}\nChecked :: comptime proc(value: bool) type {{ @assert(Some(true) orelse {skipped}) return struct {{}} }}\nHolder :: struct {{ item: Checked(true) }}"
+            "stopped :: comptime proc(values: []bool) bool {{\n    @compileError(\"must not execute\")\n    return false\n}}\nChecked :: comptime proc(value: bool) type {{\n    @assert(Some(true) orelse {skipped})\n    return struct {{}}\n}}\nHolder :: struct {{ item: Checked(true) }}"
         );
         let result = assertion_requests(&source);
         if count == 64 {
@@ -621,7 +624,7 @@ fn comptime_assertion_capture_budget_includes_skipped_expressions() {
 
 #[test]
 fn comptime_logical_operators_skip_the_undeciding_right_operand() {
-    let source = "stopped :: comptime proc() bool { @compileError(\"must not execute\") return true }\nChecked :: comptime proc(value: bool) type {\n    skipped := false and stopped()\n    @assert(not skipped)\n    @assert(value or stopped())\n    @assert(value and true)\n    return struct {}\n}\nHolder :: struct { item: Checked(true) }";
+    let source = "stopped :: comptime proc() bool {\n    @compileError(\"must not execute\")\n    return true\n}\nChecked :: comptime proc(value: bool) type {\n    skipped := false and stopped()\n    @assert(not skipped)\n    @assert(value or stopped())\n    @assert(value and true)\n    return struct {}\n}\nHolder :: struct { item: Checked(true) }";
     let result = assertion_requests(source);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
 }

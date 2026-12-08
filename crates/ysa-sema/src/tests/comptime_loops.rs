@@ -9,7 +9,10 @@ fn comptime_loop_sources_keep_boundaries_captures_and_iteration_state() {
             last : i64 = 0
             latest_index : u64 = 0
             active : bool = true
-            while active { defer { active = false } last = 1 }
+            while active {
+                defer { active = false }
+                last = 1
+            }
             for 2..<4 |number| { last = number }
             @assert(last == 3)
             for 4..=4 |single| { last = single }
@@ -55,7 +58,10 @@ fn comptime_labeled_exits_unwind_every_scope_before_reaching_the_target() {
             outer_cleaned : bool = false
             inner_cleaned : bool = false
             for :outer 0..<3 |row| {
-                defer { @assert(inner_cleaned) outer_cleaned = true }
+                defer {
+                    @assert(inner_cleaned)
+                    outer_cleaned = true
+                }
                 errdefer { @compileError("loop exits are successful scope exits") }
                 inner_cleaned = false
                 while true {
@@ -101,7 +107,10 @@ fn comptime_loops_preserve_give_return_and_error_cleanup() {
             inner_error : bool = false
             outer_error : bool = false
             expected_error :: mode > 0
-            defer { @assert(cleaned) @assert(outer_error == expected_error) }
+            defer {
+                @assert(cleaned)
+                @assert(outer_error == expected_error)
+            }
             errdefer { outer_error = true }
             value :: fail() catch |failure| {
                 for 0..<1 |number| {
@@ -153,7 +162,11 @@ fn comptime_resource_limits_are_located_aborts_without_cleanup() {
             "exceeds 100000 loop iterations",
             "for",
         ),
-        ("walk() walk()", "exceeds 100000 loop iterations", "for"),
+        (
+            "walk()\n                walk()",
+            "exceeds 100000 loop iterations",
+            "for",
+        ),
     ] {
         let source = format!(
             r#"

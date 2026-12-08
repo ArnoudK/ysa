@@ -55,7 +55,7 @@ fn native_index_bounds_trap_before_reads_writes_and_addresses() {
     fs::create_dir_all(&directory).required();
     let path = directory.join("main.ysa");
     let array = "items : mut [3]i32 = [1, 2, 3]";
-    let slice = "storage : mut [3]i32 = @splat([3]i32, 0) items :: @sliceFromPtr(@ptrCast([*]mut i32, ^storage[0]), 3)";
+    let slice = "storage : mut [3]i32 = @splat([3]i32, 0)\n    items :: @sliceFromPtr(@ptrCast([*]mut i32, ^storage[0]), 3)";
     for (declaration, index_type, index_value, access) in [
         (array, "usize", "@sizeOf([3]u8)", "return items[index]"),
         (slice, "isize", "-1", "return items[index]"),
@@ -63,18 +63,18 @@ fn native_index_bounds_trap_before_reads_writes_and_addresses() {
             slice,
             "usize",
             "@sizeOf([3]u8)",
-            "unused :: items[index] return 0",
+            "unused :: items[index]\n    return 0",
         ),
-        (array, "i8", "-1", "items[index] = 7 return 0"),
+        (array, "i8", "-1", "items[index] = 7\n    return 0"),
         (
             slice,
             "usize",
             "@sizeOf([3]u8)",
-            "item :: ^items[index] return item^",
+            "item :: ^items[index]\n    return item^",
         ),
     ] {
         fs::write(&path, format!(
-            "access :: proc(index: {index_type}) i32 {{ {declaration} {access} }}\nmain :: proc() i32 {{ return access({index_value}) }}"
+            "access :: proc(index: {index_type}) i32 {{\n    {declaration}\n    {access}\n}}\nmain :: proc() i32 {{ return access({index_value}) }}"
         )).required();
         for profile in [BuildProfile::Dev, BuildProfile::Release] {
             let artifact = build_native_executable(
@@ -98,8 +98,10 @@ fn native_index_bounds_trap_before_reads_writes_and_addresses() {
                 "{index_type}: {access}: {output:?}"
             );
             let report = String::from_utf8_lossy(&output.stderr);
+            // The access is the first line after the declaration.
+            let line = 2 + declaration.lines().count();
             assert!(
-                report.contains(&format!("{}:1:", path.display())),
+                report.contains(&format!("{}:{line}:", path.display())),
                 "{report}"
             );
             assert!(report.contains("index out of bounds"), "{report}");
@@ -132,7 +134,7 @@ fn native_int_from_float_traps_outside_the_target_range() {
         fs::write(
             &path,
             format!(
-                "convert :: proc(value: {float}, scale: {float}) {integer} {{ return @intFromFloat({integer}, value /. scale) }}\nmain :: proc() i32 {{ converted :: convert({value}, {scale}) return 0 }}"
+                "convert :: proc(value: {float}, scale: {float}) {integer} {{ return @intFromFloat({integer}, value /. scale) }}\nmain :: proc() i32 {{\n    converted :: convert({value}, {scale})\n    return 0\n}}"
             ),
         )
         .required();

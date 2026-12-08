@@ -17,7 +17,7 @@ pub(super) fn run_mir(args: Vec<String>) -> Result<(), String> {
     let (iterations, initial_seed) = parse_seeded_iterations(args, 10_000, 0x5953_4120_4d49_5221)?;
     let output = ysa_driver::compile_text(
         "<malformed-mir-seed>",
-        "main :: proc() i32 { value : i32 = 1 return value }",
+        "main :: proc() i32 {\n    value : i32 = 1\n    return value\n}",
     )
     .map_err(|error| error.to_string())?;
     if !output.diagnostics.is_empty() {

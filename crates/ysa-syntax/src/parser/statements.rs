@@ -33,6 +33,12 @@ impl Parser<'_> {
             match self.parse_statement() {
                 Some(statement) => {
                     statements.push(statement);
+                    if !self.has_errors_since(checkpoint) && !self.is_stmt_terminator() {
+                        self.error_here(
+                            "expected a new line or `}` after this statement; write each statement on its own line",
+                        );
+                        self.synchronize_stmt(self.index);
+                    }
                     self.skip_rest_after_kept_error(checkpoint, Self::synchronize_stmt);
                 }
                 None => self.synchronize_stmt(checkpoint.index),

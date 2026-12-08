@@ -18,7 +18,10 @@ pub main :: proc() i32 {
 
     match list.items.len {
         1 => {
-            list.items = alloc.realloc(i32, list.items, list.items.len + 1) catch |_| { alloc.free(i32, list.items) return 1 }
+            list.items = alloc.realloc(i32, list.items, list.items.len + 1) catch |_| {
+                alloc.free(i32, list.items)
+                return 1
+            }
         }
         _ => {}
     }

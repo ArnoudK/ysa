@@ -59,7 +59,7 @@ fn type_trace_metadata_retains_its_element_type() {
 
 #[test]
 fn assertion_captures_values_and_location() {
-    let source = "main :: proc() i32 {\n    index : u64 = 12\n    count : u64 = 8\n    text : string = \"日本\" @assert(index + index < count, \"index must fit\")\n    return 0\n}\n";
+    let source = "main :: proc() i32 {\n    index : u64 = 12\n    count : u64 = 8\n    match \"日本\" { _ => { @assert(index + index < count, \"index must fit\") } }\n    return 0\n}\n";
     let mut mir = checked_mir(source);
     let unresolved = run_main(&mir).required_error();
     assert!(
@@ -85,7 +85,7 @@ fn assertion_captures_values_and_location() {
         .unwrap_or_else(|| panic!("source path missing"));
     mir.resolve_source(&path, source).required();
     let report = run_main(&mir).required_error().render(None);
-    assert!(report.contains(":4:26: assertion failed"), "{report}");
+    assert!(report.contains(":4:25: assertion failed"), "{report}");
     assert!(report.contains("index + index < count"), "{report}");
     assert_eq!(
         report
@@ -93,14 +93,14 @@ fn assertion_captures_values_and_location() {
             .filter(|line| line.starts_with("  index:") || line.starts_with("  count:"))
             .collect::<Vec<_>>(),
         [
-            "  index: u64 = 12 (at 4:34)",
-            "  index: u64 = 12 (at 4:42)",
-            "  count: u64 = 8 (at 4:50)",
+            "  index: u64 = 12 (at 4:33)",
+            "  index: u64 = 12 (at 4:41)",
+            "  count: u64 = 8 (at 4:49)",
         ],
         "{report}"
     );
     assert!(report.contains("message: index must fit"), "{report}");
-    assert!(report.contains(&format!("main at {path}:4:26")), "{report}");
+    assert!(report.contains(&format!("main at {path}:4:25")), "{report}");
     for (source, expected) in [
         (None, "assertion stack source metadata is unresolved"),
         (
@@ -119,7 +119,10 @@ fn assertion_captures_values_and_location() {
 #[test]
 fn assertion_preserves_lazy_orelse_and_single_evaluation() {
     let source = r"
-        bump :: proc(value: ^mut i32) bool { value^ = value^ + 1 return true }
+        bump :: proc(value: ^mut i32) bool {
+            value^ = value^ + 1
+            return true
+        }
         main :: proc() i32 {
             count : mut i32 = 0
             present : ?bool = Some(true)
@@ -565,7 +568,7 @@ fn pointer_backed_views_check_borrowed_storage_bounds_at_the_source() {
         ("", "@null([*]u8)", 1),
     ] {
         let source = format!(
-            "main :: proc() i32 {{ {storage} _ = @sliceFromPtr({pointer}, {length}) return 0 }}"
+            "main :: proc() i32 {{\n    {storage}\n    _ = @sliceFromPtr({pointer}, {length})\n    return 0\n}}"
         );
         let mir = checked_mir(&source);
         let error = run_main(&mir).required_error();

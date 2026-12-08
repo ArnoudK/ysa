@@ -1046,7 +1046,10 @@ fn exported_c_symbols_reject_unsupported_definition_abis_with_source_paths() {
             "gc",
             r#"
                 @export(.c, "managed", managed)
-                managed :: proc() i32 { @withGC() return 1 }
+                managed :: proc() i32 {
+                    @withGC()
+                    return 1
+                }
             "#,
             "collector context",
         ),
@@ -2051,7 +2054,10 @@ fn builds_and_runs_kernel_direct_allocation() {
                     alloc :: mmap_alloc.allocator()
                     scratch : mut []mut u8 = alloc.alloc(u8, 8192) catch |_| { return 1 }
                     scratch[0] = 91
-                    scratch = alloc.realloc(u8, scratch, 1) catch |_| { alloc.free(u8, scratch) return 1 }
+                    scratch = alloc.realloc(u8, scratch, 1) catch |_| {
+                        alloc.free(u8, scratch)
+                        return 1
+                    }
                     match scratch[0] == 91 {
                         true => {}
                         false => { return 4 }
@@ -2372,7 +2378,10 @@ fn kernel_direct_environment_lookup_and_spawn_inherit_envp() {
                         .found |bytes| => {
                             match bytes.len == 7 {
                                 true => {}
-                                false => { alloc.free_bytes(bytes, 1) return 2 }
+                                false => {
+                                    alloc.free_bytes(bytes, 1)
+                                    return 2
+                                }
                             }
                             alloc.free_bytes(bytes, 1)
                         }
@@ -2388,7 +2397,10 @@ fn kernel_direct_environment_lookup_and_spawn_inherit_envp() {
                         .found |bytes| => {
                             match bytes.len == 7 {
                                 true => {}
-                                false => { alloc.free_bytes(bytes, 1) return 6 }
+                                false => {
+                                    alloc.free_bytes(bytes, 1)
+                                    return 6
+                                }
                             }
                             alloc.free_bytes(bytes, 1)
                         }

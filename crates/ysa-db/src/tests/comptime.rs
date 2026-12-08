@@ -45,7 +45,7 @@ fn imported_tag_identity_survives_constants_parameters_and_returns() {
 #[test]
 fn cyclic_compile_time_constants_report_the_reference_location() {
     let mut db = Database::new();
-    let source = "first :: second\nsecond :: first\nCheck :: comptime proc() type { @assert(first) return struct {} }\nHolder :: struct { field: Check() }";
+    let source = "first :: second\nsecond :: first\nCheck :: comptime proc() type {\n    @assert(first)\n    return struct {}\n}\nHolder :: struct { field: Check() }";
     let root = db.insert_source("cycle.ysa", source);
     let diagnostics = db.full_diagnostics(root);
     let cycles = diagnostics
@@ -67,7 +67,7 @@ fn imported_constant_failures_keep_their_declaring_source() {
     let mut db = Database::new();
     let imported = "pub stopped :: @compileError(\"constant failed\")";
     db.insert_source("src/helper.ysa", imported);
-    let root = db.insert_source("src/main.ysa", "helper :: @import(\"./helper.ysa\")\nCheck :: comptime proc() type { @assert(helper.stopped) return struct {} }\nHolder :: struct { field: Check() }");
+    let root = db.insert_source("src/main.ysa", "helper :: @import(\"./helper.ysa\")\nCheck :: comptime proc() type {\n    @assert(helper.stopped)\n    return struct {}\n}\nHolder :: struct { field: Check() }");
     let diagnostics = db.full_diagnostics(root);
     let errors = diagnostics
         .iter()

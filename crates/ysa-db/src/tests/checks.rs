@@ -12,15 +12,15 @@ const RECURSIVE: &str =
 
 fn script(enabled: bool) -> String {
     format!(
-        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {{ graph : mut std.build.Graph = std.build.graph(\"app\", config) graph.checks.forbid_recursion = {enabled} return graph }}"
+        "std :: @import(\"std\")\nbuild :: comptime proc(config: std.build.Config) std.build.Graph {{\n    graph : mut std.build.Graph = std.build.graph(\"app\", config)\n    graph.checks.forbid_recursion = {enabled}\n    return graph\n}}"
     )
 }
 
 #[test]
 fn assertion_conditions_follow_calls_and_keep_original_locations() {
     let mut db = Database::new();
-    let main = "lib :: @import(\"./lib.ysa\")\nmain :: proc() void { number : mut i32 = 0 @assert(lib.read(1)) @assert(lib.change(^number)) }";
-    let helper = "pub read :: proc(value: i32) bool { return value > 0 }\npub change :: proc(value: ^mut i32) bool { return change_inner(value) }\nchange_inner :: proc(value: ^mut i32) bool { value^ = 1 return true }";
+    let main = "lib :: @import(\"./lib.ysa\")\nmain :: proc() void {\n    number : mut i32 = 0\n    @assert(lib.read(1))\n    @assert(lib.change(^number))\n}";
+    let helper = "pub read :: proc(value: i32) bool { return value > 0 }\npub change :: proc(value: ^mut i32) bool { return change_inner(value) }\nchange_inner :: proc(value: ^mut i32) bool {\n    value^ = 1\n    return true\n}";
     let root = db.insert_source("src/main.ysa", main);
     db.insert_source("src/lib.ysa", helper);
     let diagnostics = db.mir_diagnostics(root);
@@ -50,11 +50,11 @@ fn assertion_conditions_reject_unknown_and_volatile_effects_but_allow_atomic_rea
             Some("native call with unknown effects"),
         ),
         (
-            "main :: proc() void { value : bool = true p : ^bool = ^value @assert(@volatileLoad(p)) }",
+            "main :: proc() void {\n    value : bool = true\n    p : ^bool = ^value\n    @assert(@volatileLoad(p))\n}",
             Some("reads volatile state"),
         ),
         (
-            "main :: proc() void { value : @atomic(bool) = @atomicInit(bool, true) @assert(@atomicLoad(^value, .acquire)) }",
+            "main :: proc() void {\n    value : @atomic(bool) = @atomicInit(bool, true)\n    @assert(@atomicLoad(^value, .acquire))\n}",
             None,
         ),
     ];
@@ -170,7 +170,7 @@ fn recursion_checks_reject_native_and_unresolved_procedure_calls() {
             "native call",
         ),
         (
-            "invoke :: proc(slot: ^proc(arg: i32) i32) i32 { callback :: slot^ return callback(42) }\nidentity :: proc(value: i32) i32 { return value }\nmain :: proc() i32 { callback : proc(arg: i32) i32 = identity return invoke(^callback) }",
+            "invoke :: proc(slot: ^proc(arg: i32) i32) i32 {\n    callback :: slot^\n    return callback(42)\n}\nidentity :: proc(value: i32) i32 { return value }\nmain :: proc() i32 {\n    callback : proc(arg: i32) i32 = identity\n    return invoke(^callback)\n}",
             "procedure-pointer call",
         ),
     ] {
@@ -319,7 +319,7 @@ fn editor_checks_calls_inside_declaration_tests() -> Result<(), Box<dyn Error>> 
 #[test]
 fn recursion_in_generated_methods_retains_the_definition_source() {
     let mut db = Database::new();
-    let root = db.insert_source("src/main.ysa", "lib :: @import(\"./lib.ysa\")\nmain :: proc() void { box : lib.Box(i32) = lib.Box(i32).{value: 1} box.visit() }");
+    let root = db.insert_source("src/main.ysa", "lib :: @import(\"./lib.ysa\")\nmain :: proc() void {\n    box : lib.Box(i32) = lib.Box(i32).{value: 1}\n    box.visit()\n}");
     db.insert_source("src/lib.ysa", "pub Box :: comptime proc(T: type) type { return struct { value: T, visit :: proc(self: @This()) void { self.visit() } } }");
     db.set_build_checks(
         root,
@@ -391,7 +391,7 @@ fn editor_loads_package_dependencies_for_policy_checks() -> Result<(), Box<dyn E
         path.join("dep/build.ysa"),
         script(false).replace(
             "return graph",
-            "graph.name = \"dep\" graph.executables = [] graph.library = Some(std.build.library(\"lib.ysa\", \"\")) return graph",
+            "graph.name = \"dep\"\n    graph.executables = []\n    graph.library = Some(std.build.library(\"lib.ysa\", \"\"))\n    return graph",
         ),
     )?;
     fs::write(
@@ -402,7 +402,7 @@ fn editor_loads_package_dependencies_for_policy_checks() -> Result<(), Box<dyn E
         path.join("build.ysa"),
         script(true).replace(
             "return graph",
-            "graph.dependencies = [std.build.pathDependency(\"dep\", \"dep\")] return graph",
+            "graph.dependencies = [std.build.pathDependency(\"dep\", \"dep\")]\n    return graph",
         ),
     )?;
     let main = path.join("src/main.ysa").to_string_lossy().into_owned();
@@ -512,7 +512,7 @@ fn standard_build_api_is_not_evaluated_as_a_project_script() -> Result<(), Box<d
 
 #[test]
 fn known_indirect_assertion_effects_follow_import_edits() {
-    let main = "lib :: @import(\"./lib.ysa\")\ninvoke :: proc(callback: proc() bool) bool { return callback() }\nmain :: proc() void { table :: lib.select() callback :: table[1] @assert(invoke(callback)) }";
+    let main = "lib :: @import(\"./lib.ysa\")\ninvoke :: proc(callback: proc() bool) bool { return callback() }\nmain :: proc() void {\n    table :: lib.select()\n    callback :: table[1]\n    @assert(invoke(callback))\n}";
     let mut db = Database::new();
     let root = db.insert_source("src/main.ysa", main);
     let helper = db.insert_source(
