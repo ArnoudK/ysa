@@ -303,7 +303,8 @@ not define language behavior and must not trigger a fallback implementation.
 
 `cargo run --locked -p xtask -- ci` is the gate for every change. It runs
 formatting, clippy with warnings denied, the workspace tests, the discovered
-end-to-end corpus (native and interpreter), front-end and MIR fuzzing with a
+end-to-end corpus (native and interpreter), the standard library's declaration
+tests in `std/tests`, front-end and MIR fuzzing with a
 fixed budget, a replay of the fuzz corpus, and a lint and build of the
 libc-free GC runtime. Benchmarks and repeated threaded-GC stress
 (`xtask gc-stress`) run separately. No sanitizer job exists yet.

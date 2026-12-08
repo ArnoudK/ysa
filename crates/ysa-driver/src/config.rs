@@ -17,7 +17,9 @@ pub fn resolve_project(path: &Path) -> Result<ProjectManifest, NativeBuildError>
 ///
 /// # Errors
 /// Returns an error when the lockfile cannot be written.
-pub fn write_project_lockfile(project: &ProjectManifest) -> Result<PathBuf, NativeBuildError> {
+pub fn write_project_lockfile(
+    project: &ProjectManifest,
+) -> Result<Option<PathBuf>, NativeBuildError> {
     ysa_db::project::write_project_lockfile(project).map_err(Into::into)
 }
 

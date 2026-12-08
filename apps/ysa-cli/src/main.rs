@@ -421,7 +421,16 @@ fn command_test(args: Vec<String>) -> ExitCode {
         eprintln!("{error}");
         return ExitCode::from(1);
     }
-    let Ok(tests) = discover_project_tests(&project, selection.filter.as_deref()) else {
+    let test_file = selection
+        .input
+        .as_deref()
+        .map(std::path::Path::new)
+        .filter(|input| {
+            input
+                .extension()
+                .is_some_and(|extension| extension == "ysa")
+        });
+    let Ok(tests) = discover_project_tests(&project, test_file, selection.filter.as_deref()) else {
         return ExitCode::from(1);
     };
     let project = std::sync::Arc::new(project);
@@ -506,17 +515,30 @@ struct DiscoveredTest {
     failure_location: ysa_diagnostics::SourceLocation,
 }
 
+/// Finds the tests to run: those in `test_file` when the command named a
+/// `.ysa` file, otherwise every test under the package's source and test roots.
 fn discover_project_tests(
     project: &ysa_driver::ProjectManifest,
+    test_file: Option<&std::path::Path>,
     filter: Option<&str>,
 ) -> Result<Vec<DiscoveredTest>, ()> {
     let mut paths = Vec::new();
-    for root in [&project.source_root, &project.test_root] {
-        if root.is_dir()
-            && let Err(error) = collect_ysa_files(root, &mut paths)
-        {
-            eprintln!("failed to enumerate {}: {error}", root.display());
-            return Err(());
+    if let Some(test_file) = test_file {
+        match std::path::absolute(test_file) {
+            Ok(path) => paths.push(path),
+            Err(error) => {
+                eprintln!("failed to resolve {}: {error}", test_file.display());
+                return Err(());
+            }
+        }
+    } else {
+        for root in [&project.source_root, &project.test_root] {
+            if root.is_dir()
+                && let Err(error) = collect_ysa_files(root, &mut paths)
+            {
+                eprintln!("failed to enumerate {}: {error}", root.display());
+                return Err(());
+            }
         }
     }
     paths.sort();
@@ -750,8 +772,8 @@ fn compile_file(input: &BuildInput) -> Result<ysa_driver::CompileOutput, ExitCod
 }
 
 /// Reports a `compile_path*` failure: located diagnostics (for example from an
-/// invalid `ysa.toml` or `build.ysa`) render with their source excerpt, every
-/// other failure names the root source.
+/// invalid `build.ysa`) render with their source excerpt, every other failure
+/// names the root source.
 fn emit_compile_error(path: &str, error: NativeBuildError) -> ExitCode {
     match error {
         NativeBuildError::Diagnostics(diagnostics) => emit_located_diagnostics(&diagnostics),

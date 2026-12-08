@@ -320,7 +320,7 @@ fn resolves_project_targets_and_path_dependencies() {
     assert_eq!(dependency.script_path, dependency_dir.join("build.ysa"));
     assert_eq!(dependency.library_path, dependency_dir.join("src/lib.ysa"));
 
-    let lock_path = write_project_lockfile(&project).required();
+    let lock_path = write_project_lockfile(&project).required().required();
     let lock = fs::read_to_string(lock_path).required();
     assert_eq!(
         lock,
@@ -2602,7 +2602,7 @@ fn builds_and_runs_kernel_direct_main_with_arguments() {
 }
 
 #[test]
-fn default_project_lockfile_stays_in_project_directory() {
+fn a_project_without_a_build_script_writes_no_lockfile() {
     let directory = unique_temp_dir("ysa_default_project")
         .required()
         .join("app");
@@ -2610,10 +2610,8 @@ fn default_project_lockfile_stays_in_project_directory() {
     let project = resolve_project(&directory).required();
     assert_eq!(project.script_path, directory.join("build.ysa"));
     assert_eq!(project.source_root, directory.join("src"));
-    assert_eq!(
-        write_project_lockfile(&project).required(),
-        directory.join("ysa.lock")
-    );
+    assert_eq!(write_project_lockfile(&project).required(), None);
+    assert!(!directory.join("ysa.lock").exists());
     fs::remove_dir_all(directory).required();
 }
 

@@ -51,14 +51,15 @@ YSA pins an Inkwell revision with LLVM 23 support. YSA supports LLVM 23.1.x. We 
 
 Make sure that `llvm-config` is on `PATH`. If LLVM uses a different prefix, set `LLVM_SYS_231_PREFIX` before you build YSA.
 
-Run the workspace checks:
+Run the full gate before you commit. It runs formatting, clippy, the workspace
+tests, the end-to-end corpus, the standard library tests, and the fuzz smoke
+runs, and stops at the first failure:
 
 ```text
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo run -p xtask -- e2e-matrix
+cargo run --locked -p xtask -- ci
 ```
+
+`cargo run -p xtask -- e2e-matrix` runs the end-to-end corpus for every target.
 
 The [compiler architecture](docs/compiler-architecture.md) describes the compiler pipeline.
 The [example applications](examples/) provide native application checks.

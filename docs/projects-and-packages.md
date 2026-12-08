@@ -130,9 +130,11 @@ own package name.
 Imports are unrestricted: any file can import any other `.ysa` file, including
 files inside the standard library or another package.
 
-Project-level `check`, `build`, and `run` write `ysa.lock`. Lockfile entries are
-sorted by dependency alias and store checkout-relative package and library paths,
-so the file does not depend on the checkout's absolute location.
+Project-level `check`, `build`, `run`, and `test` write `ysa.lock` next to
+`build.ysa`. Lockfile entries are sorted by dependency alias and store
+checkout-relative package and library paths, so the file does not depend on the
+checkout's absolute location. Source without a `build.ysa` has no dependencies
+and gets no lockfile.
 
 Git dependencies require a full commit id; branches, tags, and abbreviated ids
 are rejected because they can resolve differently in a clean checkout:
@@ -317,13 +319,17 @@ test "parser accepts ranges" {
 ```
 
 `@assert` reports captured values and the exact failure location, then terminates
-the current isolated test. The runner continues with the remaining tests. Run every test or
-filter by display-name or package-relative source-path substring:
+the current isolated test. The runner continues with the remaining tests. Run every test,
+filter by display-name or package-relative source-path substring, or run the tests of one file:
 
 ```text
 ysa test
 ysa test --filter parser
+ysa test tests/parser.ysa
 ```
+
+A file outside any project still runs its own tests with the default build
+settings. The standard library's tests in `std/tests` run this way.
 
 Discovery and reporting order is deterministic. A parse, compile, assertion, or
 runtime failure does not prevent later tests from running. Exit status is zero

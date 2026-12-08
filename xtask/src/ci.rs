@@ -49,6 +49,10 @@ const STEPS: &[Step] = &[
         run: || crate::e2e::run(Vec::new()),
     },
     Step {
+        name: "std tests",
+        run: std_tests,
+    },
+    Step {
         name: "fuzz-front-end",
         run: || {
             crate::fuzz::run_front_end(strings(&[
@@ -134,6 +138,35 @@ pub(super) fn run(args: Vec<String>) -> Result<(), String> {
         STEPS.len(),
         seconds(started.elapsed())
     );
+    Ok(())
+}
+
+/// Runs `ysa test` on every file in `std/tests`. The standard library has no
+/// `build.ysa`, so each file is named explicitly and runs its own tests.
+fn std_tests() -> Result<(), String> {
+    let directory = crate::support::repo_root()?.join("std").join("tests");
+    let entries = std::fs::read_dir(&directory)
+        .map_err(|error| format!("failed to read {}: {error}", directory.display()))?;
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|error| format!("failed to read {}: {error}", directory.display()))?
+            .path();
+        if path.extension().is_some_and(|extension| extension == "ysa") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    if files.is_empty() {
+        return Err(format!("{} has no test files", directory.display()));
+    }
+    for file in files {
+        run_in_repo(
+            Command::new("cargo")
+                .args(["run", "--locked", "--quiet", "-p", "ysa-cli", "--", "test"])
+                .arg(&file),
+        )?;
+    }
     Ok(())
 }
 

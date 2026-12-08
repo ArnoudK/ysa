@@ -398,14 +398,19 @@ fn stable_hash(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Writes the deterministic lockfile for a validated project.
+/// Writes the deterministic lockfile for a validated project and returns its path.
 ///
-/// The file is left untouched when its content is already current.
+/// A project without a `build.ysa` declares no dependencies, so it has nothing
+/// to lock and no file is written (`None`). The file is left untouched when its
+/// content is already current.
 ///
 /// # Errors
 ///
 /// Returns an I/O error when the lockfile cannot be read or written.
-pub fn write_project_lockfile(project: &ProjectManifest) -> Result<PathBuf, ProjectError> {
+pub fn write_project_lockfile(project: &ProjectManifest) -> Result<Option<PathBuf>, ProjectError> {
+    if !project.script_path.is_file() {
+        return Ok(None);
+    }
     let project_dir = project
         .script_path
         .parent()
@@ -454,7 +459,7 @@ pub fn write_project_lockfile(project: &ProjectManifest) -> Result<PathBuf, Proj
     if fs::read_to_string(&lock_path).ok().as_deref() != Some(content.as_str()) {
         fs::write(&lock_path, content)?;
     }
-    Ok(lock_path)
+    Ok(Some(lock_path))
 }
 
 fn lockfile_format_error(error: std::fmt::Error) -> ProjectError {
