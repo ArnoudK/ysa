@@ -837,6 +837,100 @@ fn mir_only_lowers_reachable_proc_bodies() {
 }
 
 #[test]
+fn c_abi_errors_are_reported_by_check_and_ide_diagnostics() {
+    let source = r#"
+            Style :: tag { body, title }
+            native :: @extern(.c, "native", proc(style: Style) i32)
+
+            main :: proc() i32 {
+                return 0
+            }
+        "#;
+    let (db, source_id) = Database::from_source("src/main.ysa", source).required();
+    for diagnostics in [
+        db.mir_diagnostics(source_id),
+        db.full_diagnostics(source_id),
+    ] {
+        let diagnostic = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.message.contains("tag `Style` is not supported"))
+            .required_with("expected the C ABI error");
+        let span = diagnostic.span.required();
+        assert!(source[span.start..span.end].starts_with("@extern("));
+    }
+}
+
+#[test]
+fn procedure_values_cross_the_c_abi_only_as_extern_callbacks() {
+    let source = r#"
+            Handler :: struct { run: proc(value: i32) i32 }
+
+            returns_proc :: @extern(.c, "returns_proc", proc() proc(value: i32) i32)
+            nested_proc :: @extern(.c, "nested_proc", proc(f: proc(g: proc() void) void) void, @callbackBorrowed("f"))
+            proc_field :: @extern(.c, "proc_field", proc(handler: Handler) void)
+            accepted :: @extern(.c, "accepted", proc(f: proc(value: i32) i32) i32, @callbackBorrowed("f"))
+
+            @export(.c, "takes_proc", takes_proc)
+
+            takes_proc :: proc(f: proc() void) void {}
+
+            main :: proc() i32 {
+                return 0
+            }
+        "#;
+    let (db, source_id) = Database::from_source("src/main.ysa", source).required();
+    let rejected = db
+        .mir_diagnostics(source_id)
+        .into_iter()
+        .filter(|diagnostic| {
+            diagnostic
+                .message
+                .contains("crosses the C ABI only as a callback parameter of an extern")
+        })
+        .map(|diagnostic| {
+            let span = diagnostic.span.required();
+            source[span.start..span.end]
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rejected.len(),
+        4,
+        "expected the result, nested callback, field, and export: {rejected:?}"
+    );
+    assert!(
+        rejected.iter().all(|text| !text.contains("\"accepted\"")),
+        "{rejected:?}"
+    );
+}
+
+#[test]
+fn directly_entered_exports_take_only_scalars_and_pointers() {
+    let source = r#"
+            Pair :: struct { low: u32, high: u32 }
+
+            @export(.c, "_start", start)
+
+            start :: proc(pair: Pair) void {}
+
+            main :: proc() i32 {
+                return 0
+            }
+        "#;
+    let (db, source_id) = Database::from_source("src/main.ysa", source).required();
+    let diagnostics = db.mir_diagnostics(source_id);
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("export `_start` is entered directly, without a C-ABI entry point")),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
 fn unreached_proc_bodies_in_the_program_are_type_checked() {
     let main = r#"
             lib :: @import("./lib.ysa")

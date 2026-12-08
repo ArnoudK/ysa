@@ -117,7 +117,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         function.export.as_ref().map_or_else(
             || function.canonical_path.mangle(),
             |export| {
-                if native_export_uses_direct_definition(export) {
+                if export.enters_directly() {
                     export.symbol.clone()
                 } else {
                     function.canonical_path.mangle()
@@ -215,7 +215,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             if function
                 .export
                 .as_ref()
-                .is_some_and(native_export_uses_direct_definition)
+                .is_some_and(ysa_mir::MirExport::enters_directly)
             {
                 self.record_export_symbols(function, llvm_function);
             }
@@ -248,14 +248,14 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         if function
             .export
             .as_ref()
-            .is_some_and(|export| !native_export_uses_direct_definition(export))
+            .is_some_and(|export| !export.enters_directly())
         {
             llvm_function.set_linkage(Linkage::Internal);
         }
         if let Some(export) = function
             .export
             .as_ref()
-            .filter(|export| native_export_uses_direct_definition(export))
+            .filter(|export| export.enters_directly())
         {
             self.configure_export_symbol(export, llvm_function)?;
         }
@@ -385,10 +385,6 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
         }
         Ok(())
     }
-}
-
-pub(super) fn native_export_uses_direct_definition(export: &ysa_mir::MirExport) -> bool {
-    export.symbol == "_start" || export.aliases.iter().any(|alias| alias == "_start")
 }
 
 fn function_contains_inline_asm(function: &ysa_mir::MirFunction) -> bool {

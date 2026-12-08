@@ -17,7 +17,7 @@ use ysa_sema::Type;
 
 use crate::{
     BackendError, ExternAbiKind, ExternParamAbi, ExternReturnAbi, FunctionId, MirFunction,
-    ModuleLowerer, module_setup::native_export_uses_direct_definition,
+    ModuleLowerer,
 };
 
 /// The native C signature of one entry point.
@@ -37,7 +37,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             let Some(export) = function
                 .export
                 .as_ref()
-                .filter(|export| !native_export_uses_direct_definition(export))
+                .filter(|export| !export.enters_directly())
             else {
                 continue;
             };
@@ -88,7 +88,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
             let Some(export) = function
                 .export
                 .as_ref()
-                .filter(|export| !native_export_uses_direct_definition(export))
+                .filter(|export| !export.enters_directly())
             else {
                 continue;
             };

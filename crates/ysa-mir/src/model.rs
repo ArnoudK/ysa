@@ -722,6 +722,15 @@ pub struct MirExport {
     pub span: Span,
 }
 
+impl MirExport {
+    /// Whether native code enters the procedure directly, as the process entry
+    /// point `_start`, instead of through a generated C-ABI entry point.
+    #[must_use]
+    pub fn enters_directly(&self) -> bool {
+        self.symbol == "_start" || self.aliases.iter().any(|alias| alias == "_start")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 /// MIR representation of `FunctionId`.
 pub struct FunctionId(pub u32);

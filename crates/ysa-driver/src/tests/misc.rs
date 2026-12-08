@@ -1035,13 +1035,12 @@ fn exported_c_symbol_links_and_runs_from_a_c_caller() {
 fn exported_c_symbols_reject_unsupported_definition_abis_with_source_paths() {
     for (suffix, source, expected) in [
         (
-            "aggregate",
+            "procedure",
             r#"
-                Pair :: struct { left: i32, right: i32 }
-                @export(.c, "take_pair", take_pair)
-                take_pair :: proc(value: Pair) i32 { return value.left }
+                @export(.c, "take_callback", take_callback)
+                take_callback :: proc(callback: proc() void) void {}
             "#,
-            "by-value type",
+            "crosses the C ABI only as a callback parameter of an extern",
         ),
         (
             "gc",

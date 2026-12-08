@@ -24,10 +24,7 @@ use crate::{
         default_library_output_path, ensure_no_library_file_inputs, link_native_executable,
         link_relocatable_object, link_shared_library,
     },
-    native_validation::{
-        backend_failure_source, persist_backend_failure, validate_native_c_extern_signatures,
-        validated_mir,
-    },
+    native_validation::{backend_failure_source, persist_backend_failure, validated_mir},
     object_cache::{
         native_build_cache_key, native_object_cache_dir, publish_cached_object, stable_hash_bytes,
     },
@@ -288,14 +285,6 @@ fn prepare_native_modules(
             "compilation completed without diagnostics but produced no MIR".to_string(),
         )
     })?;
-    let native_c_extern_signature_diagnostics =
-        validate_native_c_extern_signatures(&output.db, &output.source_ids, options.target);
-    if !native_c_extern_signature_diagnostics.is_empty() {
-        return Err(NativeBuildError::Diagnostics(
-            output.locate(&native_c_extern_signature_diagnostics),
-        ));
-    }
-
     let link_directives = collect_link_directives(&output.db, &output.source_ids)
         .map_err(|diagnostics| NativeBuildError::Diagnostics(output.locate(&diagnostics)))?;
     let link_inputs = collect_native_link_inputs(&link_directives, output.db.module_roots())

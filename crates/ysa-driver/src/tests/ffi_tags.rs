@@ -182,3 +182,82 @@ fn unrepresented_tags_are_rejected_in_c_signatures() {
         .unwrap_or_else(|| panic!("tag diagnostic must have a source location"));
     assert!(source[span.start..span.end].starts_with("@extern("));
 }
+
+const EXPORTS_C: &str = r"
+    #include <stdint.h>
+
+    typedef struct { uint32_t style; float size; } Text;
+    typedef struct { double scale; int32_t code; } Mixed;
+
+    int32_t ysa_weigh_text(Text text);
+    int32_t ysa_combine(int32_t first, Mixed mixed, uint32_t style);
+
+    int32_t call_exports(uint32_t style) {
+        Text text = { style, 4.0f };
+        Mixed mixed = { 2.0, 30 };
+        return ysa_weigh_text(text) + ysa_combine(100, mixed, style);
+    }
+";
+
+const EXPORTS_YSA: &str = r#"
+    @link(@objectFile("./exports.o"))
+
+    Style :: tag(u32) { body, muted, title }
+    Text :: struct { style: Style, size: f32 }
+    Mixed :: struct { scale: f64, code: i32 }
+
+    call_exports :: @extern(.c, "call_exports", proc(style: u32) i32)
+
+    @export(.c, "ysa_weigh_text", weigh_text)
+    @export(.c, "ysa_combine", combine)
+
+    weight :: proc(style: Style) i32 {
+        match style {
+            .body => { return 1 }
+            .muted => { return 2 }
+            .title => { return 3 }
+        }
+    }
+
+    weigh_text :: proc(text: Text) i32 {
+        return weight(text.style) + @intFromFloat(i32, text.size)
+    }
+
+    combine :: proc(first: i32, mixed: Mixed, style: Style) i32 {
+        return first + @intFromFloat(i32, mixed.scale) + mixed.code + weight(style)
+    }
+
+    main :: proc() i32 {
+        return call_exports(2)
+    }
+"#;
+
+/// Exports take structs and represented tags by value through their C-ABI
+/// entry point, and check the tags C passes them like callbacks do.
+#[test]
+fn exports_take_aggregates_and_tags_from_c() {
+    let temp_dir = unique_temp_dir("ysa-driver-ffi-tag-exports").required();
+    fs::create_dir_all(&temp_dir).required();
+    let c_path = temp_dir.join("exports.c");
+    let object_path = temp_dir.join("exports.o");
+    fs::write(&c_path, EXPORTS_C).required();
+    compile_c_object(&c_path, &object_path);
+    let source_path = temp_dir.join("main.ysa");
+    fs::write(&source_path, EXPORTS_YSA).required();
+
+    let artifact = build_native_executable(
+        source_path.to_str().required(),
+        &NativeBuildOptions {
+            target: native_e2e_target(),
+            output_path: Some(temp_dir.join("ffi_tag_exports")),
+            ..NativeBuildOptions::default()
+        },
+    )
+    .required();
+    let output = Command::new(&artifact.execution_plan.program)
+        .args(&artifact.execution_plan.args)
+        .output()
+        .required();
+    // (3 + 4) + (100 + 2 + 30 + 3)
+    assert_eq!(output.status.code(), Some(142), "{:?}", output.stderr);
+}

@@ -14,6 +14,7 @@ mod ide;
 mod ide_project;
 mod ide_queries;
 mod module_registry;
+mod native_abi_checks;
 mod program_graph;
 mod semantic_context;
 mod source;
@@ -1055,8 +1056,17 @@ impl Database {
                 .iter()
                 .cloned(),
         );
+        diagnostics.extend(self.native_abi_diagnostics(source));
         diagnostics.extend(self.check_diagnostics(source_id));
         dedup_diagnostics(diagnostics)
+    }
+
+    /// The C ABI errors of the program rooted at `source` on the selected
+    /// target. A database without a target has no C ABI to check against.
+    fn native_abi_diagnostics(&self, source: SourceProgram) -> Vec<Diagnostic> {
+        self.target
+            .map(|target| native_abi_checks::diagnostics(self, source, target))
+            .unwrap_or_default()
     }
 
     /// Performs the database `located_mir_diagnostics` operation.
@@ -1084,6 +1094,7 @@ impl Database {
                 .iter()
                 .cloned(),
         );
+        diagnostics.extend(self.native_abi_diagnostics(source));
         diagnostics.extend(self.check_diagnostics(source_id));
         dedup_diagnostics(diagnostics)
     }

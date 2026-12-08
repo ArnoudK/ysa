@@ -925,7 +925,10 @@ passed explicitly as callbacks in an extern C signature. Native code calls a
 callback through a C-ABI entry point that the compiler generates for it, so a
 callback can take and return by-value structs with a supported C layout, under
 the same rules as extern C declarations. A callback cannot use the YSA garbage
-collector. Every callback
+collector. A procedure value crosses the C ABI only this way, as an extern's
+parameter: an extern's result, a struct field, and the parameters and result of
+a callback or export cannot be procedure values, because YSA cannot call a C
+function pointer. Every callback
 parameter has one named lifetime binding. A synchronous callback declaration
 uses `@callbackBorrowed("callback", "userdata")`; native code may invoke that
 callback and borrow its optional userdata only during the dynamic call. An API
@@ -970,7 +973,7 @@ missing option.
 A represented tag crosses the C ABI as its integer, alone or as a struct field
 or array element. Native code can produce any integer, so every represented tag
 that arrives by value is checked against its variants where it enters: in an
-extern's result and in a callback's arguments. A value outside
+extern's result and in the arguments of a callback or export. A value outside
 the variants stops the program with a located message naming the tag. A tag
 that native code writes through a pointer is not checked; like any other
 pointee, keeping it valid is part of the foreign declaration's contract.
@@ -1015,13 +1018,14 @@ adds another native name for the same procedure. Aliases inherit the primary
 symbol's linkage and visibility. Each control can occur once, except `.alias`,
 which can occur once per unique alias name.
 
-An exported definition must be non-comptime. Its parameters can use `void`,
-booleans, fixed-width integers, floats, raw pointers, unknown-length pointer
-arrays, and noncapturing C-compatible procedure values. Aggregate parameters on
-exported definitions are not supported. The return type can also be a by-value
-struct with a supported C layout. Exported bodies cannot enable or expose the
-YSA garbage collector. Every rejected export is reported at its source
-directive. YSA declaration names and unexported layouts are not a stable C ABI.
+An exported definition must be non-comptime. C enters it through a C-ABI
+entry point that the compiler generates, so its parameters and result follow
+the same rules as an extern C declaration's: scalars, flags, raw pointers,
+unknown-length pointer arrays, represented tags, and structs with a supported C
+layout, by value. Procedure values cannot appear in its signature. Exported
+bodies cannot enable or expose the YSA garbage collector. Every rejected export
+is reported at its source directive. YSA declaration names and unexported
+layouts are not a stable C ABI.
 
 Extern C declarations and exported definitions support by-value struct returns
 on Linux x86_64 and AArch64. On x86_64, structs up to 16 bytes return in the
@@ -1044,7 +1048,9 @@ make_pair :: proc() Pair {
 ### Freestanding executables
 
 Exporting a procedure as `_start` switches the executable to freestanding
-mode. The program then owns process startup: no host entry shim, no
+mode. C enters `_start` directly, without a C-ABI entry point, so its
+parameters and result must be scalars or pointers. The program then owns
+process startup: no host entry shim, no
 `ysa_main_entry` wrapper, and no YSA runtime archive is linked, and the
 executable is linked statically with `-nostdlib`. A freestanding `_start`
 currently takes no parameters and returns nothing; startup state such as

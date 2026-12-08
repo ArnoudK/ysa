@@ -224,7 +224,19 @@ pub fn classify_native_c_aggregate_fields_return_mode(
     }
 }
 
-/// Validates every type in a native C procedure signature.
+/// Where a procedure value may stand in a C signature.
+#[derive(Clone, Copy)]
+enum ProcValues {
+    /// An extern's parameter. The argument is a named YSA procedure, and C
+    /// calls it through the C-ABI entry point the compiler generates for it.
+    Callbacks,
+    /// Anywhere else. A procedure value there would come from C as a function
+    /// pointer, which YSA cannot call in the C convention.
+    Rejected,
+}
+
+/// Validates every type in the signature of an extern C procedure, which YSA
+/// calls. Its parameters may be callbacks.
 ///
 /// # Errors
 ///
@@ -233,6 +245,36 @@ pub fn validate_native_c_extern_proc_signature<'a, F>(
     ty: &Type,
     target: Target,
     lookup_fields: F,
+) -> Result<(), String>
+where
+    F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
+{
+    validate_proc_signature(ty, target, lookup_fields, ProcValues::Callbacks)
+}
+
+/// Validates every type in the signature of a YSA procedure that C enters
+/// through a C-ABI entry point: an export or a callback. Procedure values
+/// cannot appear in it.
+///
+/// # Errors
+///
+/// Returns an error when the value is not a procedure or a signature type is unsupported.
+pub fn validate_native_c_entry_signature<'a, F>(
+    ty: &Type,
+    target: Target,
+    lookup_fields: F,
+) -> Result<(), String>
+where
+    F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
+{
+    validate_proc_signature(ty, target, lookup_fields, ProcValues::Rejected)
+}
+
+fn validate_proc_signature<'a, F>(
+    ty: &Type,
+    target: Target,
+    lookup_fields: F,
+    params_may_be: ProcValues,
 ) -> Result<(), String>
 where
     F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
@@ -247,7 +289,7 @@ where
     };
 
     for ProcTypeParam { ty, .. } in params.iter() {
-        validate_native_c_extern_type_support(ty, target, lookup_fields)?;
+        validate_native_c_value(ty, target, lookup_fields, params_may_be)?;
     }
     validate_native_c_extern_return_type_support(return_type, target, lookup_fields)
 }
@@ -270,19 +312,16 @@ where
         Type::FixedArray { .. } => {
             Err("extern C procedures cannot return fixed arrays by value".to_string())
         }
-        _ => validate_native_c_extern_type_support(ty, target, lookup_fields),
+        _ => validate_native_c_value(ty, target, lookup_fields, ProcValues::Rejected),
     }
 }
 
-/// Validates native C ABI support for one semantic type.
-///
-/// # Errors
-///
-/// Returns an error when the type or a nested aggregate is unsupported.
-pub fn validate_native_c_extern_type_support<'a, F>(
+/// Validates native C ABI support for one value in a signature.
+fn validate_native_c_value<'a, F>(
     ty: &Type,
     target: Target,
     lookup_fields: F,
+    proc_values: ProcValues,
 ) -> Result<(), String>
 where
     F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
@@ -308,9 +347,12 @@ where
         | Type::F64
         | Type::Pointer { .. }
         | Type::UnknownArray { .. } => Ok(()),
-        Type::Proc { .. } => validate_native_c_extern_proc_signature(ty, target, lookup_fields),
+        Type::Proc { .. } => match proc_values {
+            ProcValues::Callbacks => validate_native_c_entry_signature(ty, target, lookup_fields),
+            ProcValues::Rejected => Err(rejected_proc_value(ty)),
+        },
         Type::FixedArray { element, .. } => {
-            validate_native_c_extern_type_support(element, target, lookup_fields)
+            validate_native_c_value(element, target, lookup_fields, ProcValues::Rejected)
         }
         Type::Aggregate(aggregate) => {
             classify_native_c_aggregate_pass_mode(aggregate, target, lookup_fields).map(|_| ())
@@ -320,6 +362,13 @@ where
             other.display()
         )),
     }
+}
+
+fn rejected_proc_value(ty: &Type) -> String {
+    format!(
+        "procedure type `{}` crosses the C ABI only as a callback parameter of an extern; YSA cannot call a C function pointer",
+        ty.display()
+    )
 }
 
 /// A tag passes the C ABI as its representation, a scalar on every target.
@@ -520,7 +569,8 @@ where
         return Ok(scalar_layout(base_offset, size, size, kind, pieces));
     }
     match ty {
-        Type::Pointer { .. } | Type::UnknownArray { .. } | Type::Proc { .. } => {
+        Type::Proc { .. } => Err(rejected_proc_value(ty)),
+        Type::Pointer { .. } | Type::UnknownArray { .. } => {
             let size = target.pointer_size().ok_or_else(|| {
                 format!(
                     "pointer layout is unavailable for target `{}`",

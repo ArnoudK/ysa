@@ -4,7 +4,7 @@
 //! native code can pass any integer. A discriminant outside the declared
 //! variants would reach a `match` that assumes it cannot happen, so every tag
 //! that arrives by value is checked where it enters: an extern call's result,
-//! and a callback's arguments. A failed check stops the program
+//! and the arguments of a callback or export. A failed check stops the program
 //! with a message.
 
 use inkwell::{
