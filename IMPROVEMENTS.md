@@ -143,6 +143,14 @@ Done items are listed here and removed from the sections below; git history has 
   - a generated struct's members can call its private members wherever the struct is instantiated.
 - Layout: an array field of an aggregate declared in the same module (`pairs: [3]Pair`) is laid out instead of rejected.
 - The e2e harness renders each compile-error diagnostic against the file it points into.
+- Checking:
+  - every non-generic procedure in the program's own modules is type-checked, called or not; only reached ones are lowered;
+  - C ABI validation is a database pass, so `ysa check` and the editor report what `ysa build` rejects.
+- C ABI soundness:
+  - exports take structs and represented tags by value through their entry point; only `_start` keeps the scalar limit;
+  - a procedure value crosses the C ABI only as an extern's callback parameter. As a result, a struct field, or a callback's or export's parameter it would be a C function pointer called in the YSA convention, and as a field the C layout counted one pointer where YSA stores two;
+  - a `match` that no arm accepts, such as on a tag C wrote out of range through a pointer, stops with a located message instead of reaching LLVM `unreachable`.
+- `@tagRepr(T)` names a represented tag's integer type, and compile-time code compares types with `==`; `rune.Program` uses both to require `Action: tag(u32)`.
 
 **Repo and tooling**
 - §8 Repo: core dumps untracked; e2e ELF/`.o` files, `.codex`, `ysa.lock` and `tools/split_model.py` removed; `.gitignore` extended.
@@ -186,11 +194,7 @@ Done items are listed here and removed from the sections below; git history has 
 - **[low]** A match pattern cannot name a constant: a bare name binds and is a shadowing error. The workaround is a guard (`value if value == LIMIT`); the shadowing error could suggest it.
 - **[low]** A C callback argument must be a named procedure at the call site, so a bindings module cannot wrap an extern that takes callbacks in a procedure that takes them as parameters. `examples/rune` declares those two externs in `rune.Program(State, Action)`, which types the state pointer and actions without a wrapper.
 - **[low]** The formatter has no line width: a long `@extern` declaration is joined onto one line.
-- **[high]** A procedure that nothing calls is never type-checked: `unused :: proc() i32 { return missing_name + true }` passes `ysa check` and `ysa build`.
-- **[med]** `ysa check` skips native C ABI validation, so an extern signature that `ysa build` rejects (an unrepresented tag, a union by value) checks clean, and the LSP shows no error.
-- **[med]** A represented tag that native code writes through a pointer is not checked; only values that arrive by value are. A `match` on such a value assumes a valid discriminant. Checking at the `match` of a represented tag, which could see any value, would close this.
-- **[low]** A C export's parameters must be scalars or pointers, so an export cannot take a represented tag or a struct by value, although callbacks can.
-- **[low]** Nothing checks that `Action` in `rune.Program(State, Action)` is a `tag(u32)`: there is no compile-time reflection to ask what kind of type a parameter is.
+- **[low]** A failed compile-time assertion on a type comparison prints only the operands it can display: `@assert(@tagRepr(Action) == u32)` reports `u32 = u32`, not what `@tagRepr(Action)` was.
 
 Resolved since the previous status: cross-module comptime factory field access, the extra "type that cannot be lowered" error after a failed module member lookup, same-name types in mismatch messages, and the sanitizer claims.
 

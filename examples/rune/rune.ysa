@@ -81,8 +81,8 @@ ffi_segment :: @extern(.c, "ysa_rune_segment", proc(ui: ^mut Ui, caption: [*]u8,
 ; The entry points that carry a program's state and actions, typed by them:
 ; the callbacks get back the `^mut State` the program passed in, the view
 ; read-only, and controls built through these members fire `Action` values.
-; `Action` must be a `tag(u32)`: the bridge stores and returns it as a `u32`.
 pub Program :: comptime proc(State: type, Action: type) type {
+    @assert(@tagRepr(Action) == u32, "Rune stores actions as `u32`, so `Action` must be a `tag(u32)`")
     return struct {
         ; Opens a window and runs it until it closes; 0 when it ran. C calls
         ; `build` and `handle` only during this call.
