@@ -22,6 +22,16 @@ source registry
 `ysa-db` stores the source inputs and target. Salsa tracks dependencies between
 queries and invalidates only the affected results.
 
+`ModuleRoots` (`ysa-sema/src/module_identity.rs`) names every source file. It
+holds the standard library directory and each package's library directory, and
+the innermost directory containing a file decides its identity: `std:/<path>`,
+`package:<alias>/<path>`, or the normalized file path. The table lives on the
+salsa `SourceCatalog` input, so changing the package set invalidates exactly the
+queries that resolved imports through it. The source loader and sema's import
+resolution both go through this one table, so a file has one module identity
+whether it is the root, a package imported by name, or a relative import. The
+editor builds one table across its open projects.
+
 Declaration discovery does not require every procedure body. Body analysis is
 demand-driven for diagnostics, IDE queries, specialization, and reachable MIR.
 
@@ -291,8 +301,12 @@ not define language behavior and must not trigger a fallback implementation.
 
 ## Verification
 
-The workspace uses unit tests, discovered end-to-end cases, front-end fuzzing,
-MIR fuzzing, sanitizers, benchmark budgets, and repeated threaded-GC stress.
+`cargo run --locked -p xtask -- ci` is the gate for every change. It runs
+formatting, clippy with warnings denied, the workspace tests, the discovered
+end-to-end corpus (native and interpreter), front-end and MIR fuzzing with a
+fixed budget, a replay of the fuzz corpus, and a lint and build of the
+libc-free GC runtime. Benchmarks and repeated threaded-GC stress
+(`xtask gc-stress`) run separately. No sanitizer job exists yet.
 The [platform support matrix](../README.md#platform-support) lists how each
 native target is validated.
 

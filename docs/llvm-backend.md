@@ -74,4 +74,5 @@ target's native checks run.
 
 Backend unit tests cover MIR lowering and invalid-MIR rejection. The discovered
 end-to-end corpus compares interpreter and native results when both modes apply.
-Sanitizer jobs cover Rust code and C or FFI boundaries on both native targets.
+No sanitizer job exists yet; the C and FFI boundaries are covered only by the
+end-to-end corpus and the native runtime matrix.

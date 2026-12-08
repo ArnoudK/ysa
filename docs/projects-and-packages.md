@@ -106,6 +106,30 @@ import mechanism as every other module:
 math :: @import("math")
 ```
 
+## Modules and imports
+
+Every source file is one module. `@import` takes one of four forms:
+
+| Form | Names |
+| --- | --- |
+| `@import("std")` | The standard library shipped with the compiler. |
+| `@import("builtin")` | The generated description of the compilation target. |
+| `@import("math")` | A dependency declared with alias `math`, or the project's own library by its package name. |
+| `@import("./parse.ysa")` | A file relative to the importing file. The path starts with `.` and ends with `.ysa`. |
+
+A file is the same module on every path that reaches it. A package's library
+imported as `@import("math")` from one file and as `@import("../math/lib.ysa")`
+from another is still one module with one set of types. The compiler names each
+file by where it lives: `std:/<path>` inside the standard library,
+`package:<alias>/<path>` inside a package's library directory (the directory
+that holds its `library` root), and the file path otherwise. Diagnostics and
+generated symbol names use these names. Two packages cannot use the same alias
+for different directories, and a dependency alias cannot reuse the project's
+own package name.
+
+Imports are unrestricted: any file can import any other `.ysa` file, including
+files inside the standard library or another package.
+
 Project-level `check`, `build`, and `run` write `ysa.lock`. Lockfile entries are
 sorted by dependency alias and store checkout-relative package and library paths,
 so the file does not depend on the checkout's absolute location.
