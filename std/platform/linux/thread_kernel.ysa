@@ -50,7 +50,7 @@ pub create :: proc(
     }
     base_bytes : [*]mut u8 = mappings.view(^mapping)
     base : ^mut u8 = @ptrCast(^mut u8, ^base_bytes[0])
-    mappings.protect_range(^mapping, CONTROL_BYTES, GUARD_BYTES, mappings.Protection.none{}) catch |err| {
+    mappings.protect_range(^mapping, CONTROL_BYTES, GUARD_BYTES, mappings.Protection.none) catch |err| {
         release_mapping(^mapping)
         return worker_error(err)
     }

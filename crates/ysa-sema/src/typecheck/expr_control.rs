@@ -220,46 +220,15 @@ impl Analyzer {
                     resolved_to: None,
                 });
             };
-            let value = if let Some(value) = value {
-                let value = self.analyze_expr(value, ctx, env);
-                let value = self.contextualize_expr_type(value, &variant_field.ty);
-                if matches!(variant_field.ty, Type::Unit) {
-                    self.diagnostics
-                        .push(Diagnostic::tag_variant_unexpected_payload(
-                            tag.name.as_ref(),
-                            field_name.name.as_str(),
-                            Some(*span),
-                        ));
-                } else if value.ty != Type::Unknown
-                    && !types_compatible_with_value(
-                        &variant_field.ty,
-                        &value.ty,
-                        value.const_value.as_ref(),
-                    )
-                {
-                    let (expected, actual) = Type::display_mismatch(&variant_field.ty, &value.ty);
-                    self.diagnostics
-                        .push(Diagnostic::tag_variant_payload_type_mismatch(
-                            tag.name.as_ref(),
-                            field_name.name.as_str(),
-                            expected,
-                            actual,
-                            Some(*span),
-                        ));
-                }
-                Some(Box::new(value))
-            } else {
-                if !matches!(variant_field.ty, Type::Unit) {
-                    self.diagnostics
-                        .push(Diagnostic::tag_variant_missing_payload(
-                            tag.name.as_ref(),
-                            field_name.name.as_str(),
-                            variant_field.ty.display(),
-                            Some(*span),
-                        ));
-                }
-                None
-            };
+            let value = self.analyze_tag_payload(
+                tag,
+                &field_name.name,
+                &variant_field.ty,
+                value,
+                *span,
+                ctx,
+                env,
+            );
             let const_value = tag_const_value(tag, &field_name.name, value.as_deref());
             return self.finish_expr(Expr {
                 expr_id,
@@ -284,6 +253,61 @@ impl Analyzer {
             const_value: None,
             resolved_to: None,
         }
+    }
+
+    /// Analyzes the braced payload of `Tag.variant{...}` against the
+    /// variant's payload type.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the payload check needs the tag, the variant, and the analysis context"
+    )]
+    fn analyze_tag_payload(
+        &mut self,
+        tag: &crate::AggregateType,
+        variant: &str,
+        payload_ty: &Type,
+        value: Option<&syntax::ExprSyntax>,
+        span: Span,
+        ctx: &ExprAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> Option<Box<Expr>> {
+        let Some(value) = value else {
+            // `Shape.empty{}` would be a second spelling of `Shape.empty`.
+            self.diagnostics.push(if matches!(payload_ty, Type::Unit) {
+                Diagnostic::tag_variant_unexpected_payload(tag.name.as_ref(), variant, Some(span))
+            } else {
+                Diagnostic::tag_variant_missing_payload(
+                    tag.name.as_ref(),
+                    variant,
+                    payload_ty.display(),
+                    Some(span),
+                )
+            });
+            return None;
+        };
+        let value = self.analyze_expr(value, ctx, env);
+        let value = self.contextualize_expr_type(value, payload_ty);
+        if matches!(payload_ty, Type::Unit) {
+            self.diagnostics
+                .push(Diagnostic::tag_variant_unexpected_payload(
+                    tag.name.as_ref(),
+                    variant,
+                    Some(span),
+                ));
+        } else if value.ty != Type::Unknown
+            && !types_compatible_with_value(payload_ty, &value.ty, value.const_value.as_ref())
+        {
+            let (expected, actual) = Type::display_mismatch(payload_ty, &value.ty);
+            self.diagnostics
+                .push(Diagnostic::tag_variant_payload_type_mismatch(
+                    tag.name.as_ref(),
+                    variant,
+                    expected,
+                    actual,
+                    Some(span),
+                ));
+        }
+        Some(Box::new(value))
     }
 
     pub(super) fn analyze_try_expr(

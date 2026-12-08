@@ -94,7 +94,7 @@ pub run :: proc() i32 {
             return fail(^mapping, 11)
         }
     }
-    mapping.protect(memory.Protection.read{}) catch |_| {
+    mapping.protect(memory.Protection.read) catch |_| {
     return fail(^mapping, 12)
 }
     readonly_write : memory.Error!void = mapping.write(0, 1)
@@ -121,7 +121,7 @@ pub run :: proc() i32 {
             return fail(^mapping, 16)
         }
     }
-    mapping.protect(memory.Protection.none{}) catch |_| {
+    mapping.protect(memory.Protection.none) catch |_| {
     return fail(^mapping, 17)
 }
     inaccessible : memory.Error!u8 = mapping.read(0)
@@ -139,7 +139,7 @@ pub run :: proc() i32 {
             return fail(^mapping, 19)
         }
     }
-    mapping.protect(memory.Protection.read_write{}) catch |_| {
+    mapping.protect(memory.Protection.read_write) catch |_| {
     return fail(^mapping, 20)
 }
     mapping.write(0, 7) catch |_| {

@@ -454,7 +454,7 @@ fn preserves_complete_expression_extents() {
         "try read()",
         "-1 + 2 * 3 < 4 + 5",
         "Choice.value{1}",
-        "Choice.empty{}",
+        "Choice.empty",
     ] {
         let source = format!("main :: proc() {{ return {expression} }}");
         let result = parse(&source);
@@ -1000,7 +1000,7 @@ fn parses_tag_declarations_constructors_and_patterns() {
 }
 
 #[test]
-fn parses_empty_tag_variant_construction_and_pattern() {
+fn parses_payloadless_tag_variant_construction_and_pattern() {
     let source = r"
             MyTag :: tag {
                 empty : void,
@@ -1008,7 +1008,7 @@ fn parses_empty_tag_variant_construction_and_pattern() {
             }
 
             main :: proc() i32 {
-                value : MyTag = MyTag.empty{}
+                value : MyTag = MyTag.empty
                 match value {
                     .empty => {
                         return 0
@@ -1029,8 +1029,8 @@ fn parses_empty_tag_variant_construction_and_pattern() {
         panic!("expected binding");
     };
     assert!(matches!(
-        binding.value,
-        super::ExprSyntax::TagValue(_, None, _)
+        &binding.value,
+        super::ExprSyntax::Field(_, name) if name.name == "empty"
     ));
     let super::StmtSyntax::Match(match_stmt) = &main_proc.body.statements[1] else {
         panic!("expected match");

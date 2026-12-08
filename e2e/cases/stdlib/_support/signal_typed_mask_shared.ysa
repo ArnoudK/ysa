@@ -27,7 +27,7 @@ pub run :: proc() i32 {
     mask = std.signal.mask_with(mask, 19) catch |_| {
     return 7
 }
-    previous := std.signal.update_mask(io_value, std.signal.Change.block{}, mask) catch |_| {
+    previous := std.signal.update_mask(io_value, std.signal.Change.block, mask) catch |_| {
     return 6
 }
     match previous.bits == original.bits {
@@ -67,7 +67,7 @@ pub run :: proc() i32 {
         false => {
         }
     }
-    _ = std.signal.update_mask(io_value, std.signal.Change.replace{}, original) catch |_| {
+    _ = std.signal.update_mask(io_value, std.signal.Change.replace, original) catch |_| {
     return 17
 }
     invalid : std.signal.Error!std.signal.Mask = std.signal.mask_with(mask, 65)

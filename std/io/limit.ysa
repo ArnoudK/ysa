@@ -4,7 +4,7 @@ pub Limit :: tag {
 }
 
 pub unlimited :: proc() Limit {
-    return Limit.unlimited{}
+    return Limit.unlimited
 }
 
 pub limited :: proc(n: u64) Limit {
@@ -68,7 +68,7 @@ pub to_int :: proc(limit: Limit) ?u64 {
 pub subtract :: proc(limit: Limit, amount: u64) ?Limit {
     match limit {
         .unlimited => {
-            return Some(Limit.unlimited{})
+            return Some(Limit.unlimited)
         }
         .limited |value| => {
             match value < amount {

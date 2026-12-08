@@ -281,7 +281,8 @@ Shape :: tag {
 }
 ```
 
-`Shape.empty` and `Shape.circle{2}` construct values. A `match` over a tag
+`Shape.empty` and `Shape.circle{2}` construct values. A payloadless variant
+has no braces, so `Shape.empty{}` is a located error. A `match` over a tag
 must cover every variant, and `.circle |radius| => { ... }` binds the
 payload. Tags have no `==`; compare them with `match`. The formatter writes
 payloadless variants without `: void`.

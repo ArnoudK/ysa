@@ -44,7 +44,7 @@ pub Child :: struct {
         }
         result := platform.try_wait(self^.id) catch |_| { return Error.launch_failed }
         match result {
-            .pending => { return Poll.running{} }
+            .pending => { return Poll.running }
             .ready |value| => {
                 self^.waited = true
                 return Poll.exited{Exit.{raw_status: value.raw_status}}
@@ -58,7 +58,8 @@ pub Child :: struct {
             true => { return Error.invalid_argument }
             false => {}
         }
-        return platform.terminate(self^.id) catch |_| { return Error.launch_failed }
+        platform.terminate(self^.id) catch |_| { return Error.launch_failed }
+        return
     }
 
     pub wait :: proc(

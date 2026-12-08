@@ -26,7 +26,7 @@ pub get :: proc(
     code :: native_get(name.ptr, name.len, ^bytes, ^size)
     match code == 1 {
         true => {
-            return Value.missing{}
+            return Value.missing
         }
         false => {}
     }

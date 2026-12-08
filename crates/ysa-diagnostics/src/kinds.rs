@@ -563,7 +563,7 @@ impl DiagnosticKind {
                 format!("tag `{tag}` has no variant `{variant}`")
             }
             Self::TagVariantUnexpectedPayload { tag, variant } => {
-                format!("tag variant `{tag}.{variant}` has no payload; use `{tag}.{variant}`{{}}")
+                format!("tag variant `{tag}.{variant}` has no payload; write `{tag}.{variant}` without braces")
             }
             Self::TagVariantPayloadTypeMismatch {
                 tag,

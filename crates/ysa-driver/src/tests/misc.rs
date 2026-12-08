@@ -1635,7 +1635,7 @@ fn builds_and_runs_imported_std_io_helper_cancellation() {
                     scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^scratch_storage[0]), 3)
                     backing :: std.mem.CBytesAllocator.{}
                     io_value : std.io.Io = std.io.Io.{
-                        mode: std.io.Mode.sync{},
+                        mode: std.io.Mode.sync,
                         canceled: true,
                         alloc: backing.allocator(),
                         cancel_state: None,
@@ -1734,7 +1734,7 @@ fn builds_and_runs_imported_std_file_stat_flags_and_errors() {
                     data[3] = 4
                     io_value :: std.io.sync()
                     canceled_io : std.io.Io = std.io.Io.{{
-                        mode: std.io.Mode.sync{{}},
+                        mode: std.io.Mode.sync,
                         canceled: true,
                         alloc: io_value.alloc,
                         cancel_state: None,

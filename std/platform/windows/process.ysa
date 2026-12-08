@@ -42,7 +42,7 @@ pub getppid :: proc() Error!ParentId {
     try result.status(@intCast(i64, native_parent(^id)))
     match id == 0 {
         true => {
-            return ParentId.none{}
+            return ParentId.none
         }
         false => {
             return ParentId.known{ProcessId.{
@@ -76,7 +76,7 @@ pub waitpid :: proc(process: ProcessId, blocking: bool) Error!WaitState {
     ready : mut i32 = 0
     try result.status(@intCast(i64, native_wait(process.value, wait, ^code, ^ready)))
     match ready == 0 {
-        true => { return WaitState.pending{} }
+        true => { return WaitState.pending }
         false => {}
     }
     return WaitState.ready{WaitResult.{

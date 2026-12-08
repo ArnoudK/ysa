@@ -53,7 +53,7 @@ fn type_visitors_trace_active_reference_fields_without_gc() {
             @assert(empty_count == 0)
             active_count :: trace_count(layout.trace, storage, 1, ^number)
             @assert(active_count == 4)
-            fields.choice = Choice.empty{}
+            fields.choice = Choice.empty
             fields.optional = None
             fields.result = ^number
             updated_count :: trace_count(layout.trace, storage, 1, ^number)

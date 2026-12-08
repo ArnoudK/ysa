@@ -25,7 +25,7 @@ length outputs.
 preserves the existing descriptor flags and changes only `O_NONBLOCK`.
 
 Socket control uses `std.platform.net` typed operations. `socket(kind)` accepts
-`SocketKind.stream{}` or `SocketKind.datagram{}` and returns `Error!i32`.
+`SocketKind.stream` or `SocketKind.datagram` and returns `Error!i32`.
 `bind(fd, endpoint)` and `connect(fd, endpoint)` accept an IPv4 `Endpoint`
 with host-order `address: u32` and `port: u16` fields. `local_address(fd)`
 returns that same type after checking the kernel address length and family.

@@ -2,7 +2,7 @@ std :: @import("std")
 
 pub run :: proc() i32 {
     io_value :: std.io.sync()
-    before := io_value.now(std.io.Clock.awake{}) catch |_| {
+    before := io_value.now(std.io.Clock.awake) catch |_| {
     return 1
 }
     io_value.sleep(std.io.Timeout.duration{std.io.Duration.{
@@ -10,7 +10,7 @@ pub run :: proc() i32 {
 }}) catch |_| {
     return 2
 }
-    after := io_value.now(std.io.Clock.awake{}) catch |_| {
+    after := io_value.now(std.io.Clock.awake) catch |_| {
     return 3
 }
     match after.nanoseconds >= before.nanoseconds + 1000000 {
@@ -21,13 +21,13 @@ pub run :: proc() i32 {
         }
     }
     deadline : std.io.Timestamp = std.io.Timestamp.{
-    clock: std.io.Clock.awake{},
+    clock: std.io.Clock.awake,
     nanoseconds: after.nanoseconds + 1000000,
 }
     io_value.sleep(std.io.Timeout.deadline{deadline}) catch |_| {
     return 5
 }
-    final := io_value.now(std.io.Clock.awake{}) catch |_| {
+    final := io_value.now(std.io.Clock.awake) catch |_| {
     return 6
 }
     match final.nanoseconds >= deadline.nanoseconds {

@@ -83,11 +83,11 @@ test "std json escapes strings and writes primitives" {
 test "std log prefixes each level" {
     backing :: mem.CBytesAllocator.{}
     out : mut buffer.Buffer = buffer.init()
-    log.append(^out, backing.allocator(), log.Level.debug{}, bytes.of_string("debug")) catch |_| {
+    log.append(^out, backing.allocator(), log.Level.debug, bytes.of_string("debug")) catch |_| {
         @assert(false, "allocation failed")
         return
     }
-    log.append(^out, backing.allocator(), log.Level.failure{}, bytes.of_string("failed")) catch |_| {
+    log.append(^out, backing.allocator(), log.Level.failure, bytes.of_string("failed")) catch |_| {
         @assert(false, "allocation failed")
         return
     }

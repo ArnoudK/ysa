@@ -24,19 +24,19 @@ pub CreateFlags :: flags(u8) {
 }
 
 pub open_read_only :: proc() OpenFlags {
-    return OpenFlags.{mode: OpenMode.read_only{}, options: OpenOptions.{}}
+    return OpenFlags.{mode: OpenMode.read_only, options: OpenOptions.{}}
 }
 
 pub open_write_only :: proc() OpenFlags {
-    return OpenFlags.{mode: OpenMode.write_only{}, options: OpenOptions.{}}
+    return OpenFlags.{mode: OpenMode.write_only, options: OpenOptions.{}}
 }
 
 pub open_read_write :: proc() OpenFlags {
-    return OpenFlags.{mode: OpenMode.read_write{}, options: OpenOptions.{}}
+    return OpenFlags.{mode: OpenMode.read_write, options: OpenOptions.{}}
 }
 
 pub open_directory :: proc() OpenFlags {
-    return OpenFlags.{mode: OpenMode.read_only{}, options: OpenOptions.{directory}}
+    return OpenFlags.{mode: OpenMode.read_only, options: OpenOptions.{directory}}
 }
 
 pub create_write_truncate :: proc() CreateFlags {

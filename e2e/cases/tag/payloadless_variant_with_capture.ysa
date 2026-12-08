@@ -4,7 +4,7 @@ pub MyTag :: tag {
 }
 
 pub main :: proc() i32 {
-    value : MyTag = MyTag.empty{}
+    value : MyTag = MyTag.empty
     match value {
         .empty |item| => {
             return 0

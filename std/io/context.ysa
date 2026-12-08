@@ -128,13 +128,13 @@ pub Io :: struct {
                     true => { return }
                     false => {}
                 }
-                current := try self.now(Clock.awake{})
+                current := try self.now(Clock.awake)
                 match duration.nanoseconds > 9223372036854775807 - current.nanoseconds {
                     true => { return Error.invalid_argument }
                     false => {}
                 }
                 return sleep_until(self, Timestamp.{
-                    clock: Clock.awake{},
+                    clock: Clock.awake,
                     nanoseconds: current.nanoseconds + duration.nanoseconds,
                 })
             }
@@ -586,12 +586,12 @@ pub Io :: struct {
 }
 
 pub sync :: proc() Io {
-    return Io.{mode: Mode.sync{}, canceled: false, alloc: platform_current.allocator_backend.default_allocator(), cancel_state: None}
+    return Io.{mode: Mode.sync, canceled: false, alloc: platform_current.allocator_backend.default_allocator(), cancel_state: None}
 }
 
 pub threaded :: proc(alloc: mem.Allocator) Io {
     return Io.{
-        mode: Mode.threaded{},
+        mode: Mode.threaded,
         canceled: false,
         alloc: alloc,
         cancel_state: None,

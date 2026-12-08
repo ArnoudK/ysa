@@ -436,7 +436,7 @@ pub get :: proc(
     raw_base : ^mut u8 = environment_base()
     match sys.pointer_to_int(raw_base) == 0 {
         true => {
-            return Value.missing{}
+            return Value.missing
         }
         false => {}
     }
@@ -480,7 +480,7 @@ pub get :: proc(
             }
         }
     }
-    return Value.missing{}
+    return Value.missing
 }
 
 Stdio :: @import("../process_io.ysa").Stdio

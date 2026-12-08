@@ -51,7 +51,7 @@ pub getppid :: proc() Error!ParentId {
     }
     match raw == 0 {
         true => {
-            return ParentId.none{}
+            return ParentId.none
         }
         false => {
             return ParentId.known{ProcessId.{
@@ -180,7 +180,7 @@ pub waitpid :: proc(pid: ProcessId, blocking: bool) Error!WaitState {
     }
     raw :: sys.wait4(@intCast(i32, pid.value), ^status, options)
     match raw == 0 {
-        true => { return WaitState.pending{} }
+        true => { return WaitState.pending }
         false => {}
     }
     match raw < 0 {

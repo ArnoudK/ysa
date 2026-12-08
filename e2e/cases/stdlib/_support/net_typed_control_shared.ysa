@@ -74,7 +74,7 @@ reset_task :: proc(io_value: std.io.Io) std.io.Error!u64 {
 }
 
 lifecycle :: proc(io_value: std.io.Io, endpoint: net.Endpoint) std.io.Error!void {
-    listener := try net.socket(net.SocketKind.stream{})
+    listener := try net.socket(net.SocketKind.stream)
     try net.bind(listener, endpoint)
     local := try net.local_address(listener)
     match local.address == endpoint.address {
@@ -85,7 +85,7 @@ lifecycle :: proc(io_value: std.io.Io, endpoint: net.Endpoint) std.io.Error!void
         false => { return std.io.Error.unexpected }
         true => {}
     }
-    probe := try net.socket(net.SocketKind.stream{})
+    probe := try net.socket(net.SocketKind.stream)
     try net.close(probe)
     match std.net.connect_tcp(io_value, local.address, local.port) {
         .ok |_| => { return std.io.Error.unexpected }
@@ -105,7 +105,7 @@ lifecycle :: proc(io_value: std.io.Io, endpoint: net.Endpoint) std.io.Error!void
             }
         }
     }
-    client := try net.socket(net.SocketKind.stream{})
+    client := try net.socket(net.SocketKind.stream)
     match client == probe {
         false => { return std.io.Error.unexpected }
         true => {}

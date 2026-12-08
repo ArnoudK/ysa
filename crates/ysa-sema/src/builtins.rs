@@ -41,7 +41,7 @@ impl BuiltinRuntime {
 #[must_use]
 pub fn builtin_module_source_for_runtime(target: Target, runtime: BuiltinRuntime) -> String {
     let mut source = format!(
-        "pub Kind :: tag {{\n    native : void,\n    javascript : void,\n}}\n\npub Arch :: tag {{\n    none : void,\n    x86_64 : void,\n    aarch64 : void,\n}}\n\npub Os :: tag {{\n    none : void,\n    linux : void,\n    windows : void,\n}}\n\npub Runtime :: tag {{\n    hosted : void,\n    kernel : void,\n}}\n\npub TargetInfo :: struct {{\n    kind : Kind,\n    arch : Arch,\n    os : Os,\n    triple : string,\n}}\n\npub target :: TargetInfo.{{\n    kind: Kind.{kind}{{}},\n    arch: Arch.{arch}{{}},\n    os: Os.{os}{{}},\n    triple: \"{triple}\",\n}}\n\npub runtime :: Runtime.{runtime}{{}}\n",
+        "pub Kind :: tag {{\n    native : void,\n    javascript : void,\n}}\n\npub Arch :: tag {{\n    none : void,\n    x86_64 : void,\n    aarch64 : void,\n}}\n\npub Os :: tag {{\n    none : void,\n    linux : void,\n    windows : void,\n}}\n\npub Runtime :: tag {{\n    hosted : void,\n    kernel : void,\n}}\n\npub TargetInfo :: struct {{\n    kind : Kind,\n    arch : Arch,\n    os : Os,\n    triple : string,\n}}\n\npub target :: TargetInfo.{{\n    kind: Kind.{kind},\n    arch: Arch.{arch},\n    os: Os.{os},\n    triple: \"{triple}\",\n}}\n\npub runtime :: Runtime.{runtime}\n",
         kind = target.kind_name(),
         arch = target.arch_name(),
         os = target.os_name(),

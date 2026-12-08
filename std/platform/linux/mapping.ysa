@@ -95,7 +95,7 @@ pub Mapping :: struct {
             .ok => {
                 self^.base = @null(^mut u8)
                 self^.live = false
-                self^.protection = Protection.none{}
+                self^.protection = Protection.none
                 return
             }
         }
@@ -181,7 +181,7 @@ pub detach :: proc(mapping: ^mut Mapping) u64 {
     address : i64 = sys.pointer_to_int(@ptrCast(^u8, mapping^.base))
     mapping^.base = @null(^mut u8)
     mapping^.live = false
-    mapping^.protection = Protection.none{}
+    mapping^.protection = Protection.none
     return @intCast(u64, address)
 }
 
@@ -193,7 +193,7 @@ pub attach :: proc(
     return Mapping.{
         base: base,
         byte_len: byte_len,
-        protection: Protection.read_write{},
+        protection: Protection.read_write,
         live: true,
     }
 }
@@ -202,7 +202,7 @@ pub empty :: proc() Mapping {
     return Mapping.{
         base: @null(^mut u8),
         byte_len: 0,
-        protection: Protection.none{},
+        protection: Protection.none,
         live: false,
     }
 }
@@ -231,7 +231,7 @@ map :: proc(
     return Mapping.{
         base: sys.int_to_pointer(result),
         byte_len: byte_len,
-        protection: Protection.read_write{},
+        protection: Protection.read_write,
         live: true,
     }
 }

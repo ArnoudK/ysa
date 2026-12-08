@@ -112,22 +112,22 @@ pub TcpStream :: struct {
 
     pub set_no_delay :: proc(self: ^mut TcpStream, io: io_module.Io, enabled: bool) io_module.Error!void {
         try io_module.check_canceled(io)
-        return platform.set_boolean_option(self^.fd, platform.BooleanOption.no_delay{}, enabled)
+        return platform.set_boolean_option(self^.fd, platform.BooleanOption.no_delay, enabled)
     }
 
     pub no_delay :: proc(self: ^mut TcpStream, io: io_module.Io) io_module.Error!bool {
         try io_module.check_canceled(io)
-        return platform.boolean_option(self^.fd, platform.BooleanOption.no_delay{})
+        return platform.boolean_option(self^.fd, platform.BooleanOption.no_delay)
     }
 
     pub set_keep_alive :: proc(self: ^mut TcpStream, io: io_module.Io, enabled: bool) io_module.Error!void {
         try io_module.check_canceled(io)
-        return platform.set_boolean_option(self^.fd, platform.BooleanOption.keep_alive{}, enabled)
+        return platform.set_boolean_option(self^.fd, platform.BooleanOption.keep_alive, enabled)
     }
 
     pub keep_alive :: proc(self: ^mut TcpStream, io: io_module.Io) io_module.Error!bool {
         try io_module.check_canceled(io)
-        return platform.boolean_option(self^.fd, platform.BooleanOption.keep_alive{})
+        return platform.boolean_option(self^.fd, platform.BooleanOption.keep_alive)
     }
 
     pub close :: proc(self: ^mut TcpStream, io: io_module.Io) io_module.Error!void {
@@ -203,12 +203,12 @@ pub UdpSocket :: struct {
 
     pub set_broadcast :: proc(self: ^mut UdpSocket, io: io_module.Io, enabled: bool) io_module.Error!void {
         try io_module.check_canceled(io)
-        return platform.set_boolean_option(self^.fd, platform.BooleanOption.broadcast{}, enabled)
+        return platform.set_boolean_option(self^.fd, platform.BooleanOption.broadcast, enabled)
     }
 
     pub broadcast :: proc(self: ^mut UdpSocket, io: io_module.Io) io_module.Error!bool {
         try io_module.check_canceled(io)
-        return platform.boolean_option(self^.fd, platform.BooleanOption.broadcast{})
+        return platform.boolean_option(self^.fd, platform.BooleanOption.broadcast)
     }
 
     pub close :: proc(self: ^mut UdpSocket, io: io_module.Io) io_module.Error!void {
@@ -225,7 +225,7 @@ pub listen_tcp :: proc(io: io_module.Io, address: u32, port: u16, backlog: i32) 
         true => { return io_module.Error.invalid_argument }
         false => {}
     }
-    fd := try platform.socket(platform.SocketKind.stream{})
+    fd := try platform.socket(platform.SocketKind.stream)
     endpoint :: platform.Endpoint.{address: address, port: port}
     platform.bind(fd, endpoint) catch |err| {
         platform.close(fd) catch |_| { return err }
@@ -240,7 +240,7 @@ pub listen_tcp :: proc(io: io_module.Io, address: u32, port: u16, backlog: i32) 
 
 pub connect_tcp :: proc(io: io_module.Io, address: u32, port: u16) io_module.Error!TcpStream {
     try io_module.check_canceled(io)
-    fd := try platform.socket(platform.SocketKind.stream{})
+    fd := try platform.socket(platform.SocketKind.stream)
     endpoint :: platform.Endpoint.{address: address, port: port}
     platform.connect(fd, endpoint) catch |err| {
         platform.close(fd) catch |_| { return err }
@@ -251,7 +251,7 @@ pub connect_tcp :: proc(io: io_module.Io, address: u32, port: u16) io_module.Err
 
 pub bind_udp :: proc(io: io_module.Io, address: u32, port: u16) io_module.Error!UdpSocket {
     try io_module.check_canceled(io)
-    fd := try platform.socket(platform.SocketKind.datagram{})
+    fd := try platform.socket(platform.SocketKind.datagram)
     endpoint :: platform.Endpoint.{address: address, port: port}
     platform.bind(fd, endpoint) catch |err| {
         platform.close(fd) catch |_| { return err }

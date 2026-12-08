@@ -715,7 +715,7 @@ fn builds_and_runs_imported_std_io_time_now_and_sleep() {
 
                 main :: proc() u8 {
                     io_value :: std.io.sync()
-                    before :: io_value.now(std.io.Clock.real{}) catch |err| {
+                    before :: io_value.now(std.io.Clock.real) catch |err| {
                         return 1
                     }
                     io_value.sleep(std.io.Timeout.duration{std.io.Duration.{
@@ -723,7 +723,7 @@ fn builds_and_runs_imported_std_io_time_now_and_sleep() {
                     }}) catch |err| {
                         return 2
                     }
-                    after :: io_value.now(std.io.Clock.real{}) catch |err| {
+                    after :: io_value.now(std.io.Clock.real) catch |err| {
                         return 3
                     }
                     match after.nanoseconds >= before.nanoseconds {

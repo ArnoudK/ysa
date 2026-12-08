@@ -393,6 +393,7 @@ fn invalid_tag_constructor_diagnostics_are_structured() {
                 invalid_shape :: value.foo{1}
                 unknown_variant :: MyTag.missing{1}
                 unexpected_payload :: MyTag.empty{1}
+                braced_empty :: MyTag.empty{}
                 wrong_payload :: MyTag.num{true}
                 missing_payload :: MyTag.num{}
                 return 0
@@ -417,12 +418,18 @@ fn invalid_tag_constructor_diagnostics_are_structured() {
         "{:?}",
         analyzed.diagnostics
     );
-    assert!(
-        analyzed.diagnostics.iter().any(|diagnostic| matches!(
-            &diagnostic.kind,
-            DiagnosticKind::TagVariantUnexpectedPayload { tag, variant }
-                if tag == "MyTag" && variant == "empty"
-        )),
+    // Both `MyTag.empty{1}` and the braced spelling `MyTag.empty{}`.
+    assert_eq!(
+        analyzed
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| matches!(
+                &diagnostic.kind,
+                DiagnosticKind::TagVariantUnexpectedPayload { tag, variant }
+                    if tag == "MyTag" && variant == "empty"
+            ))
+            .count(),
+        2,
         "{:?}",
         analyzed.diagnostics
     );
@@ -461,7 +468,7 @@ fn analyzes_empty_tag_variant_construction_and_pattern() {
             }
 
             main :: proc() i32 {
-                value : MyTag = MyTag.empty{}
+                value : MyTag = MyTag.empty
                 match value {
                     .empty => {
                         return 0

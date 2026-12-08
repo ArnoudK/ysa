@@ -213,7 +213,7 @@ pub main :: proc() u8 {
     }
     log_message :: json_source[0..1]
     text_buffer.clear()
-    std.log.append(^text_buffer, backing.allocator(), std.log.Level.info{}, log_message) catch |_| { return 1 }
+    std.log.append(^text_buffer, backing.allocator(), std.log.Level.info, log_message) catch |_| { return 1 }
     match text_buffer.len == 6 {
         true => {}
         false => {

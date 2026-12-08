@@ -77,7 +77,7 @@ pub DirIterator :: struct {
                         true => {
                             return Entry.{
                                 name: scratch[0..0],
-                                kind: StatKind.other{},
+                                kind: StatKind.other,
                                 eof: true,
                             }
                         }
@@ -130,7 +130,7 @@ pub DirIterator :: struct {
         }
         return Entry.{
             name: scratch[0..0],
-            kind: StatKind.other{},
+            kind: StatKind.other,
             eof: true,
         }
     }
@@ -622,45 +622,45 @@ pub stat_kind_from_mode :: proc(mode: u32) StatKind {
     kind_bits :: mode - permission_bits
     match kind_bits == file_platform.S_IFREG {
         true => {
-            return StatKind.file{}
+            return StatKind.file
         }
         false => {}
     }
     match kind_bits == file_platform.S_IFDIR {
         true => {
-            return StatKind.directory{}
+            return StatKind.directory
         }
         false => {}
     }
     match kind_bits == file_platform.S_IFLNK {
         true => {
-            return StatKind.symlink{}
+            return StatKind.symlink
         }
         false => {}
     }
-    return StatKind.other{}
+    return StatKind.other
 }
 
 pub linux_dirent_kind :: proc(kind: u8) StatKind {
     match kind == 8 {
         true => {
-            return StatKind.file{}
+            return StatKind.file
         }
         false => {}
     }
     match kind == 4 {
         true => {
-            return StatKind.directory{}
+            return StatKind.directory
         }
         false => {}
     }
     match kind == 10 {
         true => {
-            return StatKind.symlink{}
+            return StatKind.symlink
         }
         false => {}
     }
-    return StatKind.other{}
+    return StatKind.other
 }
 
 error_from_result :: proc(result: i32) Error {

@@ -28,6 +28,6 @@ test "std.io time converts clocks and nanoseconds" {
     value :: times.timespec_from_nanoseconds(2500000001)
     @assert(value.seconds == 2)
     @assert(value.nanoseconds == 500000001)
-    @assert(times.clock_id(times.Clock.real{}) == 0)
+    @assert(times.clock_id(times.Clock.real) == 0)
     @assert(times.empty_timespec().seconds == 0)
 }
