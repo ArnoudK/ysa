@@ -329,6 +329,7 @@ pub(crate) fn build_program_graph(
             .extend_from_slice(&body.diagnostics);
         bodies.insert(key, body);
     }
+    check_unreached_bodies(db, &proc_locations, &reachable, &mut body_diagnostics);
 
     finish_program_graph(
         headers,
@@ -338,6 +339,47 @@ pub(crate) fn build_program_graph(
         reified_specializations,
         reified_generated_decls,
     )
+}
+
+/// Type-checks the procedures in the program's own modules that no entry point
+/// reaches, so an error in one is reported although it is never lowered.
+/// Procedures with compile-time parameters and generated members are checked
+/// for each use instead, and library modules are checked by their own builds.
+fn check_unreached_bodies(
+    db: &dyn Db,
+    proc_locations: &ProcLocations<'_>,
+    reachable: &HashSet<ProcKey>,
+    body_diagnostics: &mut HashMap<SourceProgram, Vec<Diagnostic>>,
+) {
+    let mut unreached: Vec<_> = proc_locations
+        .entries
+        .iter()
+        .filter(|(key, location)| {
+            key.instantiation.is_none()
+                && !reachable.contains(key)
+                && location.generated_syntax.is_none()
+                && !location.head.comptime
+                && location
+                    .head
+                    .params
+                    .iter()
+                    .all(|param| param.mode == ysa_sema::ParamMode::Runtime)
+                && ysa_sema::is_program_module(&location.source.path(db))
+        })
+        .map(|(_, location)| (location.source, location.decl_index))
+        .collect();
+    unreached.sort_by_key(|(_, decl_index)| *decl_index);
+    for (source, decl_index) in unreached {
+        let body = proc_body_query(
+            db,
+            source,
+            crate::query_index(decl_index, "unreached program declaration"),
+        );
+        body_diagnostics
+            .entry(source)
+            .or_default()
+            .extend_from_slice(&body.diagnostics);
+    }
 }
 
 fn collect_program_modules(

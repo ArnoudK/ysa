@@ -62,6 +62,15 @@ pub fn is_standard_library_module(module_path: &str) -> bool {
     module_path.starts_with(STANDARD_LIBRARY_MODULE_PREFIX)
 }
 
+/// Returns whether a module identity names one of the compiled program's own
+/// files, rather than the standard library, a package, or the builtin module.
+#[must_use]
+pub fn is_program_module(module_path: &str) -> bool {
+    !is_standard_library_module(module_path)
+        && package_alias(module_path).is_none()
+        && !module_path.starts_with(BUILTIN_MODULE_PREFIX)
+}
+
 /// Returns the alias of the package a module identity belongs to, or `None`
 /// for a module outside every package.
 #[must_use]

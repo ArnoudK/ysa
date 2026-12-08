@@ -817,14 +817,14 @@ fn lsp_workspace_close_removes_only_editor_state() {
 }
 
 #[test]
-fn mir_only_lowers_and_checks_reachable_proc_bodies() {
+fn mir_only_lowers_reachable_proc_bodies() {
     let source = r"
             main :: proc() i32 {
                 return 1
             }
 
             unused :: proc() i32 {
-                return true
+                return 2
             }
         ";
 
@@ -834,6 +834,51 @@ fn mir_only_lowers_and_checks_reachable_proc_bodies() {
     let mir = result.value.required();
     assert_eq!(mir.functions.len(), 1);
     assert_eq!(mir.functions[0].name, "main");
+}
+
+#[test]
+fn unreached_proc_bodies_in_the_program_are_type_checked() {
+    let main = r#"
+            lib :: @import("./lib.ysa")
+
+            main :: proc() i32 {
+                return 1
+            }
+
+            unused :: proc() i32 {
+                return true
+            }
+
+            generic :: proc(T: type, value: T) T {
+                return value
+            }
+        "#;
+    let lib = r"
+            pub unused_import :: proc() i32 {
+                return missing_name
+            }
+        ";
+
+    let mut db = Database::new();
+    let main_id = db.insert_source("src/main.ysa", main);
+    db.insert_source("src/lib.ysa", lib);
+    let diagnostics = db.mir_diagnostics(main_id);
+    let rendered = format!("{diagnostics:?}");
+    assert!(
+        diagnostics.iter().any(
+            |diagnostic| diagnostic.message.contains("Return type mismatch.")
+                && diagnostic.source_path.as_deref() == Some("src/main.ysa")
+        ),
+        "{rendered}"
+    );
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("unknown binding `missing_name`")
+            && diagnostic.source_path.as_deref() == Some("src/lib.ysa")),
+        "{rendered}"
+    );
+    assert_eq!(diagnostics.len(), 2, "{rendered}");
 }
 
 #[test]

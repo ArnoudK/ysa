@@ -52,9 +52,9 @@ pub use layout::{
 };
 pub use model::*;
 pub use module_identity::{
-    ModuleRoots, StdRoot, builtin_module_path, is_package_import_name, is_relative_import,
-    is_standard_library_module, normalize_path, package_alias, relative_import_file,
-    standard_library_module_path, standard_library_source_path,
+    ModuleRoots, StdRoot, builtin_module_path, is_package_import_name, is_program_module,
+    is_relative_import, is_standard_library_module, normalize_path, package_alias,
+    relative_import_file, standard_library_module_path, standard_library_source_path,
 };
 pub use native_c_abi::{
     NativeCAbiRegisterKind, NativeCAggregateFields, NativeCAggregatePassMode,

@@ -78,6 +78,13 @@ package's library directory `package:<alias>/<path>`; these names appear in
 diagnostics and generated symbols and do not depend on where the files are
 installed. When directories nest, the innermost library directory names a file.
 
+Every procedure in the program's own files is type-checked, whether or not
+anything calls it. A procedure with compile-time parameters, and a member of a
+generated struct, is checked for each use, because its types depend on the use.
+Procedures in the standard library and in packages are checked where the
+program reaches them. Only procedures reachable from `main`, an export, or the
+selected test are compiled.
+
 Declarations are private to their defining module by default. Prefix a
 declaration with `pub` to export it through an imported module value. The same
 rule applies to nested declarations; private declarations are excluded from
