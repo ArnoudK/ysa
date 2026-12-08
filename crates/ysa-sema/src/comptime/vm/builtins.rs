@@ -63,6 +63,7 @@ impl ComptimeVm<'_, '_> {
             "intCast" | "truncate" => self.eval_integer_cast(builtin, args, span, frame, effects),
             "splat" => self.eval_splat(args, span, frame, effects),
             "tagRepr" => self.eval_tag_repr(args, span, frame, effects),
+            "sizeOf" | "alignOf" => self.eval_layout_builtin(builtin, args, span, frame, effects),
             "compileError" => {
                 let message =
                     self.eval_string_argument("@compileError", args, span, frame, effects)?;

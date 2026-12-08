@@ -809,7 +809,8 @@ protect compiler resources; they do not prove runtime loop bounds.
 `@sizeOf(T)` and `@alignOf(T)` accept a single type argument and produce a
 `usize` constant describing the target layout of `T`. Both require a fully
 laid-out type; opaque handles, unsized sequences, and compile-time-only types
-are located errors.
+are located errors. Both also work in compile-time code, with the same layout,
+so a type factory can check `@assert(@sizeOf(T) == 16, "...")`.
 
 `@offsetOf(T, "field")` produces the byte offset of one named field in an
 aggregate. Struct fields are laid out in declaration order with C alignment

@@ -424,6 +424,13 @@ fn comptime_assertion_reports_captured_condition_and_location() {
                 "size = <not evaluated> (at 13:39)",
             ],
         ),
+        (
+            "_ = size\n    @assert(@sizeOf(Boxed) == 8 and @alignOf(Boxed) == 4, \"expected failure\")",
+            vec![
+                "@sizeOf(Boxed) = 4 (at 13:13)",
+                "@alignOf(Boxed) = <not evaluated> (at 13:37)",
+            ],
+        ),
     ] {
         let source = format!(
             "Boxed :: struct {{ value: i32 }}\nboxed :: comptime proc(value: i32) Boxed {{ return Boxed.{{ value: value }} }}\necho :: comptime proc(value: i32) i32 {{\n    @assert(value == value)\n    return value\n}}\nstopped :: comptime proc(value: i32) bool {{\n    @compileError(\"must not execute\")\n    return true\n}}\nChecked :: comptime proc(size: i32) type {{\n    {body}\n    return struct {{ value: i32 }}\n}}\nmain :: proc(item: Checked(0)) i32 {{ return item.value }}\nWide :: tag(u16) {{\n    first,\n    second,\n}}"

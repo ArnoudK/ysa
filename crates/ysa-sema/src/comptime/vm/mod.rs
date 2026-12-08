@@ -13,6 +13,7 @@ mod eval;
 mod flow;
 mod generated;
 mod integer;
+mod layout;
 mod loops;
 mod types;
 mod value_context;

@@ -3,7 +3,7 @@
 use super::{VmExit, VmResult};
 use crate::comptime::{
     AggregateKind, AggregateType, ComptimeExprIr, ComptimeFrame, ComptimeTypeIr, ComptimeValue,
-    ComptimeVm, DeclHead, Diagnostic, StructDecl, Type, VmEffect, lower_comptime_type,
+    ComptimeVm, DeclHead, Diagnostic, FieldDecl, StructDecl, Type, VmEffect, lower_comptime_type,
     type_syntax_from_semantic_type,
 };
 
@@ -176,25 +176,7 @@ impl ComptimeVm<'_, '_> {
                             format!("unknown compile-time field `{name}`"),
                         )
                     })?;
-                let syntax = type_syntax_from_semantic_type(&field.ty, field.definition_span)
-                    .ok_or_else(|| {
-                        self.failure(
-                            &frame.scope_module,
-                            field.definition_span,
-                            format!(
-                                "unsupported compile-time field type `{}`",
-                                field.ty.display()
-                            ),
-                        )
-                    })?;
-                let ir = lower_comptime_type(&syntax).ok_or_else(|| {
-                    self.failure(
-                        &frame.scope_module,
-                        field.definition_span,
-                        "unsupported compile-time field type syntax",
-                    )
-                })?;
-                let ty = self.lower_type_in_frame(&ir, &mut type_frame, effects)?;
+                let ty = self.field_type_in_frame(field, &mut type_frame, frame, effects)?;
                 Ok((
                     name,
                     self.contextualize_comptime_value(value, &ty, frame, effects)?,
@@ -258,6 +240,35 @@ impl ComptimeVm<'_, '_> {
         Ok(ComptimeValue::Variant { tag, name, payload })
     }
 
+    /// Resolves a declared field's type in the scope of its aggregate.
+    pub(super) fn field_type_in_frame(
+        &mut self,
+        field: &FieldDecl,
+        type_frame: &mut ComptimeFrame,
+        frame: &ComptimeFrame,
+        effects: &mut Vec<VmEffect>,
+    ) -> VmResult<Type> {
+        let syntax =
+            type_syntax_from_semantic_type(&field.ty, field.definition_span).ok_or_else(|| {
+                self.failure(
+                    &frame.scope_module,
+                    field.definition_span,
+                    format!(
+                        "unsupported compile-time field type `{}`",
+                        field.ty.display()
+                    ),
+                )
+            })?;
+        let ir = lower_comptime_type(&syntax).ok_or_else(|| {
+            self.failure(
+                &frame.scope_module,
+                field.definition_span,
+                "unsupported compile-time field type syntax",
+            )
+        })?;
+        self.lower_type_in_frame(&ir, type_frame, effects)
+    }
+
     pub(super) fn aggregate_definition(
         &mut self,
         aggregate: &AggregateType,
@@ -293,7 +304,7 @@ impl ComptimeVm<'_, '_> {
     }
 }
 
-fn aggregate_type_frame(head: &StructDecl, frame: &ComptimeFrame) -> ComptimeFrame {
+pub(super) fn aggregate_type_frame(head: &StructDecl, frame: &ComptimeFrame) -> ComptimeFrame {
     ComptimeFrame {
         proc_head: frame.proc_head.clone(),
         scope_module: head.generated_identity.as_ref().map_or_else(

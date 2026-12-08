@@ -1,0 +1,33 @@
+; @sizeOf and @alignOf give compile-time code the sizes runtime code sees.
+Inner :: struct {
+    a: u8,
+    b: u64,
+}
+Shape :: tag {
+    empty,
+    circle: u32,
+    rect: Inner,
+}
+Pair :: comptime proc(T: type) type {
+    return struct {
+        left: T,
+        right: T,
+    }
+}
+Checked :: comptime proc(T: type) type {
+    @assert(@sizeOf(T) == 16, "expected 16 bytes")
+    @assert(@alignOf(T) == 8)
+    @assert(@sizeOf(?Inner) == 24)
+    Small :: Pair(u16)
+    @assert(@sizeOf([3]Small) == 12)
+    @assert(@sizeOf(Shape) == 24)
+    return struct {
+        value: T,
+    }
+}
+
+main :: proc() i32 {
+    item : Checked(Inner) = Checked(Inner).{value: Inner.{a: 1, b: 2}}
+    measured := @sizeOf(?Inner) + @sizeOf([3]Pair(u16)) + @sizeOf(Shape)
+    return @intCast(i32, measured) + @intCast(i32, item.value.b) - 20
+}

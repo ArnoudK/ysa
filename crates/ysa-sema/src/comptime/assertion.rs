@@ -1,6 +1,7 @@
 use super::{
-    ComptimeExprIr, ComptimeFrame, ComptimeLoopSourceIr, ComptimeStmtIr, ComptimeValue, ComptimeVm,
-    Diagnostic, Span, VmEffect, VmExit, VmResult, display_comptime_value,
+    ComptimeExprIr, ComptimeFrame, ComptimeLoopSourceIr, ComptimeStmtIr, ComptimeTypeIr,
+    ComptimeValue, ComptimeVm, Diagnostic, Span, VmEffect, VmExit, VmResult,
+    display_comptime_value,
 };
 use std::fmt::Write;
 use ysa_diagnostics::SourceLocation;
@@ -58,9 +59,9 @@ fn collect_captures(
             collect_captures(value, captures)?;
             collect_block_captures(block, captures)?;
         }
+        ComptimeExprIr::Type(ty) => collect_type_captures(ty, captures)?,
         ComptimeExprIr::Assert { .. }
         | ComptimeExprIr::StructType { .. }
-        | ComptimeExprIr::Type(_)
         | ComptimeExprIr::Int(_)
         | ComptimeExprIr::Bool(_)
         | ComptimeExprIr::String(_)
@@ -72,6 +73,43 @@ fn collect_captures(
             return Err(span);
         }
         captures.push((span, None));
+    }
+    Ok(())
+}
+
+/// Collects the arguments of type calls inside a type, such as the `u16` of
+/// `[3]Pair(u16)`, which the VM evaluates as expressions.
+fn collect_type_captures(
+    ty: &ComptimeTypeIr,
+    captures: &mut Vec<(Span, Option<ComptimeValue>)>,
+) -> Result<(), Span> {
+    match ty {
+        ComptimeTypeIr::Call { args, .. } | ComptimeTypeIr::BuiltinCall { args, .. } => {
+            for arg in args {
+                collect_captures(arg, captures)?;
+            }
+        }
+        ComptimeTypeIr::Slice { element, .. }
+        | ComptimeTypeIr::UnknownArray { element, .. }
+        | ComptimeTypeIr::FixedArray { element, .. }
+        | ComptimeTypeIr::Option(element)
+        | ComptimeTypeIr::Pointer {
+            pointee: element, ..
+        } => collect_type_captures(element, captures)?,
+        ComptimeTypeIr::ErrorUnion(error, payload) => {
+            collect_type_captures(error, captures)?;
+            collect_type_captures(payload, captures)?;
+        }
+        ComptimeTypeIr::Proc {
+            params,
+            return_type,
+        } => {
+            for (_, param) in params {
+                collect_type_captures(param, captures)?;
+            }
+            collect_type_captures(return_type, captures)?;
+        }
+        ComptimeTypeIr::Resolved(_) | ComptimeTypeIr::Named(_) => {}
     }
     Ok(())
 }
