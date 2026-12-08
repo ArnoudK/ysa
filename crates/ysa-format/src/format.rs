@@ -280,7 +280,14 @@ impl Printer<'_> {
 
     fn format_const(&mut self, item: &ConstSyntax, indent: usize, public: bool) {
         self.format_decl_start(indent, public, &item.name);
-        self.out.push_str(" :: ");
+        match &item.ty {
+            Some(ty) => {
+                self.out.push_str(" : ");
+                self.format_type(ty);
+                self.out.push_str(" : ");
+            }
+            None => self.out.push_str(" :: "),
+        }
         self.format_expr(&item.value);
         self.out.push('\n');
     }

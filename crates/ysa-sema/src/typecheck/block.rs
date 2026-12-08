@@ -144,6 +144,17 @@ impl Analyzer {
                 ));
         }
         let binding_type = if explicit_type == Type::Unknown {
+            if statement.ty.is_none()
+                && ctx.runtime_lowerable
+                && let Some(suggested) = value.ty.untyped_sequence_suggestion()
+            {
+                self.diagnostics.push(Diagnostic::untyped_sequence(
+                    statement.name.clone(),
+                    value.ty.display(),
+                    suggested.display(),
+                    Some(statement.name_span),
+                ));
+            }
             match value.ty {
                 Type::ConstFloat => Type::F64,
                 _ => value.ty.clone(),

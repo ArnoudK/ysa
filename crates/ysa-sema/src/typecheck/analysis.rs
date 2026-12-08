@@ -1,6 +1,6 @@
 use super::type_lowering::{
-    lower_type_expr_argument, lower_type_expr_argument_with_module, resolve_type_in_scope,
-    resolve_type_in_scope_with_module,
+    lower_type_expr_argument, lower_type_expr_argument_with_module,
+    lower_type_in_scope_with_module, resolve_type_in_scope, resolve_type_in_scope_with_module,
 };
 use super::{
     Analyzer, Arc, BinaryOp, Block, BodyAnalysisCtx, ConstAnalysisResult, ConstDecl, ConstHead,
@@ -8,7 +8,7 @@ use super::{
     ExprKind, ModuleId, ModuleKey, ModuleRegistry, ProcBodyAnalysisContext, ProcBodyResult,
     ProcDecl, ProcHead, ScopeStack, Span, StructTable, Type, Value, block_guarantees_exit, calls,
     current_module_key, integer_bit_width, proc_is_runtime_lowerable, syntax, syntax_expr_span,
-    types_compatible_with_value, wrap_expr_for_expected_type,
+    type_mismatch_guidance, types_compatible_with_value, wrap_expr_for_expected_type,
 };
 
 /// Public analyze proc body semantic operation.
@@ -135,8 +135,42 @@ pub(super) fn analyze_const_decl(
         runtime_lowerable: false,
         in_defer: false,
     };
+    let declared_type = item.ty.as_ref().map(|ty| {
+        lower_type_in_scope_with_module(
+            ty,
+            head.container_id,
+            heads,
+            decl_table,
+            &local_module,
+            module_registry,
+        )
+    });
     let mut value = analyzer.analyze_expr(&item.value, &expr_ctx, &env);
-    if value.const_value.is_none()
+    if let Some(declared_type) = &declared_type {
+        value = analyzer.contextualize_expr_type(value, declared_type);
+        if value.ty != Type::Unknown
+            && *declared_type != Type::Unknown
+            && !types_compatible_with_value(declared_type, &value.ty, value.const_value.as_ref())
+        {
+            let (expected, actual) = Type::display_mismatch(declared_type, &value.ty);
+            analyzer.diagnostics.push(Diagnostic::binding_type_mismatch(
+                head.name.to_string(),
+                expected,
+                actual,
+                type_mismatch_guidance(declared_type, &value.ty),
+                Some(value.span),
+            ));
+        }
+    } else if let Some(suggested) = value.ty.untyped_sequence_suggestion() {
+        analyzer.diagnostics.push(Diagnostic::untyped_sequence(
+            head.name.to_string(),
+            value.ty.display(),
+            suggested.display(),
+            Some(head.source_name.span),
+        ));
+    }
+    if declared_type.is_none()
+        && value.const_value.is_none()
         && let Some(mut ty) = lower_type_expr_argument(
             &item.value,
             head.container_id,
@@ -172,8 +206,9 @@ pub(super) fn analyze_const_decl(
             name: head.name.clone(),
             visibility: head.visibility,
             note: head.note.clone(),
-            ty: match value.ty {
-                Type::ConstFloat => Type::F64,
+            ty: match (declared_type, &value.ty) {
+                (Some(declared_type), _) if declared_type != Type::Unknown => declared_type,
+                (_, Type::ConstFloat) => Type::F64,
                 _ => value.ty.clone(),
             },
             value,

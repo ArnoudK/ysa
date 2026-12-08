@@ -111,11 +111,14 @@ where
     walk_block(visitor, &proc.body);
 }
 
-/// Visits a constant's value expression.
+/// Visits a constant's declared type, then its value expression.
 pub fn walk_const<'a, V>(visitor: &mut V, item: &'a syntax::ConstSyntax)
 where
     V: SyntaxVisitor<'a> + ?Sized,
 {
+    if let Some(ty) = &item.ty {
+        visitor.visit_type(ty);
+    }
     visitor.visit_expr(&item.value);
 }
 

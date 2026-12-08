@@ -1,10 +1,10 @@
 //! Name, member, pointer, field, index, and slice-range expression analysis.
 use super::expr::unknown_expr;
 use super::{
-    AggregateKind, Analyzer, Expr, ExprAnalysisCtx, ExprKind, ResolvedKind, ResolvedName,
-    ScopeStack, Type, Value, abi_kind_for_member, can_resolve_container_member, expr_is_place,
-    expr_place_is_mutable, integer_argument_valid, lookup_field_type, resolve_container_member,
-    resolve_current_module_member,
+    AggregateKind, Analyzer, Expr, ExprAnalysisCtx, ExprKind, FieldValueExpr, ResolvedKind,
+    ResolvedName, ScopeStack, Type, Value, abi_kind_for_member, can_resolve_container_member,
+    expr_is_place, expr_place_is_mutable, integer_argument_valid, lookup_field_type,
+    resolve_container_member, resolve_current_module_member,
 };
 use std::sync::Arc;
 use ysa_diagnostics::SliceRangeBound;
@@ -86,6 +86,32 @@ impl Analyzer {
                 )
             },
         );
+        let is_module_constant = resolved_to
+            .as_ref()
+            .is_some_and(|resolved| resolved.kind == ResolvedKind::Decl);
+        if is_module_constant
+            && let Some(value @ (Value::Array(_) | Value::Struct(_))) = &const_value
+        {
+            let Some(kind) = self.constant_literal_kind(value, &ty, name.span, ctx) else {
+                self.diagnostics.push(Diagnostic::compile_error(
+                    format!(
+                        "module constant `{}` of type `{}` cannot be read at runtime; only numbers, booleans, strings, and arrays or structs of them can",
+                        name.name,
+                        ty.display()
+                    ),
+                    Some(name.span),
+                ));
+                return unknown_expr(expr_id, name.span);
+            };
+            return Expr {
+                expr_id,
+                span: name.span,
+                kind,
+                ty,
+                const_value,
+                resolved_to,
+            };
+        }
         Expr {
             expr_id,
             span: name.span,
@@ -94,6 +120,68 @@ impl Analyzer {
             const_value,
             resolved_to,
         }
+    }
+
+    /// Rebuilds a module constant's array or struct value as a literal. A
+    /// module constant has no runtime storage, so each runtime use reads a copy
+    /// of its value. Returns `None` for a value with no literal form.
+    fn constant_literal_kind(
+        &mut self,
+        value: &Value,
+        ty: &Type,
+        span: Span,
+        ctx: &ExprAnalysisCtx<'_>,
+    ) -> Option<ExprKind> {
+        match (value, ty) {
+            (Value::Int(value), _) => Some(ExprKind::Int(*value)),
+            (Value::Float(bits), _) => Some(ExprKind::Float(*bits)),
+            (Value::Bool(value), _) => Some(ExprKind::Bool(*value)),
+            (Value::String(value), _) => Some(ExprKind::String(value.clone())),
+            (Value::Array(values), Type::FixedArray { element, .. }) => {
+                let elements = values
+                    .iter()
+                    .map(|value| self.constant_literal(value, element, span, ctx))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(ExprKind::ArrayValueLiteral(elements))
+            }
+            (Value::Struct(fields), Type::Aggregate(_)) => {
+                let fields = fields
+                    .iter()
+                    .map(|(field, value)| {
+                        let field_ty =
+                            lookup_field_type(ty, field, span, ctx.struct_table, &mut Vec::new());
+                        Some(FieldValueExpr {
+                            name: field.clone(),
+                            definition_span: span,
+                            value: self.constant_literal(value, &field_ty, span, ctx)?,
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(ExprKind::StructValueLiteral(fields))
+            }
+            _ => None,
+        }
+    }
+
+    fn constant_literal(
+        &mut self,
+        value: &Value,
+        ty: &Type,
+        span: Span,
+        ctx: &ExprAnalysisCtx<'_>,
+    ) -> Option<Expr> {
+        if *ty == Type::Unknown {
+            return None;
+        }
+        let kind = self.constant_literal_kind(value, ty, span, ctx)?;
+        Some(Expr {
+            expr_id: self.alloc_expr_id(),
+            span,
+            kind,
+            ty: ty.clone(),
+            const_value: Some(value.clone()),
+            resolved_to: None,
+        })
     }
 
     pub(super) fn analyze_inferred_member_expr(

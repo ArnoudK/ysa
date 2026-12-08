@@ -20,6 +20,10 @@ pub(super) fn instantiate_const_syntax(
         name: item.name.clone(),
         name_span: item.name_span,
         note: item.note.clone(),
+        ty: item
+            .ty
+            .as_ref()
+            .map(|ty| instantiate_type_syntax(ty, frame)),
         value: instantiate_expr_syntax(&item.value, frame),
     }
 }

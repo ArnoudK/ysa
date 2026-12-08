@@ -35,23 +35,7 @@ impl Parser<'_> {
             return self.parse_test().map(ItemSyntax::Test);
         }
         if matches!(self.current_kind(), TokenKind::Builtin) {
-            if public_span.is_some() {
-                self.error_here("`pub` can only export a named declaration");
-                return None;
-            }
-            let expr = self.parse_expr();
-            let directive = matches!(
-                &expr,
-                ExprSyntax::Call(callee, _, _)
-                    if matches!(callee.as_ref(), ExprSyntax::Builtin(builtin) if builtin.kind.is_directive())
-            );
-            if !directive && !matches!(expr, ExprSyntax::Invalid(_)) {
-                self.diagnostics.push(Diagnostic::parse_error(
-                    "only `@export`, `@globalAsm`, and `@link` calls can appear at the top level of a module",
-                    Some(crate::syntax_expr_span(&expr)),
-                ));
-            }
-            return Some(ItemSyntax::Directive(DirectiveSyntax { expr }));
+            return self.parse_directive_item(public_span);
         }
         if self.at(&TokenKind::Comptime) {
             self.error_here(
@@ -60,6 +44,11 @@ impl Parser<'_> {
             return None;
         }
         let (name, name_span) = self.expect_ident_with_span("expected item name")?;
+        if self.at(&TokenKind::Colon) {
+            return self
+                .parse_typed_const(name, name_span)
+                .map(|item| with_visibility(ItemSyntax::Const(item), public_span));
+        }
         self.expect(TokenKind::DoubleColon, "expected `::` after item name");
         let comptime = if self.at(&TokenKind::Comptime) {
             self.bump();
@@ -120,6 +109,27 @@ impl Parser<'_> {
         Some(with_visibility(item, public_span))
     }
 
+    /// Parses a top-level builtin call, which must be a directive.
+    fn parse_directive_item(&mut self, public_span: Option<Span>) -> Option<ItemSyntax> {
+        if public_span.is_some() {
+            self.error_here("`pub` can only export a named declaration");
+            return None;
+        }
+        let expr = self.parse_expr();
+        let directive = matches!(
+            &expr,
+            ExprSyntax::Call(callee, _, _)
+                if matches!(callee.as_ref(), ExprSyntax::Builtin(builtin) if builtin.kind.is_directive())
+        );
+        if !directive && !matches!(expr, ExprSyntax::Invalid(_)) {
+            self.diagnostics.push(Diagnostic::parse_error(
+                "only `@export`, `@globalAsm`, and `@link` calls can appear at the top level of a module",
+                Some(crate::syntax_expr_span(&expr)),
+            ));
+        }
+        Some(ItemSyntax::Directive(DirectiveSyntax { expr }))
+    }
+
     pub(crate) fn parse_test(&mut self) -> Option<TestSyntax> {
         let start = self.current_span().start;
         self.bump();
@@ -145,8 +155,34 @@ impl Parser<'_> {
             name,
             name_span,
             note: None,
+            ty: None,
             value,
         }
+    }
+
+    /// Parses `name : T : value` after the name. Module declarations are never
+    /// reassignable, so `name : T = value` is a located error.
+    fn parse_typed_const(&mut self, name: String, name_span: Span) -> Option<ConstSyntax> {
+        self.bump();
+        let ty = self.parse_type();
+        if self.at(&TokenKind::Equal) {
+            self.error_here(&format!(
+                "module declarations cannot be reassigned; write `{name} : T : value` for a typed constant"
+            ));
+            return None;
+        }
+        self.expect(
+            TokenKind::Colon,
+            "expected `:` before the value of a typed constant",
+        );
+        let value = self.parse_expr();
+        Some(ConstSyntax {
+            name,
+            name_span,
+            note: None,
+            ty: Some(ty),
+            value,
+        })
     }
 
     pub(crate) fn parse_struct(&mut self, name: String, name_span: Span) -> StructSyntax {

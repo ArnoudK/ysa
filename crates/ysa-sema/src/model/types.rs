@@ -424,6 +424,24 @@ impl AggregateType {
 }
 
 impl Type {
+    /// For a fixed array whose innermost elements are untyped numbers, returns
+    /// the same shape with `i64` or `f64` elements; otherwise `None`.
+    #[must_use]
+    pub fn untyped_sequence_suggestion(&self) -> Option<Type> {
+        let Self::FixedArray { element, len } = self else {
+            return None;
+        };
+        let element = match element.as_ref() {
+            Self::ConstInt => Self::I64,
+            Self::ConstFloat => Self::F64,
+            nested => nested.untyped_sequence_suggestion()?,
+        };
+        Some(Self::FixedArray {
+            element: Arc::new(element),
+            len: *len,
+        })
+    }
+
     /// Returns whether values of this type exist only during compile-time evaluation.
     #[must_use]
     pub fn is_compile_time_only(&self) -> bool {

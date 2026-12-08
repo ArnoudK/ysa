@@ -361,6 +361,13 @@ impl DiagnosticKind {
                 "generated anonymous structs currently only support nested `proc` and `const` items".to_string()
             }
             Self::NotCallable { actual } => format!("cannot call a value of type `{actual}`"),
+            Self::UntypedSequence {
+                name,
+                actual,
+                suggested,
+            } => format!(
+                "`{name}` holds untyped numbers (`{actual}`), which have no runtime type; declare its type, as in `{name} : {suggested} : ...`"
+            ),
             Self::UnknownBuiltin { name, hint } => match hint {
                 Some(hint) => format!("unknown builtin `@{name}`; {hint}"),
                 None => format!("unknown builtin `@{name}`"),

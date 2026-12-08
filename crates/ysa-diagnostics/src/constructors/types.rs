@@ -33,9 +33,28 @@ impl Diagnostic {
         )
     }
 
-    /// Creates a structured diagnostic for binding type mismatch.
+    /// Creates a structured diagnostic for a sequence of untyped numbers that
+    /// needs a declared type.
     #[must_use]
-    /// Creates a structured diagnostic for binding type mismatch.
+    pub fn untyped_sequence(
+        name: impl Into<String>,
+        actual: impl Into<String>,
+        suggested: impl Into<String>,
+        span: Option<Span>,
+    ) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::UntypedSequence {
+                name: name.into(),
+                actual: actual.into(),
+                suggested: suggested.into(),
+            },
+            span,
+        )
+    }
+
+    /// Creates a structured diagnostic for a binding whose value has the wrong type.
+    #[must_use]
     pub fn binding_type_mismatch(
         binding: impl Into<String>,
         expected: impl Into<String>,

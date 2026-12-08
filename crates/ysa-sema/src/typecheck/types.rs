@@ -505,6 +505,7 @@ pub(super) fn representation_compatible(expected: &Type, actual: &Type) -> bool 
 
 fn constant_element_compatible(expected: &Type, actual: &Type, value: &Value) -> bool {
     representation_compatible(expected, actual)
+        || fixed_array_compatibility(expected, actual, Some(value)) == Some(true)
         || match (actual, value) {
             (Type::ConstInt, Value::Int(value)) => can_coerce_const_int(*value, expected),
             (Type::ConstFloat, Value::Float(value)) => can_coerce_const_float(*value, expected),

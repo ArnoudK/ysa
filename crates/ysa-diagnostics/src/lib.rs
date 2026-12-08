@@ -420,6 +420,15 @@ pub enum DiagnosticKind {
     ComptimeEqualityTypeMismatch,
     /// Reports anonymous struct nested item unsupported.
     AnonymousStructNestedItemUnsupported,
+    /// Reports a binding or constant whose sequence holds only untyped numbers.
+    UntypedSequence {
+        /// Name of the binding or constant.
+        name: String,
+        /// Display form of the inferred untyped type.
+        actual: String,
+        /// Display form of a concrete type the author can declare.
+        suggested: String,
+    },
     /// Reports a call whose callee is a value that cannot be called.
     NotCallable {
         /// Display form of the callee's type.

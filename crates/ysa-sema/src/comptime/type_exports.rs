@@ -26,6 +26,7 @@ pub(super) fn module_alias_const_syntax(
         name: name.to_string(),
         name_span: call.call_span,
         note: None,
+        ty: None,
         value: syntax::ExprSyntax::Call(
             Box::new(syntax::ExprSyntax::Builtin(syntax::BuiltinExprSyntax {
                 name: "import".to_string(),

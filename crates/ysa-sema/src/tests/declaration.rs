@@ -186,3 +186,49 @@ fn classifies_proc_parameter_modes_explicitly() {
     assert_eq!(proc.params[2].mode, ParamMode::Comptime);
     assert!(proc.comptime);
 }
+
+#[test]
+fn typed_module_constants_check_their_value_and_untyped_arrays_need_a_type() {
+    let source = r"
+Point :: struct { x: i32, y: i32 }
+TABLE : [3]u32 : [1, 2, 3]
+GRID : [2][2]u8 : [[1, 2], [3, 4]]
+ORIGIN : Point : Point.{x: 1, y: 2}
+SMALL : u8 : 300
+LOOSE :: [1, 2, 3]
+main :: proc() u32 {
+    local :: [1.5, 2.5]
+    typed : [2]f32 : [1.5, 2.5]
+    index : u64 = 1
+    return TABLE[index] + @intCast(u32, GRID[index][index])
+}
+";
+    let analyzed = analyze(&parse(source).module);
+    let found: Vec<_> = analyzed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let text = diagnostic
+                .span
+                .map_or("", |span| &source[span.start..span.end]);
+            (diagnostic.message.as_str(), text)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "Binding `SMALL` expects `u8`. Found `untyped int` instead.",
+                "300"
+            ),
+            (
+                "`LOOSE` holds untyped numbers (`[3]untyped int`), which have no runtime type; declare its type, as in `LOOSE : [3]i64 : ...`",
+                "LOOSE"
+            ),
+            (
+                "`local` holds untyped numbers (`[2]untyped float`), which have no runtime type; declare its type, as in `local : [2]f64 : ...`",
+                "local"
+            ),
+        ]
+    );
+}

@@ -126,3 +126,27 @@ fn a_named_array_length_reports_one_error_that_names_the_rule() {
     );
     assert_eq!(statements.len(), 2, "{statements:?}");
 }
+
+#[test]
+fn module_constants_take_an_optional_type_and_are_never_reassignable() {
+    let parsed = parse("pub MASK : u8 : 0xF0\nNAME : i32 = 1\nnext :: 2\n");
+    let [ItemSyntax::Public { item, .. }, ItemSyntax::Const(next)] = parsed.module.items.as_slice()
+    else {
+        panic!("unexpected items: {:?}", parsed.module.items);
+    };
+    let ItemSyntax::Const(mask) = item.as_ref() else {
+        panic!("expected a public constant");
+    };
+    assert!(mask.ty.is_some());
+    assert_eq!(next.name, "next");
+    assert!(next.ty.is_none());
+    let messages: Vec<_> = parsed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        ["module declarations cannot be reassigned; write `NAME : T : value` for a typed constant"]
+    );
+}

@@ -321,6 +321,8 @@ pub struct ConstSyntax {
     pub name_span: Span,
     /// The `note` component of this syntax node.
     pub note: Option<Note>,
+    /// The declared type of `name : T : value`; `None` for `name :: value`.
+    pub ty: Option<TypeSyntax>,
     /// The `value` component of this syntax node.
     pub value: ExprSyntax,
 }
