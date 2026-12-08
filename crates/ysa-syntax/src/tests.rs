@@ -1573,7 +1573,7 @@ fn malformed_tokens_produce_located_diagnostics() {
         ("main :: proc() { value :: 1 # 2 }", "invalid character `#`"),
         (
             "main :: proc() { value :: 999999999999999999999999999999999999999 }",
-            "invalid integer literal",
+            "the largest integer literal",
         ),
         (
             "main :: proc() { value :: \"unterminated }",

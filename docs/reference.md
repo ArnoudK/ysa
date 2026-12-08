@@ -173,6 +173,16 @@ the first missing capability at the assignment target.
 
 ## Integers and arithmetic
 
+An integer literal is decimal (`255`), hexadecimal (`0xFF`), octal (`0o377`),
+or binary (`0b1111_1111`). Prefixes are lowercase; hexadecimal digits may be
+either case. `_` may separate two digits anywhere after the prefix, as in
+`1_000_000` or `0xFF_80_00`. A float literal is decimal digits, `.`, and
+decimal digits, with the same separators. A literal runs over every following
+letter, digit, and `_`, so `12abc` or `0x1G` is one located error rather than
+a number followed by a name. The largest integer literal is
+`9223372036854775807`; larger `u64` values are built with bitwise operators.
+The formatter keeps each literal as written.
+
 Integer types have the exact width and signedness in their name. `usize` and
 `isize` are pointer-sized integers; every native target gives them 64-bit
 storage. Integer conversions that can change value require an explicit cast.

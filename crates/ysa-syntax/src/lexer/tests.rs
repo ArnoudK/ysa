@@ -101,3 +101,55 @@ fn comments_strings_and_numeric_ranges_keep_utf8_and_token_boundaries() {
         assert!(text.get(token.span.start..token.span.end).is_some());
     }
 }
+
+#[test]
+fn integer_literals_accept_base_prefixes_and_digit_separators() {
+    let text = "0xFF 0o17 0b1010 1_000_000 0xDEAD_beef 1_0.2_5";
+    let result = Lexer::new(text).lex();
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let kinds: Vec<_> = result.tokens.iter().map(|token| &token.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            &TokenKind::Int(255),
+            &TokenKind::Int(15),
+            &TokenKind::Int(10),
+            &TokenKind::Int(1_000_000),
+            &TokenKind::Int(0xDEAD_BEEF),
+            &TokenKind::Float(10.25_f64.to_bits()),
+            &TokenKind::Eof,
+        ]
+    );
+}
+
+#[test]
+fn malformed_numeric_literals_are_one_located_error_each() {
+    let cases = [
+        ("0x", "needs at least one hexadecimal digit"),
+        ("0b102", "`2` is not a binary digit"),
+        ("12abc", "`a` is not a decimal digit"),
+        ("1__0", "must sit between two digits"),
+        ("100_", "must sit between two digits"),
+        ("0x_1", "must sit between two digits"),
+        ("0XFF", "write `0x`"),
+        ("0x1.5", "must be decimal"),
+        ("9223372036854775808", "the largest integer literal"),
+    ];
+    for (text, message) in cases {
+        let result = Lexer::new(text).lex();
+        assert_eq!(
+            result.diagnostics.len(),
+            1,
+            "{text}: {:?}",
+            result.diagnostics
+        );
+        let diagnostic = &result.diagnostics[0];
+        assert!(
+            diagnostic.message.contains(message),
+            "{text}: {}",
+            diagnostic.message
+        );
+        assert_eq!(diagnostic.span, Some(Span::new(0, text.len())), "{text}");
+        assert_eq!(result.tokens[0].kind, TokenKind::Invalid, "{text}");
+    }
+}

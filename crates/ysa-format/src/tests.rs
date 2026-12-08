@@ -450,26 +450,24 @@ fn semicolons_inside_strings_are_not_comments() {
 }
 
 #[test]
-fn float_formatting_preserves_the_float_type_and_exact_value() {
+fn numeric_literals_keep_the_spelling_they_were_written_with() {
     for literal in [
-        "1.0",
-        "0.0",
+        "0xFF_80_00",
+        "0b1010_0101",
+        "0o755",
+        "1_000_000",
+        "007",
         "12345.125",
-        "1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0",
+        "1_000.000_1",
         "0.000000000000000000000000000000000000000000000000000001",
     ] {
-        let formatted = format_source(&format!("value :: {literal}\n")).required();
-        let parsed = ysa_syntax::parse(&formatted);
-        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        let ysa_syntax::ItemSyntax::Const(item) = &parsed.module.items[0] else {
-            panic!("expected const");
-        };
-        let ysa_syntax::ExprSyntax::Float(bits, _) = item.value else {
-            panic!("float changed type: {formatted}");
-        };
-        assert_eq!(bits, literal.parse::<f64>().required().to_bits());
-        assert_eq!(format_source(&formatted).required(), formatted);
+        let source = format!("value :: {literal}\n");
+        assert_eq!(format_source(&source).required(), source);
     }
+    let source = "pick :: proc(value: u8) u8 {\n    match value {\n        0x00 ..< 0x20 => { return 0 }\n        0b1 => { return 1 }\n        _ => { return 2 }\n    }\n}\n";
+    let formatted = format_source(source).required();
+    assert!(formatted.contains("0x00..<0x20 =>"), "{formatted}");
+    assert!(formatted.contains("0b1 =>"), "{formatted}");
 }
 
 #[test]

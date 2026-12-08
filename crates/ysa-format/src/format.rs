@@ -650,20 +650,20 @@ impl Printer<'_> {
         self.format_short_block(block, indent + 4, indent);
     }
 
+    /// Writes a numeric literal as its author spelled it, so the base and
+    /// digit separators survive formatting.
+    fn push_literal(&mut self, span: Span) {
+        self.out.push_str(&self.source[span.start..span.end]);
+    }
+
     fn format_match_pattern(&mut self, pattern: &MatchPatternSyntax) {
         match pattern {
             MatchPatternSyntax::Wildcard(_) => self.out.push('_'),
             MatchPatternSyntax::Binding(name, _) => self.out.push_str(name),
-            MatchPatternSyntax::Int(value, _) => self.out.push_str(&value.to_string()),
-            MatchPatternSyntax::IntRange {
-                start,
-                end,
-                inclusive,
-                ..
-            } => {
-                self.out.push_str(&start.to_string());
-                self.out.push_str(if *inclusive { "..=" } else { "..<" });
-                self.out.push_str(&end.to_string());
+            MatchPatternSyntax::Int(_, span) => self.push_literal(*span),
+            MatchPatternSyntax::IntRange { span, .. } => {
+                let text = &self.source[span.start..span.end];
+                self.out.extend(text.split_whitespace());
             }
             MatchPatternSyntax::Bool(value, _) => {
                 self.out.push_str(if *value { "true" } else { "false" });
@@ -750,14 +750,7 @@ impl Printer<'_> {
             ExprSyntax::Invalid(_) => {
                 unreachable!("formatter validates source expressions before rendering")
             }
-            ExprSyntax::Int(value, _) => self.out.push_str(&value.to_string()),
-            ExprSyntax::Float(bits, _) => {
-                let literal = f64::from_bits(*bits).to_string();
-                self.out.push_str(&literal);
-                if !literal.contains('.') {
-                    self.out.push_str(".0");
-                }
-            }
+            ExprSyntax::Int(_, span) | ExprSyntax::Float(_, span) => self.push_literal(*span),
             ExprSyntax::Bool(value, _) => self.out.push_str(if *value { "true" } else { "false" }),
             ExprSyntax::String(value, _) => self.format_string_literal(value),
             ExprSyntax::ArrayValue(values, _) => {
