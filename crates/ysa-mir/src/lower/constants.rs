@@ -13,7 +13,17 @@ pub(super) fn expr_can_lower_to_operand(expr: &Expr) -> bool {
         | ExprKind::String(_)
         | ExprKind::Name(_)
         | ExprKind::InferredMember(_) => true,
-        ExprKind::Deref(base) | ExprKind::Field(base, _) => expr_can_lower_to_operand(base),
+        ExprKind::Deref(base) | ExprKind::Field(base, _) => expr_is_named_place(base),
+        _ => false,
+    }
+}
+
+/// Whether `expr` names storage through a local: a name, or a field or
+/// dereference of one. A projection of a literal or call is a value instead.
+fn expr_is_named_place(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Name(_) => true,
+        ExprKind::Deref(base) | ExprKind::Field(base, _) => expr_is_named_place(base),
         _ => false,
     }
 }
