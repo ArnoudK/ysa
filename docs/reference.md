@@ -283,6 +283,12 @@ must be able to number every variant; each rule is a located declaration error.
 A tag without a representation leaves its layout to the compiler and cannot
 cross the C ABI.
 
+`@tagRepr(T)` is the integer type a represented tag `T` is stored as, so
+`@tagRepr(Style)` is `u32`. It is a compile-time type: it can name a type
+(`Code :: @tagRepr(Style)`) or be compared in compile-time code, as a type
+factory that requires `tag(u32)` does with
+`@assert(@tagRepr(Action) == u32, "...")`. Any other `T` is a located error.
+
 ## Unions
 
 An untagged union declares overlapping scalar members:
@@ -751,7 +757,8 @@ Array literals in compile-time procedures can initialize plain read-only slices 
 The interpreter owns these sequence values. This rule does not create runtime pointers or extend runtime array lifetimes.
 
 Primitive type names are type values in expressions, including compile-time
-collections such as `types : []type = [i32, bool]`.
+collections such as `types : []type = [i32, bool]`. Compile-time code compares
+types with `==` and `!=`, which are true when both name the same type.
 Local struct types created in different loop iterations have distinct identities.
 Methods and constants in a generated struct capture factory locals when its
 struct expression is evaluated. Captured integers retain their declared types

@@ -1,0 +1,18 @@
+; `@tagRepr` names the integer a represented tag is stored as, and compile-time
+; code can compare it with `==` to require one.
+Wide :: tag(u16) { first, second }
+Code :: @tagRepr(Wide)
+
+Codes :: comptime proc(Action: type) type {
+    @assert(@tagRepr(Action) == u16, "Action must be a tag(u16)")
+    return struct { last: Action }
+}
+
+pub main :: proc() i32 {
+    code : Code = 65000
+    codes : Codes(Wide) = Codes(Wide).{last: Wide.second}
+    match codes.last {
+        .first => { return 0 }
+        .second => { return @intCast(i32, code / 1000) }
+    }
+}

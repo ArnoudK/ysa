@@ -1,0 +1,7 @@
+; `@tagRepr` accepts only a tag that declares its representation.
+Plain :: tag { first, second }
+Code :: @tagRepr(Plain)
+
+pub main :: proc() i32 {
+    return 0
+}

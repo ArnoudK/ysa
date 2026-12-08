@@ -92,6 +92,9 @@ pub(crate) fn evaluate_builtin_call(
         ExprKind::Builtin(BuiltinKind::Closure) => {
             evaluate_closure_builtin(callee.span, args, diagnostics)
         }
+        ExprKind::Builtin(BuiltinKind::TagRepr) => {
+            evaluate_tag_repr_builtin(callee.span, args, ctx, diagnostics)
+        }
         ExprKind::Builtin(BuiltinKind::OffsetOf) => {
             evaluate_offset_of_builtin(callee.span, args, ctx, diagnostics)
         }

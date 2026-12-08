@@ -62,6 +62,7 @@ impl ComptimeVm<'_, '_> {
         match builtin {
             "intCast" | "truncate" => self.eval_integer_cast(builtin, args, span, frame, effects),
             "splat" => self.eval_splat(args, span, frame, effects),
+            "tagRepr" => self.eval_tag_repr(args, span, frame, effects),
             "compileError" => {
                 let message =
                     self.eval_string_argument("@compileError", args, span, frame, effects)?;
@@ -124,6 +125,47 @@ impl ComptimeVm<'_, '_> {
             _ => {
                 self.diagnostics
                     .push(Diagnostic::unknown_comptime_builtin(builtin, Some(span)));
+                Err(VmExit::Abort)
+            }
+        }
+    }
+
+    fn eval_tag_repr(
+        &mut self,
+        args: &[ComptimeExprIr],
+        span: Span,
+        frame: &mut ComptimeFrame,
+        effects: &mut Vec<VmEffect>,
+    ) -> VmResult<ComptimeValue> {
+        let [arg] = args else {
+            self.diagnostics
+                .push(Diagnostic::builtin_argument_count_mismatch(
+                    "@tagRepr",
+                    "exactly one type argument",
+                    Some(span),
+                ));
+            return Err(VmExit::Abort);
+        };
+        let ComptimeValue::Type(ty) = self.eval_expr(arg, frame, effects)? else {
+            self.diagnostics
+                .push(Diagnostic::builtin_argument_expectation_mismatch(
+                    "@tagRepr",
+                    "a type as its only argument",
+                    Some(span),
+                ));
+            return Err(VmExit::Abort);
+        };
+        let kind = match &ty {
+            Type::Aggregate(aggregate) => Some(self.aggregate_definition(aggregate, frame)?.kind),
+            _ => None,
+        };
+        match crate::model::decl::tag_repr_type(&ty, kind) {
+            Ok(repr) => Ok(ComptimeValue::Type(repr)),
+            Err(message) => {
+                self.diagnostics.push(
+                    Diagnostic::invalid_builtin_use("tagRepr", message, Some(span))
+                        .with_source_path(frame.scope_module.display()),
+                );
                 Err(VmExit::Abort)
             }
         }

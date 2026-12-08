@@ -177,6 +177,49 @@ pub(crate) fn evaluate_layout_builtin(
     (Type::USize, Some(Value::Int(value)), None)
 }
 
+/// Evaluates `@tagRepr(T)` into the integer type a represented tag is stored as.
+pub(crate) fn evaluate_tag_repr_builtin(
+    callee_span: Span,
+    args: &[Expr],
+    ctx: &ExprAnalysisCtx<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let [arg] = args else {
+        diagnostics.push(Diagnostic::builtin_argument_count_mismatch(
+            "@tagRepr",
+            "exactly one type argument",
+            Some(callee_span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    let Some(Value::Type(ty)) = arg.const_value.as_ref() else {
+        diagnostics.push(Diagnostic::builtin_argument_expectation_mismatch(
+            "@tagRepr",
+            "a type as its only argument",
+            Some(arg.span),
+        ));
+        return (Type::Unknown, None, None);
+    };
+    let kind = match ty {
+        Type::Aggregate(aggregate) => ctx
+            .struct_table
+            .get_aggregate(aggregate)
+            .map(|info| info.kind),
+        _ => None,
+    };
+    match crate::model::decl::tag_repr_type(ty, kind) {
+        Ok(repr) => (Type::Type, Some(Value::Type(repr)), None),
+        Err(message) => {
+            diagnostics.push(Diagnostic::invalid_builtin_use(
+                "tagRepr",
+                message,
+                Some(arg.span),
+            ));
+            (Type::Unknown, None, None)
+        }
+    }
+}
+
 /// Evaluates `@offsetOf(T, "field")` into a `usize` compile-time constant.
 pub(crate) fn evaluate_offset_of_builtin(
     callee_span: Span,

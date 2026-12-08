@@ -162,6 +162,7 @@ impl ComptimeVm<'_, '_> {
     ) -> VmResult<ComptimeValue> {
         let result = match (lhs, rhs) {
             (ComptimeValue::Bool(lhs), ComptimeValue::Bool(rhs)) => Some(lhs == rhs),
+            (ComptimeValue::Type(lhs), ComptimeValue::Type(rhs)) => Some(lhs == rhs),
             (ComptimeValue::String(lhs), ComptimeValue::String(rhs))
             | (ComptimeValue::Enum(lhs), ComptimeValue::Enum(rhs)) => Some(lhs == rhs),
             _ => match (comptime_tag_name(lhs), comptime_tag_name(rhs)) {

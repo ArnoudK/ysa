@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "/e2e/cases/error/tag_repr_unrepresented.ysa:3:18: error: invalid use of `@tagRepr`: `Plain` is not a tag that declares its representation",
+]

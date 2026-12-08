@@ -890,6 +890,8 @@ pub enum BuiltinKind {
     Asm,
     /// Returns the byte alignment of a fully laid-out type at compile time.
     AlignOf,
+    /// Returns the integer type a represented tag is stored as.
+    TagRepr,
     /// Constructs a dynamic protocol type or erases an object pointer to that type.
     Protocol,
     /// Represents system library syntax.
@@ -963,6 +965,7 @@ impl BuiltinKind {
             | Self::SizeOf
             | Self::TypeTrace
             | Self::AlignOf
+            | Self::TagRepr
             | Self::OffsetOf
             | Self::Atomic => index == 0,
             _ => false,
@@ -978,7 +981,7 @@ impl BuiltinKind {
 
     /// Every builtin that source code may name. The `__type_*` kinds are
     /// created by semantic analysis only.
-    pub const SOURCE: [Self; 52] = [
+    pub const SOURCE: [Self; 53] = [
         Self::WithGc,
         Self::CreateGc,
         Self::GcSpawn,
@@ -1007,6 +1010,7 @@ impl BuiltinKind {
         Self::GlobalAsm,
         Self::Asm,
         Self::AlignOf,
+        Self::TagRepr,
         Self::Protocol,
         Self::SystemLibrary,
         Self::JsModule,
@@ -1072,6 +1076,7 @@ impl BuiltinKind {
             Self::GlobalAsm => "globalAsm",
             Self::Asm => "asm",
             Self::AlignOf => "alignOf",
+            Self::TagRepr => "tagRepr",
             Self::Protocol => "protocol",
             Self::SystemLibrary => "systemLibrary",
             Self::JsModule => "jsModule",

@@ -114,6 +114,21 @@ impl AggregateKind {
     }
 }
 
+/// The type `@tagRepr(ty)` names: the integer a tag that declares its
+/// representation is stored as. `kind` is the declaration kind of `ty` when it
+/// is an aggregate.
+pub(crate) fn tag_repr_type(ty: &Type, kind: Option<AggregateKind>) -> Result<Type, String> {
+    match kind {
+        Some(AggregateKind::Tag(Some(repr))) if repr != UnsignedRepr::Invalid => {
+            Ok(repr.storage_type())
+        }
+        _ => Err(format!(
+            "`{}` is not a tag that declares its representation, as in `tag(u32) {{ ... }}`",
+            ty.display()
+        )),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Unsigned storage representation of a flags declaration or of a tag that
 /// declares one.

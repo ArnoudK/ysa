@@ -258,7 +258,7 @@ impl ComptimeVm<'_, '_> {
         Ok(ComptimeValue::Variant { tag, name, payload })
     }
 
-    fn aggregate_definition(
+    pub(super) fn aggregate_definition(
         &mut self,
         aggregate: &AggregateType,
         frame: &ComptimeFrame,
