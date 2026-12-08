@@ -26,7 +26,7 @@ main :: proc() u8 {
         false => {}
         true => { return 13 }
     }
-    client.shutdown(io, std.net.Shutdown.write{}) catch |_| { return 14 }
+    client.shutdown(io, std.net.Shutdown.write) catch |_| { return 14 }
     eof :: server.read(io, buffer) catch |_| { return 15 }
     match eof == 0 {
         true => {}

@@ -25,7 +25,7 @@ worker :: proc(raw: ^mut u8) ^mut u8 {
     bytes_array : mut [1]u8 = @splat([1]u8, 0)
     bytes :: @sliceFromPtr(@ptrCast([*]mut u8, ^bytes_array[0]), 1)
     bytes[0] = 7
-    socket := net.socket(net.SocketKind.datagram{}) catch |_| {
+    socket := net.socket(net.SocketKind.datagram) catch |_| {
         @assert(false, "worker socket failed")
         return raw
     }
@@ -44,7 +44,7 @@ main :: proc() i32 {
     gc :: @createGC()
     live :: gc.allocator().alloc(i32, 128) catch |_| { return 1 }
     live[64] = 42
-    socket := net.socket(net.SocketKind.datagram{}) catch |_| {
+    socket := net.socket(net.SocketKind.datagram) catch |_| {
         return 1
     }
     net.bind(socket, net.Endpoint.{
