@@ -469,8 +469,8 @@ impl<'syntax> syntax::syntax_visit::SyntaxVisitor<'syntax> for BlockTypeReferenc
                     syntax::syntax_visit::walk_block(self, &arm.block);
                 }
             }
-            syntax::StmtSyntax::Give(expr) => {
-                if let Some(reference) = resolve_type_reference_in_expr(expr, self.lookup) {
+            syntax::StmtSyntax::Give { value, .. } => {
+                if let Some(reference) = resolve_type_reference_in_expr(value, self.lookup) {
                     self.refs.push(reference);
                 }
             }

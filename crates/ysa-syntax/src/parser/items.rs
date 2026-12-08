@@ -119,14 +119,11 @@ impl Parser<'_> {
         let name_span = self.current_span();
         let display_name = self.current_string();
         self.bump();
-        let body_start = self.current_span().start;
         let body = self.parse_block();
-        let end = self.tokens[self.index.saturating_sub(1)].span.end;
         Some(TestSyntax {
             display_name,
             name_span,
-            span: Span::new(start, end),
-            body_span: Span::new(body_start, end),
+            span: Span::new(start, body.span.end),
             body,
         })
     }
@@ -388,9 +385,7 @@ impl Parser<'_> {
         comptime: bool,
     ) -> ProcSyntax {
         let mut proc = self.parse_proc_signature(name, name_span, comptime);
-        let body_start = self.current_span().start;
         proc.body = self.parse_block();
-        proc.body_span = Some(Span::new(body_start, self.previous_span_end()));
         proc
     }
 
@@ -460,9 +455,9 @@ impl Parser<'_> {
             params,
             params_trailing_comma,
             return_type,
-            body_span: None,
             body: BlockSyntax {
                 statements: Vec::new(),
+                span: Span::new(self.previous_span_end(), self.previous_span_end()),
             },
         }
     }

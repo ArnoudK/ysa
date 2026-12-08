@@ -82,7 +82,9 @@ fn lower_comptime_stmt(statement: &syntax::StmtSyntax) -> Option<ComptimeStmtIr>
             error_only: *error_only,
             block: lower_comptime_body(block)?,
         }),
-        syntax::StmtSyntax::Give(expr) => Some(ComptimeStmtIr::Give(lower_comptime_expr(expr)?)),
+        syntax::StmtSyntax::Give { value, .. } => {
+            Some(ComptimeStmtIr::Give(lower_comptime_expr(value)?))
+        }
         syntax::StmtSyntax::For(statement) => Some(ComptimeStmtIr::Loop(Box::new(
             lower_comptime_for(statement)?,
         ))),

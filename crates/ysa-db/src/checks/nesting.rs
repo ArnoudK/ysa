@@ -99,7 +99,7 @@ impl<'syntax> SyntaxVisitor<'syntax> for NestingVisitor<'_> {
             StmtSyntax::Asm(_)
             | StmtSyntax::Binding(_)
             | StmtSyntax::Assign(_)
-            | StmtSyntax::Give(_)
+            | StmtSyntax::Give { .. }
             | StmtSyntax::Return { .. }
             | StmtSyntax::Discard { .. }
             | StmtSyntax::Expr(_)

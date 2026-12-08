@@ -14,6 +14,7 @@ impl Parser<'_> {
         if !self.enter_nesting() {
             return BlockSyntax {
                 statements: Vec::new(),
+                span: self.current_span(),
             };
         }
         let result = self.parse_block_inner();
@@ -22,6 +23,7 @@ impl Parser<'_> {
     }
 
     fn parse_block_inner(&mut self) -> BlockSyntax {
+        let start = self.current_span().start;
         self.expect(TokenKind::LBrace, "expected `{` to start block");
         self.skip_newlines();
 
@@ -39,7 +41,10 @@ impl Parser<'_> {
         }
 
         self.expect(TokenKind::RBrace, "expected `}` to end block");
-        BlockSyntax { statements }
+        BlockSyntax {
+            statements,
+            span: Span::new(start, self.previous_span_end()),
+        }
     }
 
     pub(crate) fn parse_statement(&mut self) -> Option<StmtSyntax> {
@@ -73,8 +78,12 @@ impl Parser<'_> {
                 Some(StmtSyntax::Continue { label, span })
             }
             TokenKind::Give => {
+                let span = self.current_span();
                 self.bump();
-                Some(StmtSyntax::Give(self.parse_expr()))
+                Some(StmtSyntax::Give {
+                    value: self.parse_expr(),
+                    span,
+                })
             }
             TokenKind::Return => {
                 let span = self.current_span();

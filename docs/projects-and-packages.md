@@ -304,6 +304,26 @@ Unimplemented check fields are rejected. The [TigerStyle roadmap](roadmap-tigers
 `ysa fmt --check` performs the same traversal without writing and exits with a
 failure status if any file would change.
 
+The output depends only on the syntax, plus three choices the author makes:
+
+- **Blank lines.** One blank line is kept wherever the source has at least one,
+  except directly after an opening brace or before a closing brace.
+- **Short blocks and struct values.** A match arm, `catch`, `defer`, or
+  `errdefer` block holding one statement stays as `{ statement }` when it is
+  written on one line. A struct value written on one line stays as
+  `Point.{x: 1, y: 2}`. Otherwise each statement or field gets its own line.
+  Proc, test, and loop bodies always put each statement on its own line.
+- **Parameter lists.** A list ending in a trailing comma puts one parameter
+  per line; any other list stays on one line.
+
+Comments must sit on their own line. Each is written, unchanged, before the
+declaration, member, statement, match arm, struct value field, or closing
+brace that follows it. A comment after code on the same line, or inside an
+expression, is reported with its location instead of being moved.
+
+CI checks that `std`, `examples`, `tests/native`, and the `.ysa` files under
+`crates` are already formatted.
+
 ## Tests
 
 Declaration-level tests may appear in the package source or test directory. Test

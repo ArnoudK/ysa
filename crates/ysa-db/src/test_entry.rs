@@ -30,7 +30,6 @@ pub(super) fn select(parsed: &ParseResult, name: &str) -> ParseResult {
             params: Vec::new(),
             params_trailing_comma: false,
             return_type: None,
-            body_span: Some(test.body_span),
             body: test.body.clone(),
         });
         true

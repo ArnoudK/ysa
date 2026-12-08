@@ -145,15 +145,13 @@ impl BodyVisitor<'_> {
 
 impl<'syntax> SyntaxVisitor<'syntax> for BodyVisitor<'_> {
     fn visit_proc(&mut self, proc: &'syntax ProcSyntax) {
-        if let Some(span) = proc.body_span {
-            self.check(span, &proc.name);
-        }
+        self.check(proc.body.span, &proc.name);
         syntax_visit::walk_proc(self, proc);
     }
 
     fn visit_item(&mut self, item: &'syntax ItemSyntax) {
         if let ItemSyntax::Test(test) = item {
-            self.check(test.body_span, &test.display_name);
+            self.check(test.body.span, &test.display_name);
         }
         syntax_visit::walk_item(self, item);
     }

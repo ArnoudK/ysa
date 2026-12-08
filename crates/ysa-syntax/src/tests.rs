@@ -1425,7 +1425,7 @@ fn parses_declaration_level_test_bodies() {
     assert_eq!(test.display_name, "parser accepts ranges");
     assert_eq!(&source[test.span.start..test.span.end], source);
     assert_eq!(
-        &source[test.body_span.start..test.body_span.end],
+        &source[test.body.span.start..test.body.span.end],
         "{\n        check(true)\n    }"
     );
     assert_eq!(test.body.statements.len(), 1);

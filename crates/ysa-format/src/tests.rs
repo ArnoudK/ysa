@@ -6,6 +6,19 @@ trait Required<T> {
     fn required(self) -> T;
 }
 
+trait RequiredSpan {
+    fn required_span(self) -> ysa_diagnostics::Span;
+}
+
+impl RequiredSpan for Option<ysa_diagnostics::Span> {
+    fn required_span(self) -> ysa_diagnostics::Span {
+        match self {
+            Some(span) => span,
+            None => panic!("diagnostic must carry a source location"),
+        }
+    }
+}
+
 impl<T, E: Debug> Required<T> for Result<T, E> {
     fn required(self) -> T {
         match self {
@@ -34,7 +47,7 @@ x:i64,
     let formatted = format_source(source).required();
     assert_eq!(
         formatted,
-        "main :: proc(\n    input: mut Vec2,\n) i64 {\n    value :: 1\n    typed : i64 : value\n    counter := 1\n    return value\n}\n\nVec2 :: struct {\n    y : i64,\n    x : i64,\n}\n"
+        "main :: proc(\n    input: mut Vec2,\n) i64 {\n    value :: 1\n    typed : i64 : value\n    counter := 1\n    return value\n}\n\nVec2 :: struct {\n    y: i64,\n    x: i64,\n}\n"
     );
 }
 
@@ -86,7 +99,7 @@ return value
     let formatted = format_source(source).required();
     assert_eq!(
         formatted,
-        "Vec2 :: struct {\n    x : i64,\n    zero :: proc() Vec2 {\n        return value\n    }\n}\n"
+        "Vec2 :: struct {\n    x: i64,\n    zero :: proc() Vec2 {\n        return value\n    }\n}\n"
     );
 }
 
@@ -102,7 +115,7 @@ leaf:void,
     let formatted = format_source(source).required();
     assert_eq!(
         formatted,
-        "Node :: struct {\n    Kind :: tag {\n        leaf : void,\n    }\n}\n"
+        "Node :: struct {\n    Kind :: tag {\n        leaf: void,\n    }\n}\n"
     );
 }
 
@@ -135,7 +148,7 @@ fn formats_recursive_match_patterns_and_guards() {
     let source = "main::proc(value:?Message)i32{match value{Some(.payload|{code:item}|)if item==7=>{return item}_=>{return 0}}}";
     assert_eq!(
         format_source(source).required(),
-        "main :: proc(value: ?Message) i32 {\n    match value {\n        Some(.payload |{ code: item }|) if item == 7 => {\n            return item\n        }\n        _ => {\n            return 0\n        }\n    }\n}\n"
+        "main :: proc(value: ?Message) i32 {\n    match value {\n        Some(.payload |{ code: item }|) if item == 7 => { return item }\n        _ => { return 0 }\n    }\n}\n"
     );
 }
 
@@ -243,7 +256,7 @@ fn formats_asm_operands_with_quoted_registers_and_is_stable() {
         "out (\"rax\") sum,",
         "in (\"rdi\") a,",
         "in (\"rsi\") b,",
-        "\"memory\",",
+        "[\"memory\"],",
     ] {
         assert!(
             formatted.contains(clause),
@@ -277,7 +290,7 @@ fn formats_asm_recursion_contract_option_array() {
 
 #[test]
 fn nested_expression_blocks_keep_their_enclosing_indentation() {
-    let source = "main::proc(){while true {value::read() catch |_| {give Item.{field:3}}}}";
+    let source = "main::proc(){while true {value::read() catch |_| {\ngive Item.{\nfield:3}}}}";
     let formatted = format_source(source).required();
     assert_eq!(
         formatted,
@@ -288,16 +301,18 @@ fn nested_expression_blocks_keep_their_enclosing_indentation() {
     let source =
         "Box::comptime proc() type {return struct {value:i32,read::proc() i32 {return 0}}}";
     let formatted = format_source(source).required();
-    assert!(formatted.contains("    return struct {\n        value : i32,\n        read :: proc() i32 {\n            return 0\n        }\n    }"), "{formatted}");
+    assert!(formatted.contains("    return struct {\n        value: i32,\n        read :: proc() i32 {\n            return 0\n        }\n    }"), "{formatted}");
     assert_eq!(format_source(&formatted).required(), formatted);
 }
 
 #[test]
 fn preserves_cleanup_modes() {
-    let source = "main::proc(){defer{cleanup()} errdefer{rollback()}}";
+    let source = "main::proc(){defer{\ncleanup()} errdefer{rollback()}}";
     let formatted = format_source(source).required();
-    assert!(formatted.contains("    defer {\n        cleanup()\n    }"));
-    assert!(formatted.contains("    errdefer {\n        rollback()\n    }"));
+    assert_eq!(
+        formatted,
+        "main :: proc() {\n    defer {\n        cleanup()\n    }\n    errdefer { rollback() }\n}\n"
+    );
     assert_eq!(format_source(&formatted).required(), formatted);
 }
 
@@ -325,40 +340,109 @@ fn keeps_parameters_on_one_line_unless_the_list_ends_with_a_comma() {
 }
 
 #[test]
-fn refuses_to_discard_comments_in_unsupported_positions() {
-    for source in [
-        "; detached\n\nmain :: proc() {}\n",
-        "main :: proc() {} ; trailing\n",
-        "main :: proc() {\n; before return\nreturn\n}\n",
-        "Box :: struct {\n; field note\nvalue: i32,\n}\n",
-        "main :: proc() {\nwhile true {\n; nested\nvalue :: 1\n}\n}\n",
-        "main :: proc() {}\n; final\n",
+fn comments_stay_before_the_code_that_follows_them() {
+    let canonical = "\
+; file header
+
+; main note
+main :: proc(flag: bool) {
+    ; before a statement
+    value :: Pair.{
+        ; the left side
+        left: 1,
+        right: 2,
+        ; after the last field
+    }
+    match flag {
+        ; the common case
+        true => {
+            ; inside an arm
+            return
+        }
+        false => {}
+    }
+    ; at the end of the body
+}
+
+Pair :: struct {
+    ; left half
+    left: i32,
+    right: i32,
+}
+; end of file
+";
+    let unindented: String = canonical
+        .lines()
+        .flat_map(|line| [line.trim_start(), "\n"])
+        .collect();
+    let spread = unindented.replace("\n\n", "\n\n\n\n");
+    assert_eq!(format_source(&spread).required(), canonical);
+    assert_eq!(format_source(canonical).required(), canonical);
+}
+
+#[test]
+fn comments_after_code_or_inside_expressions_are_located_errors() {
+    for (source, comment) in [
+        ("main :: proc() {} ; trailing\n", "; trailing"),
+        (
+            "main :: proc() {\n    call(\n        ; inside\n        1,\n    )\n}\n",
+            "; inside",
+        ),
+        ("add :: proc(\n    ; first\n    a: i32,\n) {}\n", "; first"),
     ] {
-        match format_source(source) {
-            Ok(formatted) => {
-                let original: Vec<_> = ysa_syntax::comment_spans(source)
-                    .into_iter()
-                    .map(|span| source[span.start..span.end].to_string())
-                    .collect();
-                let preserved: Vec<_> = ysa_syntax::comment_spans(&formatted)
-                    .into_iter()
-                    .map(|span| formatted[span.start..span.end].to_string())
-                    .collect();
-                assert_eq!(original, preserved);
-            }
-            Err(crate::FormatError::Parse(diagnostics)) => {
-                assert!(
-                    diagnostics.iter().any(|diagnostic| {
-                        diagnostic.message.contains("comment")
-                            && diagnostic
-                                .span
-                                .is_some_and(|span| source[span.start..span.end].starts_with(';'))
-                    }),
-                    "{diagnostics:?}"
-                );
+        let Err(crate::FormatError::Parse(diagnostics)) = format_source(source) else {
+            panic!("a comment that cannot stay in place must be reported: {source}");
+        };
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        let span = diagnostics[0].span.required_span();
+        assert_eq!(&source[span.start..span.end], comment);
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("cannot format this comment")
+        );
+    }
+}
+
+#[test]
+fn blank_lines_collapse_to_one_and_never_open_or_close_a_block() {
+    let source = "a :: 1\nb :: 2\n\n\n\nmain :: proc() {\n\n    x :: 1\n\n\n    y :: 2\n\n}\n";
+    assert_eq!(
+        format_source(source).required(),
+        "a :: 1\nb :: 2\n\nmain :: proc() {\n    x :: 1\n\n    y :: 2\n}\n"
+    );
+}
+
+#[test]
+fn short_blocks_and_struct_values_keep_the_line_layout_they_were_written_with() {
+    let canonical = "\
+check :: proc(flag: bool) Pair {
+    match flag {
+        true => { return Pair.{left: 1, right: 2} }
+        false => {
+            return Pair.{
+                left: 2,
+                right: 1,
             }
         }
     }
+    value :: read() catch |_| { return Pair.{} }
+    defer { cleanup() }
+    return value
+}
+";
+    assert_eq!(format_source(canonical).required(), canonical);
+    assert_eq!(
+        format_source(
+            "main :: proc() {\n    match a {\n        _ => { match b { _ => {} } }\n    }\n}\n"
+        )
+        .required(),
+        "main :: proc() {\n    match a {\n        _ => {\n            match b {\n                _ => {}\n            }\n        }\n    }\n}\n"
+    );
+}
+
+#[test]
+fn semicolons_inside_strings_are_not_comments() {
     assert_eq!(
         format_source("value::\"; string content\"\n").required(),
         "value :: \"; string content\"\n"
@@ -394,7 +478,7 @@ fn proc_types_keep_mutability_trailing_commas_and_an_omitted_return_type() {
     let formatted = format_source(source).required();
     assert_eq!(
         formatted,
-        "Box :: struct {\n    use :: proc(\n        callback: proc(\n            value: mut i32,\n        ),\n    ) {\n    }\n}\n"
+        "Box :: struct {\n    use :: proc(\n        callback: proc(\n            value: mut i32,\n        ),\n    ) {}\n}\n"
     );
     assert_eq!(format_source(&formatted).required(), formatted);
 }
@@ -456,6 +540,17 @@ fn keeps_written_groups_and_drops_their_inner_line_breaks() {
     assert_eq!(
         formatted,
         "check :: proc(a: i32, b: i32) i32 {\n    return (a + b) * (a - b) - -(a)\n}\n"
+    );
+    assert_eq!(format_source(&formatted).required(), formatted);
+}
+
+#[test]
+fn empty_blocks_stay_on_one_line() {
+    let source = "check :: proc(flag: bool) {\n    match flag {\n        true => {}\n        false => {\n        }\n    }\n    while false {}\n    defer {}\n}\n";
+    let formatted = format_source(source).required();
+    assert_eq!(
+        formatted,
+        "check :: proc(flag: bool) {\n    match flag {\n        true => {}\n        false => {}\n    }\n    while false {}\n    defer {}\n}\n"
     );
     assert_eq!(format_source(&formatted).required(), formatted);
 }

@@ -174,7 +174,7 @@ where
             walk_block(visitor, &while_stmt.body);
         }
         syntax::StmtSyntax::Defer { block, .. } => walk_block(visitor, block),
-        syntax::StmtSyntax::Give(expr)
+        syntax::StmtSyntax::Give { value: expr, .. }
         | syntax::StmtSyntax::Return {
             value: Some(expr), ..
         }

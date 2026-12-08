@@ -48,7 +48,6 @@ pub(super) fn instantiate_proc_syntax(
             .return_type
             .as_ref()
             .map(|ty| instantiate_type_syntax(ty, frame)),
-        body_span: proc.body_span,
         body: instantiate_block_syntax(&proc.body, frame),
     }
 }
@@ -101,6 +100,7 @@ pub(super) fn instantiate_block_syntax(
             .iter()
             .map(|statement| instantiate_stmt_syntax(statement, frame))
             .collect(),
+        span: block.span,
     }
 }
 
@@ -208,9 +208,10 @@ pub(super) fn instantiate_stmt_syntax(
             label: label.clone(),
             span: *span,
         },
-        syntax::StmtSyntax::Give(expr) => {
-            syntax::StmtSyntax::Give(instantiate_expr_syntax(expr, frame))
-        }
+        syntax::StmtSyntax::Give { value, span } => syntax::StmtSyntax::Give {
+            value: instantiate_expr_syntax(value, frame),
+            span: *span,
+        },
         syntax::StmtSyntax::Return { value, span } => syntax::StmtSyntax::Return {
             value: value
                 .as_ref()

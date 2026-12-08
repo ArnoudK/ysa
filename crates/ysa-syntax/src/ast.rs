@@ -58,13 +58,30 @@ pub struct TestSyntax {
     pub name_span: Span,
     /// Complete span from `test` through the closing brace.
     pub span: Span,
-    /// Span of the test body including braces.
-    pub body_span: Span,
     /// Zero-argument test body.
     pub body: BlockSyntax,
 }
 
 impl ItemSyntax {
+    /// Returns the byte offset where the declaration's source text begins.
+    #[must_use]
+    pub fn start(&self) -> usize {
+        match self {
+            Self::Public { span, .. } => span.start,
+            Self::Test(item) => item.span.start,
+            Self::Directive(item) => crate::syntax_expr_span(&item.expr).start,
+            Self::Struct(item) => item.name_span.start,
+            Self::Tag(item) => item.name_span.start,
+            Self::Flags(item) => item.name_span.start,
+            Self::Union(item) => item.name_span.start,
+            Self::Error(item) => item.name_span.start,
+            Self::Protocol(item) => item.name_span.start,
+            Self::Opaque(item) => item.name_span.start,
+            Self::Const(item) => item.name_span.start,
+            Self::Proc(item) => item.name_span.start,
+        }
+    }
+
     /// Returns the declaration and whether it is explicitly exported.
     #[must_use]
     pub fn declaration(&self) -> (&Self, bool) {
@@ -290,9 +307,8 @@ pub struct ProcSyntax {
     pub params_trailing_comma: bool,
     /// The `return_type` component of this syntax node.
     pub return_type: Option<TypeSyntax>,
-    /// Source range from the opening through closing brace, absent for signatures.
-    pub body_span: Option<Span>,
-    /// The `body` component of this syntax node.
+    /// Procedure body. A protocol method signature has an empty body whose
+    /// span is the empty range at the end of the signature.
     pub body: BlockSyntax,
 }
 
@@ -323,10 +339,12 @@ pub struct ParamSyntax {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-/// block syntax syntax node.
+/// Braced statement sequence.
 pub struct BlockSyntax {
-    /// The `statements` component of this syntax node.
+    /// Statements in source order.
     pub statements: Vec<StmtSyntax>,
+    /// Source range from the opening through the closing brace.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -368,7 +386,12 @@ pub enum StmtSyntax {
         span: Span,
     },
     /// Represents give syntax.
-    Give(ExprSyntax),
+    Give {
+        /// Value given to the enclosing block expression.
+        value: ExprSyntax,
+        /// Location of the `give` keyword.
+        span: Span,
+    },
     /// Represents return syntax.
     Return {
         /// The `value` component of this syntax form.
@@ -1288,4 +1311,56 @@ pub struct ParseResult {
     pub module: std::sync::Arc<ModuleSyntax>,
     /// The `diagnostics` component of this syntax node.
     pub diagnostics: Vec<Diagnostic>,
+}
+
+impl StructMemberSyntax {
+    /// Returns the byte offset where the member's source text begins.
+    #[must_use]
+    pub fn start(&self) -> usize {
+        match self {
+            Self::Field(field) => field.name_span.start,
+            Self::Item(item) => item.start(),
+        }
+    }
+}
+
+impl StmtSyntax {
+    /// Returns the byte offset where the statement's source text begins.
+    #[must_use]
+    pub fn start(&self) -> usize {
+        match self {
+            Self::Binding(binding) => binding.name_span.start,
+            Self::Assign(assign) => assign.target.root_span.start,
+            Self::Match(statement) => statement.keyword_span.start,
+            Self::For(statement) => statement.keyword_span.start,
+            Self::While(statement) => statement.keyword_span.start,
+            Self::Asm(asm) => asm.span.start,
+            Self::Defer { span, .. }
+            | Self::Break { span, .. }
+            | Self::Continue { span, .. }
+            | Self::Give { span, .. }
+            | Self::Return { span, .. }
+            | Self::Discard { span, .. } => span.start,
+            Self::Expr(expr) => crate::syntax_expr_span(expr).start,
+        }
+    }
+}
+
+impl MatchPatternSyntax {
+    /// Returns the complete source extent of the pattern.
+    #[must_use]
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Wildcard(span)
+            | Self::Binding(_, span)
+            | Self::Int(_, span)
+            | Self::IntRange { span, .. }
+            | Self::Bool(_, span)
+            | Self::String(_, span)
+            | Self::TagVariant { span, .. }
+            | Self::OptionNone(span)
+            | Self::OptionSome { span, .. }
+            | Self::Struct { span, .. } => *span,
+        }
+    }
 }

@@ -93,8 +93,8 @@ impl Analyzer {
                         span: *span,
                     });
                 }
-                syntax::StmtSyntax::Give(expr) => {
-                    statements.push(self.analyze_give_statement(expr, ctx, env));
+                syntax::StmtSyntax::Give { value, .. } => {
+                    statements.push(self.analyze_give_statement(value, ctx, env));
                 }
                 syntax::StmtSyntax::Return { value: expr, span } => {
                     statements.push(self.analyze_return_statement(expr.as_ref(), *span, ctx, env));
@@ -1005,9 +1005,10 @@ fn syntax_statement_span(statement: &syntax::StmtSyntax) -> Span {
         syntax::StmtSyntax::Defer { span, .. }
         | syntax::StmtSyntax::Break { span, .. }
         | syntax::StmtSyntax::Continue { span, .. }
+        | syntax::StmtSyntax::Give { span, .. }
         | syntax::StmtSyntax::Return { span, .. }
         | syntax::StmtSyntax::Discard { span, .. } => *span,
-        syntax::StmtSyntax::Give(expr) | syntax::StmtSyntax::Expr(expr) => syntax_expr_span(expr),
+        syntax::StmtSyntax::Expr(expr) => syntax_expr_span(expr),
     }
 }
 
