@@ -1,0 +1,3 @@
+stdout = "gradient_rgba_dynamic.png: gradient\ngradient_rgb_stored.png: gradient\nround trip: gradient\ndamaged: corrupt\ntruncated: corrupt\nnot a png: not a PNG\n"
+interpreter = false
+interpreter_reason = "the MIR runtime does not execute native file operations or call the C allocator"

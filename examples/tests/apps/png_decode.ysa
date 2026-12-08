@@ -1,0 +1,111 @@
+; Decodes PNGs written by another encoder and round trips an image through the
+; GUI example's own encoder.
+;
+; Both fixtures in `examples/tests/fixtures/png` hold the same 40 by 10
+; gradient, with red `x * 6`, green `y * 25`, and blue `x * y * 7 + 13`, each
+; modulo 256. Python's zlib wrote them: `gradient_rgba_dynamic.png` is RGBA in
+; dynamic Huffman blocks split across two IDAT chunks, and
+; `gradient_rgb_stored.png` is RGB in stored blocks. Row `y` of each uses
+; filter `y % 5`, so every filter appears, and each carries a tEXt chunk the
+; decoder skips.
+std :: @import("std")
+png :: @import("../../gui/png.ysa")
+
+Buffer :: std.buffer.Buffer
+Allocator :: std.mem.Allocator
+text :: std.bytes.of_string
+
+WIDTH : u64 : 40
+HEIGHT : u64 : 10
+
+pub main :: proc() u8 {
+    backing :: std.mem.CBytesAllocator.{}
+    alloc :: backing.allocator()
+    io :: std.io.sync()
+    streams : mut std.file.Process = std.file.process()
+    cwd : mut std.file.Dir = std.file.cwd()
+    fixtures : mut std.file.Dir = cwd.open_dir(io, "examples/tests/fixtures/png") catch |_| { return 2 }
+    defer {
+        fixtures.close(io) catch |_| { give }
+    }
+    report : mut Buffer = std.buffer.init()
+    defer { report.deinit(alloc) }
+
+    dynamic :: read_fixture(io, ^fixtures, "gradient_rgba_dynamic.png", alloc) catch |_| { return 2 }
+    defer { alloc.free(u8, dynamic) }
+    stored :: read_fixture(io, ^fixtures, "gradient_rgb_stored.png", alloc) catch |_| { return 2 }
+    defer { alloc.free(u8, stored) }
+    check_fixture(alloc, ^report, text("gradient_rgba_dynamic.png"), dynamic) catch |_| { return 3 }
+    check_fixture(alloc, ^report, text("gradient_rgb_stored.png"), stored) catch |_| { return 3 }
+
+    pixels :: alloc.alloc(u32, WIDTH * HEIGHT) catch |_| { return 3 }
+    defer { alloc.free(u32, pixels) }
+    for 0..<HEIGHT |y| {
+        for 0..<WIDTH |x| {
+            pixels[y * WIDTH + x] = gradient(x, y)
+        }
+    }
+    encoded : mut Buffer = std.buffer.init()
+    defer { encoded.deinit(alloc) }
+    png.encode(alloc, ^encoded, @intCast(u32, WIDTH), @intCast(u32, HEIGHT), pixels) catch |_| { return 3 }
+    check_fixture(alloc, ^report, text("round trip"), encoded.bytes()) catch |_| { return 3 }
+
+    ; A flipped bit in the image data fails its chunk's CRC.
+    damaged :: alloc.alloc(u8, dynamic.len) catch |_| { return 3 }
+    defer { alloc.free(u8, damaged) }
+    @memCopy(damaged, dynamic)
+    damaged[damaged.len / 2] = damaged[damaged.len / 2] bXor 0x10
+    check_fixture(alloc, ^report, text("damaged"), damaged) catch |_| { return 3 }
+    check_fixture(alloc, ^report, text("truncated"), dynamic[0..dynamic.len - 20]) catch |_| { return 3 }
+    check_fixture(alloc, ^report, text("not a png"), text("GIF89a, honestly")) catch |_| { return 3 }
+
+    std.io.transfers.write_all(std.file.File, io, ^streams.stdout, report.bytes()) catch |_| { return 2 }
+    return 0
+}
+
+gradient :: proc(x: u64, y: u64) u32 {
+    red :: @intCast(u32, (x * 6) % 256)
+    green :: @intCast(u32, (y * 25) % 256)
+    blue :: @intCast(u32, (x * y * 7 + 13) % 256)
+    return (red bShl 16) bOr (green bShl 8) bOr blue
+}
+
+; Decodes `bytes` and appends a line saying whether it holds the gradient, or
+; which error decoding it reported.
+check_fixture :: proc(alloc: Allocator, report: ^mut Buffer, name: []u8, bytes: []u8) std.mem.Error!void {
+    try report^.append(alloc, name)
+    image :: png.decode(alloc, bytes) catch |failure| {
+        try report^.append(alloc, text(": "))
+        try report^.append(alloc, text(error_name(failure)))
+        try report^.append_byte(alloc, 10)
+        return
+    }
+    defer { alloc.free(u32, image.pixels) }
+    matches : mut bool = @intCast(u64, image.width) == WIDTH and @intCast(u64, image.height) == HEIGHT
+    for 0..<image.pixels.len |index| {
+        matches = matches and image.pixels[index] == gradient(index % WIDTH, index / WIDTH)
+    }
+    match matches {
+        true => { try report^.append(alloc, text(": gradient\n")) }
+        false => { try report^.append(alloc, text(": wrong pixels\n")) }
+    }
+    return
+}
+
+error_name :: proc(failure: png.DecodeError) string {
+    match failure {
+        .out_of_memory => { return "out of memory" }
+        .not_png => { return "not a PNG" }
+        .unsupported => { return "unsupported" }
+        .corrupt => { return "corrupt" }
+        .translucent => { return "translucent" }
+    }
+}
+
+read_fixture :: proc(io: std.io.Io, directory: ^mut std.file.Dir, path: string, alloc: Allocator) std.io.Error![]mut u8 {
+    file : mut std.file.File = try directory^.open(io, path, std.file.open_read_only())
+    defer {
+        file.close(io) catch |_| { give }
+    }
+    return try std.io.transfers.read_all_alloc(std.file.File, io, ^file, alloc, std.io.limit_limited(65536))
+}

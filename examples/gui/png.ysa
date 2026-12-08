@@ -1,8 +1,15 @@
-; Encodes `0xRRGGBB` pixels as an 8-bit RGB PNG. The image data is one
-; deflate block with the fixed Huffman codes. Each row uses the `Sub` filter,
-; and the encoder matches runs of the previous byte and of the row above,
-; which compresses the flat areas of a user interface well. The output is a
-; pure function of the pixels, so snapshots compare byte for byte.
+; Encodes `0xRRGGBB` pixels as an 8-bit RGB PNG, and decodes opaque 8-bit
+; RGB and RGBA PNGs back to them.
+;
+; The encoder writes the image data as one deflate block with the fixed
+; Huffman codes. Each row uses the `Sub` filter, and the encoder matches runs
+; of the previous byte and of the row above, which compresses the flat areas
+; of a user interface well. The output is a pure function of the pixels, so
+; snapshots compare byte for byte.
+;
+; The decoder reads any non-interlaced 8-bit RGB or RGBA PNG: stored, fixed,
+; and dynamic Huffman deflate blocks, all five row filters, and multiple
+; `IDAT` chunks. It checks every chunk's CRC and the zlib Adler-32.
 std :: @import("std")
 
 Buffer :: std.buffer.Buffer
@@ -220,6 +227,487 @@ match_length :: proc(data: []u8, position: u64, distance: u64) u64 {
         length = length + 1
     }
     return length
+}
+
+pub DecodeError :: error {
+    out_of_memory,
+    not_png,
+    unsupported,
+    corrupt,
+    translucent,
+}
+
+pub Image :: struct {
+    width: u32,
+    height: u32,
+    pixels: []mut u32,
+}
+
+; The widest and tallest image `decode` accepts.
+MAX_SIDE :: 16384
+
+CODE_LENGTH_ORDER : [19]u64 : [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+; Decodes `bytes` into `0xRRGGBB` pixels. The caller frees `pixels` with
+; `alloc`. Interlaced images, palettes, grey, other bit depths, and pixels
+; that are not fully opaque are rejected.
+pub decode :: proc(alloc: Allocator, bytes: []u8) DecodeError!Image {
+    signature :: SIGNATURE
+    match bytes.len >= 8 and std.bytes.equal(bytes[0..8], signature[0..8]) {
+        true => {}
+        false => { return DecodeError.not_png }
+    }
+    width : mut u32 = 0
+    height : mut u32 = 0
+    channels : mut u64 = 0
+    compressed : mut Buffer = std.buffer.init()
+    defer { compressed.deinit(alloc) }
+    position : mut u64 = 8
+    ended : mut bool = false
+    while not ended {
+        match bytes.len - position >= 12 {
+            true => {}
+            false => { return DecodeError.corrupt }
+        }
+        length :: @intCast(u64, get_u32_be(bytes[position..position + 4]))
+        match length <= bytes.len - position - 12 {
+            true => {}
+            false => { return DecodeError.corrupt }
+        }
+        kind :: bytes[position + 4..position + 8]
+        data :: bytes[position + 8..position + 8 + length]
+        match crc32_finish(crc32_update(crc32_update(0xFFFFFFFF, kind), data)) == get_u32_be(bytes[position + 8 + length..position + 12 + length]) {
+            true => {}
+            false => { return DecodeError.corrupt }
+        }
+        position = position + 12 + length
+        match is_kind(kind, "IHDR") {
+            true => {
+                match width == 0 and data.len == 13 {
+                    true => {}
+                    false => { return DecodeError.corrupt }
+                }
+                width = get_u32_be(data[0..4])
+                height = get_u32_be(data[4..8])
+                match width >= 1 and width <= MAX_SIDE and height >= 1 and height <= MAX_SIDE {
+                    true => {}
+                    false => { return DecodeError.unsupported }
+                }
+                match data[8] == 8 and data[10] == 0 and data[11] == 0 and data[12] == 0 {
+                    true => {}
+                    false => { return DecodeError.unsupported }
+                }
+                match data[9] {
+                    2 => { channels = 3 }
+                    6 => { channels = 4 }
+                    _ => { return DecodeError.unsupported }
+                }
+            }
+            false => {
+                match width == 0 {
+                    true => { return DecodeError.corrupt }
+                    false => {}
+                }
+                match is_kind(kind, "IDAT") {
+                    true => {
+                        compressed.append(alloc, data) catch |_| { return DecodeError.out_of_memory }
+                    }
+                    false => {
+                        match is_kind(kind, "IEND") {
+                            true => { ended = true }
+                            false => {
+                                ; Ancillary chunks have a lowercase first letter
+                                ; and may be skipped; other critical chunks,
+                                ; such as a palette, are not supported.
+                                match (kind[0] bAnd 0x20) == 0 {
+                                    true => { return DecodeError.unsupported }
+                                    false => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    columns :: @intCast(u64, width)
+    rows :: @intCast(u64, height)
+    stride :: columns * channels + 1
+    raw :: alloc.alloc(u8, stride * rows) catch |_| { return DecodeError.out_of_memory }
+    defer { alloc.free(u8, raw) }
+    try inflate_zlib(compressed.bytes(), raw)
+    try unfilter(raw, stride, channels)
+    pixels :: alloc.alloc(u32, columns * rows) catch |_| { return DecodeError.out_of_memory }
+    errdefer { alloc.free(u32, pixels) }
+    for 0..<rows |y| {
+        for 0..<columns |x| {
+            at :: y * stride + 1 + x * channels
+            match channels == 4 and raw[at + 3] != 255 {
+                true => { return DecodeError.translucent }
+                false => {}
+            }
+            pixels[y * columns + x] = (@intCast(u32, raw[at]) bShl 16) bOr (@intCast(u32, raw[at + 1]) bShl 8) bOr @intCast(u32, raw[at + 2])
+        }
+    }
+    return Image.{width: width, height: height, pixels: pixels}
+}
+
+is_kind :: proc(kind: []u8, name: string) bool {
+    return std.bytes.equal(kind, std.bytes.of_string(name))
+}
+
+get_u32_be :: proc(bytes: []u8) u32 {
+    return (@intCast(u32, bytes[0]) bShl 24) bOr (@intCast(u32, bytes[1]) bShl 16) bOr (@intCast(u32, bytes[2]) bShl 8) bOr @intCast(u32, bytes[3])
+}
+
+; Reverses each row's filter in place. Every row of `raw` is a filter byte
+; followed by `stride - 1` filtered bytes; `channels` bytes make a pixel.
+unfilter :: proc(raw: []mut u8, stride: u64, channels: u64) DecodeError!void {
+    rows :: raw.len / stride
+    for 0..<rows |y| {
+        row :: y * stride
+        filter :: raw[row]
+        match filter <= 4 {
+            true => {}
+            false => { return DecodeError.corrupt }
+        }
+        for 1..<stride |x| {
+            at :: row + x
+            left : mut u8 = 0
+            above : mut u8 = 0
+            above_left : mut u8 = 0
+            match x > channels {
+                true => { left = raw[at - channels] }
+                false => {}
+            }
+            match y > 0 {
+                true => {
+                    above = raw[at - stride]
+                    match x > channels {
+                        true => { above_left = raw[at - stride - channels] }
+                        false => {}
+                    }
+                }
+                false => {}
+            }
+            match filter {
+                1 => { raw[at] = raw[at] +% left }
+                2 => { raw[at] = raw[at] +% above }
+                3 => { raw[at] = raw[at] +% @truncate(u8, (@intCast(u32, left) + @intCast(u32, above)) / 2) }
+                4 => { raw[at] = raw[at] +% paeth(left, above, above_left) }
+                _ => {}
+            }
+        }
+    }
+    return
+}
+
+; The PNG Paeth predictor: whichever neighbour is closest to
+; `left + above - above_left`, preferring left, then above.
+paeth :: proc(left: u8, above: u8, above_left: u8) u8 {
+    estimate :: @intCast(i32, left) + @intCast(i32, above) - @intCast(i32, above_left)
+    to_left :: absolute_difference(estimate, @intCast(i32, left))
+    to_above :: absolute_difference(estimate, @intCast(i32, above))
+    to_above_left :: absolute_difference(estimate, @intCast(i32, above_left))
+    match to_left <= to_above and to_left <= to_above_left {
+        true => { return left }
+        false => {}
+    }
+    match to_above <= to_above_left {
+        true => { return above }
+        false => { return above_left }
+    }
+}
+
+absolute_difference :: proc(from: i32, to: i32) i32 {
+    match from >= to {
+        true => { return from - to }
+        false => { return to - from }
+    }
+}
+
+; Inflates a zlib stream into exactly `out.len` bytes and checks its Adler-32.
+inflate_zlib :: proc(stream: []u8, out: []mut u8) DecodeError!void {
+    match stream.len >= 6 {
+        true => {}
+        false => { return DecodeError.corrupt }
+    }
+    method :: stream[0]
+    flags :: stream[1]
+    header_check :: (@intCast(u32, method) * 256 + @intCast(u32, flags)) % 31
+    match (method bAnd 0x0F) == 8 and header_check == 0 and (flags bAnd 0x20) == 0 {
+        true => {}
+        false => { return DecodeError.corrupt }
+    }
+    bits : mut BitReader = BitReader.{bytes: stream[2..stream.len], position: 0, pending: 0, count: 0}
+    written :: try inflate(^bits, out)
+    match written == out.len {
+        true => {}
+        false => { return DecodeError.corrupt }
+    }
+    bits.align()
+    trailer :: 2 + bits.consumed()
+    match stream.len - trailer >= 4 {
+        true => {}
+        false => { return DecodeError.corrupt }
+    }
+    match get_u32_be(stream[trailer..trailer + 4]) == adler32(out) {
+        true => { return }
+        false => { return DecodeError.corrupt }
+    }
+}
+
+; Reads bits least significant first, as deflate stores them.
+BitReader :: struct {
+    bytes: []u8,
+    position: u64,
+    pending: u64,
+    count: u32,
+
+    take :: proc(self: ^mut BitReader, width: u32) DecodeError!u32 {
+        while self^.count < width {
+            match self^.position < self^.bytes.len {
+                true => {}
+                false => { return DecodeError.corrupt }
+            }
+            self^.pending = self^.pending bOr (@intCast(u64, self^.bytes[self^.position]) bShl @intCast(u64, self^.count))
+            self^.position = self^.position + 1
+            self^.count = self^.count + 8
+        }
+        one : u64 = 1
+        value :: @truncate(u32, self^.pending bAnd ((one bShl @intCast(u64, width)) - 1))
+        self^.pending = self^.pending bShr @intCast(u64, width)
+        self^.count = self^.count - width
+        return value
+    }
+
+    ; Drops the rest of the partly read byte.
+    align :: proc(self: ^mut BitReader) void {
+        partial :: self^.count % 8
+        self^.pending = self^.pending bShr @intCast(u64, partial)
+        self^.count = self^.count - partial
+    }
+
+    ; The bytes consumed so far; whole bytes read ahead are not counted.
+    consumed :: proc(self: BitReader) u64 {
+        return self.position - @intCast(u64, self.count / 8)
+    }
+}
+
+; A canonical Huffman code: how many codes each length has, and the symbols
+; in code order.
+Huffman :: struct {
+    counts: [16]u16,
+    symbols: [288]u16,
+
+    read_symbol :: proc(self: ^Huffman, bits: ^mut BitReader) DecodeError!u32 {
+        code : mut u32 = 0
+        first : mut u32 = 0
+        index : mut u32 = 0
+        for 1..<16 |length| {
+            code = code bOr (try bits^.take(1))
+            count :: @intCast(u32, self^.counts[length])
+            match code < first + count {
+                true => { return @intCast(u32, self^.symbols[@intCast(u64, index + code - first)]) }
+                false => {}
+            }
+            index = index + count
+            first = (first + count) bShl 1
+            code = code bShl 1
+        }
+        return DecodeError.corrupt
+    }
+}
+
+; Builds the code whose symbol `i` has code length `lengths[i]`; length 0
+; leaves a symbol out. Over-subscribed lengths are corrupt.
+build_huffman :: proc(lengths: []u8) DecodeError!Huffman {
+    @assert(lengths.len <= 288, "a deflate code has at most 288 symbols")
+    table : mut Huffman = Huffman.{counts: @splat([16]u16, 0), symbols: @splat([288]u16, 0)}
+    for lengths |length| {
+        table.counts[@intCast(u64, length)] = table.counts[@intCast(u64, length)] + 1
+    }
+    left : mut i32 = 1
+    for 1..<16 |length| {
+        left = left * 2 - @intCast(i32, table.counts[length])
+        match left < 0 {
+            true => { return DecodeError.corrupt }
+            false => {}
+        }
+    }
+    offsets : mut [16]u16 = @splat([16]u16, 0)
+    for 1..<15 |length| {
+        offsets[length + 1] = offsets[length] + table.counts[length]
+    }
+    for 0..<lengths.len |symbol| {
+        length :: @intCast(u64, lengths[symbol])
+        match length != 0 {
+            true => {
+                table.symbols[@intCast(u64, offsets[length])] = @truncate(u16, symbol)
+                offsets[length] = offsets[length] + 1
+            }
+            false => {}
+        }
+    }
+    return table
+}
+
+; The literal and length code, and the distance code, of one block.
+Codes :: struct {
+    literals: Huffman,
+    distances: Huffman,
+}
+
+fixed_codes :: proc() DecodeError!Codes {
+    literals : mut [288]u8 = @splat([288]u8, 8)
+    for 144..<256 |symbol| {
+        literals[symbol] = 9
+    }
+    for 256..<280 |symbol| {
+        literals[symbol] = 7
+    }
+    distances : [30]u8 = @splat([30]u8, 5)
+    return Codes.{literals: try build_huffman(literals[0..288]), distances: try build_huffman(distances[0..30])}
+}
+
+; Reads a dynamic block's code lengths, themselves Huffman coded.
+dynamic_codes :: proc(bits: ^mut BitReader) DecodeError!Codes {
+    literal_count :: @intCast(u64, try bits^.take(5)) + 257
+    distance_count :: @intCast(u64, try bits^.take(5)) + 1
+    length_code_count :: @intCast(u64, try bits^.take(4)) + 4
+    match literal_count <= 286 and distance_count <= 30 {
+        true => {}
+        false => { return DecodeError.corrupt }
+    }
+    order :: CODE_LENGTH_ORDER
+    code_lengths : mut [19]u8 = @splat([19]u8, 0)
+    for 0..<length_code_count |index| {
+        code_lengths[order[index]] = @truncate(u8, try bits^.take(3))
+    }
+    length_code :: try build_huffman(code_lengths[0..19])
+    lengths : mut [316]u8 = @splat([316]u8, 0)
+    total :: literal_count + distance_count
+    filled : mut u64 = 0
+    while filled < total {
+        symbol :: try length_code.read_symbol(bits)
+        match symbol {
+            0..=15 => {
+                lengths[filled] = @truncate(u8, symbol)
+                filled = filled + 1
+            }
+            16 => {
+                match filled > 0 {
+                    true => {}
+                    false => { return DecodeError.corrupt }
+                }
+                repeat :: 3 + @intCast(u64, try bits^.take(2))
+                filled = try repeat_length(lengths[0..total], filled, repeat, lengths[filled - 1])
+            }
+            17 => {
+                repeat :: 3 + @intCast(u64, try bits^.take(3))
+                filled = try repeat_length(lengths[0..total], filled, repeat, 0)
+            }
+            18 => {
+                repeat :: 11 + @intCast(u64, try bits^.take(7))
+                filled = try repeat_length(lengths[0..total], filled, repeat, 0)
+            }
+            _ => { return DecodeError.corrupt }
+        }
+    }
+    ; A block always ends with symbol 256, so it needs a code.
+    match lengths[256] == 0 {
+        true => { return DecodeError.corrupt }
+        false => {}
+    }
+    return Codes.{literals: try build_huffman(lengths[0..literal_count]), distances: try build_huffman(lengths[literal_count..total])}
+}
+
+repeat_length :: proc(lengths: []mut u8, start: u64, count: u64, value: u8) DecodeError!u64 {
+    match count <= lengths.len - start {
+        true => {}
+        false => { return DecodeError.corrupt }
+    }
+    for start..<start + count |index| {
+        lengths[index] = value
+    }
+    return start + count
+}
+
+; Inflates deflate blocks into `out` and returns how many bytes they held.
+inflate :: proc(bits: ^mut BitReader, out: []mut u8) DecodeError!u64 {
+    fixed :: try fixed_codes()
+    at : mut u64 = 0
+    last : mut bool = false
+    while not last {
+        last = (try bits^.take(1)) == 1
+        match try bits^.take(2) {
+            0 => { at = try copy_stored(bits, out, at) }
+            1 => { at = try decode_block(bits, ^fixed, out, at) }
+            2 => {
+                dynamic :: try dynamic_codes(bits)
+                at = try decode_block(bits, ^dynamic, out, at)
+            }
+            _ => { return DecodeError.corrupt }
+        }
+    }
+    return at
+}
+
+copy_stored :: proc(bits: ^mut BitReader, out: []mut u8, start: u64) DecodeError!u64 {
+    bits^.align()
+    length :: try bits^.take(16)
+    complement :: try bits^.take(16)
+    count :: @intCast(u64, length)
+    match (length bXor complement) == 0xFFFF and count <= out.len - start {
+        true => {}
+        false => { return DecodeError.corrupt }
+    }
+    for 0..<count |offset| {
+        out[start + offset] = @truncate(u8, try bits^.take(8))
+    }
+    return start + count
+}
+
+; Decodes one Huffman-coded block until its end-of-block symbol.
+decode_block :: proc(bits: ^mut BitReader, codes: ^Codes, out: []mut u8, start: u64) DecodeError!u64 {
+    length_bases :: LENGTH_BASES
+    length_extra :: LENGTH_EXTRA_BITS
+    distance_bases :: DISTANCE_BASES
+    distance_extra :: DISTANCE_EXTRA_BITS
+    at : mut u64 = start
+    while true {
+        symbol :: try codes^.literals.read_symbol(bits)
+        match symbol {
+            0..=255 => {
+                match at < out.len {
+                    true => {}
+                    false => { return DecodeError.corrupt }
+                }
+                out[at] = @truncate(u8, symbol)
+                at = at + 1
+            }
+            256 => { return at }
+            257..=285 => {
+                index :: @intCast(u64, symbol - 257)
+                length :: @intCast(u64, length_bases[index] + (try bits^.take(length_extra[index])))
+                distance_symbol :: @intCast(u64, try codes^.distances.read_symbol(bits))
+                match distance_symbol < 30 {
+                    true => {}
+                    false => { return DecodeError.corrupt }
+                }
+                distance :: @intCast(u64, distance_bases[distance_symbol] + (try bits^.take(distance_extra[distance_symbol])))
+                match distance <= at and length <= out.len - at {
+                    true => {}
+                    false => { return DecodeError.corrupt }
+                }
+                for 0..<length |offset| {
+                    out[at + offset] = out[at + offset - distance]
+                }
+                at = at + length
+            }
+            _ => { return DecodeError.corrupt }
+        }
+    }
 }
 
 test "crc32 matches the PNG chunk checksum of IEND" {
