@@ -738,6 +738,8 @@ impl LogicalOpSyntax {
 pub enum BinaryOpSyntax {
     /// Represents eq syntax.
     Eq,
+    /// Represents `!=`, the negation of `==`.
+    Ne,
     /// Represents lt syntax.
     Lt,
     /// Represents le syntax.
@@ -768,6 +770,8 @@ pub enum BinaryOpSyntax {
     FloatRem,
     /// Represents float eq syntax.
     FloatEq,
+    /// Represents `!=.`, the negation of `==.`.
+    FloatNe,
     /// Represents float lt syntax.
     FloatLt,
     /// Represents float le syntax.

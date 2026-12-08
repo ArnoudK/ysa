@@ -213,6 +213,9 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
                 crate::LoweredBinarySyntax::Compare(op) => {
                     ComptimeExprIr::Compare(lhs, op, rhs, *span)
                 }
+                crate::LoweredBinarySyntax::NegatedCompare(op) => {
+                    ComptimeExprIr::Not(Box::new(ComptimeExprIr::Compare(lhs, op, rhs, *span)))
+                }
             })
         }
         syntax::ExprSyntax::Neg(expr, span) => Some(ComptimeExprIr::Neg(

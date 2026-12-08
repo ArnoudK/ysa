@@ -378,3 +378,48 @@ fn logical_constants_fold_by_the_short_circuit_rule() {
         ]
     );
 }
+
+#[test]
+fn not_equal_negates_equality_and_a_bad_comparison_is_one_error() {
+    let source = r"
+Color :: tag { red: void, green: void }
+LIMIT :: 3
+FOLDED :: LIMIT != 4
+main :: proc(color: Color, half: f64) bool {
+    match color == Color.red {
+        true => { return half !=. 0.5 }
+        false => { return FOLDED }
+    }
+}
+";
+    let analyzed = analyze(&parse(source).module);
+    let found: Vec<_> = analyzed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let text = diagnostic
+                .span
+                .map_or("", |span| &source[span.start..span.end]);
+            (diagnostic.message.as_str(), text)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "comparison operators require integer operands or bool equality",
+            "color == Color.red"
+        )]
+    );
+    let folded = analyzed
+        .module
+        .decls
+        .iter()
+        .find_map(|decl| match decl {
+            Decl::Const(decl) if decl.name.as_ref() == "FOLDED" => {
+                Some(decl.value.const_value.clone())
+            }
+            _ => None,
+        })
+        .required_with("FOLDED is analyzed");
+    assert_eq!(folded, Some(Value::Bool(true)));
+}

@@ -552,3 +552,11 @@ fn empty_blocks_stay_on_one_line() {
     );
     assert_eq!(format_source(&formatted).required(), formatted);
 }
+
+#[test]
+fn not_equal_operators_keep_their_spelling() {
+    assert_eq!(
+        format_source("same :: 1!=2\nfloats :: 0.5!=.0.25\n").required(),
+        "same :: 1 != 2\nfloats :: 0.5 !=. 0.25\n"
+    );
+}

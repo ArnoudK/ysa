@@ -940,6 +940,7 @@ impl Printer<'_> {
                 self.out.push(' ');
                 self.out.push_str(match op {
                     BinaryOpSyntax::Eq => "==",
+                    BinaryOpSyntax::Ne => "!=",
                     BinaryOpSyntax::Lt => "<",
                     BinaryOpSyntax::Le => "<=",
                     BinaryOpSyntax::Gt => ">",
@@ -955,6 +956,7 @@ impl Printer<'_> {
                     BinaryOpSyntax::FloatDiv => "/.",
                     BinaryOpSyntax::FloatRem => "%.",
                     BinaryOpSyntax::FloatEq => "==.",
+                    BinaryOpSyntax::FloatNe => "!=.",
                     BinaryOpSyntax::FloatLt => "<.",
                     BinaryOpSyntax::FloatLe => "<=.",
                     BinaryOpSyntax::FloatGt => ">.",

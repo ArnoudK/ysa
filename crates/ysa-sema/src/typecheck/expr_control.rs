@@ -510,6 +510,30 @@ impl Analyzer {
                     resolved_to: None,
                 }
             }
+            LoweredBinarySyntax::NegatedCompare(op) => {
+                let (ty, const_value) =
+                    analyze_compare_expr(&lhs, op, &rhs, *span, &mut self.diagnostics);
+                let negated = const_value.as_ref().and_then(|value| match value {
+                    Value::Bool(value) => Some(Value::Bool(!value)),
+                    _ => None,
+                });
+                let compare = Expr {
+                    expr_id: self.alloc_expr_id(),
+                    span: *span,
+                    kind: ExprKind::Compare(Box::new(lhs), op, Box::new(rhs)),
+                    ty: ty.clone(),
+                    const_value,
+                    resolved_to: None,
+                };
+                Expr {
+                    expr_id,
+                    span: *span,
+                    kind: ExprKind::Not(Box::new(compare)),
+                    ty,
+                    const_value: negated,
+                    resolved_to: None,
+                }
+            }
             LoweredBinarySyntax::Binary(op) => {
                 let (ty, const_value) =
                     analyze_binary_expr(&lhs, op, &rhs, *span, &mut self.diagnostics);

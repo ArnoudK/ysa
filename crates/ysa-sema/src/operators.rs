@@ -7,6 +7,8 @@ use ysa_syntax as syntax;
 pub(crate) enum LoweredBinarySyntax {
     Binary(BinaryOp),
     Compare(CompareOp),
+    /// `!=` and `!=.` are the negation of the equality comparison.
+    NegatedCompare(CompareOp),
 }
 
 pub(crate) fn lower_binary_syntax(op: syntax::BinaryOpSyntax) -> LoweredBinarySyntax {
@@ -14,11 +16,13 @@ pub(crate) fn lower_binary_syntax(op: syntax::BinaryOpSyntax) -> LoweredBinarySy
 
     match op {
         Syntax::Eq => LoweredBinarySyntax::Compare(CompareOp::Eq),
+        Syntax::Ne => LoweredBinarySyntax::NegatedCompare(CompareOp::Eq),
         Syntax::Lt => LoweredBinarySyntax::Compare(CompareOp::Lt),
         Syntax::Le => LoweredBinarySyntax::Compare(CompareOp::Le),
         Syntax::Gt => LoweredBinarySyntax::Compare(CompareOp::Gt),
         Syntax::Ge => LoweredBinarySyntax::Compare(CompareOp::Ge),
         Syntax::FloatEq => LoweredBinarySyntax::Compare(CompareOp::FloatEq),
+        Syntax::FloatNe => LoweredBinarySyntax::NegatedCompare(CompareOp::FloatEq),
         Syntax::FloatLt => LoweredBinarySyntax::Compare(CompareOp::FloatLt),
         Syntax::FloatLe => LoweredBinarySyntax::Compare(CompareOp::FloatLe),
         Syntax::FloatGt => LoweredBinarySyntax::Compare(CompareOp::FloatGt),

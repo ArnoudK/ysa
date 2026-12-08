@@ -12,6 +12,8 @@ fn punctuation_uses_the_longest_prefix_and_preserves_spans() {
         ("[", TokenKind::LBracket),
         ("]", TokenKind::RBracket),
         ("?", TokenKind::Question),
+        ("!=.", TokenKind::BangEqualDot),
+        ("!=", TokenKind::BangEqual),
         ("!", TokenKind::Bang),
         (",", TokenKind::Comma),
         ("<=.", TokenKind::LessEqualDot),

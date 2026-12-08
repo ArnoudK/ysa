@@ -67,8 +67,10 @@ pub(crate) fn analyze_compare_expr(
     span: Span,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Type, Option<Value>) {
+    // A comparison is `bool` even when its operands are invalid, so one bad
+    // comparison reports only its own error, not a non-exhaustive match.
     let Some(common_ty) = resolve_compare_type(lhs, rhs, op, diagnostics, span) else {
-        return (Type::Unknown, None);
+        return (Type::Bool, None);
     };
 
     let const_value = match (&lhs.const_value, &rhs.const_value, &common_ty) {

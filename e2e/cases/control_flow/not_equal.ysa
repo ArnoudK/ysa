@@ -1,0 +1,31 @@
+; `!=` is the negation of `==`, and `!=.` is the negation of `==.` for floats.
+COUNT : u8 : 3
+
+main :: proc() i32 {
+    score : mut i32 = 0
+    a : i32 = 4
+    b : i32 = 5
+    match a != b {
+        true => { score = score + 1 }
+        false => {}
+    }
+    match a != 4 {
+        true => {}
+        false => { score = score + 2 }
+    }
+    flag : bool = true
+    match flag != false and COUNT != 2 {
+        true => { score = score + 4 }
+        false => {}
+    }
+    half : f64 = 0.5
+    match half !=. 0.25 {
+        true => { score = score + 8 }
+        false => {}
+    }
+    match half !=. 0.5 {
+        true => {}
+        false => { score = score + 16 }
+    }
+    return score
+}

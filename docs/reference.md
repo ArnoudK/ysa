@@ -203,7 +203,10 @@ error. The compiler and MIR runtime must agree with native execution. Shift
 counts must be within the left operand's bit width.
 Rotation counts use the remainder modulo the left operand's bit width.
 
-Comparisons produce `bool`. Integer division truncates toward zero. Signed
+Comparisons produce `bool`, even when an operand is invalid, so one bad
+comparison is one error. `==` and `!=` compare integers, booleans, pointers,
+and flags; `a != b` is exactly `not (a == b)`. Floats compare with the dotted
+operators `==.`, `!=.`, `<.`, `<=.`, `>.`, and `>=.`. Integer division truncates toward zero. Signed
 remainder has the sign of the dividend. YSA does not use C integer promotion.
 
 Unary `-` negates a signed integer or a float, constant or runtime. Integer

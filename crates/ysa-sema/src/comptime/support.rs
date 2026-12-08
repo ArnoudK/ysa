@@ -173,6 +173,7 @@ pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
 fn binary_op_symbol(op: syntax::BinaryOpSyntax) -> &'static str {
     match op {
         syntax::BinaryOpSyntax::Eq => "==",
+        syntax::BinaryOpSyntax::Ne => "!=",
         syntax::BinaryOpSyntax::Lt => "<",
         syntax::BinaryOpSyntax::Le => "<=",
         syntax::BinaryOpSyntax::Gt => ">",
@@ -188,6 +189,7 @@ fn binary_op_symbol(op: syntax::BinaryOpSyntax) -> &'static str {
         syntax::BinaryOpSyntax::FloatDiv => "/.",
         syntax::BinaryOpSyntax::FloatRem => "%.",
         syntax::BinaryOpSyntax::FloatEq => "==.",
+        syntax::BinaryOpSyntax::FloatNe => "!=.",
         syntax::BinaryOpSyntax::FloatLt => "<.",
         syntax::BinaryOpSyntax::FloatLe => "<=.",
         syntax::BinaryOpSyntax::FloatGt => ">.",

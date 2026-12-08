@@ -519,6 +519,8 @@ impl Parser<'_> {
     pub(crate) fn current_binary_op(&self, precedence: BinaryPrecedence) -> Option<BinaryOpSyntax> {
         match (precedence, self.current_kind()) {
             (BinaryPrecedence::Compare, TokenKind::EqualEqual) => Some(BinaryOpSyntax::Eq),
+            (BinaryPrecedence::Compare, TokenKind::BangEqual) => Some(BinaryOpSyntax::Ne),
+            (BinaryPrecedence::Compare, TokenKind::BangEqualDot) => Some(BinaryOpSyntax::FloatNe),
             (BinaryPrecedence::Compare, TokenKind::Less) => Some(BinaryOpSyntax::Lt),
             (BinaryPrecedence::Compare, TokenKind::LessEqual) => Some(BinaryOpSyntax::Le),
             (BinaryPrecedence::Compare, TokenKind::Greater) => Some(BinaryOpSyntax::Gt),
