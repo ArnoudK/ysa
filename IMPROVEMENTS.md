@@ -1,6 +1,6 @@
 # YSA: improvement list
 
-Generated 2026-11-14 on branch `clinking-gc-std`.
+Generated 2026-11-14 on branch `clinking-gc-std`; last updated 2026-12-08.
 
 **How this was made:** eight read-only review passes, one per area. Each item has a severity (**high / med / low**), a location (`file:line`, relative to the crate unless a full path is given) and a suggested fix.
 
@@ -12,9 +12,30 @@ Generated 2026-11-14 on branch `clinking-gc-std`.
 
 ---
 
-## Status (2026-12-07)
+## Status (2026-12-08)
+
+Done items are listed here and removed from the sections below; git history has the details.
 
 ### Done
+
+**Done on 2026-12-08**
+- §1 Parser:
+  - parenthesized grouping `(a + b) * c`;
+  - unary minus on every signed integer and float, with a trap on the minimum value;
+  - an unknown `@name` is a located error that names the closest builtin, in expression and type position;
+  - only `@export`, `@globalAsm` and `@link` calls are accepted at the top level;
+  - `BuiltinKind` has one name table, and sema-internal builtins can no longer be named from source;
+  - blocks and `give` carry spans, which replace `body_span`.
+- §1 Formatter: comments are kept in every position before a declaration, member, statement, match arm, struct value field or closing brace. Single blank lines, one-line short blocks and one-line struct values are kept, and empty blocks print as `{}`. std, examples, `tests/native` and the `.ysa` files under `crates` are formatted, and CI checks them.
+- §1 Diagnostics: `LegacyLinkSystemLibraryBuiltin` is deleted; `invalid use` messages no longer print `@@`.
+- §2 Sema:
+  - calling a value whose type cannot be called, a misplaced builtin (`@export` in a body, `@atomic(T)` as a value), or a builtin without parentheses is a located error instead of an internal MIR error;
+  - a runtime call to a `comptime proc` is a located error;
+  - two distinct types with the same short name are qualified in mismatch messages.
+- §3 MIR: a `while` condition using `and`/`or` no longer overwrites its terminator.
+- §5 CLI: `ysa test <file>` runs that file's tests; the lockfile is only written for projects with a `build.ysa`.
+- §7 std: `std.bytes.of_string`; `0 - x` replaced by `-x`. Docs: hello world in getting started; module identity and imports; the sanitizer claims are corrected.
+- §8 CI: the gate runs the std tests, a `ysa fmt` check and the host native matrix. `tests/native` had been failing to build because it called the nonexistent `@panic`.
 
 **Front end**
 - §1 Parser:
@@ -92,20 +113,27 @@ Generated 2026-11-14 on branch `clinking-gc-std`.
   - unknown `xtask` commands exit 1.
 
 ### Partly done
-- **Formatter:** comment trivia is still not preserved. Float source spelling is lost (`1e300`).
+- **Formatter:**
+  - a comment after code on the same line, or inside an expression, is refused with a located error;
+  - a comment after the last member of a struct, tag, union, flags, error or protocol declaration, or after the last match arm, is refused, because those nodes have no closing-brace span;
+  - float source spelling is lost (`1e300`).
 - **Diagnostics:**
   - line table done, no UTF-16 columns;
-  - no suggestion, label or code fields;
+  - no suggestion, label or code fields; hints live in the message text, as in `UnknownBuiltin`;
   - about 179 constructors still take `Option<Span>`.
-- **Comptime VM:** five `ok_or(VmExit::Abort)` sites and the catch-all `comptime_proc_could_not_evaluate` remain.
+- **Comptime VM:** five `ok_or(VmExit::Abort)` sites and the catch-all `comptime_proc_could_not_evaluate` remain. Builtin calls are dispatched on the name string instead of `BuiltinKind`.
 - **Struct table:** a `BTreeMap` with strict lookups, but not keyed by `AggregateId`. `Switch.otherwise` is still an `Option`.
 
-### New findings
-- **[med]** A caller cannot read fields of a value whose type comes from another module's comptime factory (`boxed.value` gives "type that cannot be lowered: `_`"). The caller's type checker still sees that aggregate as unresolved.
+### Open findings
+- **[med]** Named fixed-array lengths: `[N]T` with a constant `N` is rejected; the length must be a literal.
+- **[med]** A module constant cannot hold a value computed by a `comptime proc`.
+- **[med]** Local type aliases do not resolve: `T :: i32` inside a body, then `x : T = 1`, reports `expects T`.
 - **[med]** `std.platform.thread.worker.join(handle: u64)` (kernel) turns a user integer into a mapping. Worker handles should be an opaque type. `MmapBytesAllocator.free` unmaps any slice it is given.
-- **[low]** A failed member lookup on a module adds a second, misleading "type that cannot be lowered to MIR: `_`" error.
-- **[low]** Two distinct types with the same name render identically in mismatch errors ("expects `Point`. Found `Point`"). Qualify the type with its module when the names collide.
-- **[low]** The docs still claim sanitizer jobs that don't exist (`docs/llvm-backend.md`, `docs/compiler-architecture.md`).
+- **[low]** A failed comptime instantiation is reported once per use site, followed by a generic "could not evaluate" error.
+- **[low]** `[]u8(5)` parses with `u8` alone as the callee.
+- **[low]** Statements need no separator: `{ @assert(false) return }` is two statements on one line (see §1).
+
+Resolved since the previous status: cross-module comptime factory field access, the extra "type that cannot be lowered" error after a failed module member lookup, same-name types in mismatch messages, and the sanitizer claims.
 
 ---
 
@@ -196,31 +224,14 @@ These patterns show up in several crates. Fixing each one once removes many indi
 
 ### ysa-syntax
 
-- **[high] Exponential backtracking on nested calls and type-shaped primaries.** `crates/ysa-syntax/src/parser/exprs.rs:125-131`, `:515-526`.
-  - Every `Ident`/`Builtin`/`[` primary first runs `try_parse_struct_value_expr` → `parse_type`. For `f(...)` that goes through `TypeSyntax::Call` (`types.rs:180-204`), which parses every argument with a full `parse_expr`, then rewinds when no `.{` follows and parses everything again. Cost: T(n)=2·T(n-1), so `f(g(h(i(j(k(x))))))` is 2^depth.
-  - `parse_expr_before_block` (`exprs.rs:21-32`) doubles it again for each `while`/`match` header. This directly hurts LSP latency.
-  - Fix: parse as an expression, then convert `Name`/`Field`/`Call`/`Builtin` into a `TypeSyntax` when `.{` follows (or use a cheap token-only lookahead). Add a deep-nesting case to `benches/parse.rs`.
-- **[done 2026-11-16] `params_trailing_comma` was set on any comma.** The proc-declaration and proc-type parameter loops were identical copies with the same bug. They are now one `parse_param_list` (`parser/items.rs`), which sets the flag only when a comma directly precedes `)`. Parser tests are in `tests/params.rs`, and a formatter test checks that `proc(a: i32, b: i32)` stays on one line.
-- **[high] No error nodes, so one bad token removes whole statements and bindings.** `parser/exprs.rs:354-357`, `parser/statements.rs:412`, `parser/cursor.rs:267-271`. `parse_expr` returns `None` and `?` passes it up, so `x := foo.` removes binding `x`: sema then reports `x` as unknown, and the LSP has nothing to complete on. Fix: add `ExprSyntax::Invalid(Span)` (as `TypeSyntax::Invalid` already exists) and keep the surrounding node.
-- **[high] Recovery ignores brace depth.** `cursor.rs:256-271`.
-  - `synchronize_stmt` stops at the first newline, so a failed `while`/`match` header (`statements.rs:105,112,150`) turns the body into sibling statements, and its `}` closes the enclosing proc.
-  - `synchronize_item` stops at any `Ident ::`, including local bindings inside a broken body, which then become top-level `Const` items. It also skips past `pub`/`test`/`@directive`, so a following `pub` is lost.
-  - Fix: track `{`/`(`/`[` depth in all three routines; resync items only at depth 0 at a line start. Add multi-error recovery tests.
-- **[med] Struct-member recovery invents a fake empty `error` declaration.** `parser/items.rs:283-290`, `parser/exprs.rs:318-325`. When a nested const fails to parse, the parser pushes `ItemSyntax::Error { variants: [] }` and drops `pub`. That is a fallback. Also, `synchronize_brace(); break;` (for example `items.rs:161-168, 291-300`) drops every remaining member and can stop at a nested proc's `}`. Fix: emit nothing or an invalid node, and resync per member.
-- **[med] Struct-member dispatch is implemented 3× and the copies have drifted.** `items.rs:44-99`, `items.rs:194-302`, `exprs.rs:206-352`. `union` is missing in the member copies, and the anonymous-struct copy rejects `pub`. Fix: a single `parse_member_decl` used by all three.
-- **[med] `mut` on struct fields is accepted and ignored.** `items.rs:177-182`, `exprs.rs:225-230` (`if at(Mut) { bump; true } else { true }`). The formatter then drops it. Fix: reject it with a located diagnostic ("fields are always mutable; remove `mut`"), or make it meaningful.
 - **[med] The `orelse` fallback ignores `allow_tag_value`.** `exprs.rs:500-507`. In `while a orelse b.c {`, the body is taken as a tag payload. Fix: pass the flag through. Also decide and document `orelse` precedence: `1 + a orelse b` and `a orelse b + 1` currently group differently.
-- **[med] No parenthesised grouping and no parser depth limit.** `exprs.rs:133-358` has no `LParen` primary, so `(a + b) * c` fails (yet `docs/projects-and-packages.md:219` mentions parentheses). Deep nesting overflows the stack, which crashes the LSP. Fix: add `ExprSyntax::Paren` and a nesting-depth counter that reports a located error.
-- **[med] Lexer `Invalid` tokens trigger a second parser error at the same span.** `lexer.rs:224,240,291,368`. Fix: consume `Invalid` silently where an expression or type is expected and produce an invalid node.
-- **[med] An unterminated string swallows the rest of the file, and raw newlines are allowed in strings.** `lexer.rs:265-294`. Fix: end the literal at `\n` with an "unterminated string literal" diagnostic plus a suggestion.
 - **[med] Integer literals are limited to positive `i64`.** `lexer.rs:233-247`.
   - Literals above `i64::MAX` (for example any large `u64` constant) are rejected, and `i64::MIN` cannot be written.
   - Match patterns cannot be negative (`statements.rs:298-327`).
   - There are no hex, binary or `_` literals, and `types.rs:21-24` is dead code.
   - Fix: lex into `u128`, range-check in sema against the target type, and allow `-Int` in patterns.
-- **[med] Comments are discarded, and notes are re-derived by rescanning the source.** `lexer.rs:347-351`, `lib.rs:85-150`. Notes only attach to top-level items, protocol methods and top-level bindings. Fix: have the lexer emit comment trivia with spans and attach notes from it; this is also needed for the formatter.
+- **[med] Notes are re-derived by rescanning the source.** `lib.rs` `annotate_notes`. Notes only attach to items, protocol methods and bindings, and the formatter separately rescans comments. Fix: have the lexer emit comment trivia with spans, and derive both notes and formatter comments from it.
 - **[med] `parse()` runs a semantic pass.** `lib.rs:18-28`. The shadowing checks run inside parse, so `format_source` refuses to format valid syntax that has a shadowing error, and LSP formatting returns nothing. Fix: make `parse` syntax-only and run `check_shadowing` as a separate pass.
-- **[med] The list of builtins that take a type as the first argument is duplicated and has drifted.** `exprs.rs:421-436` vs `ysa-sema/src/typecheck/expr_calls.rs:126-134` vs `types.rs:125-128`; `OffsetOf` is missing from the parser copy. Fix: a single `BuiltinKind::first_arg_is_type()`, and generate `from_name`/`name` (`ast.rs:873-983`) from one table.
 - **[low] No statement separator is required.** `statements.rs:18-24`. `foo() bar()` and `x := 123abc` are accepted. Fix: require a newline, `}` or EOF after each statement, with a fix-it.
 - **[low] Dead or misleading code.**
   - The unterminated-escape branch at `cursor.rs:192-197` is unreachable, and so is the `Eof` branch at `lexer.rs:355-360`.
@@ -235,21 +246,15 @@ These patterns show up in several crates. Fixing each one once removes many indi
 
 ### ysa-format
 
-- **[high] The formatter deletes user comments.** `format.rs:24-31`, `:279-288`. Only notes survive, and the LSP applies the result as a whole-document edit (`ysa-lsp/src/lib.rs:474`). Fix: preserve trivia. Until then, return a `FormatError` whenever a comment would be lost, and add a round-trip test with comments in every position.
-- **[high] Float formatting changes meaning.** `format.rs:602`: `f64::to_string()` prints `1.0` as `1` (re-parses as an Int) and `1e300` as a 301-digit integer. Fix: keep the source spelling.
-- **[high] Proc-type formatting drops `mut` and trailing commas, and rewrites a missing return type to `void`.** `format.rs:898-918`. Fix: reuse `format_params` and `format_param`.
-- **[med] Asm template, register and clobber strings are written unescaped.** `format.rs:311-343`. Fix: use `format_string_literal`.
-- **[med] Multi-line params use a fixed 4-space indent, and the `len()==1` branch is redundant.** `format.rs:234-268`. Fix: pass `indent` down and add a nested-method test.
-- **[med] `format_module` prints `<invalid>` for `TypeSyntax::Invalid`, and `TypeSyntax::Resolved` is a sema-only node inside the source AST.** `format.rs:33-35`, `:803`, `ysa-syntax/src/ast.rs:1090`. Fix: return `Result`, and move `Resolved` out of the AST.
+- **[med] Float formatting loses the source spelling.** Floats now keep `.0`, but `1e300` is written out as a 301-digit literal. Fix: keep the source spelling.
+- **[med] `TypeSyntax::Resolved` is a sema-only node inside the source AST.** `ysa-syntax/src/ast.rs`. The formatter has to reject it. Fix: move `Resolved` out of the AST.
 - **[low] Allocations.** About 40 `" ".repeat(indent)` calls, plus an `rfind` per struct in `current_line_indent`. Fix: a `push_indent` helper, pre-sizing the output string, and passing the indent down.
-- **[low] Thin tests.** Add an idempotency test over a corpus (every `std/` file: format, then format again, compare), plus floats, unions, protocols, proc types with `mut`, and comments.
+- **[low] Thin tests.** CI now checks that std, examples and `tests/native` are formatted. Still missing: unions, protocols and floats in the unit tests.
 
 ### ysa-diagnostics
 
 - **[high] Diagnostics cannot carry suggestions or related locations.** `lib.rs:65-76`. Secondary spans live inside some kinds but are never rendered (`:1067-1093`). Fix: add `labels`, `help` and `fixes: {span, replacement, message}`, render them, map them to LSP `relatedInformation` and code actions, and add a stable code per `DiagnosticKind`.
 - **[high] Spans are optional on almost every constructor.** About 179 constructors take `Option<Span>`, and `from_kind` (`constructors/core.rs:130`) accepts `None`. Fix: require `Span` for user-facing diagnostics, and add an internal-error/ICE category for compiler bugs (`InvalidMir`, `Generated*Conflict`, ...).
-- **[med] Rendering is O(N·len) and can panic.** `lib.rs:1023-1039`. `line_col` rescans the prefix for every diagnostic, and slicing panics on a non-char-boundary offset (possible when `source_path` points at a different file). Fix: build a line table once in `SourceFile::new` (with UTF-16 columns for the LSP) and check char boundaries.
-- **[med] Legacy diagnostic `LegacyLinkSystemLibraryBuiltin` is kept on purpose.** `lib.rs:379`, `kinds.rs:332`, `constructors/declarations.rs:476`, `ysa-sema/src/comptime/vm/builtins.rs:20`, plus tests. This violates "never legacy". Fix: delete it and let the normal unknown-builtin diagnostic handle the case.
 - **[med] Free-text catch-all kinds.** `ParseError`, `CompileError`, `InvalidMir`, `InvalidBuiltinUse` and others carry a free `message: String`; the parser alone has about 100 different texts. Fix: structured kinds (`ExpectedToken { expected, found }`, ...) that carry fix-its.
 - **[low] Two renderers.** `Display` (`lib.rs:1042-1053`) prints `{:?}` and raw byte ranges, and `message` is pre-rendered, duplicating `kind.render()`. Fix: keep one renderer.
 - **[low] About 167 constructors have doubled or incorrect doc comments.** For example, `from_kind` is documented as "unknown comptime builtin". Also, `ShadowedName.location` does an O(n) prefix scan (`shadowing.rs:51`).
@@ -671,16 +676,12 @@ These patterns show up in several crates. Fixing each one once removes many indi
 
 ### docs
 
-- **[high] The docs disagree on supported platforms.** README, `language.md`, `reference.md`, `io-and-protocols.md`, `networking.md` and TODO say Linux only, while `getting-started.md`, `projects-and-packages.md`, `os-api-coverage.md` and `build.ysa` document Windows. Fix: one support matrix.
-- **[high] The docs name a nonexistent `gc.spawn`.** `language.md:67`, `io-and-protocols.md:142`, `native-linking.md:151,162`, `std/platform/thread.ysa:4`. Only `@gcSpawn` exists.
 - **[high] The reference omits core constructs.**
   - Not defined: `string`, struct methods and `@This()`, `tag`, `comptime proc`/`type`, `protocol`, `give` (listed at `:211` but never defined), `not`, the `bAnd`/`bShl`/`bRotL` operators, floats, `_ =`, the two pattern spellings, and valid `main` signatures.
   - The examples disagree on `pub main` vs `main` and on `main(args)`.
 - **[high] Builtins have no index.** `@ptrCast`, `@null`, `@This`, `@intCast`, `@truncate`, `@atomicInit`, `@compileError`, `@conforms`, `@extern` and the `Gc` API are undocumented, although AGENTS.md requires that builtins are clearly documented. Fix: a builtins table giving signature, comptime vs runtime, traps and safety notes.
 - **[high] The docs contradict themselves on the external-contract boundary.** Compare "FFI is the only boundary" (`reference.md:709`, TODO:13) with `@asm` and `[*]T` described as unchecked (TODO:103-105, `reference.md:955-958`, `memory-and-sequence-types.md:44-45` vs `:72`). Fix: list every unchecked construct in one place.
-- **[med] `collections.md:30` names `clear()` as a general operation.** `Queue`, `Map` and `Set` don't have it.
-- **[med] The atomic memory-model text sits under "Memory block operations".** `reference.md:661-667`.
-- **[med] Getting-started has no hello-world that prints output, and no error-handling example.**
+- **[med] Getting-started has no error-handling example.**
 
 ### examples
 
@@ -716,19 +717,8 @@ These patterns show up in several crates. Fixing each one once removes many indi
 
 ### CI and toolchain
 
-- **[high] There is no CI.** `.github/` is empty, and the only CI asset is `ci/native/Dockerfile`. Fix: add one `xtask ci` gate called from a workflow. It should run:
-  - fmt check
-  - clippy `--all-targets --locked`
-  - `cargo test --locked`
-  - `xtask e2e`
-  - fuzz smoke runs with fixed seeds
-  - `cargo fuzz build`
-  - clippy on the kernel GC runtime
-  Add rust-cache and a cached LLVM 23.
-- **[high] The Rust toolchain pin disagrees with itself.** `release/toolchain.toml` says 1.93.1, while `ci/native/Dockerfile` and `docs/native-testing.md` say 1.97.1. `verify_toolchain` (`xtask/src/release.rs:122-133`) requires an exact match, so release-bundle cannot pass inside the pinned image. Fix: make `rust-toolchain.toml` the single source and have xtask and Docker read it.
 - **[med] The Docker image lacks rustfmt, clippy, `aarch64-linux-gnu-gcc`, `qemu-aarch64` and the aarch64 Rust target.** As a result, no single environment can run `test-all-platforms`.
 - **[med] `test-all-platforms` skips the e2e corpus, fuzzing and GC stress.** `xtask/src/platforms.rs:19-45`. About 200 e2e cases only run through a manual `xtask e2e`.
-- **[med] The sanitizer coverage claimed in `docs/compiler-architecture.md:294` does not exist.** Either add `xtask sanitize` or remove the claim.
 
 ### Tests: thread limit and determinism
 
