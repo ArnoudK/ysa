@@ -213,7 +213,9 @@ pub(super) fn instantiate_stmt_syntax(
             span: *span,
         },
         syntax::StmtSyntax::Give { value, span } => syntax::StmtSyntax::Give {
-            value: instantiate_expr_syntax(value, frame),
+            value: value
+                .as_ref()
+                .map(|value| instantiate_expr_syntax(value, frame)),
             span: *span,
         },
         syntax::StmtSyntax::Return { value, span } => syntax::StmtSyntax::Return {

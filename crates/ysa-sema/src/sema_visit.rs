@@ -73,12 +73,12 @@ where
             visitor.visit_block(&statement.body);
         }
         Stmt::Defer { block, .. } => visitor.visit_block(block),
-        Stmt::Return { value, .. } => {
+        Stmt::Give { value, .. } | Stmt::Return { value, .. } => {
             if let Some(value) = value {
                 visitor.visit_expr(value);
             }
         }
-        Stmt::Give { value, .. } | Stmt::Discard(value) | Stmt::Expr(value) => {
+        Stmt::Discard(value) | Stmt::Expr(value) => {
             visitor.visit_expr(value);
         }
         Stmt::Break { .. } | Stmt::Continue { .. } => {}
@@ -239,10 +239,10 @@ where
             folder.fold_block(&mut statement.body);
         }
         Stmt::Defer { block, .. } => folder.fold_block(block),
-        Stmt::Give { value, .. } | Stmt::Discard(value) | Stmt::Expr(value) => {
+        Stmt::Discard(value) | Stmt::Expr(value) => {
             folder.fold_expr(value);
         }
-        Stmt::Return { value, .. } => {
+        Stmt::Give { value, .. } | Stmt::Return { value, .. } => {
             if let Some(value) = value {
                 folder.fold_expr(value);
             }

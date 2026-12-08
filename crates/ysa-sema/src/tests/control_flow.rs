@@ -233,6 +233,103 @@ fn defer_rejects_control_transfer_and_constant_shifts_are_checked() {
     )));
 }
 #[test]
+fn cleanup_owns_its_loops_and_catch_blocks_but_cannot_jump_out() {
+    let allowed = analyze_clean_parse(
+        r"
+                Failure :: error { bad }
+                fail :: proc() Failure!void { return Failure.bad }
+
+                main :: proc(limit: u8) u8 {
+                    defer {
+                        for :inner 0..<limit |_| {
+                            fail() catch |_| { give }
+                            break :inner
+                        }
+                    }
+                    return limit
+                }
+            ",
+    );
+    assert!(allowed.diagnostics.is_empty(), "{:?}", allowed.diagnostics);
+
+    let escaping = analyze_clean_parse(
+        r"
+                Failure :: error { bad }
+                fail :: proc() Failure!void { return Failure.bad }
+
+                main :: proc(limit: u8) u8 {
+                    while :outer limit > 0 {
+                        defer {
+                            break
+                            for 0..<limit |_| { break :outer }
+                            fail() catch |_| { return 1 }
+                        }
+                    }
+                    value :: fail() catch |_| {
+                        defer { give }
+                        give
+                    }
+                    return 0
+                }
+            ",
+    );
+    let keywords = escaping
+        .diagnostics
+        .iter()
+        .filter_map(|diagnostic| match &diagnostic.kind {
+            DiagnosticKind::ControlFlowInDefer { keyword } => Some(keyword.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        keywords,
+        ["break", "return", "give"],
+        "{:?}",
+        escaping.diagnostics
+    );
+    assert!(escaping.diagnostics.iter().any(|diagnostic| matches!(
+        &diagnostic.kind,
+        DiagnosticKind::UnknownLoopLabel { label, .. } if label == "outer"
+    )));
+}
+
+#[test]
+fn void_calls_are_not_values_for_give_or_return() {
+    let analyzed = analyze_clean_parse(
+        r"
+                Failure :: error { bad }
+                fail :: proc() Failure!void { return Failure.bad }
+                noop :: proc() void { return }
+                twice :: proc() void { return noop() }
+
+                main :: proc() u8 {
+                    fail() catch |_| { give noop() }
+                    return 0
+                }
+            ",
+    );
+    let keywords = analyzed
+        .diagnostics
+        .iter()
+        .filter_map(|diagnostic| match &diagnostic.kind {
+            DiagnosticKind::VoidJumpValue { keyword } if diagnostic.span.is_some() => {
+                Some(keyword.as_str())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(keywords, ["return", "give"], "{:?}", analyzed.diagnostics);
+}
+
+/// Analyzes source that must parse without errors, so a test cannot pass on
+/// a module the parser only partly understood.
+fn analyze_clean_parse(source: &str) -> AnalysisResult {
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    analyze(&parsed.module)
+}
+
+#[test]
 fn invalid_block_value_diagnostics_are_structured() {
     let give_source = r"
             MyError :: error {

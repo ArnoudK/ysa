@@ -83,9 +83,8 @@ fn collect_block_captures(
         match statement {
             ComptimeStmtIr::Assign { value, .. }
             | ComptimeStmtIr::Bind { value, .. }
-            | ComptimeStmtIr::Expr(value)
-            | ComptimeStmtIr::Give(value) => collect_captures(value, captures)?,
-            ComptimeStmtIr::Return(value) => {
+            | ComptimeStmtIr::Expr(value) => collect_captures(value, captures)?,
+            ComptimeStmtIr::Give(value) | ComptimeStmtIr::Return(value) => {
                 if let Some(value) = value {
                     collect_captures(value, captures)?;
                 }

@@ -307,8 +307,11 @@ Both cleanup forms share reverse registration order. Only reached registrations
 participate. An `errdefer` ends when its scope exits successfully; a later error
 outside that scope does not run it. Return values are evaluated and retained
 before cleanup runs. A later `try` does not require changing a `defer`.
-Control-transfer statements (`return`, `try`, `break`, `continue`, and `give`)
-are rejected inside either cleanup block. Assertions and panic exits do not run cleanup.
+Cleanup cannot transfer control out of itself: `return` and `try` are
+rejected anywhere inside either cleanup block, and `break`, `continue`, and
+`give` are rejected unless they target a loop or `catch` block that is itself
+inside the cleanup. Loop labels outside a cleanup block are not visible inside
+it. Assertions and panic exits do not run cleanup.
 Native code, the MIR interpreter, and the compile-time interpreter support both
 cleanup forms. Compile-time loops support `while`, integer ranges, slice
 iteration, and labeled or unlabeled `break` and `continue`. Each iteration has
@@ -393,7 +396,12 @@ and any failure report finish.
 error from `E`. Neither converts implicitly to `T`.
 
 `orelse` handles absence, `catch` handles an error, and `try` propagates an error
-to the current procedure's compatible error-union return. Failure propagation
+to the current procedure's compatible error-union return. A `catch` block must
+end every path with `return` or with `give value`, which becomes the value of
+the `catch` expression. When the payload is `void`, the block ends with a bare
+`give`, as a `void` procedure ends with a bare `return`. A `void` call has no
+value, so `give` and `return` cannot take one; call it as its own statement
+first. Failure propagation
 runs active deferred blocks. YSA has no exceptions and no implicit unwinding.
 
 All paths that consume an option or error union must handle or propagate the

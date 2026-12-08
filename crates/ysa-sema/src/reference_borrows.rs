@@ -111,7 +111,9 @@ impl<'a> BorrowChecker<'a> {
                     self.check_expr(value);
                 }
             }
-            Stmt::Give { value, .. } => {
+            Stmt::Give {
+                value: Some(value), ..
+            } => {
                 self.check_expr(value);
             }
             Stmt::Expr(expr) | Stmt::Discard(expr) => {
@@ -149,7 +151,7 @@ impl<'a> BorrowChecker<'a> {
                 }
                 self.check_block(&item.body);
             }
-            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            Stmt::Give { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
     }
 
@@ -441,8 +443,7 @@ fn count_block_uses(block: &Block, counts: &mut HashMap<String, usize>) {
                 count_block_uses(&item.body, counts);
             }
             Stmt::Defer { block, .. } => count_block_uses(block, counts),
-            Stmt::Give { value, .. } => count_expr_uses(value, counts),
-            Stmt::Return { value, .. } => {
+            Stmt::Give { value, .. } | Stmt::Return { value, .. } => {
                 if let Some(value) = value {
                     count_expr_uses(value, counts);
                 }

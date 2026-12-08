@@ -80,10 +80,8 @@ impl Parser<'_> {
             TokenKind::Give => {
                 let span = self.current_span();
                 self.bump();
-                Some(StmtSyntax::Give {
-                    value: self.parse_expr(),
-                    span,
-                })
+                let value = (!self.is_stmt_terminator()).then(|| self.parse_expr());
+                Some(StmtSyntax::Give { value, span })
             }
             TokenKind::Return => {
                 let span = self.current_span();

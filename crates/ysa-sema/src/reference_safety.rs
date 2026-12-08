@@ -180,7 +180,9 @@ impl<'a> SafetyAnalyzer<'a> {
                 }
             }
             Stmt::Give { value, .. } => {
-                self.check_expr(value);
+                if let Some(value) = value {
+                    self.check_expr(value);
+                }
             }
             Stmt::Expr(expr) | Stmt::Discard(expr) => self.check_expr(expr),
             Stmt::Defer { block, .. } => self.check_block(block),

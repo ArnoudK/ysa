@@ -173,7 +173,10 @@ impl ComptimeVm<'_, '_> {
                 });
             }
             ComptimeStmtIr::Give(expr) => {
-                let value = self.eval_expr(expr, frame, effects)?;
+                let value = match expr {
+                    Some(expr) => self.eval_expr(expr, frame, effects)?,
+                    None => ComptimeValue::Unit,
+                };
                 let Some(ty) = frame.give_type.clone() else {
                     self.diagnostics.push(
                         Diagnostic::give_outside_catch(Some(frame.call_span))

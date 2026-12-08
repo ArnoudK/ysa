@@ -136,6 +136,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             block,
             payload_ty,
         } = catch;
+        let void_payload = payload_ty == Type::Unit;
         let (source_place, result_local, err_block, join_block) = self.lower_payload_switch(
             PayloadSwitchLowering {
                 span,
@@ -147,6 +148,28 @@ impl<'a> FunctionLowerer<'a, '_> {
             current,
             local_ids,
         )?;
+        if void_payload {
+            // A `void` catch block ends with a bare `give`, which carries no
+            // value; the result is the union's empty payload slot.
+            self.push_statement(
+                err_block,
+                Statement::Assign {
+                    source: SourceInfo { span },
+                    target: Place {
+                        local: result_local,
+                        projections: PlaceProjections::new(),
+                    },
+                    value: Rvalue::Use {
+                        source: SourceInfo { span },
+                        ty: Type::Unit,
+                        operand: Operand::Copy(place_clone_with_projection(
+                            &source_place,
+                            Projection::Field(2),
+                        )),
+                    },
+                },
+            );
+        }
 
         let mut err_locals = local_ids.clone();
         if let Some(binding) = binding {

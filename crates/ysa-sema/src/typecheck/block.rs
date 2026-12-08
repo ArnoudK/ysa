@@ -47,54 +47,24 @@ impl Analyzer {
                 syntax::StmtSyntax::Defer {
                     block, error_only, ..
                 } => {
-                    env.push_scope();
-                    let defer_ctx = BodyAnalysisCtx {
-                        in_defer: true,
-                        ..*ctx
-                    };
-                    let block = self.analyze_block(block, &defer_ctx, env);
-                    env.pop_scope();
-                    statements.push(Stmt::Defer {
-                        block,
-                        error_only: *error_only,
-                    });
+                    statements.push(self.analyze_defer_statement(block, *error_only, ctx, env));
                 }
                 syntax::StmtSyntax::Break { label, span } => {
-                    if ctx.in_defer {
-                        self.diagnostics
-                            .push(Diagnostic::control_flow_in_defer("break", Some(*span)));
-                    }
-                    if ctx.loop_depth == 0 {
-                        self.diagnostics
-                            .push(Diagnostic::break_outside_loop(Some(*span)));
-                    }
-                    if let Some((name, label_span)) = label {
-                        self.validate_loop_label(name, label_span);
-                    }
+                    self.check_loop_jump("break", label.as_ref(), *span, ctx);
                     statements.push(Stmt::Break {
                         label: label.clone(),
                         span: *span,
                     });
                 }
                 syntax::StmtSyntax::Continue { label, span } => {
-                    if ctx.in_defer {
-                        self.diagnostics
-                            .push(Diagnostic::control_flow_in_defer("continue", Some(*span)));
-                    }
-                    if ctx.loop_depth == 0 {
-                        self.diagnostics
-                            .push(Diagnostic::continue_outside_loop(Some(*span)));
-                    }
-                    if let Some((name, label_span)) = label {
-                        self.validate_loop_label(name, label_span);
-                    }
+                    self.check_loop_jump("continue", label.as_ref(), *span, ctx);
                     statements.push(Stmt::Continue {
                         label: label.clone(),
                         span: *span,
                     });
                 }
-                syntax::StmtSyntax::Give { value, .. } => {
-                    statements.push(self.analyze_give_statement(value, ctx, env));
+                syntax::StmtSyntax::Give { value, span } => {
+                    statements.push(self.analyze_give_statement(value.as_ref(), *span, ctx, env));
                 }
                 syntax::StmtSyntax::Return { value: expr, span } => {
                     statements.push(self.analyze_return_statement(expr.as_ref(), *span, ctx, env));
@@ -492,6 +462,50 @@ impl Analyzer {
         }))
     }
 
+    /// Cleanup runs on every exit, so it cannot jump out of itself. Loops,
+    /// labels, and `catch` blocks inside it are its own and may be targeted.
+    fn analyze_defer_statement(
+        &mut self,
+        block: &syntax::BlockSyntax,
+        error_only: bool,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &mut ScopeStack,
+    ) -> Stmt {
+        env.push_scope();
+        let defer_ctx = BodyAnalysisCtx {
+            in_defer: true,
+            loop_depth: 0,
+            give_type: None,
+            ..*ctx
+        };
+        let outer_labels = std::mem::take(&mut self.loop_labels);
+        let block = self.analyze_block(block, &defer_ctx, env);
+        self.loop_labels = outer_labels;
+        env.pop_scope();
+        Stmt::Defer { block, error_only }
+    }
+
+    /// Checks that `break` or `continue` has a loop to target, inside the
+    /// enclosing cleanup block when there is one.
+    fn check_loop_jump(
+        &mut self,
+        keyword: &str,
+        label: Option<&(String, Span)>,
+        span: Span,
+        ctx: &BodyAnalysisCtx<'_>,
+    ) {
+        if ctx.loop_depth == 0 {
+            self.diagnostics.push(match (ctx.in_defer, keyword) {
+                (true, _) => Diagnostic::control_flow_in_defer(keyword, Some(span)),
+                (false, "break") => Diagnostic::break_outside_loop(Some(span)),
+                (false, _) => Diagnostic::continue_outside_loop(Some(span)),
+            });
+        }
+        if let Some((name, label_span)) = label {
+            self.validate_loop_label(name, label_span);
+        }
+    }
+
     fn validate_loop_label(&mut self, name: &str, span: &Span) {
         let known = self
             .loop_labels
@@ -508,36 +522,52 @@ impl Analyzer {
 
     fn analyze_give_statement(
         &mut self,
-        syntax: &syntax::ExprSyntax,
+        syntax: Option<&syntax::ExprSyntax>,
+        give_span: Span,
         ctx: &BodyAnalysisCtx<'_>,
         env: &ScopeStack,
     ) -> Stmt {
-        let expr = self.analyze_expr(syntax, &ctx.expr(), env);
-        if ctx.in_defer {
-            self.diagnostics
-                .push(Diagnostic::control_flow_in_defer("give", Some(expr.span)));
-        }
+        let expr = syntax.map(|syntax| self.analyze_expr(syntax, &ctx.expr(), env));
+        let span = expr.as_ref().map_or(give_span, |expr| expr.span);
         let Some(give_type) = ctx.give_type else {
-            self.diagnostics
-                .push(Diagnostic::give_outside_catch(Some(expr.span)));
-            return Stmt::Expr(expr);
+            self.diagnostics.push(if ctx.in_defer {
+                Diagnostic::control_flow_in_defer("give", Some(span))
+            } else {
+                Diagnostic::give_outside_catch(Some(span))
+            });
+            return Stmt::Give { span, value: expr };
         };
-        let expr = self.contextualize_expr_type(expr, give_type);
-        if expr.ty != Type::Unknown
-            && !types_compatible_with_value(give_type, &expr.ty, expr.const_value.as_ref())
+        let expr = expr.map(|expr| self.contextualize_expr_type(expr, give_type));
+        let actual = expr.as_ref().map_or(Type::Unit, |expr| expr.ty.clone());
+        if actual != Type::Unknown
+            && !types_compatible_with_value(
+                give_type,
+                &actual,
+                expr.as_ref().and_then(|expr| expr.const_value.as_ref()),
+            )
         {
-            let (expected, actual) = Type::display_mismatch(give_type, &expr.ty);
+            let guidance = type_mismatch_guidance(give_type, &actual);
+            let (expected, actual) = Type::display_mismatch(give_type, &actual);
             self.diagnostics
                 .push(Diagnostic::give_type_mismatch_with_guidance(
                     expected,
                     actual,
-                    type_mismatch_guidance(give_type, &expr.ty),
-                    Some(expr.span),
+                    guidance,
+                    Some(span),
                 ));
         }
-        Stmt::Give {
-            span: expr.span,
-            value: expr,
+        self.reject_void_jump_value("give", expr.as_ref());
+        Stmt::Give { span, value: expr }
+    }
+
+    /// A `void` call has no value, so `give` and `return` in a `void` context
+    /// are written bare after the call.
+    fn reject_void_jump_value(&mut self, keyword: &str, expr: Option<&super::Expr>) {
+        if let Some(expr) = expr
+            && expr.ty == Type::Unit
+        {
+            self.diagnostics
+                .push(Diagnostic::void_jump_value(keyword, Some(expr.span)));
         }
     }
 
@@ -579,6 +609,7 @@ impl Analyzer {
         if let Some(expr) = expr.as_ref() {
             self.validate_return_value(expr, ctx);
         }
+        self.reject_void_jump_value("return", expr.as_ref());
         Stmt::Return {
             span: Some(expr.as_ref().map_or(return_span, |expr| expr.span)),
             value: expr,

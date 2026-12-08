@@ -562,3 +562,9 @@ fn not_equal_operators_keep_their_spelling() {
         "same :: 1 != 2\nfloats :: 0.5 !=. 0.25\n"
     );
 }
+
+#[test]
+fn bare_give_stays_bare() {
+    let source = "main :: proc() void {\n    close() catch |_| { give }\n}\n";
+    assert_eq!(format_source(source).required(), source);
+}

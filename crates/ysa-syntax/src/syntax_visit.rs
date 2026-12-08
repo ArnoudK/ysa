@@ -177,13 +177,16 @@ where
             walk_block(visitor, &while_stmt.body);
         }
         syntax::StmtSyntax::Defer { block, .. } => walk_block(visitor, block),
-        syntax::StmtSyntax::Give { value: expr, .. }
+        syntax::StmtSyntax::Give {
+            value: Some(expr), ..
+        }
         | syntax::StmtSyntax::Return {
             value: Some(expr), ..
         }
         | syntax::StmtSyntax::Discard { value: expr, .. }
         | syntax::StmtSyntax::Expr(expr) => visitor.visit_expr(expr),
-        syntax::StmtSyntax::Return { value: None, .. }
+        syntax::StmtSyntax::Give { value: None, .. }
+        | syntax::StmtSyntax::Return { value: None, .. }
         | syntax::StmtSyntax::Break { .. }
         | syntax::StmtSyntax::Continue { .. } => {}
     }

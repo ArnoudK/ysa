@@ -532,10 +532,13 @@ impl Printer<'_> {
                     self.out.push_str(name);
                 }
             }
-            StmtSyntax::Give { value, .. } => {
+            StmtSyntax::Give {
+                value: Some(value), ..
+            } => {
                 self.out.push_str("give ");
                 self.format_expr(value);
             }
+            StmtSyntax::Give { value: None, .. } => self.out.push_str("give"),
             StmtSyntax::Return {
                 value: Some(expr), ..
             } => {

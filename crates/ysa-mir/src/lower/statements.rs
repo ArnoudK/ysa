@@ -76,8 +76,8 @@ impl<'a> FunctionLowerer<'a, '_> {
             Stmt::Continue { label, span } => {
                 self.lower_continue_statement(label.as_ref(), *span, current, local_ids)
             }
-            Stmt::Give { value, .. } => {
-                self.lower_give_statement(value, current, local_ids, give_target)
+            Stmt::Give { span, value } => {
+                self.lower_give_statement(*span, value.as_ref(), current, local_ids, give_target)
             }
             Stmt::Return { span, value } => {
                 self.lower_return_statement(*span, value.as_ref(), current, local_ids)

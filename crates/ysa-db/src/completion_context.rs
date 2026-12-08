@@ -245,7 +245,11 @@ fn expected_type_for_statement(
                 return Some(ty);
             }
         }
-        Stmt::Give { value, .. } | Stmt::Discard(value) | Stmt::Expr(value) => {
+        Stmt::Give {
+            value: Some(value), ..
+        }
+        | Stmt::Discard(value)
+        | Stmt::Expr(value) => {
             return expected_type_for_inferred_member_in_expr(
                 value,
                 module,
@@ -255,6 +259,7 @@ fn expected_type_for_statement(
             );
         }
         Stmt::Asm(_)
+        | Stmt::Give { value: None, .. }
         | Stmt::Return { value: None, .. }
         | Stmt::Break { .. }
         | Stmt::Continue { .. } => {}

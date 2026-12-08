@@ -1,0 +1,41 @@
+; A `void` catch block ends with a bare `give`, and cleanup can run its own
+; loops and recover from its own failures.
+Failure :: error {
+    bad,
+}
+
+Counter :: struct {
+    closes: u8,
+    failures: u8,
+}
+
+close :: proc(counter: ^mut Counter, fails: bool) Failure!void {
+    counter^.closes = counter^.closes + 1
+    match fails {
+        true => { return Failure.bad }
+        false => { return }
+    }
+}
+
+run :: proc(counter: ^mut Counter) u8 {
+    defer {
+        for 0..<3 |index| {
+            close(counter, index == 1) catch |_| {
+                counter^.failures = counter^.failures + 1
+                give
+            }
+            match index == 2 {
+                true => { break }
+                false => {}
+            }
+        }
+    }
+    close(counter, true) catch |_| { give }
+    return counter^.closes
+}
+
+pub main :: proc() u8 {
+    counter : mut Counter = Counter.{closes: 0, failures: 0}
+    before :: run(^counter)
+    return before * 10 + counter.closes + counter.failures
+}

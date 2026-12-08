@@ -752,6 +752,9 @@ impl DiagnosticKind {
                 }
             }
             Self::GiveOutsideCatch => "`give` is only valid inside `catch` blocks".to_string(),
+            Self::VoidJumpValue { keyword } => format!(
+                "a `void` call has no value to pass to `{keyword}`; call it as its own statement, then write a bare `{keyword}`"
+            ),
             Self::GiveTypeMismatch {
                 expected,
                 actual,

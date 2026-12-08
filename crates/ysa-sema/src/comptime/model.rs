@@ -108,7 +108,7 @@ pub(super) enum ComptimeStmtIr {
         block: Vec<ComptimeStmtIr>,
     },
     Expr(ComptimeExprIr),
-    Give(ComptimeExprIr),
+    Give(Option<ComptimeExprIr>),
     Match {
         span: Span,
         value: ComptimeExprIr,

@@ -277,6 +277,19 @@ impl Diagnostic {
         Self::from_kind(Severity::Error, DiagnosticKind::GiveOutsideCatch, span)
     }
 
+    /// Creates a structured diagnostic for a `give` or `return` whose value is
+    /// a `void` call.
+    #[must_use]
+    pub fn void_jump_value(keyword: impl Into<String>, span: Option<Span>) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::VoidJumpValue {
+                keyword: keyword.into(),
+            },
+            span,
+        )
+    }
+
     /// Creates a structured diagnostic for give type mismatch.
     #[must_use]
     /// Creates a structured diagnostic for give type mismatch.

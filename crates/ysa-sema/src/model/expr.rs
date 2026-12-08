@@ -300,8 +300,8 @@ pub enum Stmt {
     Give {
         /// The `span` component of this semantic form.
         span: Span,
-        /// The `value` component of this semantic form.
-        value: Expr,
+        /// Value given to the enclosing block; absent when it produces `void`.
+        value: Option<Expr>,
     },
     /// Represents the return semantic form.
     Return {

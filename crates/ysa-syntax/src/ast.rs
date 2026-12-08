@@ -389,8 +389,9 @@ pub enum StmtSyntax {
     },
     /// Represents give syntax.
     Give {
-        /// Value given to the enclosing block expression.
-        value: ExprSyntax,
+        /// Value given to the enclosing block expression; absent for a block
+        /// that produces `void`.
+        value: Option<ExprSyntax>,
         /// Location of the `give` keyword.
         span: Span,
     },

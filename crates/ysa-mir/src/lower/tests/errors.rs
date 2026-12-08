@@ -178,7 +178,7 @@ fn reports_missing_give_target_in_the_imported_procedure_file() {
     };
     proc.body.statements.push(Stmt::Give {
         span: value.span,
-        value,
+        value: Some(value),
     });
     let error = lower_to_mir(&module).required_error();
     assert_eq!(error.source_path.as_deref(), Some("imported.ysa"));

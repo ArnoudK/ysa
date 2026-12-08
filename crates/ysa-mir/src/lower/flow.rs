@@ -122,32 +122,37 @@ impl<'a> FunctionLowerer<'a, '_> {
         Ok(current)
     }
 
+    /// Lowers `give`. A bare `give` ends a `void` block, whose target holds
+    /// no value, so only the jump is emitted.
     pub(super) fn lower_give_statement(
         &mut self,
-        value: &'a Expr,
+        span: Span,
+        value: Option<&'a Expr>,
         mut current: BasicBlockId,
         local_ids: &mut LocalIds,
         give_target: Option<GiveTarget>,
     ) -> Result<BasicBlockId, MirLowerError> {
         let Some(give_target) = give_target else {
-            return Err(self.error(Some(value.span), "give has no enclosing value target"));
+            return Err(self.error(Some(span), "give has no enclosing value target"));
         };
-        let target_local = give_target.local;
-        let target_ty = self.locals[target_local.0 as usize].ty.clone();
-        let value = self.lower_rvalue_as(value, Some(&target_ty), &mut current, local_ids)?;
-        self.push_statement(
-            current,
-            Statement::Assign {
-                source: SourceInfo {
-                    span: value_source_span(&value),
+        if let Some(value) = value {
+            let target_local = give_target.local;
+            let target_ty = self.locals[target_local.0 as usize].ty.clone();
+            let value = self.lower_rvalue_as(value, Some(&target_ty), &mut current, local_ids)?;
+            self.push_statement(
+                current,
+                Statement::Assign {
+                    source: SourceInfo {
+                        span: value_source_span(&value),
+                    },
+                    target: Place {
+                        local: target_local,
+                        projections: PlaceProjections::new(),
+                    },
+                    value,
                 },
-                target: Place {
-                    local: target_local,
-                    projections: PlaceProjections::new(),
-                },
-                value,
-            },
-        );
+            );
+        }
         current = self.lower_defers_from(current, local_ids, give_target.defer_depth, false)?;
         self.set_terminator(
             current,
