@@ -556,19 +556,7 @@ impl Analyzer {
                     Some(span),
                 ));
         }
-        self.reject_void_jump_value("give", expr.as_ref());
         Stmt::Give { span, value: expr }
-    }
-
-    /// A `void` call has no value, so `give` and `return` in a `void` context
-    /// are written bare after the call.
-    fn reject_void_jump_value(&mut self, keyword: &str, expr: Option<&super::Expr>) {
-        if let Some(expr) = expr
-            && expr.ty == Type::Unit
-        {
-            self.diagnostics
-                .push(Diagnostic::void_jump_value(keyword, Some(expr.span)));
-        }
     }
 
     fn analyze_return_statement(
@@ -609,7 +597,6 @@ impl Analyzer {
         if let Some(expr) = expr.as_ref() {
             self.validate_return_value(expr, ctx);
         }
-        self.reject_void_jump_value("return", expr.as_ref());
         Stmt::Return {
             span: Some(expr.as_ref().map_or(return_span, |expr| expr.span)),
             value: expr,

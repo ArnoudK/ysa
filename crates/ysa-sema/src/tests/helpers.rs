@@ -2,7 +2,7 @@ pub use std::sync::{Arc, LazyLock};
 
 pub use ysa_diagnostics::{
     AssignmentTargetReason, CallableKind, Diagnostic, DiagnosticKind, ForSourceKind,
-    SliceRangeBound, TypeMismatchGuidance,
+    SliceRangeBound, TypeMismatchGuidance, VoidValueUse,
 };
 pub use ysa_syntax::parse;
 

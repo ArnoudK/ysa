@@ -86,6 +86,7 @@ pub fn analyze_proc_body_with_context(
         },
         &mut env,
     );
+    super::void_values::check_void_values(&body, &mut analyzer.diagnostics);
     if head.return_type != Type::Unit && !block_guarantees_exit(&body, struct_table) {
         analyzer.diagnostics.push(Diagnostic::missing_return(
             head.return_type.display(),

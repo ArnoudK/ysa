@@ -294,31 +294,45 @@ fn cleanup_owns_its_loops_and_catch_blocks_but_cannot_jump_out() {
 }
 
 #[test]
-fn void_calls_are_not_values_for_give_or_return() {
+fn void_calls_are_only_statements() {
     let analyzed = analyze_clean_parse(
         r"
                 Failure :: error { bad }
                 fail :: proc() Failure!void { return Failure.bad }
                 noop :: proc() void { return }
                 twice :: proc() void { return noop() }
+                take :: proc(value: i32) void { return }
 
                 main :: proc() u8 {
+                    noop()
                     fail() catch |_| { give noop() }
+                    kept :: noop()
+                    _ = noop()
+                    take(noop())
                     return 0
                 }
             ",
     );
-    let keywords = analyzed
+    let uses = analyzed
         .diagnostics
         .iter()
         .filter_map(|diagnostic| match &diagnostic.kind {
-            DiagnosticKind::VoidJumpValue { keyword } if diagnostic.span.is_some() => {
-                Some(keyword.as_str())
-            }
+            DiagnosticKind::VoidValue { usage } if diagnostic.span.is_some() => Some(usage.clone()),
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(keywords, ["return", "give"], "{:?}", analyzed.diagnostics);
+    assert_eq!(
+        uses,
+        [
+            VoidValueUse::Jump("return".to_string()),
+            VoidValueUse::Jump("give".to_string()),
+            VoidValueUse::Binding("kept".to_string()),
+            VoidValueUse::Discard,
+            VoidValueUse::Operand,
+        ],
+        "{:?}",
+        analyzed.diagnostics
+    );
 }
 
 #[test]

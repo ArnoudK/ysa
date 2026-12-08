@@ -454,9 +454,9 @@ to the current procedure's compatible error-union return. A `catch` block must
 end every path with `return` or with `give value`, which becomes the value of
 the `catch` expression. When the payload is `void`, the block ends with a bare
 `give`, as a `void` procedure ends with a bare `return`. A `void` call has no
-value, so `give` and `return` cannot take one; call it as its own statement
-first. Failure propagation
-runs active deferred blocks. YSA has no exceptions and no implicit unwinding.
+value, so it stands only as its own statement: it cannot be bound, discarded
+with `_ =`, passed as an argument, or given to `give` or `return`. Failure
+propagation runs active deferred blocks. YSA has no exceptions and no implicit unwinding.
 
 All paths that consume an option or error union must handle or propagate the
 failure case. The compiler reports an unhandled value at its source use.

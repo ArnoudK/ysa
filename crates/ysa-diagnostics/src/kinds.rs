@@ -53,6 +53,19 @@ pub enum AssignmentTargetReason {
     ImmutablePath,
 }
 
+/// Where a `void` call was used as a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VoidValueUse {
+    /// The value of a `give` or `return`, named by its keyword.
+    Jump(String),
+    /// The initializer of the named binding.
+    Binding(String),
+    /// The value of `_ =`.
+    Discard,
+    /// An operand, argument, field or element of another expression.
+    Operand,
+}
+
 /// Optional actionable guidance attached to a type mismatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeMismatchGuidance {
@@ -760,9 +773,16 @@ impl DiagnosticKind {
                 }
             }
             Self::GiveOutsideCatch => "`give` is only valid inside `catch` blocks".to_string(),
-            Self::VoidJumpValue { keyword } => format!(
-                "a `void` call has no value to pass to `{keyword}`; call it as its own statement, then write a bare `{keyword}`"
-            ),
+            Self::VoidValue { usage } => match usage {
+                VoidValueUse::Jump(keyword) => format!(
+                    "a `void` call has no value to pass to `{keyword}`; call it as its own statement, then write a bare `{keyword}`"
+                ),
+                VoidValueUse::Binding(name) => format!(
+                    "a `void` call has no value to bind to `{name}`; call it as its own statement"
+                ),
+                VoidValueUse::Discard => "a `void` call has no value to discard; call it as its own statement without `_ =`".to_string(),
+                VoidValueUse::Operand => "a `void` call has no value to use here; call it as its own statement".to_string(),
+            },
             Self::GiveTypeMismatch {
                 expected,
                 actual,

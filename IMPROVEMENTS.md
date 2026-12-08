@@ -178,7 +178,6 @@ Done items are listed here and removed from the sections below; git history has 
 - **[med]** `std.platform.thread.worker.join(handle: u64)` (kernel) turns a user integer into a mapping. Worker handles should be an opaque type. `MmapBytesAllocator.free` unmaps any slice it is given.
 - **[med]** No allocator runs in the MIR interpreter: every std allocator calls libc, syscalls or the GC. A fixed-buffer allocator written in ysa cannot check its storage's alignment, because no builtin exposes a pointer's address or alignment. Programs that allocate, such as `examples/gui`, are therefore only tested natively.
 - **[med]** A view of frame storage is only checked at `return`. Storing `local[0..2]` into a field reached through a parameter, or into longer-lived storage, is not detected.
-- **[low]** A `void` call used as a value outside `give` and `return` (`x :: noop()`, `take(noop())`) fails in MIR with "unit-returning call cannot appear in an rvalue" instead of a sema error.
 - **[low]** An integer constant that does not fit its target reports "expects `u8`. Found `untyped int`" instead of naming the value and the target's range.
 - **[low]** Integer literals stop at `i64::MAX`, so a larger `u64` cannot be written as a literal.
 - **[low]** Strings have no `\x` escapes, and a byte slice cannot become a `string`. `std.file` opens only `string` paths, so a path built at runtime cannot be opened.

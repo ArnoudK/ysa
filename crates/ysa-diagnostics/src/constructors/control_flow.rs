@@ -1,6 +1,8 @@
 //! Statement and operator diagnostics.
 
-use crate::{Diagnostic, DiagnosticKind, ForSourceKind, Severity, Span, TypeMismatchGuidance};
+use crate::{
+    Diagnostic, DiagnosticKind, ForSourceKind, Severity, Span, TypeMismatchGuidance, VoidValueUse,
+};
 
 impl Diagnostic {
     /// Creates a structured diagnostic for invalid for binding count.
@@ -277,16 +279,13 @@ impl Diagnostic {
         Self::from_kind(Severity::Error, DiagnosticKind::GiveOutsideCatch, span)
     }
 
-    /// Creates a structured diagnostic for a `give` or `return` whose value is
-    /// a `void` call.
+    /// Creates a structured diagnostic for a `void` call used as a value.
     #[must_use]
-    pub fn void_jump_value(keyword: impl Into<String>, span: Option<Span>) -> Self {
+    pub fn void_value(usage: VoidValueUse, span: Span) -> Self {
         Self::from_kind(
             Severity::Error,
-            DiagnosticKind::VoidJumpValue {
-                keyword: keyword.into(),
-            },
-            span,
+            DiagnosticKind::VoidValue { usage },
+            Some(span),
         )
     }
 

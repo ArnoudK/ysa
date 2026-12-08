@@ -1,0 +1,9 @@
+; A `void` call has no value, so it may only stand as its own statement.
+noop :: proc() void {
+}
+
+pub main :: proc() i32 {
+    noop()
+    done :: noop()
+    return 0
+}

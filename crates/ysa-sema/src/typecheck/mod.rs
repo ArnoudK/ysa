@@ -57,6 +57,7 @@ mod type_lowering;
 mod type_paths;
 mod type_refs;
 mod types;
+mod void_values;
 
 pub use syntax_maps::ProcBodyAnalysisContext;
 

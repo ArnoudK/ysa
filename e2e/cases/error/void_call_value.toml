@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "/e2e/cases/error/void_call_value.ysa:7:13: error: a `void` call has no value to bind to `done`; call it as its own statement",
+]

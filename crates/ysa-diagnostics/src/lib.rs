@@ -948,10 +948,10 @@ pub enum DiagnosticKind {
     },
     /// Reports give outside catch.
     GiveOutsideCatch,
-    /// Reports a `give` or `return` whose value is a `void` call.
-    VoidJumpValue {
-        /// The `give` or `return` keyword.
-        keyword: String,
+    /// Reports a `void` call used as a value instead of as a statement.
+    VoidValue {
+        /// Where the call's value was used.
+        usage: VoidValueUse,
     },
     /// Reports give type mismatch.
     GiveTypeMismatch {
