@@ -173,6 +173,15 @@ fn formats_escaped_string_literals() {
 }
 
 #[test]
+fn formats_control_characters_as_byte_escapes() {
+    let source = "main :: proc() {\n    value :: \"\\x1b[1m\\u{1F600}\\x41\"\n}\n";
+    assert_eq!(
+        format_source(source).required(),
+        "main :: proc() {\n    value :: \"\\x1b[1m\u{1F600}A\"\n}\n"
+    );
+}
+
+#[test]
 fn formats_slice_and_pointer_types() {
     let source = r#"
 main::proc(input:[]mut i64,unknown:[*]mut u8,inline:[3]i32,ptr:^f32,)string{

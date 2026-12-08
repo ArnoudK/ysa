@@ -236,6 +236,32 @@ impl Parser<'_> {
                 'r' => decoded.push('\r'),
                 't' => decoded.push('\t'),
                 '0' => decoded.push('\0'),
+                'x' => match ascii_escape(chars.as_str()) {
+                    Ok(byte) => {
+                        decoded.push(byte);
+                        chars.nth(1);
+                    }
+                    Err(message) => {
+                        diagnostics.push(Diagnostic::parse_error(
+                            message,
+                            Some(Span::new(escape_start, escape_start + 2)),
+                        ));
+                    }
+                },
+                'u' => match unicode_escape(chars.as_str()) {
+                    Ok((scalar, length)) => {
+                        decoded.push(scalar);
+                        if length > 0 {
+                            chars.nth(length - 1);
+                        }
+                    }
+                    Err(message) => {
+                        diagnostics.push(Diagnostic::parse_error(
+                            message,
+                            Some(Span::new(escape_start, escape_start + 2)),
+                        ));
+                    }
+                },
                 other => {
                     diagnostics.push(Diagnostic::parse_error(
                         format!("invalid string escape `\\{other}`"),
@@ -443,4 +469,40 @@ fn edit_distance(left: &str, right: &str) -> usize {
         std::mem::swap(&mut previous, &mut current);
     }
     previous[right.len()]
+}
+
+/// Reads the two hexadecimal digits after `\x`. A string literal is UTF-8,
+/// so the byte must be ASCII.
+fn ascii_escape(rest: &str) -> Result<char, String> {
+    let digits = rest
+        .get(..2)
+        .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let Some(digits) = digits else {
+        return Err("`\\x` needs two hexadecimal digits, as in `\\x1b`".to_string());
+    };
+    let byte =
+        u8::from_str_radix(digits, 16).map_err(|_| format!("invalid escape `\\x{digits}`"))?;
+    if byte.is_ascii() {
+        Ok(char::from(byte))
+    } else {
+        Err(format!(
+            "`\\x{digits}` is not ASCII; a string literal holds UTF-8 text, so write a character or a `\\u{{...}}` Unicode scalar"
+        ))
+    }
+}
+
+/// Reads `{digits}` after `\u`; returns the scalar and the characters consumed.
+fn unicode_escape(rest: &str) -> Result<(char, usize), String> {
+    let format_error = || "`\\u` needs a Unicode scalar in braces, as in `\\u{1F600}`".to_string();
+    let body = rest.strip_prefix('{').ok_or_else(format_error)?;
+    let end = body.find('}').ok_or_else(format_error)?;
+    let digits = &body[..end];
+    if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(format_error());
+    }
+    let value = u32::from_str_radix(digits, 16).map_err(|_| format_error())?;
+    let scalar = char::from_u32(value)
+        .ok_or_else(|| format!("`\\u{{{digits}}}` is not a Unicode scalar value"))?;
+    Ok((scalar, digits.len() + 2))
 }

@@ -15,7 +15,18 @@ source and ABI rules without compatibility support.
 Source is UTF-8. Comments begin with `;` and continue to the end of the line.
 Each statement ends at a new line or at the `}` that closes its block, so
 `{ return 0 }` is one statement and `{ log() return 0 }` is an error; there is
-no statement separator to write instead. Declarations are name-first:
+no statement separator to write instead.
+
+A string literal is UTF-8 text between `"` quotes. It accepts the escapes
+`\\`, `\"`, `\n`, `\r`, `\t`, `\0`, `\xNN` with two hexadecimal digits from
+`00` to `7F`, and `\u{N}` with one to six hexadecimal digits naming a Unicode
+scalar value, so `"\x1b[1m"` starts a terminal escape and `"\u{1F600}"` is one
+four-byte character. `\x80` and above are located errors, because a single
+such byte is not UTF-8 text; write the character or its `\u{...}` scalar. The
+formatter prints ASCII control characters other than the named escapes as
+`\xNN`.
+
+Declarations are name-first:
 
 ```ysa
 constant :: 1

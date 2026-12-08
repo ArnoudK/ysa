@@ -730,6 +730,14 @@ impl Printer<'_> {
                 '\r' => self.out.push_str("\\r"),
                 '\t' => self.out.push_str("\\t"),
                 '\0' => self.out.push_str("\\0"),
+                // Other control characters would be invisible in source.
+                _ if ch.is_ascii_control() => {
+                    const HEX: &[u8; 16] = b"0123456789abcdef";
+                    let byte = u32::from(ch);
+                    self.out.push_str("\\x");
+                    self.out.push(char::from(HEX[(byte >> 4) as usize]));
+                    self.out.push(char::from(HEX[(byte & 0xf) as usize]));
+                }
                 _ => self.out.push(ch),
             }
         }

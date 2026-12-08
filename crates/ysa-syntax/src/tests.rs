@@ -303,7 +303,7 @@ fn parses_import_calls_and_string_literals() {
 
 #[test]
 fn parses_escaped_string_literals() {
-    let result = parse(r#"main :: proc() { value :: "line\n\"quoted\"" }"#);
+    let result = parse(r#"main :: proc() { value :: "line\n\"quoted\"\x1b[\u{1F600}\u{e9}" }"#);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
 
     let ItemSyntax::Proc(proc) = &result.module.items[0] else {
@@ -315,7 +315,34 @@ fn parses_escaped_string_literals() {
     let super::ExprSyntax::String(value, _) = &binding.value else {
         panic!("expected string literal");
     };
-    assert_eq!(value, "line\n\"quoted\"");
+    assert_eq!(value, "line\n\"quoted\"\u{1b}[\u{1F600}\u{e9}");
+}
+
+#[test]
+fn rejects_malformed_byte_and_unicode_escapes() {
+    for (escape, message) in [
+        (r"\xff", "`\\xff` is not ASCII"),
+        (r"\x4", "`\\x` needs two hexadecimal digits"),
+        (r"\u{D800}", "`\\u{D800}` is not a Unicode scalar value"),
+        (r"\u1F", "`\\u` needs a Unicode scalar in braces"),
+        (r"\u{}", "`\\u` needs a Unicode scalar in braces"),
+        (r"\u{1234567}", "`\\u` needs a Unicode scalar in braces"),
+    ] {
+        let source = format!("main :: proc() {{ value :: \"a{escape}\" }}");
+        let parsed = parse(&source);
+        let escape_start = source.find('\\').unwrap_or_default();
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains(message)
+                    && diagnostic
+                        .span
+                        .is_some_and(|span| span.start == escape_start)),
+            "{source}: {:?}",
+            parsed.diagnostics
+        );
+    }
 }
 
 #[test]
