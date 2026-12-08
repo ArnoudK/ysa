@@ -263,6 +263,28 @@ fn code_actions_are_derived_from_error_union_guidance() {
     assert_eq!(actions[0].span.start, source.rfind("parse()").required());
 }
 
+/// Only a plain integer literal gets the `.0` fix; a named integer constant
+/// would become a field access.
+#[test]
+fn code_actions_write_float_literals_for_integer_literals_only() {
+    let source = r"
+        COUNT :: 3
+        main :: proc() i32 {
+            width : f32 = 1_024
+            height : f64 = COUNT
+            return 0
+        }
+    ";
+    let path = "src/main.ysa";
+    let mut workspace = LspWorkspace::new().required();
+    workspace.open_document(path, source);
+    let actions = workspace.code_actions(path, Span::new(0, source.len()));
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0].title, "Write the float literal `1_024.0`");
+    assert_eq!(actions[0].new_text, ".0");
+    assert_eq!(actions[0].span.start, source.find("1_024").required() + 5);
+}
+
 #[test]
 fn lsp_workspace_hovers_specialized_generic_call_result() {
     let source = r"

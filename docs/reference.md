@@ -202,7 +202,8 @@ value out of range" when the value does not fit `T`. `@truncate(T, value)`
 keeps the low bits of a value in a strictly narrower integer type `T`.
 
 Integers and floats never convert into each other implicitly, and neither do
-`f32` and `f64`. Three builtins convert explicitly. A constant argument
+`f32` and `f64`. That includes literals: `x : f32 = 5` is an error, and the
+float is written `5.0`. Three builtins convert explicitly. A constant argument
 converts at compile time.
 
 - `@floatFromInt(F, value)` gives the `F` nearest to an integer, with ties

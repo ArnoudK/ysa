@@ -552,6 +552,9 @@ pub(crate) fn type_mismatch_guidance(
         {
             Some(TypeMismatchGuidance::HandleErrorUnion)
         }
+        Type::ConstInt if matches!(expected, Type::F32 | Type::F64) => {
+            Some(TypeMismatchGuidance::FloatLiteral)
+        }
         _ => None,
     }
 }
@@ -665,9 +668,10 @@ pub(crate) fn wrap_expr_for_expected_type(expr: &Expr, expected: &Type) -> Optio
     })
 }
 
+/// An untyped integer converts only to an integer type that holds it; a float
+/// needs a float literal or `@floatFromInt`.
 pub(crate) fn can_coerce_const_int(value: i64, target: &Type) -> bool {
-    matches!(target, Type::F32 | Type::F64)
-        || crate::integer::cast(target, &Type::ConstInt, value).is_ok()
+    crate::integer::cast(target, &Type::ConstInt, value).is_ok()
 }
 
 pub(crate) fn can_coerce_const_float(value: u64, target: &Type) -> bool {

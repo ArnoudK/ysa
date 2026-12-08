@@ -21,6 +21,7 @@ impl Database {
     /// Returns conservative source edits derived from structured diagnostics.
     #[must_use]
     pub fn code_actions(&self, source_id: SourceId, range: Span) -> Vec<CodeAction> {
+        let source_text = self.lookup_source(source_id).text(self);
         self.full_diagnostics(source_id)
             .into_iter()
             .filter_map(|diagnostic| {
@@ -43,6 +44,19 @@ impl Database {
                         new_text: "try ".to_string(),
                     }),
                     TypeMismatchGuidance::MatchNullable => None,
+                    // Only a plain decimal literal becomes a float by adding `.0`.
+                    TypeMismatchGuidance::FloatLiteral => {
+                        let literal = source_text.get(span.start..span.end)?;
+                        (!literal.is_empty()
+                            && literal
+                                .bytes()
+                                .all(|byte| byte.is_ascii_digit() || byte == b'_'))
+                        .then(|| CodeAction {
+                            title: format!("Write the float literal `{literal}.0`"),
+                            span: Span::new(span.end, span.end),
+                            new_text: ".0".to_string(),
+                        })
+                    }
                 }
             })
             .collect()

@@ -60,6 +60,8 @@ pub enum TypeMismatchGuidance {
     MatchNullable,
     /// Handle or propagate an error union before using its payload.
     HandleErrorUnion,
+    /// Write a float literal or convert explicitly where an integer constant meets a float.
+    FloatLiteral,
 }
 
 impl SliceRangeBound {
@@ -88,6 +90,11 @@ fn render_type_mismatch_guidance(
         Some(TypeMismatchGuidance::HandleErrorUnion) => {
             format!(
                 "Expected `{expected}`. Found `{actual}` instead. Handle the error union with `try`, `catch`, or `match`."
+            )
+        }
+        Some(TypeMismatchGuidance::FloatLiteral) => {
+            format!(
+                "Expected `{expected}`. Found `{actual}` instead. Integers do not become floats: write a float literal such as `5.0`, or convert with `@floatFromInt`."
             )
         }
         None => fallback,

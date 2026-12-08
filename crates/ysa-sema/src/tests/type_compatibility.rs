@@ -253,3 +253,38 @@ fn mismatch_display_qualifies_only_same_named_distinct_types() {
         ("Point".to_string(), "i32".to_string())
     );
 }
+
+#[test]
+fn integer_constants_do_not_become_floats() {
+    let source = r"
+            WIDTH : f32 : 520
+            take :: proc(value: f64) f64 {
+                return value
+            }
+            main :: proc() void {
+                _scaled :: take(7)
+                _exact : f32 = 520.0
+                _converted : f32 = @floatFromInt(f32, 520)
+            }
+        ";
+
+    let analyzed = analyze(&parse(source).module);
+    let guided = analyzed
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            matches!(
+                &diagnostic.kind,
+                DiagnosticKind::BindingTypeMismatch {
+                    guidance: Some(TypeMismatchGuidance::FloatLiteral),
+                    ..
+                } | DiagnosticKind::CallArgumentTypeMismatch {
+                    guidance: Some(TypeMismatchGuidance::FloatLiteral),
+                    ..
+                }
+            ) && diagnostic.span.is_some()
+        })
+        .count();
+    assert_eq!(guided, 2, "{:?}", analyzed.diagnostics);
+    assert_eq!(analyzed.diagnostics.len(), 2, "{:?}", analyzed.diagnostics);
+}
