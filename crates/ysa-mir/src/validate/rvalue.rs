@@ -754,7 +754,7 @@ pub(crate) fn validate_variant(
                     format!("missing MIR tag shape for `{}`", aggregate.name),
                 )
             })?;
-            if shape.kind != MirAggregateKind::Tag {
+            if !matches!(shape.kind, MirAggregateKind::Tag { .. }) {
                 return Err(block_error(
                     module,
                     function,

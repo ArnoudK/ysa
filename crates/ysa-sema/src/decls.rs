@@ -3,9 +3,9 @@ use ysa_syntax as syntax;
 use crate::{
     AggregateKind, AggregateType, Binding, CanonicalPath, ConstHead, Container, ContainerId,
     ContainerKind, ContainerMembers, ContainerParentsById, DeclHead, DeclId, DeclInfo, DeclTable,
-    FieldDecl, FlagsRepr, InternedName, ModuleId, ModuleKey, ParamMode, ProcHead, ProcParam,
-    ProcTypeParam, ProtocolConstraint, ProtocolConstraints, ProtocolDecl, StructDecl, StructFields,
-    SymbolInterner, Type, Value, Visibility, typecheck::lower_type,
+    FieldDecl, InternedName, ModuleId, ModuleKey, ParamMode, ProcHead, ProcParam, ProcTypeParam,
+    ProtocolConstraint, ProtocolConstraints, ProtocolDecl, StructDecl, StructFields,
+    SymbolInterner, Type, UnsignedRepr, Value, Visibility, typecheck::lower_type,
 };
 
 use std::{collections::HashMap, sync::Arc};
@@ -221,7 +221,7 @@ pub fn collect_containers(heads: &[DeclHead], module_path: CanonicalPath) -> Vec
                     container_id: item.container_id,
                     kind: match item.kind {
                         AggregateKind::Struct | AggregateKind::Union => ContainerKind::Struct,
-                        AggregateKind::Tag => ContainerKind::Tag,
+                        AggregateKind::Tag(_) => ContainerKind::Tag,
                         AggregateKind::Flags(_) => ContainerKind::Flags,
                         AggregateKind::Opaque => ContainerKind::Opaque,
                     },
@@ -502,7 +502,11 @@ impl DeclCollector<'_> {
             source_name: self.interner.name(&item.name, item.name_span),
             name,
             visibility,
-            kind: AggregateKind::Tag,
+            kind: AggregateKind::Tag(
+                item.repr
+                    .as_ref()
+                    .map(|repr| UnsignedRepr::from_type(&lower_type(repr))),
+            ),
             note: item.note.clone(),
             fields,
         })));
@@ -519,13 +523,7 @@ impl DeclCollector<'_> {
         let container_id = self.next_container_id();
         let name = InternedName::from(item.name.as_str());
         let canonical_path = parent_path.child_interned(&name);
-        let repr = match lower_type(&item.backing) {
-            Type::U8 => FlagsRepr::U8,
-            Type::U16 => FlagsRepr::U16,
-            Type::U32 => FlagsRepr::U32,
-            Type::U64 => FlagsRepr::U64,
-            _ => FlagsRepr::Invalid,
-        };
+        let repr = UnsignedRepr::from_type(&lower_type(&item.backing));
         let fields = item
             .members
             .iter()
@@ -581,7 +579,7 @@ impl DeclCollector<'_> {
             source_name: self.interner.name(&item.name, item.name_span),
             name,
             visibility,
-            kind: AggregateKind::Tag,
+            kind: AggregateKind::Tag(None),
             note: item.note.clone(),
             fields,
         })));

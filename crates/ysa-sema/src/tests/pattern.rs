@@ -32,7 +32,7 @@ fn analyzes_tag_constructors_and_match_bindings() {
     let Decl::Struct(tag) = &analyzed.module.decls[0] else {
         panic!("expected tag decl");
     };
-    assert!(matches!(tag.kind, AggregateKind::Tag));
+    assert!(matches!(tag.kind, AggregateKind::Tag(None)));
 
     let Decl::Proc(main) = &analyzed.module.decls[1] else {
         panic!("expected proc");

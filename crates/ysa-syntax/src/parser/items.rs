@@ -250,6 +250,14 @@ impl Parser<'_> {
 
     pub(crate) fn parse_tag(&mut self, name: String, name_span: Span) -> TagSyntax {
         self.bump();
+        let repr = if self.at(&TokenKind::LParen) {
+            self.bump();
+            let repr = self.parse_type();
+            self.expect(TokenKind::RParen, "expected `)` after tag representation");
+            Some(repr)
+        } else {
+            None
+        };
         self.expect(TokenKind::LBrace, "expected `{` after `tag`");
         self.skip_newlines();
 
@@ -295,6 +303,7 @@ impl Parser<'_> {
             name,
             name_span,
             note: None,
+            repr,
             variants,
         }
     }

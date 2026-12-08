@@ -671,7 +671,7 @@ pub(super) fn tag_variant_completions(
     let Some(info) = struct_table.get_aggregate(aggregate) else {
         return Vec::new();
     };
-    if info.kind != ysa_sema::AggregateKind::Tag {
+    if !matches!(info.kind, ysa_sema::AggregateKind::Tag(_)) {
         return Vec::new();
     }
     let mut variants = info.fields.values().collect::<Vec<_>>();

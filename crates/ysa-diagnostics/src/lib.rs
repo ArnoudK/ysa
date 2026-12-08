@@ -108,6 +108,11 @@ pub enum DiagnosticKind {
         /// Precise contract violation.
         message: String,
     },
+    /// Reports an invalid tag representation.
+    InvalidTag {
+        /// Precise contract violation.
+        message: String,
+    },
     /// Reports parse error.
     ParseError {
         /// message information used to render this diagnostic.

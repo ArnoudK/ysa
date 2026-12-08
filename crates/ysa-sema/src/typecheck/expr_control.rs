@@ -203,7 +203,7 @@ impl Analyzer {
         let base = self.analyze_expr(base_syntax, ctx, env);
         if let Type::Aggregate(tag) = &base.ty
             && let Some(tag_info) = ctx.struct_table.get_aggregate(tag)
-            && matches!(tag_info.kind, AggregateKind::Tag)
+            && matches!(tag_info.kind, AggregateKind::Tag(_))
         {
             let Some(variant_field) = tag_info.fields.get(&field_name.name) else {
                 self.diagnostics.push(Diagnostic::unknown_tag_variant(

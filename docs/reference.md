@@ -258,6 +258,24 @@ must cover every variant, and `.circle |radius| => { ... }` binds the
 payload. Tags have no `==`; compare them with `match`. The formatter writes
 payloadless variants without `: void`.
 
+A tag may declare its representation, an unsigned integer type written after
+`tag`:
+
+```ysa
+Style :: tag(u32) {
+    body,
+    muted,
+    title,
+}
+```
+
+A represented tag numbers its variants from zero in declaration order, so
+`Style.title` is 2, and is stored as exactly that integer. Its variants must be
+payloadless, the representation must be `u8`, `u16`, `u32`, or `u64`, and it
+must be able to number every variant; each rule is a located declaration error.
+A tag without a representation leaves its layout to the compiler and cannot
+cross the C ABI.
+
 ## Unions
 
 An untagged union declares overlapping scalar members:
@@ -938,6 +956,14 @@ call have no declaration site, so they accept no contract.
 `checks.forbid_recursion` accepts a boundary only when its declaration carries
 `.non_recursive`. Without the option it reports the call site and names the
 missing option.
+
+A represented tag crosses the C ABI as its integer, alone or as a struct field
+or array element. Native code can produce any integer, so every represented tag
+that arrives by value is checked against its variants where it enters: in an
+extern's result and in a callback's arguments. A value outside
+the variants stops the program with a located message naming the tag. A tag
+that native code writes through a pointer is not checked; like any other
+pointee, keeping it valid is part of the foreign declaration's contract.
 
 Capturing closures are never converted to C callbacks implicitly. A module can
 declare a representation-hidden handle with `pub Handle :: opaque`. Other

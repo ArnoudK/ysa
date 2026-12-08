@@ -40,7 +40,24 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         }
     }
 
+    /// The representation of a tag that declares one, which crosses the C ABI
+    /// in place of the tag.
+    pub(super) fn native_c_tag_repr(&self, ty: &Type) -> Option<&Type> {
+        let Type::Aggregate(aggregate) = ty else {
+            return None;
+        };
+        match mir_struct_shape(self.mir, aggregate)?.native_c_fields() {
+            NativeCAggregateFields::Tag(discriminant) => Some(discriminant),
+            NativeCAggregateFields::Struct(_)
+            | NativeCAggregateFields::Union
+            | NativeCAggregateFields::UnrepresentedTag => None,
+        }
+    }
+
     fn lower_native_c_param_abi(&self, ty: &Type) -> Result<ExternParamAbi<'ctx>, BackendError> {
+        if let Some(repr) = self.native_c_tag_repr(ty) {
+            return self.lower_basic_type(repr).map(ExternParamAbi::Direct);
+        }
         match ty {
             Type::Aggregate(aggregate) => self.lower_native_c_aggregate_param_abi(aggregate),
             Type::Proc { .. } => Ok(ExternParamAbi::Direct(
@@ -53,6 +70,9 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
     }
 
     fn lower_native_c_return_abi(&self, ty: &Type) -> Result<ExternReturnAbi<'ctx>, BackendError> {
+        if let Some(repr) = self.native_c_tag_repr(ty) {
+            return self.lower_basic_type(repr).map(ExternReturnAbi::Direct);
+        }
         match ty {
             Type::Aggregate(aggregate) => self.lower_native_c_aggregate_return_abi(aggregate),
             Type::Proc { .. } => Ok(ExternReturnAbi::Direct(
@@ -117,10 +137,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         aggregate: &AggregateType,
     ) -> Result<NativeCAggregatePassMode, BackendError> {
         classify_native_c_aggregate_pass_mode(aggregate, self.target, |aggregate| {
-            mir_struct_shape(self.mir, aggregate).map(|shape| match shape.kind {
-                ysa_mir::MirAggregateKind::Union => NativeCAggregateFields::Union,
-                _ => NativeCAggregateFields::Struct(&shape.field_types),
-            })
+            mir_struct_shape(self.mir, aggregate).map(ysa_mir::MirStruct::native_c_fields)
         })
         .map_err(BackendError::Unsupported)
     }
@@ -130,10 +147,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         aggregate: &AggregateType,
     ) -> Result<NativeCAggregateReturnMode, BackendError> {
         classify_native_c_aggregate_return_mode(aggregate, self.target, |aggregate| {
-            mir_struct_shape(self.mir, aggregate).map(|shape| match shape.kind {
-                ysa_mir::MirAggregateKind::Union => NativeCAggregateFields::Union,
-                _ => NativeCAggregateFields::Struct(&shape.field_types),
-            })
+            mir_struct_shape(self.mir, aggregate).map(ysa_mir::MirStruct::native_c_fields)
         })
         .map_err(BackendError::Unsupported)
     }

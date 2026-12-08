@@ -613,13 +613,39 @@ pub struct MirStruct {
     pub field_types: Vec<Type>,
 }
 
+impl MirStruct {
+    /// What the C ABI sees of this aggregate.
+    #[must_use]
+    pub fn native_c_fields(&self) -> ysa_sema::NativeCAggregateFields<'_> {
+        match self.kind {
+            MirAggregateKind::Union => ysa_sema::NativeCAggregateFields::Union,
+            MirAggregateKind::Tag {
+                explicit_repr: true,
+            } => self.field_types.first().map_or(
+                ysa_sema::NativeCAggregateFields::UnrepresentedTag,
+                ysa_sema::NativeCAggregateFields::Tag,
+            ),
+            MirAggregateKind::Tag {
+                explicit_repr: false,
+            } => ysa_sema::NativeCAggregateFields::UnrepresentedTag,
+            MirAggregateKind::Struct | MirAggregateKind::Flags | MirAggregateKind::Opaque => {
+                ysa_sema::NativeCAggregateFields::Struct(&self.field_types)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// MIR alternatives for `MirAggregateKind`.
 pub enum MirAggregateKind {
     /// The `Struct` alternative.
     Struct,
-    /// The `Tag` alternative.
-    Tag,
+    /// A tag: its first field is the discriminant. With an explicit
+    /// representation it crosses the C ABI as that integer.
+    Tag {
+        /// Whether the tag declares its representation, as in `tag(u32)`.
+        explicit_repr: bool,
+    },
     /// Nominal scalar flags metadata.
     Flags,
     /// Untagged union with overlapping plain-data scalar members.

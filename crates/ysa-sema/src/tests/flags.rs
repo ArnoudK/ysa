@@ -20,7 +20,7 @@ fn flags_members_literals_and_bitwise_operations_are_nominal() {
     let heads = collect_decl_heads(&parsed.module, &ModuleKey::SourcePath("test.ysa".into()));
     assert!(matches!(
         heads.first(),
-        Some(DeclHead::Struct(item)) if item.kind == AggregateKind::Flags(FlagsRepr::U8)
+        Some(DeclHead::Struct(item)) if item.kind == AggregateKind::Flags(UnsignedRepr::U8)
     ));
     let table = collect_decl_table(&heads, ModuleId(0));
     let access = table
@@ -29,7 +29,7 @@ fn flags_members_literals_and_bitwise_operations_are_nominal() {
     assert!(matches!(
         access.const_value,
         Some(Value::Type(Type::Flags {
-            repr: FlagsRepr::U8,
+            repr: UnsignedRepr::U8,
             ..
         }))
     ));

@@ -4,6 +4,7 @@ use super::analysis::{
 };
 use super::declaration_checks::{
     validate_flags_declarations, validate_opaque_proc_signatures, validate_protocol_constraints,
+    validate_tag_reprs,
 };
 use super::headers::{resolve_proc_head_types, resolve_proc_head_types_with_module};
 use super::type_lowering::{resolve_type_in_scope, resolve_type_in_scope_with_module};
@@ -472,6 +473,7 @@ fn typecheck_elaborated_module_impl(
 
     let resolved_heads = resolve_module_heads(&heads, &decl_table, &context);
     diagnostics.extend(validate_flags_declarations(&resolved_heads));
+    diagnostics.extend(validate_tag_reprs(&resolved_heads));
     diagnostics.extend(validate_protocol_constraints(&resolved_heads));
     let (exports, export_diagnostics) = crate::collect_export_decls(syntax_module, &resolved_heads);
     diagnostics.extend(export_diagnostics);

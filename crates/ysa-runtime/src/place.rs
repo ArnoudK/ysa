@@ -840,11 +840,11 @@ pub(crate) fn coerce_runtime_value(
                 })
         }
         (RuntimeValue::Int(value), Type::Flags { repr, .. }) => match repr {
-            ysa_sema::FlagsRepr::U8 => u8::try_from(value).map(i64::from).map_err(|_| ()),
-            ysa_sema::FlagsRepr::U16 => u16::try_from(value).map(i64::from).map_err(|_| ()),
-            ysa_sema::FlagsRepr::U32 => u32::try_from(value).map(i64::from).map_err(|_| ()),
-            ysa_sema::FlagsRepr::U64 => Ok(value),
-            ysa_sema::FlagsRepr::Invalid => Err(()),
+            ysa_sema::UnsignedRepr::U8 => u8::try_from(value).map(i64::from).map_err(|_| ()),
+            ysa_sema::UnsignedRepr::U16 => u16::try_from(value).map(i64::from).map_err(|_| ()),
+            ysa_sema::UnsignedRepr::U32 => u32::try_from(value).map(i64::from).map_err(|_| ()),
+            ysa_sema::UnsignedRepr::U64 => Ok(value),
+            ysa_sema::UnsignedRepr::Invalid => Err(()),
         }
         .map(RuntimeValue::Int)
         .map_err(|()| {

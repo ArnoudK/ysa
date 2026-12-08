@@ -103,7 +103,7 @@ impl ComptimeVm<'_, '_> {
         let is_variant = env.declared.source_heads.iter().any(|head| {
             matches!(head, crate::DeclHead::Struct(item)
                 if item.decl_id == aggregate.decl_id
-                    && item.kind == crate::AggregateKind::Tag
+                    && matches!(item.kind, crate::AggregateKind::Tag(_))
                     && item.fields.iter().any(|variant| variant.name == field))
         });
         if is_variant {

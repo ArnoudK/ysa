@@ -24,3 +24,4 @@ pub(crate) mod pattern;
 pub(crate) mod reference_safety;
 pub(crate) mod resolution;
 pub(crate) mod struct_tests;
+pub(crate) mod tag_repr;

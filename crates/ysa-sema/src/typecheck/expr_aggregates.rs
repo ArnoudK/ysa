@@ -231,7 +231,7 @@ impl Analyzer {
             ));
             return unknown_expr(expr_id, span);
         };
-        if *repr == crate::FlagsRepr::Invalid {
+        if *repr == crate::UnsignedRepr::Invalid {
             self.diagnostics.push(Diagnostic::invalid_flags(
                 format!(
                     "flags `{}` requires an unsigned backing type: u8, u16, u32, or u64",
@@ -322,7 +322,7 @@ impl Analyzer {
         }
         if matches!(
             info.as_ref().map(|info| info.kind),
-            Some(AggregateKind::Tag)
+            Some(AggregateKind::Tag(_))
         ) {
             self.diagnostics
                 .push(Diagnostic::tag_struct_literal_construction(Some(span)));

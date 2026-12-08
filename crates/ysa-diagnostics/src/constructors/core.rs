@@ -56,9 +56,20 @@ impl Diagnostic {
         )
     }
 
+    /// Creates a structured diagnostic for an invalid tag representation.
+    #[must_use]
+    pub fn invalid_tag(message: impl Into<String>, span: Option<Span>) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::InvalidTag {
+                message: message.into(),
+            },
+            span,
+        )
+    }
+
     /// Creates a structured diagnostic for an invalid builtin use.
     #[must_use]
-    /// Creates a structured diagnostic for an invalid builtin use.
     pub fn invalid_builtin_use(
         builtin: impl Into<String>,
         message: impl Into<String>,

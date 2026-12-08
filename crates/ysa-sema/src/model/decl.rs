@@ -79,19 +79,45 @@ pub type StructFields = SmallVec<[FieldDecl; 4]>;
 pub enum AggregateKind {
     /// Represents the struct semantic form.
     Struct,
-    /// Represents the tag semantic form.
-    Tag,
+    /// A closed set of variants. `Some` is an explicit unsigned
+    /// representation, `tag(u32)`: the variants are payloadless and numbered
+    /// from zero in declaration order, and the tag crosses the C ABI as that
+    /// integer. `None` lets the compiler pick the discriminant.
+    Tag(Option<UnsignedRepr>),
     /// A nominal fixed-width set of independent bits.
-    Flags(FlagsRepr),
+    Flags(UnsignedRepr),
     /// An untagged union with overlapping plain-data members.
     Union,
     /// A module-owned handle whose representation is intentionally unavailable.
     Opaque,
 }
 
+impl AggregateKind {
+    /// The discriminant of a tag with `variant_count` variants: its explicit
+    /// representation, or the smallest that numbers them. `None` when this is
+    /// not a tag. An invalid explicit representation, already reported at the
+    /// declaration, lays out like an implicit one.
+    #[must_use]
+    pub fn tag_discriminant(self, variant_count: usize) -> Option<UnsignedRepr> {
+        match self {
+            Self::Tag(Some(repr)) if repr != UnsignedRepr::Invalid => Some(repr),
+            Self::Tag(_) => Some(UnsignedRepr::for_variant_count(variant_count)),
+            Self::Struct | Self::Flags(_) | Self::Union | Self::Opaque => None,
+        }
+    }
+
+    /// Whether this is a tag with a valid explicit representation, which
+    /// crosses the C ABI as its integer.
+    #[must_use]
+    pub fn has_tag_repr(self) -> bool {
+        matches!(self, Self::Tag(Some(repr)) if repr != UnsignedRepr::Invalid)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// Unsigned storage representation of a flags declaration.
-pub enum FlagsRepr {
+/// Unsigned storage representation of a flags declaration or of a tag that
+/// declares one.
+pub enum UnsignedRepr {
     /// Eight-bit storage.
     U8,
     /// Sixteen-bit storage.
@@ -104,7 +130,50 @@ pub enum FlagsRepr {
     Invalid,
 }
 
-impl FlagsRepr {
+impl UnsignedRepr {
+    /// The representation that `ty` names, or `Invalid` when it is not an
+    /// unsigned fixed-width integer.
+    #[must_use]
+    pub fn from_type(ty: &Type) -> Self {
+        match ty {
+            Type::U8 => Self::U8,
+            Type::U16 => Self::U16,
+            Type::U32 => Self::U32,
+            Type::U64 => Self::U64,
+            _ => Self::Invalid,
+        }
+    }
+
+    /// The smallest representation that numbers `count` variants from zero.
+    #[must_use]
+    pub fn for_variant_count(count: usize) -> Self {
+        let last = count.saturating_sub(1);
+        if u8::try_from(last).is_ok() {
+            Self::U8
+        } else if u16::try_from(last).is_ok() {
+            Self::U16
+        } else if u32::try_from(last).is_ok() {
+            Self::U32
+        } else {
+            Self::U64
+        }
+    }
+
+    /// Whether `count` variants numbered from zero fit this representation.
+    #[must_use]
+    pub fn holds_variant_count(self, count: usize) -> bool {
+        let Ok(last) = u64::try_from(count.saturating_sub(1)) else {
+            return false;
+        };
+        match self {
+            Self::U8 => u8::try_from(last).is_ok(),
+            Self::U16 => u16::try_from(last).is_ok(),
+            Self::U32 => u32::try_from(last).is_ok(),
+            Self::U64 => true,
+            Self::Invalid => false,
+        }
+    }
+
     /// Returns the semantic integer type used for runtime storage.
     #[must_use]
     pub fn storage_type(self) -> Type {

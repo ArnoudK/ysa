@@ -339,8 +339,12 @@ fn compute_struct_layout(
     let mut max_align = 1u64;
     let mut field_layouts = Vec::new();
 
-    if matches!(decl.kind, AggregateKind::Tag) {
-        let tag_layout = TypeLayout { size: 1, align: 1 };
+    if let Some(discriminant) = decl.kind.tag_discriminant(decl.fields.len()) {
+        let width = u64::from(discriminant.bit_width() / 8);
+        let tag_layout = TypeLayout {
+            size: width,
+            align: width,
+        };
         field_layouts.push(FieldLayout {
             name: "$tag".to_string(),
             offset: 0,
@@ -356,7 +360,9 @@ fn compute_struct_layout(
             &field.ty, decls, layouts, visiting, target, imported,
         )? {
             Some(field_layout) => field_layout,
-            None if matches!(decl.kind, AggregateKind::Tag) && matches!(field.ty, Type::Unit) => {
+            None if matches!(decl.kind, AggregateKind::Tag(_))
+                && matches!(field.ty, Type::Unit) =>
+            {
                 TypeLayout { size: 0, align: 1 }
             }
             None => {

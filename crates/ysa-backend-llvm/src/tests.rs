@@ -768,7 +768,9 @@ fn emits_llvm_ir_with_tag_debug_field_metadata() {
         DeclId(1),
         MirStruct {
             name: "MyTag".to_string(),
-            kind: MirAggregateKind::Tag,
+            kind: MirAggregateKind::Tag {
+                explicit_repr: false,
+            },
             field_names: vec!["$tag".to_string(), "num".to_string()],
             field_types: vec![Type::U8, Type::I32],
         },
@@ -860,7 +862,9 @@ fn emits_llvm_ir_with_error_union_debug_field_metadata() {
         DeclId(1),
         MirStruct {
             name: "MyError".to_string(),
-            kind: MirAggregateKind::Tag,
+            kind: MirAggregateKind::Tag {
+                explicit_repr: false,
+            },
             field_names: vec!["$tag".to_string(), "not_found".to_string()],
             field_types: vec![Type::U8, Type::Unit],
         },

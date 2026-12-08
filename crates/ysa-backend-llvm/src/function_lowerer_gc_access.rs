@@ -132,7 +132,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 aggregate.name
             ))
         })?;
-        if shape.kind == ysa_mir::MirAggregateKind::Tag {
+        if matches!(shape.kind, ysa_mir::MirAggregateKind::Tag { .. }) {
             return self.load_tagged_value(ptr, ty, &shape.field_types);
         }
         let llvm_ty = self.module.lower_basic_type(ty)?.into_struct_type();
@@ -323,7 +323,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 aggregate.name
             ))
         })?;
-        if shape.kind == ysa_mir::MirAggregateKind::Tag {
+        if matches!(shape.kind, ysa_mir::MirAggregateKind::Tag { .. }) {
             return self.store_tagged_value(ptr, ty, &shape.field_types, value);
         }
         let llvm_ty = self.module.lower_basic_type(ty)?.into_struct_type();

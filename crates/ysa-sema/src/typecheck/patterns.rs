@@ -16,7 +16,7 @@ pub(crate) fn lookup_field_decl<'a>(
                 .get_aggregate(aggregate)
                 .and_then(|info| match info.kind {
                     AggregateKind::Struct | AggregateKind::Union => info.fields.get(field),
-                    AggregateKind::Tag | AggregateKind::Flags(_) | AggregateKind::Opaque => None,
+                    AggregateKind::Tag(_) | AggregateKind::Flags(_) | AggregateKind::Opaque => None,
                 })
         }
         _ => None,
@@ -40,7 +40,7 @@ pub(crate) fn lookup_field_type(
                         |field| field.ty.clone(),
                     ))
                 }
-                AggregateKind::Tag => {
+                AggregateKind::Tag(_) => {
                     diagnostics.push(Diagnostic::missing_tag_value_field(
                         aggregate.name.as_ref(),
                         field,
@@ -481,7 +481,7 @@ pub(crate) fn tagged_variant_payload_type<'a>(
             _ => Err("error union"),
         },
         Type::Aggregate(tag) => match struct_table.get_aggregate(tag) {
-            Some(info) if matches!(info.kind, AggregateKind::Tag) => {
+            Some(info) if matches!(info.kind, AggregateKind::Tag(_)) => {
                 match info.fields.get(variant_name) {
                     Some(field) => Ok(Some((&field.ty, tag.name.as_ref()))),
                     None => Err(tag.name.as_ref()),
@@ -501,7 +501,7 @@ pub(crate) fn tagged_variant_names<'a>(
         Type::ErrorUnion { .. } => Some(vec!["err", "ok"]),
         Type::Aggregate(aggregate) => struct_table
             .get_aggregate(aggregate)
-            .filter(|info| matches!(info.kind, AggregateKind::Tag))
+            .filter(|info| matches!(info.kind, AggregateKind::Tag(_)))
             .map(|info| info.fields.keys().map(String::as_str).collect()),
         _ => None,
     }

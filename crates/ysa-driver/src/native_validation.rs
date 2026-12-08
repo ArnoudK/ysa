@@ -7,8 +7,7 @@ use ysa_db::Database;
 use ysa_diagnostics::{Diagnostic, SourceFile};
 use ysa_mir::MirModule;
 use ysa_sema::{
-    AbiKind, NativeCAggregateFields, ProcTypeParam, Type, TypedModule, Value,
-    validate_native_c_extern_proc_signature,
+    AbiKind, ProcTypeParam, Type, TypedModule, Value, validate_native_c_extern_proc_signature,
 };
 use ysa_target::Target;
 
@@ -81,10 +80,7 @@ fn validate_native_extern_declarations(
         if let Err(message) = validate_native_c_extern_proc_signature(ty, target, |aggregate| {
             mir.structs
                 .get_aggregate(aggregate)
-                .map(|shape| match shape.kind {
-                    ysa_mir::MirAggregateKind::Union => NativeCAggregateFields::Union,
-                    _ => NativeCAggregateFields::Struct(&shape.field_types),
-                })
+                .map(ysa_mir::MirStruct::native_c_fields)
         }) {
             diagnostics.push(Diagnostic::unsupported_native_c_extern_signature(
                 message,
@@ -150,10 +146,7 @@ fn validate_native_exports(
         if let Err(message) = validate_native_c_extern_proc_signature(&ty, target, |aggregate| {
             mir.structs
                 .get_aggregate(aggregate)
-                .map(|shape| match shape.kind {
-                    ysa_mir::MirAggregateKind::Union => NativeCAggregateFields::Union,
-                    _ => NativeCAggregateFields::Struct(&shape.field_types),
-                })
+                .map(ysa_mir::MirStruct::native_c_fields)
         }) {
             diagnostics.push(Diagnostic::unsupported_native_c_extern_signature(
                 format!("export `{}` {message}", export.symbol),

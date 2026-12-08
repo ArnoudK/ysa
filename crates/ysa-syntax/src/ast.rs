@@ -221,6 +221,8 @@ pub struct TagSyntax {
     pub name_span: Span,
     /// The `note` component of this syntax node.
     pub note: Option<Note>,
+    /// The explicit unsigned representation in `tag(u32) { ... }`.
+    pub repr: Option<TypeSyntax>,
     /// The `variants` component of this syntax node.
     pub variants: Vec<FieldSyntax>,
 }

@@ -252,7 +252,13 @@ impl Printer<'_> {
 
     fn format_tag_with_indent(&mut self, item: &TagSyntax, indent: usize, public: bool) {
         self.format_decl_start(indent, public, &item.name);
-        self.out.push_str(" :: tag {\n");
+        self.out.push_str(" :: tag");
+        if let Some(repr) = &item.repr {
+            self.out.push('(');
+            self.format_type(repr);
+            self.out.push(')');
+        }
+        self.out.push_str(" {\n");
         for variant in &item.variants {
             self.leading_comments(variant.name_span.start, indent + 4);
             self.out.push_str(&" ".repeat(indent + 4));

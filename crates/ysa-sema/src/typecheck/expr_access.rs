@@ -361,7 +361,7 @@ impl Analyzer {
                 ));
                 return unknown_expr(expr_id, field.span);
             };
-            if *repr == crate::FlagsRepr::Invalid {
+            if *repr == crate::UnsignedRepr::Invalid {
                 self.diagnostics.push(Diagnostic::invalid_flags(
                     format!(
                         "flags `{}` requires an unsigned backing type: u8, u16, u32, or u64",
@@ -410,7 +410,7 @@ impl Analyzer {
         }
         if let Type::Aggregate(tag) = &base.ty
             && let Some(tag_info) = ctx.struct_table.get_aggregate(tag)
-            && matches!(tag_info.kind, AggregateKind::Tag)
+            && matches!(tag_info.kind, AggregateKind::Tag(_))
             && let Some(variant_field) = tag_info.fields.get(&field.name)
             && matches!(variant_field.ty, Type::Unit)
         {

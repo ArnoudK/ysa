@@ -279,13 +279,21 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                     coerced.into()
                 }
             };
-            args.push(BasicMetadataValueEnum::from(self.decode_native_entry_arg(
+            let value =
+                self.decode_native_entry_arg(&builder, value, internal_ty, &local.ty, function)?;
+            self.check_tags_from_native(
                 &builder,
+                entry,
                 value,
-                internal_ty,
                 &local.ty,
-                function,
-            )?));
+                &format!(
+                    "{}: checked operation failed in {}: native code passed `{}`",
+                    native_entry_location(function, local),
+                    function.name,
+                    local.name
+                ),
+            )?;
+            args.push(BasicMetadataValueEnum::from(value));
         }
         let call = builder
             .build_call(internal, &args, "c_entry_call")
@@ -372,6 +380,19 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
         }
         Ok(())
     }
+}
+
+/// Where a parameter of `function` is declared, for failure messages.
+/// Where `local` is declared, in the same form as other checked failures.
+fn native_entry_location(function: &MirFunction, local: &ysa_mir::Local) -> String {
+    local
+        .definition_span
+        .and_then(|span| {
+            let file = function.source.as_ref()?;
+            file.text.get(..span.start)?;
+            Some(file.display_span(span))
+        })
+        .unwrap_or_else(|| "<source unavailable>".to_string())
 }
 
 fn entry_param<'ctx>(

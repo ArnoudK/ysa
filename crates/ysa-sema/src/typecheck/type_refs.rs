@@ -354,6 +354,13 @@ fn collect_type_references_from_item(
             );
         }
         syntax::ItemSyntax::Tag(item) => {
+            if let Some(reference) = item
+                .repr
+                .as_ref()
+                .and_then(|repr| resolve_type_reference(repr, lookup))
+            {
+                refs.push(reference);
+            }
             collect_type_references_from_fields(&item.variants, lookup, refs);
         }
         syntax::ItemSyntax::Flags(item) => {

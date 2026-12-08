@@ -9,7 +9,7 @@ pub(super) fn validate_flags_declarations(heads: &[DeclHead]) -> Vec<Diagnostic>
         let AggregateKind::Flags(repr) = item.kind else {
             continue;
         };
-        if repr == crate::FlagsRepr::Invalid {
+        if repr == crate::UnsignedRepr::Invalid {
             diagnostics.push(Diagnostic::invalid_flags(
                 "flags backing type must be `u8`, `u16`, `u32`, or `u64`",
                 Some(item.source_name.span),
@@ -34,6 +34,53 @@ pub(super) fn validate_flags_declarations(heads: &[DeclHead]) -> Vec<Diagnostic>
                 diagnostics.push(Diagnostic::invalid_flags(
                     format!("duplicate flag member `{}`", field.name),
                     Some(field.definition_span),
+                ));
+            }
+        }
+    }
+    diagnostics
+}
+
+/// Checks the tags that declare a representation: an unsigned integer that
+/// numbers every variant, and no payloads.
+pub(super) fn validate_tag_reprs(heads: &[DeclHead]) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for head in heads {
+        let DeclHead::Struct(item) = head else {
+            continue;
+        };
+        let AggregateKind::Tag(Some(repr)) = item.kind else {
+            continue;
+        };
+        if repr == crate::UnsignedRepr::Invalid {
+            diagnostics.push(Diagnostic::invalid_tag(
+                format!(
+                    "tag `{}` must be represented by `u8`, `u16`, `u32`, or `u64`",
+                    item.name
+                ),
+                Some(item.source_name.span),
+            ));
+            continue;
+        }
+        if !repr.holds_variant_count(item.fields.len()) {
+            diagnostics.push(Diagnostic::invalid_tag(
+                format!(
+                    "tag `{}` declares {} variants, more than `{}` can number",
+                    item.name,
+                    item.fields.len(),
+                    repr.storage_type().display()
+                ),
+                Some(item.source_name.span),
+            ));
+        }
+        for variant in &item.fields {
+            if variant.ty != Type::Unit {
+                diagnostics.push(Diagnostic::invalid_tag(
+                    format!(
+                        "variant `{}` carries a payload, but tag `{}` declares a representation; its variants must be payloadless",
+                        variant.name, item.name
+                    ),
+                    Some(variant.definition_span),
                 ));
             }
         }

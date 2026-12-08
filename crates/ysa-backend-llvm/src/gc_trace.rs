@@ -281,7 +281,7 @@ impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
                 "trace_struct_ptr",
             )
             .map_err(|error| BackendError::Llvm(error.to_string()))?;
-        if shape.kind == ysa_mir::MirAggregateKind::Tag {
+        if matches!(shape.kind, ysa_mir::MirAggregateKind::Tag { .. }) {
             return self.emit_tag_trace_edges(builder, shape, struct_ty, typed_ptr, visitor);
         }
         for (index, field_ty) in shape.field_types.iter().enumerate() {

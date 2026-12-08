@@ -99,14 +99,24 @@ pub(super) fn build_struct_shapes(struct_info: &StructLoweringTable) -> MirStruc
                     info.field_types.clone(),
                     MirAggregateKind::Struct,
                 ),
-                AggregateKind::Tag => {
+                AggregateKind::Tag(_) => {
                     let mut field_names = vec!["$tag".to_string()];
                     let variant_count = info.field_names.len();
                     field_names.extend(info.field_names.iter().cloned());
                     let mut field_types = Vec::with_capacity(info.field_types.len() + 1);
-                    field_types.push(tag_discriminant_type(variant_count));
+                    field_types.push(
+                        info.kind
+                            .tag_discriminant(variant_count)
+                            .map_or(Type::Unknown, ysa_sema::UnsignedRepr::storage_type),
+                    );
                     field_types.extend(info.field_types.iter().cloned());
-                    (field_names, field_types, MirAggregateKind::Tag)
+                    (
+                        field_names,
+                        field_types,
+                        MirAggregateKind::Tag {
+                            explicit_repr: info.kind.has_tag_repr(),
+                        },
+                    )
                 }
                 AggregateKind::Flags(repr) => (
                     vec!["$bits".to_string()],
@@ -131,18 +141,6 @@ pub(super) fn build_struct_shapes(struct_info: &StructLoweringTable) -> MirStruc
             )
         })
         .collect()
-}
-
-pub(super) fn tag_discriminant_type(variant_count: usize) -> Type {
-    if u8::try_from(variant_count.saturating_sub(1)).is_ok() {
-        Type::U8
-    } else if u16::try_from(variant_count.saturating_sub(1)).is_ok() {
-        Type::U16
-    } else if u32::try_from(variant_count.saturating_sub(1)).is_ok() {
-        Type::U32
-    } else {
-        Type::U64
-    }
 }
 
 pub(super) fn struct_field_order<'a>(

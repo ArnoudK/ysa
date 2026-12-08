@@ -67,6 +67,7 @@ mod lowering_helpers;
 mod module_setup;
 mod native_abi;
 mod native_entries;
+mod native_tags;
 mod target;
 mod types_intrinsics;
 use debug_info::{

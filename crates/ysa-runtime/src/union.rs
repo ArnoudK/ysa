@@ -6,7 +6,7 @@
 //! This matches the native backend, which lowers union storage to one
 //! max-width integer.
 
-use ysa_sema::{FlagsRepr, Type};
+use ysa_sema::{Type, UnsignedRepr};
 
 use crate::types::{RuntimeError, RuntimeValue};
 
@@ -17,13 +17,13 @@ pub(super) fn member_width(ty: &Type) -> u32 {
         | Type::I8
         | Type::U8
         | Type::Flags {
-            repr: FlagsRepr::U8,
+            repr: UnsignedRepr::U8,
             ..
         } => 8,
         Type::I16
         | Type::U16
         | Type::Flags {
-            repr: FlagsRepr::U16,
+            repr: UnsignedRepr::U16,
             ..
         } => 16,
         Type::I32 | Type::U32 | Type::F32 => 32,

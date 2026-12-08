@@ -10,6 +10,11 @@ pub enum NativeCAggregateFields<'a> {
     Struct(&'a [Type]),
     /// Overlapping union storage, currently unsupported in native C signatures.
     Union,
+    /// A tag that declares its representation: it crosses the C ABI as this
+    /// unsigned integer.
+    Tag(&'a Type),
+    /// A tag without a representation, which has no C form.
+    UnrepresentedTag,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,6 +260,9 @@ fn validate_native_c_extern_return_type_support<'a, F>(
 where
     F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
 {
+    if let Some(result) = native_c_tag_support(ty, lookup_fields) {
+        return result;
+    }
     match ty {
         Type::Aggregate(aggregate) => {
             classify_native_c_aggregate_return_mode(aggregate, target, lookup_fields).map(|_| ())
@@ -279,6 +287,9 @@ pub fn validate_native_c_extern_type_support<'a, F>(
 where
     F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
 {
+    if let Some(result) = native_c_tag_support(ty, lookup_fields) {
+        return result;
+    }
     match ty {
         Type::Unit
         | Type::Bool
@@ -309,6 +320,32 @@ where
             other.display()
         )),
     }
+}
+
+/// A tag passes the C ABI as its representation, a scalar on every target.
+/// `None` when `ty` is not a tag.
+fn native_c_tag_support<'a, F>(ty: &Type, lookup_fields: F) -> Option<Result<(), String>>
+where
+    F: Fn(&AggregateType) -> Option<NativeCAggregateFields<'a>> + Copy,
+{
+    let Type::Aggregate(aggregate) = ty else {
+        return None;
+    };
+    match lookup_fields(aggregate)? {
+        NativeCAggregateFields::Tag(_) => Some(Ok(())),
+        NativeCAggregateFields::UnrepresentedTag => Some(Err(format!(
+            "extern C ABI {}",
+            unrepresented_tag(aggregate)
+        ))),
+        NativeCAggregateFields::Struct(_) | NativeCAggregateFields::Union => None,
+    }
+}
+
+fn unrepresented_tag(aggregate: &AggregateType) -> String {
+    format!(
+        "for tag `{}` is not supported: only a tag that declares its representation, as in `tag(u32) {{ ... }}`, crosses the C ABI",
+        aggregate.name
+    )
 }
 
 fn classify_aggregate_pass_mode(
@@ -521,13 +558,19 @@ where
             let fields = lookup_fields(aggregate).ok_or_else(|| {
                 format!("for `{}` is missing aggregate field types", aggregate.name)
             })?;
-            let NativeCAggregateFields::Struct(fields) = fields else {
-                return Err(format!(
+            match fields {
+                NativeCAggregateFields::Struct(fields) => {
+                    fields_layout(fields, base_offset, target, lookup_fields, pieces)
+                }
+                NativeCAggregateFields::Tag(discriminant) => {
+                    aggregate_layout(discriminant, base_offset, target, lookup_fields, pieces)
+                }
+                NativeCAggregateFields::Union => Err(format!(
                     "for union `{}` is not supported; pass a pointer explicitly",
                     aggregate.name
-                ));
-            };
-            fields_layout(fields, base_offset, target, lookup_fields, pieces)
+                )),
+                NativeCAggregateFields::UnrepresentedTag => Err(unrepresented_tag(aggregate)),
+            }
         }
         other => Err(format!(
             "for type `{}` is not supported yet",

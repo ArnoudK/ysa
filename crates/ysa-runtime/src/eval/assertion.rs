@@ -244,7 +244,7 @@ fn format_aggregate(
     match ty {
         Type::Aggregate(aggregate) => {
             if let Some(shape) = module.structs.get_aggregate(aggregate) {
-                if shape.kind == ysa_mir::MirAggregateKind::Tag {
+                if matches!(shape.kind, ysa_mir::MirAggregateKind::Tag { .. }) {
                     let active = values.first().and_then(|value| match value {
                         RuntimeValue::Int(tag) => usize::try_from(*tag).ok()?.checked_add(1),
                         _ => None,

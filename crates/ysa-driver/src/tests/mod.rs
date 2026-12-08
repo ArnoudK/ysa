@@ -5,6 +5,7 @@ pub(crate) mod diagnostics;
 pub(crate) mod e2e_basic;
 pub(crate) mod e2e_struct_abi;
 pub(crate) mod ffi_callbacks;
+pub(crate) mod ffi_tags;
 pub(crate) mod gc_threads;
 pub(crate) mod helpers;
 pub(crate) mod link_tests;

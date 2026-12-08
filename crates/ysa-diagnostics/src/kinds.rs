@@ -116,6 +116,7 @@ impl DiagnosticKind {
             | Self::InvalidMir { message }
             | Self::InvalidExport { message }
             | Self::InvalidFlags { message }
+            | Self::InvalidTag { message }
             | Self::ParseError { message } => message.clone(),
             Self::ReturnTypeMismatch {
                 expected,

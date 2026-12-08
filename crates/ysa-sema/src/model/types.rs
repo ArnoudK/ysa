@@ -1,6 +1,6 @@
 use crate::{
-    AbiKind, AggregateKey, CanonicalPath, DeclId, ExternCallbackMode, ExternGcMode, FlagsRepr,
-    MemoryOrder, ModuleId, ModuleKey, RecursionContract,
+    AbiKind, AggregateKey, CanonicalPath, DeclId, ExternCallbackMode, ExternGcMode, MemoryOrder,
+    ModuleId, ModuleKey, RecursionContract, UnsignedRepr,
 };
 use std::sync::Arc;
 use ysa_syntax as syntax;
@@ -105,7 +105,7 @@ pub enum Type {
         /// Stable declaration identity.
         aggregate: AggregateType,
         /// Fixed-width storage representation.
-        repr: FlagsRepr,
+        repr: UnsignedRepr,
     },
     /// Represents the module semantic form.
     Module(CanonicalPath),

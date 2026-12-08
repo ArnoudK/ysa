@@ -122,6 +122,14 @@ value:u32,
 }
 
 #[test]
+fn formats_tag_representations() {
+    let source = "Style::tag( u32 ){body,title,}\n";
+    let formatted = format_source(source).required();
+    assert_eq!(formatted, "Style :: tag(u32) {\n    body,\n    title,\n}\n");
+    assert_eq!(format_source(&formatted).required(), formatted);
+}
+
+#[test]
 fn formats_const_items_and_nested_const_members() {
     let source = r"
 Name::@This()

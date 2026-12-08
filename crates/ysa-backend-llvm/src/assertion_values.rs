@@ -156,7 +156,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
                 if shape.kind == MirAggregateKind::Union {
                     return self.assert_text("<union storage>");
                 }
-                if shape.kind == MirAggregateKind::Tag {
+                if matches!(shape.kind, MirAggregateKind::Tag { .. }) {
                     let tag = self
                         .builder
                         .build_extract_value(value.into_struct_value(), 0, "assert_tag")

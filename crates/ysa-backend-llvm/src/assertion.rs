@@ -3,6 +3,7 @@
 use super::{BackendError, FunctionLowerer, ModuleLowerer};
 use inkwell::{
     AddressSpace, IntPredicate,
+    builder::Builder,
     module::Linkage,
     values::{BasicValueEnum, FunctionValue, IntValue, PointerValue},
 };
@@ -171,17 +172,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
     }
 
     pub(super) fn assert_text(&self, text: &str) -> Result<(), BackendError> {
-        let global = self
-            .builder
-            .build_global_string_ptr(text, "assert_text")
-            .map_err(llvm_error)?;
-        self.assert_write(
-            global.as_pointer_value(),
-            self.module
-                .context
-                .i64_type()
-                .const_int(text.len() as u64, false),
-        )
+        self.module.report_text(self.builder, text)
     }
 
     pub(super) fn assert_write(
@@ -189,11 +180,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         bytes: PointerValue<'ctx>,
         len: IntValue<'ctx>,
     ) -> Result<(), BackendError> {
-        let writer = self.module.assert_writer()?;
-        self.builder
-            .build_call(writer, &[bytes.into(), len.into()], "")
-            .map_err(llvm_error)?;
-        Ok(())
+        self.module.report_write(self.builder, bytes, len)
     }
 
     pub(super) fn assert_integer(
@@ -241,30 +228,66 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
     }
 
     pub(super) fn assert_terminate(&self) -> Result<(), BackendError> {
-        match self.module.target.os() {
+        self.module.report_terminate(self.builder)
+    }
+}
+
+impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
+    /// Writes `text` to the assertion report stream.
+    pub(super) fn report_text(
+        &self,
+        builder: &Builder<'ctx>,
+        text: &str,
+    ) -> Result<(), BackendError> {
+        let global = builder
+            .build_global_string_ptr(text, "assert_text")
+            .map_err(llvm_error)?;
+        self.report_write(
+            builder,
+            global.as_pointer_value(),
+            self.context.i64_type().const_int(text.len() as u64, false),
+        )
+    }
+
+    /// Writes `len` bytes at `bytes` to the assertion report stream.
+    pub(super) fn report_write(
+        &self,
+        builder: &Builder<'ctx>,
+        bytes: PointerValue<'ctx>,
+        len: IntValue<'ctx>,
+    ) -> Result<(), BackendError> {
+        let writer = self.assert_writer()?;
+        builder
+            .build_call(writer, &[bytes.into(), len.into()], "")
+            .map_err(llvm_error)?;
+        Ok(())
+    }
+
+    /// Ends the program with the assertion status after a report.
+    pub(super) fn report_terminate(&self, builder: &Builder<'ctx>) -> Result<(), BackendError> {
+        match self.target.os() {
             TargetOs::Linux => {
-                let exit = self.module.assert_exit()?;
-                self.builder
+                let exit = self.assert_exit()?;
+                builder
                     .build_call(
                         exit,
-                        &[self.module.context.i64_type().const_int(134, false).into()],
+                        &[self.context.i64_type().const_int(134, false).into()],
                         "",
                     )
                     .map_err(llvm_error)?;
                 Ok(())
             }
             TargetOs::Windows => {
-                let function = self.module.assert_windows_function(
+                let function = self.assert_windows_function(
                     "ExitProcess",
-                    self.module
-                        .context
+                    self.context
                         .void_type()
-                        .fn_type(&[self.module.context.i32_type().into()], false),
+                        .fn_type(&[self.context.i32_type().into()], false),
                 )?;
-                self.builder
+                builder
                     .build_call(
                         function,
-                        &[self.module.context.i32_type().const_int(134, false).into()],
+                        &[self.context.i32_type().const_int(134, false).into()],
                         "",
                     )
                     .map_err(llvm_error)?;
@@ -275,9 +298,7 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
             )),
         }
     }
-}
 
-impl<'ctx> ModuleLowerer<'ctx, '_, '_> {
     fn assert_exit(&self) -> Result<FunctionValue<'ctx>, BackendError> {
         if let Some(function) = self.assertion_exit.get() {
             return Ok(function);

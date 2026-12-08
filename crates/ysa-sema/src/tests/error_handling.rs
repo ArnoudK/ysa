@@ -25,7 +25,7 @@ fn analyzes_error_declarations_and_bare_error_values() {
     let Decl::Struct(error_set) = &analyzed.module.decls[0] else {
         panic!("expected error decl");
     };
-    assert!(matches!(error_set.kind, AggregateKind::Tag));
+    assert!(matches!(error_set.kind, AggregateKind::Tag(None)));
     assert!(error_set.fields.iter().all(|field| field.ty == Type::Unit));
 
     let Decl::Proc(main) = &analyzed.module.decls[1] else {

@@ -744,10 +744,12 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         }
         if let Some(slot) = sret_slot {
             let semantic_ty = self.module.lower_basic_type(ty)?;
-            return self
+            let value = self
                 .builder
                 .build_load(semantic_ty, slot, "c_sret_load")
-                .map_err(|error| BackendError::Llvm(error.to_string()));
+                .map_err(|error| BackendError::Llvm(error.to_string()))?;
+            self.check_tags_returned_by_native(value, ty, &callee_symbol)?;
+            return Ok(value);
         }
         let value = call.try_as_basic_value().basic().ok_or_else(|| {
             BackendError::InvalidMir(format!(
@@ -779,12 +781,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         }
         let expected_ty = self.module.lower_basic_type(ty)?;
         if native_call && matches!(ty, Type::Aggregate(_)) {
-            return self.module.reinterpret_aggregate_prefix(
+            let value = self.module.reinterpret_aggregate_prefix(
                 self.builder,
                 value,
                 expected_ty,
                 "c_return_decode",
-            );
+            )?;
+            self.check_tags_returned_by_native(value, ty, &callee_symbol)?;
+            return Ok(value);
         }
         self.coerce_value_to_llvm_type(value, expected_ty)
     }

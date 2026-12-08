@@ -72,6 +72,9 @@ where
         syntax::ItemSyntax::Proc(proc) => visitor.visit_proc(proc),
         syntax::ItemSyntax::Directive(item) => visitor.visit_expr(&item.expr),
         syntax::ItemSyntax::Tag(item) => {
+            if let Some(repr) = &item.repr {
+                visitor.visit_type(repr);
+            }
             for variant in &item.variants {
                 visitor.visit_type(&variant.ty);
             }
