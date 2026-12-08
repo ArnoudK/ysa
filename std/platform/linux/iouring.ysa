@@ -28,34 +28,34 @@ OP_WRITE :: 23
 SQE_BYTES :: 64
 
 pub CompletionResult :: tag {
-    value : i32,
-    failure : Error,
+    value: i32,
+    failure: Error,
 }
 
 pub Cqe :: struct {
-    user_data : u64,
-    result : CompletionResult,
-    flags : u32,
+    user_data: u64,
+    result: CompletionResult,
+    flags: u32,
 }
 
 pub Ring :: struct {
-    fd : i32,
-    sq : mappings.Mapping,
-    cq : mappings.Mapping,
-    sqes : mappings.Mapping,
-    operation : mappings.Mapping,
-    sq_entries : u32,
-    sq_mask : u32,
-    cq_mask : u32,
-    sq_tail_off : u64,
-    sq_head_off : u64,
-    sq_array_off : u64,
-    sq_dropped_off : u64,
-    cq_head_off : u64,
-    cq_tail_off : u64,
-    cq_cqes_off : u64,
-    completion_ready : bool,
-    pending : u32,
+    fd: i32,
+    sq: mappings.Mapping,
+    cq: mappings.Mapping,
+    sqes: mappings.Mapping,
+    operation: mappings.Mapping,
+    sq_entries: u32,
+    sq_mask: u32,
+    cq_mask: u32,
+    sq_tail_off: u64,
+    sq_head_off: u64,
+    sq_array_off: u64,
+    sq_dropped_off: u64,
+    cq_head_off: u64,
+    cq_tail_off: u64,
+    cq_cqes_off: u64,
+    completion_ready: bool,
+    pending: u32,
     pub submit :: proc(self: ^mut Ring) Error!u32 {
         try self^.validate_live()
         sq_base : [*]mut u8 = mappings.view(^self^.sq)
@@ -68,8 +68,7 @@ pub Ring :: struct {
             true => {
                 return 0
             }
-            false => {
-            }
+            false => {}
         }
         entered := try linux_result.count(@intCast(i64, sys.io_uring_enter(self^.fd, ready, 0, 0, @null(^mut u8), 0)), @intCast(u64, ready))
         submitted : u32 = @truncate(u32, entered)
@@ -77,9 +76,9 @@ pub Ring :: struct {
         return submitted
     }
     pub prep_nop :: proc(
-    self: ^mut Ring,
-    user_data: u64,
-) Error!void {
+        self: ^mut Ring,
+        user_data: u64,
+    ) Error!void {
         try self^.validate_live()
         index := try self^.prepare_slot()
         slot : [*]mut u8 = self^.sqe_slot(index)
@@ -90,18 +89,18 @@ pub Ring :: struct {
     }
     ; Performs one read while ring-owned storage keeps the kernel buffer live.
     pub read :: proc(
-    self: ^mut Ring,
-    fd: i32,
-    out: []mut u8,
-    file_offset: u64,
-    user_data: u64,
-) Error!Cqe {
+        self: ^mut Ring,
+        fd: i32,
+        out: []mut u8,
+        file_offset: u64,
+        user_data: u64,
+    ) Error!Cqe {
         try self^.begin_owned(OP_READ, fd, out.len, file_offset, user_data)
         try self^.submit_owned()
         completion := self^.wait_owned() catch |err| {
-    self^.abort()
-    return err
-}
+            self^.abort()
+            return err
+        }
         match completion.result {
             .value |value| => {
                 count : u64 = @intCast(u64, value)
@@ -110,8 +109,7 @@ pub Ring :: struct {
                         self^.finish_invalid_completion()
                         return Error.unexpected
                     }
-                    false => {
-                    }
+                    false => {}
                 }
                 bytes : [*]mut u8 = mappings.view(^self^.operation)
                 index : u64 = 0
@@ -120,20 +118,19 @@ pub Ring :: struct {
                     index = index + 1
                 }
             }
-            .failure |_| => {
-            }
+            .failure |_| => {}
         }
         try self^.advance()
         return completion
     }
     ; Performs one write from a ring-owned copy of the caller's bytes.
     pub write :: proc(
-    self: ^mut Ring,
-    fd: i32,
-    bytes: []u8,
-    file_offset: u64,
-    user_data: u64,
-) Error!Cqe {
+        self: ^mut Ring,
+        fd: i32,
+        bytes: []u8,
+        file_offset: u64,
+        user_data: u64,
+    ) Error!Cqe {
         try self^.begin_owned(OP_WRITE, fd, bytes.len, file_offset, user_data)
         operation_bytes : [*]mut u8 = mappings.view(^self^.operation)
         index : u64 = 0
@@ -143,9 +140,9 @@ pub Ring :: struct {
         }
         try self^.submit_owned()
         completion := self^.wait_owned() catch |err| {
-    self^.abort()
-    return err
-}
+            self^.abort()
+            return err
+        }
         match completion.result {
             .value |value| => {
                 count : u64 = @intCast(u64, value)
@@ -154,12 +151,10 @@ pub Ring :: struct {
                         self^.finish_invalid_completion()
                         return Error.unexpected
                     }
-                    false => {
-                    }
+                    false => {}
                 }
             }
-            .failure |_| => {
-            }
+            .failure |_| => {}
         }
         try self^.advance()
         return completion
@@ -171,8 +166,7 @@ pub Ring :: struct {
             Some(cqe) => {
                 return cqe
             }
-            None => {
-            }
+            None => {}
         }
         _ = try linux_result.count(@intCast(i64, sys.io_uring_enter(self^.fd, 0, 1, ENTER_GETEVENTS, @null(^mut u8), 0)), 1)
         match self^.peek() {
@@ -189,8 +183,7 @@ pub Ring :: struct {
             true => {
                 return None
             }
-            false => {
-            }
+            false => {}
         }
         cq_base : [*]mut u8 = mappings.view(^self^.cq)
         tail_cell := cell(cq_base, self^.cq_tail_off)
@@ -201,8 +194,7 @@ pub Ring :: struct {
             true => {
                 return None
             }
-            false => {
-            }
+            false => {}
         }
         self^.completion_ready = true
         index : u64 = @intCast(u64, head bAnd self^.cq_mask)
@@ -212,17 +204,16 @@ pub Ring :: struct {
         flags_cell := u32_at(cq_base, entry + 12)
         completed : CompletionResult = completion_result(result_cell^)
         return Some(Cqe.{
-    user_data: user_data_cell^,
-    result: completed,
-    flags: flags_cell^,
-})
+            user_data: user_data_cell^,
+            result: completed,
+            flags: flags_cell^,
+        })
     }
     ; Releases the completion most recently returned by peek or wait_one.
     pub advance :: proc(self: ^mut Ring) Error!void {
         try self^.validate_live()
         match self^.completion_ready {
-            true => {
-            }
+            true => {}
             false => {
                 return Error.invalid_argument
             }
@@ -245,8 +236,7 @@ pub Ring :: struct {
                 try self^.operation.deinit()
                 self^.operation = mappings.empty()
             }
-            false => {
-            }
+            false => {}
         }
         return
     }
@@ -260,15 +250,13 @@ pub Ring :: struct {
             .err |err| => {
                 remember_error(^failure, err)
             }
-            .ok => {
-            }
+            .ok => {}
         }
         match self^.operation.len() > 0 {
             true => {
                 remember_mapping_error(^failure, ^self^.operation)
             }
-            false => {
-            }
+            false => {}
         }
         remember_mapping_error(^failure, ^self^.sq)
         remember_mapping_error(^failure, ^self^.cq)
@@ -291,63 +279,57 @@ pub Ring :: struct {
         return tail -% head
     }
     begin_owned :: proc(
-    self: ^mut Ring,
-    opcode: u32,
-    fd: i32,
-    byte_len: u64,
-    file_offset: u64,
-    user_data: u64,
-) Error!void {
+        self: ^mut Ring,
+        opcode: u32,
+        fd: i32,
+        byte_len: u64,
+        file_offset: u64,
+        user_data: u64,
+    ) Error!void {
         try self^.validate_live()
         match fd < 0 {
             true => {
                 return Error.closed
             }
-            false => {
-            }
+            false => {}
         }
         match byte_len > 4294967295 {
             true => {
                 return Error.invalid_argument
             }
-            false => {
-            }
+            false => {}
         }
         match self^.pending == 0 and self^.queued() == 0 {
             false => {
                 return Error.would_block
             }
-            true => {
-            }
+            true => {}
         }
         match self^.completion_ready {
             true => {
                 return Error.would_block
             }
-            false => {
-            }
+            false => {}
         }
         match self^.operation.len() == 0 {
             false => {
                 return Error.would_block
             }
-            true => {
-            }
+            true => {}
         }
         allocation_len : u64 = byte_len
         match allocation_len == 0 {
             true => {
                 allocation_len = 1
             }
-            false => {
-            }
+            false => {}
         }
         self^.operation = try mappings.map_zeroed(allocation_len)
         index := self^.prepare_slot() catch |err| {
-    release_mapping(^self^.operation)
-    self^.operation = mappings.empty()
-    return err
-}
+            release_mapping(^self^.operation)
+            self^.operation = mappings.empty()
+            return err
+        }
         slot : [*]mut u8 = self^.sqe_slot(index)
         set_opcode(slot, opcode)
         set_fd(slot, fd)
@@ -362,9 +344,9 @@ pub Ring :: struct {
     }
     submit_owned :: proc(self: ^mut Ring) Error!void {
         submitted := self^.submit() catch |err| {
-    self^.abort()
-    return err
-}
+            self^.abort()
+            return err
+        }
         match submitted == 1 {
             true => {
                 return
@@ -382,8 +364,7 @@ pub Ring :: struct {
             match attempt {
                 .err |err| => {
                     match err {
-                        .interrupted => {
-                        }
+                        .interrupted => {}
                         _ => {
                             return err
                         }
@@ -402,17 +383,14 @@ pub Ring :: struct {
             .err |_| => {
                 self^.abort()
             }
-            .ok => {
-            }
+            .ok => {}
         }
     }
     abort :: proc(self: ^mut Ring) void {
         result : Error!void = self^.deinit()
         match result {
-            .err |_| => {
-            }
-            .ok => {
-            }
+            .err |_| => {}
+            .ok => {}
         }
     }
     prepare_slot :: proc(self: ^Ring) Error!u32 {
@@ -425,8 +403,7 @@ pub Ring :: struct {
             true => {
                 return Error.would_block
             }
-            false => {
-            }
+            false => {}
         }
         index :: tail bAnd self^.sq_mask
         slot :: self^.sqe_slot(index)
@@ -448,9 +425,9 @@ pub Ring :: struct {
         @atomicStore(^tail_cell^.value, tail +% 1, .release)
     }
     sqe_slot :: proc(
-    self: ^Ring,
-    index: u32,
-) [*]mut u8 {
+        self: ^Ring,
+        index: u32,
+    ) [*]mut u8 {
         bytes : [*]mut u8 = mappings.view(^self^.sqes)
         start : u64 = @intCast(u64, index) * SQE_BYTES
         first : ^mut u8 = @ptrCast(^mut u8, ^bytes[start])
@@ -542,24 +519,24 @@ i32_at :: proc(
 ; Returns an inert ring value suitable for init.
 pub zero :: proc() Ring {
     return Ring.{
-    fd: -1,
-    sq: mappings.empty(),
-    cq: mappings.empty(),
-    sqes: mappings.empty(),
-    operation: mappings.empty(),
-    sq_entries: 0,
-    sq_mask: 0,
-    cq_mask: 0,
-    sq_tail_off: 0,
-    sq_head_off: 0,
-    sq_array_off: 0,
-    sq_dropped_off: 0,
-    cq_head_off: 0,
-    cq_tail_off: 0,
-    cq_cqes_off: 0,
-    completion_ready: false,
-    pending: 0,
-}
+        fd: -1,
+        sq: mappings.empty(),
+        cq: mappings.empty(),
+        sqes: mappings.empty(),
+        operation: mappings.empty(),
+        sq_entries: 0,
+        sq_mask: 0,
+        cq_mask: 0,
+        sq_tail_off: 0,
+        sq_head_off: 0,
+        sq_array_off: 0,
+        sq_dropped_off: 0,
+        cq_head_off: 0,
+        cq_tail_off: 0,
+        cq_cqes_off: 0,
+        completion_ready: false,
+        pending: 0,
+    }
 }
 
 pub init :: proc(
@@ -572,12 +549,10 @@ pub init :: proc(
         true => {
             return setup_error(fd)
         }
-        false => {
-        }
+        false => {}
     }
     match params.features bAnd FEATURE_NODROP == FEATURE_NODROP {
-        true => {
-        }
+        true => {}
         false => {
             _ = sys.close(fd)
             return Error.unsupported
@@ -587,20 +562,20 @@ pub init :: proc(
     cq_ring_size :: @intCast(u64, params.cq_off.cqes) + @intCast(u64, params.cq_entries) * 16
     sqes_size :: @intCast(u64, params.sq_entries) * SQE_BYTES
     sq_mapping : mut mappings.Mapping = mappings.map_shared_file(fd, sq_ring_size, IORING_OFF_SQ_RING) catch |err| {
-    _ = sys.close(fd)
-    return err
-}
+        _ = sys.close(fd)
+        return err
+    }
     cq_mapping : mut mappings.Mapping = mappings.map_shared_file(fd, cq_ring_size, IORING_OFF_CQ_RING) catch |err| {
-    release_mapping(^sq_mapping)
-    _ = sys.close(fd)
-    return err
-}
+        release_mapping(^sq_mapping)
+        _ = sys.close(fd)
+        return err
+    }
     sqes_mapping : mut mappings.Mapping = mappings.map_shared_file(fd, sqes_size, IORING_OFF_SQES) catch |err| {
-    release_mapping(^sq_mapping)
-    release_mapping(^cq_mapping)
-    _ = sys.close(fd)
-    return err
-}
+        release_mapping(^sq_mapping)
+        release_mapping(^cq_mapping)
+        _ = sys.close(fd)
+        return err
+    }
     ; On current kernels every sq_off and cq_off entry is a byte offset into
     ; the mapped ring, so masks and entry counts are read from ring memory.
     sq_bytes : [*]mut u8 = mappings.view(^sq_mapping)
@@ -610,24 +585,24 @@ pub init :: proc(
     sq_mask : u32 = sq_mask_ptr^
     cq_mask : u32 = cq_mask_ptr^
     out^ = Ring.{
-    fd: fd,
-    sq: sq_mapping,
-    cq: cq_mapping,
-    sqes: sqes_mapping,
-    operation: mappings.empty(),
-    sq_entries: params.sq_entries,
-    sq_mask: sq_mask,
-    cq_mask: cq_mask,
-    sq_tail_off: @intCast(u64, params.sq_off.tail),
-    sq_head_off: @intCast(u64, params.sq_off.head),
-    sq_array_off: @intCast(u64, params.sq_off.array),
-    sq_dropped_off: @intCast(u64, params.sq_off.dropped),
-    cq_head_off: @intCast(u64, params.cq_off.head),
-    cq_tail_off: @intCast(u64, params.cq_off.tail),
-    cq_cqes_off: @intCast(u64, params.cq_off.cqes),
-    completion_ready: false,
-    pending: 0,
-}
+        fd: fd,
+        sq: sq_mapping,
+        cq: cq_mapping,
+        sqes: sqes_mapping,
+        operation: mappings.empty(),
+        sq_entries: params.sq_entries,
+        sq_mask: sq_mask,
+        cq_mask: cq_mask,
+        sq_tail_off: @intCast(u64, params.sq_off.tail),
+        sq_head_off: @intCast(u64, params.sq_off.head),
+        sq_array_off: @intCast(u64, params.sq_off.array),
+        sq_dropped_off: @intCast(u64, params.sq_off.dropped),
+        cq_head_off: @intCast(u64, params.cq_off.head),
+        cq_tail_off: @intCast(u64, params.cq_off.tail),
+        cq_cqes_off: @intCast(u64, params.cq_off.cqes),
+        completion_ready: false,
+        pending: 0,
+    }
     return
 }
 
@@ -647,8 +622,7 @@ setup_error :: proc(result: i32) Error {
         true => {
             return Error.unsupported
         }
-        false => {
-        }
+        false => {}
     }
     return linux_result.from_result(@intCast(i64, result))
 }
@@ -661,8 +635,7 @@ remember_error :: proc(
         None => {
             first^ = Some(err)
         }
-        Some(_) => {
-        }
+        Some(_) => {}
     }
 }
 
@@ -675,52 +648,49 @@ remember_mapping_error :: proc(
         .err |err| => {
             remember_error(first, err)
         }
-        .ok => {
-        }
+        .ok => {}
     }
 }
 
 release_mapping :: proc(mapping: ^mut mappings.Mapping) void {
     result : Error!void = mapping^.deinit()
     match result {
-        .err |_| => {
-        }
-        .ok => {
-        }
+        .err |_| => {}
+        .ok => {}
     }
 }
 
 pub zero_params :: proc() types.IoUringParams {
     return types.IoUringParams.{
-    sq_entries: 0,
-    cq_entries: 0,
-    flags: 0,
-    sq_thread_cpu: 0,
-    sq_thread_idle: 0,
-    features: 0,
-    wq_fd: 0,
-    resv: [0, 0, 0],
-    sq_off: types.IoUringSqOffset.{
-    head: 0,
-    tail: 0,
-    ring_mask: 0,
-    ring_entries: 0,
-    flags: 0,
-    dropped: 0,
-    array: 0,
-    resv1: 0,
-    user_addr: 0,
-},
-    cq_off: types.IoUringCqOffset.{
-    head: 0,
-    tail: 0,
-    ring_mask: 0,
-    ring_entries: 0,
-    overflow: 0,
-    cqes: 0,
-    flags: 0,
-    resv1: 0,
-    user_addr: 0,
-},
-}
+        sq_entries: 0,
+        cq_entries: 0,
+        flags: 0,
+        sq_thread_cpu: 0,
+        sq_thread_idle: 0,
+        features: 0,
+        wq_fd: 0,
+        resv: [0, 0, 0],
+        sq_off: types.IoUringSqOffset.{
+            head: 0,
+            tail: 0,
+            ring_mask: 0,
+            ring_entries: 0,
+            flags: 0,
+            dropped: 0,
+            array: 0,
+            resv1: 0,
+            user_addr: 0,
+        },
+        cq_off: types.IoUringCqOffset.{
+            head: 0,
+            tail: 0,
+            ring_mask: 0,
+            ring_entries: 0,
+            overflow: 0,
+            cqes: 0,
+            flags: 0,
+            resv1: 0,
+            user_addr: 0,
+        },
+    }
 }

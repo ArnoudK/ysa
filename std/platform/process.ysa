@@ -1,7 +1,6 @@
 mem :: @import("../mem.ysa")
 pub Stdio :: @import("./process_io.ysa").Stdio
 
-
 pub current :: @import("./current.ysa")
 
 pub backend :: current.process
@@ -39,11 +38,9 @@ pub wait :: proc(process: ProcessId) Error!WaitResult {
     }
 }
 
-
 pub inherit_stdio :: proc() Stdio {
-    return Stdio.{ stdin: -2, stdout: -2, stderr: -2 }
+    return Stdio.{stdin: -2, stdout: -2, stderr: -2}
 }
-
 
 pub WaitState :: backend.WaitState
 

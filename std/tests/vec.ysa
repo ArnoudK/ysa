@@ -35,7 +35,7 @@ CustomAllocator :: struct {
     }
 
     allocator :: proc(self: ^mut CustomAllocator) mem.Allocator {
-        return mem.Allocator.{ context: @ptrCast(^mut u8, self), alloc_fn: custom_alloc, realloc_fn: custom_realloc, free_fn: custom_free }
+        return mem.Allocator.{context: @ptrCast(^mut u8, self), alloc_fn: custom_alloc, realloc_fn: custom_realloc, free_fn: custom_free}
     }
 }
 
@@ -75,11 +75,26 @@ assert_value :: proc(
 test "std.vec grows, mutates, pops, and clears" {
     backing :: mem.CBytesAllocator.{}
     values : mut vectors.Vec(i32) = vectors.Vec(i32).init()
-    values.append(backing.allocator(), 10) catch |_| { @assert(false, "Vec allocation failed") return }
-    values.append(backing.allocator(), 20) catch |_| { @assert(false, "Vec allocation failed") return }
-    values.append(backing.allocator(), 30) catch |_| { @assert(false, "Vec allocation failed") return }
-    values.append(backing.allocator(), 40) catch |_| { @assert(false, "Vec allocation failed") return }
-    values.append(backing.allocator(), 50) catch |_| { @assert(false, "Vec allocation failed") return }
+    values.append(backing.allocator(), 10) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
+    values.append(backing.allocator(), 20) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
+    values.append(backing.allocator(), 30) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
+    values.append(backing.allocator(), 40) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
+    values.append(backing.allocator(), 50) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
     @assert(values.len == 5)
     @assert(values.at(4) == 50)
     assert_value(values.get(2), 30)
@@ -93,8 +108,7 @@ test "std.vec grows, mutates, pops, and clears" {
         Some(_) => {
             @assert(false)
         }
-        None => {
-        }
+        None => {}
     }
     values.deinit(backing.allocator())
 }
@@ -102,12 +116,18 @@ test "std.vec grows, mutates, pops, and clears" {
 test "std.vec accepts a user allocator value" {
     calls : mut u64 = 0
     live : mut u64 = 0
-    allocator : mut CustomAllocator = CustomAllocator.{ backing: mem.CBytesAllocator.{}, calls: ^calls, live: ^live, fail_at: 0 }
+    allocator : mut CustomAllocator = CustomAllocator.{backing: mem.CBytesAllocator.{}, calls: ^calls, live: ^live, fail_at: 0}
     phase : mut mem.InitPhase = mem.init_phase()
     guarded : mut mem.InitAllocator = mem.init_allocator(allocator.allocator(), ^phase)
     values : mut vectors.Vec(u8) = vectors.Vec(u8).init()
-    values.append(guarded.allocator(), 1) catch |_| { @assert(false, "Vec allocation failed") return }
-    values.append(guarded.allocator(), 2) catch |_| { @assert(false, "Vec allocation failed") return }
+    values.append(guarded.allocator(), 1) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
+    values.append(guarded.allocator(), 2) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
     @assert(values.at(1) == 2)
     @assert(calls == 2)
     values.deinit(guarded.allocator())
@@ -119,10 +139,13 @@ test "std.vec accepts a user allocator value" {
 test "std.vec preserves contents when growth fails" {
     calls : mut u64 = 0
     live : mut u64 = 0
-    backing : mut CustomAllocator = CustomAllocator.{ backing: mem.CBytesAllocator.{}, calls: ^calls, live: ^live, fail_at: 0 }
+    backing : mut CustomAllocator = CustomAllocator.{backing: mem.CBytesAllocator.{}, calls: ^calls, live: ^live, fail_at: 0}
     alloc :: backing.allocator()
     values : mut vectors.Vec(u8) = vectors.Vec(u8).init()
-    values.append(alloc, 7) catch |_| { @assert(false) return }
+    values.append(alloc, 7) catch |_| {
+        @assert(false)
+        return
+    }
     backing.fail_at = calls + 1
     growth : mem.Error!void = values.append(alloc, 8)
     match growth {
@@ -152,8 +175,12 @@ test "std.vec preserves contents when growth fails" {
     }
 }
 
-hash_key :: proc(key: u64) u64 { return key }
-equal_key :: proc(left: u64, right: u64) bool { return left == right }
+hash_key :: proc(key: u64) u64 {
+    return key
+}
+equal_key :: proc(left: u64, right: u64) bool {
+    return left == right
+}
 
 expect_oom :: proc(result: mem.Error!void) void {
     match result {
@@ -170,7 +197,7 @@ expect_oom :: proc(result: mem.Error!void) void {
 test "hash collection growth rolls back every partial allocation" {
     calls : mut u64 = 0
     live : mut u64 = 0
-    backing : mut CustomAllocator = CustomAllocator.{ backing: mem.CBytesAllocator.{}, calls: ^calls, live: ^live, fail_at: 0 }
+    backing : mut CustomAllocator = CustomAllocator.{backing: mem.CBytesAllocator.{}, calls: ^calls, live: ^live, fail_at: 0}
     alloc :: backing.allocator()
     step : u64 = 1
     while step <= 3 {
@@ -181,7 +208,10 @@ test "hash collection growth rolls back every partial allocation" {
         @assert(live == 0)
         index : u64 = 0
         while index < 6 {
-            map.put(alloc, index, index + 10) catch |_| { @assert(false) return }
+            map.put(alloc, index, index + 10) catch |_| {
+                @assert(false)
+                return
+            }
             index = index + 1
         }
         @assert(live == 3)
@@ -198,7 +228,10 @@ test "hash collection growth rolls back every partial allocation" {
             index = index + 1
         }
         backing.fail_at = 0
-        map.put(alloc, 6, 16) catch |_| { @assert(false) return }
+        map.put(alloc, 6, 16) catch |_| {
+            @assert(false)
+            return
+        }
         map.deinit(alloc)
         @assert(live == 0)
         present_after_deinit :: map.contains(0)
@@ -206,7 +239,10 @@ test "hash collection growth rolls back every partial allocation" {
         set : mut sets.Set(u64) = sets.Set(u64).init(hash_key, equal_key)
         index = 0
         while index < 6 {
-            set.insert(alloc, index) catch |_| { @assert(false) return }
+            set.insert(alloc, index) catch |_| {
+                @assert(false)
+                return
+            }
             index = index + 1
         }
         backing.fail_at = calls + step
@@ -227,15 +263,33 @@ test "std.vec inserts, removes, swap-removes, and reserves" {
     alloc :: mem.default_allocator()
     values : mut vectors.Vec(i32) = vectors.Vec(i32).init()
     defer { values.deinit(alloc) }
-    values.reserve(alloc, 10) catch |_| { @assert(false, "Vec allocation failed") return }
+    values.reserve(alloc, 10) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
     @assert(values.len == 0)
     @assert(values.storage.len == 10)
-    values.reserve(alloc, 4) catch |_| { @assert(false, "Vec allocation failed") return }
+    values.reserve(alloc, 4) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
     @assert(values.storage.len == 10)
-    values.insert(alloc, 0, 30) catch |_| { @assert(false, "Vec allocation failed") return }
-    values.insert(alloc, 0, 10) catch |_| { @assert(false, "Vec allocation failed") return }
-    values.insert(alloc, 1, 20) catch |_| { @assert(false, "Vec allocation failed") return }
-    values.insert(alloc, 3, 40) catch |_| { @assert(false, "Vec allocation failed") return }
+    values.insert(alloc, 0, 30) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
+    values.insert(alloc, 0, 10) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
+    values.insert(alloc, 1, 20) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
+    values.insert(alloc, 3, 40) catch |_| {
+        @assert(false, "Vec allocation failed")
+        return
+    }
     @assert(values.len == 4)
     @assert(values.at(0) == 10)
     @assert(values.at(1) == 20)
@@ -260,10 +314,13 @@ test "std.vec inserts, removes, swap-removes, and reserves" {
 test "std.vec reserve failure keeps contents" {
     calls : mut u64 = 0
     live : mut u64 = 0
-    backing : mut CustomAllocator = CustomAllocator.{ backing: mem.CBytesAllocator.{}, calls: ^calls, live: ^live, fail_at: 0 }
+    backing : mut CustomAllocator = CustomAllocator.{backing: mem.CBytesAllocator.{}, calls: ^calls, live: ^live, fail_at: 0}
     alloc :: backing.allocator()
     values : mut vectors.Vec(u8) = vectors.Vec(u8).init()
-    values.append(alloc, 5) catch |_| { @assert(false) return }
+    values.append(alloc, 5) catch |_| {
+        @assert(false)
+        return
+    }
     backing.fail_at = calls + 1
     expect_oom(values.reserve(alloc, 64))
     @assert(values.len == 1)

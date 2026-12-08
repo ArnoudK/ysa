@@ -15,8 +15,7 @@ managed :: proc() i32 {
         false => {
             return 99
         }
-        true => {
-        }
+        true => {}
     }
     return live[0]
 }

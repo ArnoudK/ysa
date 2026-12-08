@@ -8,8 +8,8 @@ pub Reader :: protocols.Reader
 pub Writer :: protocols.Writer
 
 pub BufferReader :: struct {
-    bytes : []u8,
-    cursor : u64,
+    bytes: []u8,
+    cursor: u64,
 
     pub read :: proc(self: ^mut BufferReader, io: Io, out: []mut u8) Error!u64 {
         try context.check_canceled(io)
@@ -26,8 +26,8 @@ pub BufferReader :: struct {
 }
 
 pub BufferWriter :: struct {
-    bytes : []mut u8,
-    cursor : u64,
+    bytes: []mut u8,
+    cursor: u64,
 
     pub write :: proc(self: ^mut BufferWriter, io: Io, bytes: []u8) Error!u64 {
         try context.check_canceled(io)
@@ -49,10 +49,10 @@ pub BufferWriter :: struct {
 
 pub BufferedReader :: comptime proc(R: @conforms(protocols.Reader)) type {
     return struct {
-        reader : ^mut R,
-        buffer : []mut u8,
-        cursor : u64,
-        end : u64,
+        reader: ^mut R,
+        buffer: []mut u8,
+        cursor: u64,
+        end: u64,
 
         read :: proc(self: ^mut @This(), io: Io, out: []mut u8) Error!u64 {
             try context.check_canceled(io)
@@ -86,9 +86,9 @@ pub BufferedReader :: comptime proc(R: @conforms(protocols.Reader)) type {
 
 pub BufferedWriter :: comptime proc(W: @conforms(protocols.Writer)) type {
     return struct {
-        writer : ^mut W,
-        buffer : []mut u8,
-        cursor : u64,
+        writer: ^mut W,
+        buffer: []mut u8,
+        cursor: u64,
 
         write :: proc(self: ^mut @This(), io: Io, bytes: []u8) Error!u64 {
             try context.check_canceled(io)
@@ -162,9 +162,9 @@ pub write_some :: proc(W: @conforms(protocols.Writer), io: Io, output: ^mut W, b
 }
 
 pub reader :: proc(bytes: []u8) BufferReader {
-    return BufferReader.{ bytes: bytes, cursor: 0 }
+    return BufferReader.{bytes: bytes, cursor: 0}
 }
 
 pub writer :: proc(bytes: []mut u8) BufferWriter {
-    return BufferWriter.{ bytes: bytes, cursor: 0 }
+    return BufferWriter.{bytes: bytes, cursor: 0}
 }

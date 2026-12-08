@@ -6,12 +6,12 @@ pub Error :: error {
 }
 
 pub Text :: struct {
-    bytes : []u8,
+    bytes: []u8,
 }
 
 pub Scalars :: struct {
-    text : Text,
-    cursor : u64,
+    text: Text,
+    cursor: u64,
 
     next :: proc(self: ^mut Scalars) ?u32 {
         match self^.cursor == self^.text.bytes.len {
@@ -108,7 +108,7 @@ pub append_text :: proc(out: ^mut builders.Builder, alloc: mem.Allocator, text: 
 }
 
 pub built_text :: proc(out: builders.Builder) Text {
-    return Text.{ bytes: out.bytes() }
+    return Text.{bytes: out.bytes()}
 }
 
 scalar_width :: proc(first: u8) u64 {

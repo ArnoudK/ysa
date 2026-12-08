@@ -11,16 +11,16 @@ O_NONBLOCK :: 2048
 MSG_NOSIGNAL :: 16384
 
 SockAddrIn :: struct {
-    family : u16,
-    port : u16,
-    address : u32,
-    zero : [8]u8,
+    family: u16,
+    port: u16,
+    address: u32,
+    zero: [8]u8,
 }
 
 pub Datagram :: struct {
-    count : u64,
-    address : u32,
-    port : u16,
+    count: u64,
+    address: u32,
+    port: u16,
 }
 
 ; The syscall layer keeps its own copies of the kernel layouts. The u8
@@ -36,13 +36,13 @@ kernel_mut_address :: proc(address: ^mut SockAddrIn) ^mut sys.SockAddrIn {
 }
 
 pub SocketKind :: tag {
-    stream : void,
-    datagram : void,
+    stream: void,
+    datagram: void,
 }
 
 pub Endpoint :: struct {
-    address : u32,
-    port : u16,
+    address: u32,
+    port: u16,
 }
 
 descriptor :: proc(result: i32) Error!i32 {
@@ -141,8 +141,7 @@ pub receive_from :: proc(
                 false => {
                     return Error.unexpected
                 }
-                true => {
-                }
+                true => {}
             }
             return Datagram.{
                 count: count,
@@ -215,7 +214,6 @@ ntohl :: proc(value: u32) u32 {
     return htonl(value)
 }
 
-
 pub Shutdown :: @import("../socket_options.ysa").Shutdown
 pub BooleanOption :: @import("../socket_options.ysa").BooleanOption
 
@@ -230,7 +228,10 @@ pub shutdown :: proc(fd: i32, direction: Shutdown) Error!void {
 }
 
 option_level :: proc(option: BooleanOption) i32 {
-    match option { .no_delay => { return 6 } _ => { return 1 } }
+    match option {
+        .no_delay => { return 6 }
+        _ => { return 1 }
+    }
 }
 option_name :: proc(option: BooleanOption) i32 {
     match option {
@@ -242,7 +243,10 @@ option_name :: proc(option: BooleanOption) i32 {
 
 pub set_boolean_option :: proc(fd: i32, option: BooleanOption, enabled: bool) Error!void {
     value : mut i32 = 0
-    match enabled { true => { value = 1 } false => {} }
+    match enabled {
+        true => { value = 1 }
+        false => {}
+    }
     return linux_result.status(@intCast(i64, sys.setsockopt(fd, option_level(option), option_name(option), @ptrCast([*]u8, ^value), 4)))
 }
 
@@ -250,5 +254,8 @@ pub boolean_option :: proc(fd: i32, option: BooleanOption) Error!bool {
     value : mut i32 = 0
     size : mut u32 = 4
     try linux_result.status(@intCast(i64, sys.getsockopt(fd, option_level(option), option_name(option), @ptrCast([*]mut u8, ^value), ^size)))
-    match size == 4 { true => { return value > 0 } false => { return Error.unexpected } }
+    match size == 4 {
+        true => { return value > 0 }
+        false => { return Error.unexpected }
+    }
 }

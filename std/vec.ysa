@@ -2,11 +2,11 @@ mem :: @import("./mem.ysa")
 
 pub Vec :: comptime proc(T: type) type {
     return struct {
-        len : u64,
-        storage : []mut T,
+        len: u64,
+        storage: []mut T,
 
         init :: proc() @This() {
-            return @This().{ len: 0, storage: @sliceFromPtr(@null([*]mut T), 0) }
+            return @This().{len: 0, storage: @sliceFromPtr(@null([*]mut T), 0)}
         }
 
         append :: proc(self: ^mut @This(), alloc: mem.Allocator, value: T) mem.Error!void {

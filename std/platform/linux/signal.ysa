@@ -10,19 +10,29 @@ pub SIGABRT :: 6
 pub SA_RESTORER :: 67108864
 KERNEL_SIGSET_BYTES :: 8
 
-pub Mask :: struct { bits : u64 }
-
-pub Change :: tag {
-    block : void,
-    unblock : void,
-    replace : void,
+pub Mask :: struct {
+    bits: u64,
 }
 
-pub empty_mask :: proc() Mask { return Mask.{bits: 0} }
+pub Change :: tag {
+    block: void,
+    unblock: void,
+    replace: void,
+}
+
+pub empty_mask :: proc() Mask {
+    return Mask.{bits: 0}
+}
 
 signal_bit :: proc(signal_number: i32) Error!u64 {
-    match signal_number > 0 { false => { return Error.invalid_argument } true => {} }
-    match signal_number <= 64 { false => { return Error.invalid_argument } true => {} }
+    match signal_number > 0 {
+        false => { return Error.invalid_argument }
+        true => {}
+    }
+    match signal_number <= 64 {
+        false => { return Error.invalid_argument }
+        true => {}
+    }
     one : u64 = 1
     return one bShl @intCast(u64, signal_number - 1)
 }
@@ -50,16 +60,26 @@ pub mask_contains :: proc(mask: Mask, signal_number: i32) Error!bool {
 pub current_mask :: proc() Error!Mask {
     old : mut u64 = 0
     status : Error!void = linux_result.status(@intCast(i64, sys.rt_sigprocmask(0, @null(^u64), ^old, KERNEL_SIGSET_BYTES)))
-    match status { .err |err| => { return err } .ok => { return Mask.{bits: old} } }
+    match status {
+        .err |err| => { return err }
+        .ok => { return Mask.{bits: old} }
+    }
 }
 
 pub update_mask :: proc(change: Change, mask: Mask) Error!Mask {
     how : i32 = 0
-    match change { .block => { how = 0 } .unblock => { how = 1 } .replace => { how = 2 } }
+    match change {
+        .block => { how = 0 }
+        .unblock => { how = 1 }
+        .replace => { how = 2 }
+    }
     requested : u64 = mask.bits
     old : mut u64 = 0
     status : Error!void = linux_result.status(@intCast(i64, sys.rt_sigprocmask(how, ^requested, ^old, KERNEL_SIGSET_BYTES)))
-    match status { .err |err| => { return err } .ok => { return Mask.{bits: old} } }
+    match status {
+        .err |err| => { return err }
+        .ok => { return Mask.{bits: old} }
+    }
 }
 
 ; The x86_64 syscall ABI requires userspace to supply a restorer that calls
@@ -98,23 +118,21 @@ pub raise :: proc(signal_number: i32) Error!void {
         false => {
             return Error.invalid_argument
         }
-        true => {
-        }
+        true => {}
     }
     pid : i32 = sys.getpid()
     match pid > 0 {
         false => {
             return Error.unexpected
         }
-        true => {
-        }
+        true => {}
     }
     return linux_result.status(@intCast(i64, sys.kill(pid, signal_number)))
 }
 
 KernelSigAction :: struct {
-    handler : proc(signal: i32) void,
-    flags : u64,
-    restorer : u64,
-    mask : u64,
+    handler: proc(signal: i32) void,
+    flags: u64,
+    restorer: u64,
+    mask: u64,
 }

@@ -1,5 +1,5 @@
 pub Random :: struct {
-    state : u64,
+    state: u64,
 
     next_u64 :: proc(self: ^mut Random) u64 {
         value : u64 = self^.state
@@ -36,7 +36,6 @@ pub seeded :: proc(seed: u64) Random {
     }
 }
 
-
 io_module :: @import("./io.ysa")
 platform :: @import("./platform/random.ysa")
 
@@ -47,9 +46,17 @@ pub fill :: proc(io: io_module.Io, out: []mut u8) io_module.Error!void {
         try io_module.check_canceled(io)
         result :: platform.read(out[offset..out.len])
         match result {
-            .err |err| => { match err { .interrupted => {} _ => { return err } } }
+            .err |err| => {
+                match err {
+                    .interrupted => {}
+                    _ => { return err }
+                }
+            }
             .ok |count| => {
-                match count == 0 { true => { return io_module.Error.unexpected } false => {} }
+                match count == 0 {
+                    true => { return io_module.Error.unexpected }
+                    false => {}
+                }
                 offset = offset + count
             }
         }

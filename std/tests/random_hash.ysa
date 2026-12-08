@@ -26,7 +26,6 @@ test "std.random is deterministic and respects bounds" {
         Some(_) => {
             @assert(false)
         }
-        None => {
-        }
+        None => {}
     }
 }

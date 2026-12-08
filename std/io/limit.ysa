@@ -1,6 +1,6 @@
 pub Limit :: tag {
-    unlimited : void,
-    limited : u64,
+    unlimited: void,
+    limited: u64,
 }
 
 pub unlimited :: proc() Limit {

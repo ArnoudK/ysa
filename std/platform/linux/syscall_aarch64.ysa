@@ -13,49 +13,49 @@ types :: @import("./types.ysa")
 
 ; Linux AArch64 uses the asm-generic kernel `struct stat` layout.
 pub StatBuffer :: struct {
-    device : u64,
-    inode : u64,
-    mode : u32,
-    links : u32,
-    uid : u32,
-    gid : u32,
-    rdevice : u64,
-    padding1 : u64,
-    size : i64,
-    block_size : i32,
-    padding2 : i32,
-    blocks : i64,
-    access_seconds : i64,
-    access_nanoseconds : u64,
-    modify_seconds : i64,
-    modify_nanoseconds : u64,
-    change_seconds : i64,
-    change_nanoseconds : u64,
-    unused : [2]u32,
+    device: u64,
+    inode: u64,
+    mode: u32,
+    links: u32,
+    uid: u32,
+    gid: u32,
+    rdevice: u64,
+    padding1: u64,
+    size: i64,
+    block_size: i32,
+    padding2: i32,
+    blocks: i64,
+    access_seconds: i64,
+    access_nanoseconds: u64,
+    modify_seconds: i64,
+    modify_nanoseconds: u64,
+    change_seconds: i64,
+    change_nanoseconds: u64,
+    unused: [2]u32,
 }
 
 pub zero_stat :: proc() StatBuffer {
     return StatBuffer.{
-    device: 0,
-    inode: 0,
-    mode: 0,
-    links: 0,
-    uid: 0,
-    gid: 0,
-    rdevice: 0,
-    padding1: 0,
-    size: 0,
-    block_size: 0,
-    padding2: 0,
-    blocks: 0,
-    access_seconds: 0,
-    access_nanoseconds: 0,
-    modify_seconds: 0,
-    modify_nanoseconds: 0,
-    change_seconds: 0,
-    change_nanoseconds: 0,
-    unused: [0, 0],
-}
+        device: 0,
+        inode: 0,
+        mode: 0,
+        links: 0,
+        uid: 0,
+        gid: 0,
+        rdevice: 0,
+        padding1: 0,
+        size: 0,
+        block_size: 0,
+        padding2: 0,
+        blocks: 0,
+        access_seconds: 0,
+        access_nanoseconds: 0,
+        modify_seconds: 0,
+        modify_nanoseconds: 0,
+        change_seconds: 0,
+        change_nanoseconds: 0,
+        unused: [0, 0],
+    }
 }
 
 pub SYS_read :: 63
@@ -566,9 +566,9 @@ pub poll :: proc(
     timeout_ms: i32,
 ) i32 {
     timeout_storage : mut types.Timespec = types.Timespec.{
-    seconds: 0,
-    nanoseconds: 0,
-}
+        seconds: 0,
+        nanoseconds: 0,
+    }
     timeout : ^mut types.Timespec = @null(^mut types.Timespec)
     match timeout_ms >= 0 {
         true => {
@@ -578,8 +578,7 @@ pub poll :: proc(
             timeout_storage.nanoseconds = remainder * 1000000
             timeout = ^timeout_storage
         }
-        false => {
-        }
+        false => {}
     }
     first : mut ^mut u8 = fds
     result : mut i64 = 0
@@ -1308,7 +1307,10 @@ pub execve :: proc(
     first : mut ^u8 = path
     result : mut i64 = 0
     @asm(
-        ["svc #0", "mov x7, x0"],
+        [
+            "svc #0",
+            "mov x7, x0",
+        ],
         [
             inout ("x0") first,
             in ("x1") arguments,
@@ -1491,7 +1493,9 @@ pub rt_sigtimedwait :: proc(
 pub ftruncate :: proc(fd: i32, length: i64) i32 {
     raw : mut i64 = @intCast(i64, fd)
     @asm(
-        ["svc #0"],
+        [
+            "svc #0",
+        ],
         [
             inout ("x0") raw,
             in ("x1") length,
@@ -1506,7 +1510,9 @@ pub ftruncate :: proc(fd: i32, length: i64) i32 {
 pub pread64 :: proc(fd: i32, buffer: [*]mut u8, length: u64, offset: i64) i64 {
     raw : mut i64 = @intCast(i64, fd)
     @asm(
-        ["svc #0"],
+        [
+            "svc #0",
+        ],
         [
             inout ("x0") raw,
             in ("x1") buffer,
@@ -1523,7 +1529,9 @@ pub pread64 :: proc(fd: i32, buffer: [*]mut u8, length: u64, offset: i64) i64 {
 pub pwrite64 :: proc(fd: i32, buffer: [*]u8, length: u64, offset: i64) i64 {
     raw : mut i64 = @intCast(i64, fd)
     @asm(
-        ["svc #0"],
+        [
+            "svc #0",
+        ],
         [
             inout ("x0") raw,
             in ("x1") buffer,

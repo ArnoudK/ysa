@@ -14,7 +14,7 @@ check_mmap_alignment :: proc(alignment: u64) void {
 pub MmapBytesAllocator :: struct {
     pub allocator :: proc(self: MmapBytesAllocator) mem.Allocator {
         _ = self
-        return mem.Allocator.{ context: @null(^mut u8), alloc_fn: mmap_bytes_alloc, realloc_fn: mmap_bytes_realloc, free_fn: mmap_bytes_free }
+        return mem.Allocator.{context: @null(^mut u8), alloc_fn: mmap_bytes_alloc, realloc_fn: mmap_bytes_realloc, free_fn: mmap_bytes_free}
     }
 
     pub alloc :: proc(self: MmapBytesAllocator, count: u64, alignment: u64) mem.Error![]mut u8 {

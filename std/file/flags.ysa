@@ -1,9 +1,9 @@
 pub file_platform :: @import("../platform/file.ysa")
 
 pub OpenMode :: tag {
-    read_only : void,
-    write_only : void,
-    read_write : void,
+    read_only: void,
+    write_only: void,
+    read_write: void,
 }
 
 pub OpenOptions :: flags(u8) {
@@ -12,8 +12,8 @@ pub OpenOptions :: flags(u8) {
 }
 
 pub OpenFlags :: struct {
-    mode : OpenMode,
-    options : OpenOptions,
+    mode: OpenMode,
+    options: OpenOptions,
 }
 
 pub CreateFlags :: flags(u8) {
@@ -24,19 +24,19 @@ pub CreateFlags :: flags(u8) {
 }
 
 pub open_read_only :: proc() OpenFlags {
-    return OpenFlags.{ mode: OpenMode.read_only{}, options: OpenOptions.{} }
+    return OpenFlags.{mode: OpenMode.read_only{}, options: OpenOptions.{}}
 }
 
 pub open_write_only :: proc() OpenFlags {
-    return OpenFlags.{ mode: OpenMode.write_only{}, options: OpenOptions.{} }
+    return OpenFlags.{mode: OpenMode.write_only{}, options: OpenOptions.{}}
 }
 
 pub open_read_write :: proc() OpenFlags {
-    return OpenFlags.{ mode: OpenMode.read_write{}, options: OpenOptions.{} }
+    return OpenFlags.{mode: OpenMode.read_write{}, options: OpenOptions.{}}
 }
 
 pub open_directory :: proc() OpenFlags {
-    return OpenFlags.{ mode: OpenMode.read_only{}, options: OpenOptions.{ directory } }
+    return OpenFlags.{mode: OpenMode.read_only{}, options: OpenOptions.{directory}}
 }
 
 pub create_write_truncate :: proc() CreateFlags {
@@ -44,7 +44,7 @@ pub create_write_truncate :: proc() CreateFlags {
 }
 
 pub create_read_write_truncate :: proc() CreateFlags {
-    return CreateFlags.{ read_write, truncate }
+    return CreateFlags.{read_write, truncate}
 }
 
 pub create_write_append :: proc() CreateFlags {

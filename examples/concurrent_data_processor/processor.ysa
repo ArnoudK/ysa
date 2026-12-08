@@ -1,10 +1,10 @@
 std :: @import("std")
 
 Work :: struct {
-    values : []mut u64,
-    start : u64,
-    end : u64,
-    sum : u64,
+    values: []mut u64,
+    start: u64,
+    end: u64,
+    sum: u64,
 }
 
 sum_range :: proc(raw: ^mut u8) ^mut u8 {

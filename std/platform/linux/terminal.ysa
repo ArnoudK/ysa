@@ -24,12 +24,12 @@ PARENB :: 256
 CS8 :: 48
 
 pub Termios :: struct {
-    input_flags : u32,
-    output_flags : u32,
-    control_flags : u32,
-    local_flags : u32,
-    line : u8,
-    control_chars : [19]u8,
+    input_flags: u32,
+    output_flags: u32,
+    control_flags: u32,
+    local_flags: u32,
+    line: u8,
+    control_chars: [19]u8,
 }
 
 pub is_terminal :: proc(fd: i32) Error!bool {

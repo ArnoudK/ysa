@@ -10,27 +10,45 @@ main :: proc() u8 {
     server : mut std.net.TcpStream = listener.accept(io) catch |_| { return 4 }
     client.set_no_delay(io, true) catch |_| { return 5 }
     no_delay :: client.no_delay(io) catch |_| { return 6 }
-    match no_delay { true => {} false => { return 7 } }
+    match no_delay {
+        true => {}
+        false => { return 7 }
+    }
     client.set_keep_alive(io, true) catch |_| { return 8 }
     keep_alive :: client.keep_alive(io) catch |_| { return 9 }
-    match keep_alive { true => {} false => { return 10 } }
+    match keep_alive {
+        true => {}
+        false => { return 10 }
+    }
     client.set_no_delay(io, false) catch |_| { return 11 }
     disabled :: client.no_delay(io) catch |_| { return 12 }
-    match disabled { false => {} true => { return 13 } }
+    match disabled {
+        false => {}
+        true => { return 13 }
+    }
     client.shutdown(io, std.net.Shutdown.write{}) catch |_| { return 14 }
     eof :: server.read(io, buffer) catch |_| { return 15 }
-    match eof == 0 { true => {} false => { return 16 } }
+    match eof == 0 {
+        true => {}
+        false => { return 16 }
+    }
     buffer[0] = 42
     _ = server.write(io, buffer) catch |_| { return 17 }
     _ = client.read(io, buffer) catch |_| { return 18 }
-    match buffer[0] == 42 { true => {} false => { return 19 } }
+    match buffer[0] == 42 {
+        true => {}
+        false => { return 19 }
+    }
     client.close(io) catch |_| { return 20 }
     server.close(io) catch |_| { return 21 }
     listener.close(io) catch |_| { return 22 }
     udp : mut std.net.UdpSocket = std.net.bind_udp(io, std.net.loopback_ipv4, 0) catch |_| { return 23 }
     udp.set_broadcast(io, true) catch |_| { return 24 }
     broadcast :: udp.broadcast(io) catch |_| { return 25 }
-    match broadcast { true => {} false => { return 26 } }
+    match broadcast {
+        true => {}
+        false => { return 26 }
+    }
     udp.close(io) catch |_| { return 27 }
     return 0
 }

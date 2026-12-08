@@ -18,12 +18,12 @@ pub Timeout :: context.Timeout
 pub Group :: context.Group
 pub Future :: comptime proc(T: type) type {
     return struct {
-        done : bool,
-        canceled : bool,
-        failed : bool,
-        failure_code : ?u8,
-        value : ?T,
-        state : ?^mut context.FutureState,
+        done: bool,
+        canceled: bool,
+        failed: bool,
+        failure_code: ?u8,
+        value: ?T,
+        state: ?^mut context.FutureState,
     }
 }
 pub TaskFuture :: context.TaskFuture

@@ -6,13 +6,13 @@ pub Error :: result.Error
 pub Mutex :: opaque
 
 MutexStorage :: struct {
-    value : u64,
+    value: u64,
 }
 
 pub Condition :: opaque
 
 ConditionStorage :: struct {
-    value : u64,
+    value: u64,
 }
 
 acquire :: @extern(.c, "AcquireSRWLockExclusive", proc(mutex: ^mut Mutex) void)
@@ -41,8 +41,7 @@ pub mutex_destroy :: proc(
         false => {
             return Error.invalid_argument
         }
-        true => {
-        }
+        true => {}
     }
     alloc.free(MutexStorage, @sliceFromPtr(@ptrCast([*]mut MutexStorage, storage), 1))
     return

@@ -38,9 +38,18 @@ test "std.http builds responses" {
     backing :: mem.CBytesAllocator.{}
     byte_alloc :: backing.allocator()
     out : mut buffer.Buffer = buffer.init()
-    reason :: bytes.clone(byte_alloc, "OK") catch |_| { @assert(false) return }
-    content_type :: bytes.clone(byte_alloc, "text/plain") catch |_| { @assert(false) return }
-    body :: bytes.clone(byte_alloc, "hello") catch |_| { @assert(false) return }
+    reason :: bytes.clone(byte_alloc, "OK") catch |_| {
+        @assert(false)
+        return
+    }
+    content_type :: bytes.clone(byte_alloc, "text/plain") catch |_| {
+        @assert(false)
+        return
+    }
+    body :: bytes.clone(byte_alloc, "hello") catch |_| {
+        @assert(false)
+        return
+    }
     response.append(^out, byte_alloc, 200, reason, content_type, body) catch |_| {
         @assert(false)
         return

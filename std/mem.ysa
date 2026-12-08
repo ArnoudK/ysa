@@ -19,7 +19,7 @@ check_c_alignment :: proc(alignment: u64) void {
 pub CBytesAllocator :: struct {
     pub allocator :: proc(self: CBytesAllocator) Allocator {
         _ = self
-        return Allocator.{ context: @null(^mut u8), alloc_fn: c_bytes_alloc, realloc_fn: c_bytes_realloc, free_fn: c_bytes_free }
+        return Allocator.{context: @null(^mut u8), alloc_fn: c_bytes_alloc, realloc_fn: c_bytes_realloc, free_fn: c_bytes_free}
     }
 
     pub alloc :: proc(self: CBytesAllocator, count: u64, alignment: u64) Error![]mut u8 {
@@ -106,7 +106,7 @@ pub InitPhase :: struct {
 }
 
 pub init_phase :: proc() InitPhase {
-    return InitPhase.{ sealed: @atomicInit(bool, false) }
+    return InitPhase.{sealed: @atomicInit(bool, false)}
 }
 
 pub InitAllocator :: struct {
@@ -114,7 +114,7 @@ pub InitAllocator :: struct {
     phase: ^mut InitPhase,
 
     pub allocator :: proc(self: ^mut InitAllocator) Allocator {
-        return Allocator.{ context: @ptrCast(^mut u8, self), alloc_fn: init_bytes_alloc, realloc_fn: init_bytes_realloc, free_fn: init_bytes_free }
+        return Allocator.{context: @ptrCast(^mut u8, self), alloc_fn: init_bytes_alloc, realloc_fn: init_bytes_realloc, free_fn: init_bytes_free}
     }
 
     pub seal :: proc(self: ^mut InitAllocator) void {
@@ -160,5 +160,5 @@ init_bytes_free :: proc(context: ^mut u8, values: []mut u8, layout: Layout) void
 }
 
 pub init_allocator :: proc(backing: Allocator, phase: ^mut InitPhase) InitAllocator {
-    return InitAllocator.{ backing: backing, phase: phase }
+    return InitAllocator.{backing: backing, phase: phase}
 }

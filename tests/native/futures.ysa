@@ -8,10 +8,10 @@ main :: proc() u8 {
     backing :: std.mem.CBytesAllocator.{}
     io_value :: std.io.threaded(backing.allocator())
     future : mut std.io.Future(u8) = std.io.concurrent_value(io_value, u8, produce) catch |err| {
-    return 1
-}
+        return 1
+    }
     result :: std.io.await_value(io_value, u8, ^future) catch |err| {
-    return 2
-}
+        return 2
+    }
     return result - 7
 }

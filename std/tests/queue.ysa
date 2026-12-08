@@ -18,14 +18,32 @@ assert_value :: proc(
 test "std.queue preserves FIFO order through wrap and growth" {
     backing :: mem.CBytesAllocator.{}
     values : mut queues.Queue(i32) = queues.Queue(i32).init()
-    values.push(backing.allocator(), 10) catch |_| { @assert(false, "allocation failed") return }
-    values.push(backing.allocator(), 20) catch |_| { @assert(false, "allocation failed") return }
+    values.push(backing.allocator(), 10) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
+    values.push(backing.allocator(), 20) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
     assert_value(values.pop(), 10)
-    values.push(backing.allocator(), 30) catch |_| { @assert(false, "allocation failed") return }
-    values.push(backing.allocator(), 40) catch |_| { @assert(false, "allocation failed") return }
+    values.push(backing.allocator(), 30) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
+    values.push(backing.allocator(), 40) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
     assert_value(values.pop(), 20)
-    values.push(backing.allocator(), 50) catch |_| { @assert(false, "allocation failed") return }
-    values.push(backing.allocator(), 60) catch |_| { @assert(false, "allocation failed") return }
+    values.push(backing.allocator(), 50) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
+    values.push(backing.allocator(), 60) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
     assert_value(values.pop(), 30)
     assert_value(values.pop(), 40)
     assert_value(values.pop(), 50)
@@ -34,8 +52,7 @@ test "std.queue preserves FIFO order through wrap and growth" {
         Some(_) => {
             @assert(false)
         }
-        None => {
-        }
+        None => {}
     }
     values.deinit(backing.allocator())
 }
@@ -48,9 +65,18 @@ test "std.queue peeks, reports length, and clears" {
         Some(_) => { @assert(false, "empty queue peeked a value") }
         None => {}
     }
-    values.push(alloc, 1) catch |_| { @assert(false, "allocation failed") return }
-    values.push(alloc, 2) catch |_| { @assert(false, "allocation failed") return }
-    values.push(alloc, 3) catch |_| { @assert(false, "allocation failed") return }
+    values.push(alloc, 1) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
+    values.push(alloc, 2) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
+    values.push(alloc, 3) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
     assert_value(values.pop(), 1)
     assert_value(values.peek(), 2)
     @assert(values.len == 2)
@@ -62,7 +88,10 @@ test "std.queue peeks, reports length, and clears" {
         Some(_) => { @assert(false, "cleared queue popped a value") }
         None => {}
     }
-    values.push(alloc, 4) catch |_| { @assert(false, "allocation failed") return }
+    values.push(alloc, 4) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
     assert_value(values.peek(), 4)
     @assert(values.storage.len == capacity)
 }

@@ -145,7 +145,7 @@ MapCore :: comptime proc(K: type, V: type, I: type) type {
         }
 
         iterator :: proc(self: @This()) I {
-            return I.{ slots: table.slots(self.occupied), keys: self.keys, values: self.values, current: None }
+            return I.{slots: table.slots(self.occupied), keys: self.keys, values: self.values, current: None}
         }
 
         find :: proc(self: @This(), key: K) ?u64 {

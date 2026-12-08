@@ -26,37 +26,37 @@ pub Error :: error {
 }
 
 pub Mode :: tag {
-    sync : void,
-    threaded : void,
+    sync: void,
+    threaded: void,
 }
 pub Group :: struct {
-    canceled : bool,
-    completed : u64,
-    failed : bool,
-    first_error : ?Error,
-    head : ?^mut FutureState,
-    tail : ?^mut FutureState,
+    canceled: bool,
+    completed: u64,
+    failed: bool,
+    first_error: ?Error,
+    head: ?^mut FutureState,
+    tail: ?^mut FutureState,
 }
 
 pub FutureState :: struct {
-    done : bool,
-    canceled : @atomic(bool),
-    failed : bool,
-    failure : ?Error,
-    value : ?[*]mut u8,
-    joined : bool,
-    threaded : bool,
-    handle : u64,
-    worker : ?[*]mut u8,
-    worker_size : u64,
-    worker_alignment : u64,
-    next : ?^mut FutureState,
+    done: bool,
+    canceled: @atomic(bool),
+    failed: bool,
+    failure: ?Error,
+    value: ?[*]mut u8,
+    joined: bool,
+    threaded: bool,
+    handle: u64,
+    worker: ?[*]mut u8,
+    worker_size: u64,
+    worker_alignment: u64,
+    next: ?^mut FutureState,
 }
 
 pub TaskFuture :: struct {
-    done : bool,
-    canceled : bool,
-    failed : bool,
-    failure : ?Error,
-    state : ?^mut FutureState,
+    done: bool,
+    canceled: bool,
+    failed: bool,
+    failure: ?Error,
+    state: ?^mut FutureState,
 }

@@ -2,12 +2,12 @@ mem :: @import("./mem.ysa")
 
 pub Queue :: comptime proc(T: type) type {
     return struct {
-        head : u64,
-        len : u64,
-        storage : []mut T,
+        head: u64,
+        len: u64,
+        storage: []mut T,
 
         init :: proc() @This() {
-            return @This().{ head: 0, len: 0, storage: @sliceFromPtr(@null([*]mut T), 0) }
+            return @This().{head: 0, len: 0, storage: @sliceFromPtr(@null([*]mut T), 0)}
         }
 
         push :: proc(self: ^mut @This(), alloc: mem.Allocator, value: T) mem.Error!void {

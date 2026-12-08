@@ -3,8 +3,8 @@ result :: @import("../result.ysa")
 pub Error :: result.Error
 
 pub Timespec :: struct {
-    seconds : i64,
-    nanoseconds : i64,
+    seconds: i64,
+    nanoseconds: i64,
 }
 
 native_clock :: @extern(.c, "ysa_windows_clock", proc(clock: i32, out: ^mut Timespec) i32)
@@ -13,9 +13,9 @@ native_sleep :: @extern(.c, "ysa_windows_sleep", proc(clock: i32, seconds: i64, 
 
 pub clock_gettime :: proc(clock: i32) Error!Timespec {
     time : mut Timespec = Timespec.{
-    seconds: 0,
-    nanoseconds: 0,
-}
+        seconds: 0,
+        nanoseconds: 0,
+    }
     try result.status(@intCast(i64, native_clock(clock, ^time)))
     return time
 }

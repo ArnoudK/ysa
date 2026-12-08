@@ -1,11 +1,17 @@
 ; Linux includes the trailing NUL in its 4096-byte pathname limit.
 ; Preserve string length until this boundary and reject embedded NUL bytes.
 pub encode :: proc(path: string, out: []mut u8) i32 {
-    match path.len >= out.len { true => { return -22 } false => {} }
+    match path.len >= out.len {
+        true => { return -22 }
+        false => {}
+    }
     index : mut u64 = 0
     while index < path.len {
         byte :: path.ptr[index]
-        match byte == 0 { true => { return -22 } false => {} }
+        match byte == 0 {
+            true => { return -22 }
+            false => {}
+        }
         out[index] = byte
         index = index + 1
     }

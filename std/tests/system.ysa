@@ -32,8 +32,7 @@ test "std system wrappers expose process, terminal, and DNS behavior" {
         }
         .err |err| => {
             match err {
-                .closed => {
-                }
+                .closed => {}
                 _ => {
                     @assert(false, "expected a closed descriptor error")
                 }

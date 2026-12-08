@@ -19,14 +19,20 @@ test "std.bytes compares and clones byte slices" {
     @assert(bytes.equal("abc", "abc"))
     backing :: mem.CBytesAllocator.{}
     alloc :: backing.allocator()
-    copy :: bytes.clone(alloc, "copied") catch |_| { @assert(false) return }
+    copy :: bytes.clone(alloc, "copied") catch |_| {
+        @assert(false)
+        return
+    }
     @assert(bytes.equal(copy, "copied"))
     alloc.free_bytes(copy, 1)
 }
 
 test "std.binary round trips little endian u32 values" {
     alloc :: mem.default_allocator()
-    storage :: alloc.alloc(u8, 4) catch |_| { @assert(false, "allocation failed") return }
+    storage :: alloc.alloc(u8, 4) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
     defer { alloc.free(u8, storage) }
     binary.write_u32_le(storage, 305419896) catch |_| {
         @assert(false)

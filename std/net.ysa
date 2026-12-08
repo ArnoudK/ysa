@@ -8,7 +8,7 @@ pub any_ipv4 :: 0
 pub loopback_ipv4 :: 2130706433
 
 pub TcpListener :: struct {
-    fd : i32,
+    fd: i32,
 
     pub local_port :: proc(self: ^mut TcpListener, io: io_module.Io) io_module.Error!u16 {
         try io_module.check_canceled(io)
@@ -51,7 +51,7 @@ pub TcpListener :: struct {
 }
 
 pub TcpStream :: struct {
-    fd : i32,
+    fd: i32,
 
     pub read :: proc(self: ^mut TcpStream, io: io_module.Io, out: []mut u8) io_module.Error!u64 {
         reading : bool = true
@@ -141,7 +141,7 @@ pub TcpStream :: struct {
 pub UdpReceive :: platform.Datagram
 
 pub UdpSocket :: struct {
-    fd : i32,
+    fd: i32,
 
     pub local_port :: proc(self: ^mut UdpSocket, io: io_module.Io) io_module.Error!u16 {
         try io_module.check_canceled(io)

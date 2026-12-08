@@ -27,6 +27,10 @@ const STEPS: &[Step] = &[
         run: || cargo(&["fmt", "--all", "--check"]),
     },
     Step {
+        name: "ysa fmt",
+        run: ysa_fmt,
+    },
+    Step {
         name: "clippy",
         run: || {
             cargo(&[
@@ -138,6 +142,69 @@ pub(super) fn run(args: Vec<String>) -> Result<(), String> {
         STEPS.len(),
         seconds(started.elapsed())
     );
+    Ok(())
+}
+
+/// Source trees whose `.ysa` files must already be in `ysa fmt` form. The e2e
+/// cases and fuzz corpus are left out: e2e expectations quote line and column
+/// positions, and the corpus holds deliberately malformed input.
+const FORMATTED_SOURCE_TREES: &[&str] = &["std", "examples", "tests/native", "crates"];
+
+/// Checks that every `.ysa` file in [`FORMATTED_SOURCE_TREES`] is unchanged by
+/// the formatter, naming each file that is not.
+fn ysa_fmt() -> Result<(), String> {
+    let root = crate::support::repo_root()?;
+    let mut files = Vec::new();
+    for tree in FORMATTED_SOURCE_TREES {
+        collect_ysa_files(&root.join(tree), &mut files)?;
+    }
+    files.sort();
+    let mut problems = Vec::new();
+    for file in &files {
+        let display = file
+            .strip_prefix(&root)
+            .unwrap_or(file)
+            .display()
+            .to_string();
+        let source = std::fs::read_to_string(file)
+            .map_err(|error| format!("failed to read {display}: {error}"))?;
+        match ysa_format::format_source(&source) {
+            Ok(formatted) if formatted == source => {}
+            Ok(_) => problems.push(format!("{display}: not formatted; run `ysa fmt {display}`")),
+            Err(ysa_format::FormatError::Parse(diagnostics)) => {
+                let source_file = ysa_diagnostics::SourceFile::new(display.clone(), source);
+                for diagnostic in diagnostics {
+                    let location = diagnostic
+                        .span
+                        .map_or_else(|| display.clone(), |span| source_file.display_span(span));
+                    problems.push(format!("{location}: {}", diagnostic.message));
+                }
+            }
+        }
+    }
+    if problems.is_empty() {
+        println!("ysa fmt: {} files are formatted", files.len());
+        return Ok(());
+    }
+    Err(problems.join("\n"))
+}
+
+fn collect_ysa_files(
+    directory: &std::path::Path,
+    files: &mut Vec<std::path::PathBuf>,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(directory)
+        .map_err(|error| format!("failed to read {}: {error}", directory.display()))?;
+    for entry in entries {
+        let path = entry
+            .map_err(|error| format!("failed to read {}: {error}", directory.display()))?
+            .path();
+        if path.is_dir() {
+            collect_ysa_files(&path, files)?;
+        } else if path.extension().is_some_and(|extension| extension == "ysa") {
+            files.push(path);
+        }
+    }
     Ok(())
 }
 

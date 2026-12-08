@@ -1,7 +1,6 @@
 mem :: @import("../../mem.ysa")
 pub Stdio :: @import("../process_io.ysa").Stdio
 
-
 sys :: @import("./arch.ysa").sys
 
 environment :: @import("./environment.ysa")
@@ -11,21 +10,21 @@ linux_result :: @import("../result.ysa")
 pub Error :: linux_result.Error
 
 pub ProcessId :: struct {
-    value : u32,
+    value: u32,
 }
 
 pub ParentId :: tag {
-    none : void,
-    known : ProcessId,
+    none: void,
+    known: ProcessId,
 }
 
 pub WaitResult :: struct {
-    process : ProcessId,
-    raw_status : i32,
+    process: ProcessId,
+    raw_status: i32,
 }
 
 ArgumentPointer :: struct {
-    value : [*]u8,
+    value: [*]u8,
 }
 
 pub getpid :: proc() Error!ProcessId {
@@ -33,8 +32,8 @@ pub getpid :: proc() Error!ProcessId {
     match raw > 0 {
         true => {
             return ProcessId.{
-    value: @intCast(u32, raw),
-}
+                value: @intCast(u32, raw),
+            }
         }
         false => {
             return Error.unexpected
@@ -48,8 +47,7 @@ pub getppid :: proc() Error!ParentId {
         true => {
             return linux_result.from_result(@intCast(i64, raw))
         }
-        false => {
-        }
+        false => {}
     }
     match raw == 0 {
         true => {
@@ -57,8 +55,8 @@ pub getppid :: proc() Error!ParentId {
         }
         false => {
             return ParentId.known{ProcessId.{
-    value: @intCast(u32, raw),
-}}
+                value: @intCast(u32, raw),
+            }}
         }
     }
 }
@@ -73,15 +71,13 @@ pub spawn :: proc(
         true => {
             return Error.invalid_argument
         }
-        false => {
-        }
+        false => {}
     }
     match arguments.len > 1152921504606846973 {
         true => {
             return Error.invalid_argument
         }
-        false => {
-        }
+        false => {}
     }
     byte_count : mut u64 = executable.len + 1
     index : u64 = 0
@@ -91,8 +87,7 @@ pub spawn :: proc(
             true => {
                 return Error.invalid_argument
             }
-            false => {
-            }
+            false => {}
         }
         match argument.len >= 9223372036854775807 - byte_count {
             true => {
@@ -112,8 +107,8 @@ pub spawn :: proc(
     }
     offset : u64 = 0
     pointers[0] = ArgumentPointer.{
-    value: @ptrCast([*]u8, ^storage[offset]),
-}
+        value: @ptrCast([*]u8, ^storage[offset]),
+    }
     copy_index : u64 = 0
     while copy_index < executable.len {
         storage[offset] = executable.ptr[copy_index]
@@ -125,8 +120,8 @@ pub spawn :: proc(
     index = 0
     while index < arguments.len {
         pointers[index + 1] = ArgumentPointer.{
-    value: @ptrCast([*]u8, ^storage[offset]),
-}
+            value: @ptrCast([*]u8, ^storage[offset]),
+        }
         argument :: arguments[index]
         copy_index = 0
         while copy_index < argument.len {
@@ -139,20 +134,20 @@ pub spawn :: proc(
         index = index + 1
     }
     pointers[arguments.len + 1] = ArgumentPointer.{
-    value: @null([*]u8),
-}
+        value: @null([*]u8),
+    }
     shared_path : ^u8 = @ptrCast(^u8, pointers[0].value)
     argument_bytes : ^mut u8 = @ptrCast(^mut u8, pointers.ptr)
     child := environment.fork_execve(shared_path, argument_bytes, stdio) catch |err| {
-    alloc.free(u8, storage)
-    alloc.free(ArgumentPointer, pointers)
-    return err
-}
+        alloc.free(u8, storage)
+        alloc.free(ArgumentPointer, pointers)
+        return err
+    }
     alloc.free(u8, storage)
     alloc.free(ArgumentPointer, pointers)
     return ProcessId.{
-    value: child,
-}
+        value: child,
+    }
 }
 
 contains_nul :: proc(value: string) bool {
@@ -175,27 +170,31 @@ pub waitpid :: proc(pid: ProcessId, blocking: bool) Error!WaitState {
         true => {
             return Error.invalid_argument
         }
-        false => {
-        }
+        false => {}
     }
     status : mut i32 = 0
     options : i32 = 0
-    match blocking { true => {} false => { options = 1 } }
+    match blocking {
+        true => {}
+        false => { options = 1 }
+    }
     raw :: sys.wait4(@intCast(i32, pid.value), ^status, options)
-    match raw == 0 { true => { return WaitState.pending{} } false => {} }
+    match raw == 0 {
+        true => { return WaitState.pending{} }
+        false => {}
+    }
     match raw < 0 {
         true => {
             return linux_result.from_result(@intCast(i64, raw))
         }
-        false => {
-        }
+        false => {}
     }
     match raw == @intCast(i32, pid.value) {
         true => {
             return WaitState.ready{WaitResult.{
-    process: pid,
-    raw_status: status,
-}}
+                process: pid,
+                raw_status: status,
+            }}
         }
         false => {
             return Error.unexpected
@@ -231,14 +230,19 @@ pub exit_code :: proc(status: i32) ?u32 {
     }
 }
 
-
 pub WaitState :: tag {
-    pending : void,
-    ready : WaitResult,
+    pending: void,
+    ready: WaitResult,
 }
 
 pub terminate :: proc(pid: ProcessId) Error!void {
-    match pid.value == 0 { true => { return Error.invalid_argument } false => {} }
-    match pid.value > 2147483647 { true => { return Error.invalid_argument } false => {} }
+    match pid.value == 0 {
+        true => { return Error.invalid_argument }
+        false => {}
+    }
+    match pid.value > 2147483647 {
+        true => { return Error.invalid_argument }
+        false => {}
+    }
     return linux_result.status(@intCast(i64, sys.kill(@intCast(i32, pid.value), 9)))
 }

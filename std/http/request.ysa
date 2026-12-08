@@ -6,13 +6,13 @@ pub Error :: error {
 }
 
 pub Header :: struct {
-    name : []u8,
-    value : []u8,
+    name: []u8,
+    value: []u8,
 }
 
 pub Headers :: struct {
-    bytes : []u8,
-    cursor : u64,
+    bytes: []u8,
+    cursor: u64,
 
     pub next :: proc(self: ^mut Headers) ?Header {
         match self^.cursor == self^.bytes.len {
@@ -44,9 +44,9 @@ pub Headers :: struct {
 }
 
 pub Request :: struct {
-    method : []u8,
-    target : []u8,
-    header_bytes : []u8,
+    method: []u8,
+    target: []u8,
+    header_bytes: []u8,
 
     pub headers :: proc(self: Request) Headers {
         return Headers.{bytes: self.header_bytes, cursor: 0}

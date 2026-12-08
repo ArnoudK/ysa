@@ -3,19 +3,19 @@ result :: @import("../result.ysa")
 pub Error :: result.Error
 
 pub Datagram :: struct {
-    count : u64,
-    address : u32,
-    port : u16,
+    count: u64,
+    address: u32,
+    port: u16,
 }
 
 pub SocketKind :: tag {
-    stream : void,
-    datagram : void,
+    stream: void,
+    datagram: void,
 }
 
 pub Endpoint :: struct {
-    address : u32,
-    port : u16,
+    address: u32,
+    port: u16,
 }
 
 native_socket :: @extern(.c, "ysa_windows_socket", proc(kind: i32) i32)
@@ -85,9 +85,9 @@ pub accept :: proc(fd: i32) Error!i32 {
 
 pub local_address :: proc(fd: i32) Error!Endpoint {
     endpoint : mut Endpoint = Endpoint.{
-    address: 0,
-    port: 0,
-}
+        address: 0,
+        port: 0,
+    }
     try result.status(@intCast(i64, native_local(fd, ^endpoint.address, ^endpoint.port)))
     return endpoint
 }
@@ -101,8 +101,7 @@ pub set_nonblocking :: proc(
         true => {
             value = 1
         }
-        false => {
-        }
+        false => {}
     }
     return result.status(@intCast(i64, native_nonblocking(fd, value)))
 }
@@ -130,10 +129,10 @@ pub receive_from :: proc(
     out: []mut u8,
 ) Error!Datagram {
     datagram : mut Datagram = Datagram.{
-    count: 0,
-    address: 0,
-    port: 0,
-}
+        count: 0,
+        address: 0,
+        port: 0,
+    }
     datagram.count = try result.count(native_recv(fd, out.ptr, out.len, ^datagram.address, ^datagram.port), out.len)
     return datagram
 }
@@ -146,7 +145,6 @@ pub send_to :: proc(
 ) Error!u64 {
     return result.count(native_send(fd, bytes.ptr, bytes.len, address, port, 1), bytes.len)
 }
-
 
 pub Shutdown :: @import("../socket_options.ysa").Shutdown
 pub BooleanOption :: @import("../socket_options.ysa").BooleanOption
@@ -171,7 +169,10 @@ option_id :: proc(option: BooleanOption) i32 {
 
 pub set_boolean_option :: proc(fd: i32, option: BooleanOption, enabled: bool) Error!void {
     value : i32 = 0
-    match enabled { true => { value = 1 } false => {} }
+    match enabled {
+        true => { value = 1 }
+        false => {}
+    }
     return result.status(@intCast(i64, native_set_option(fd, option_id(option), value)))
 }
 

@@ -4,8 +4,8 @@ io :: @import("./io.ysa")
 pub Error :: io.Error
 
 pub RawMode :: struct {
-    fd : i32,
-    original : platform.Settings,
+    fd: i32,
+    original: platform.Settings,
 
     pub restore :: proc(self: ^mut RawMode, io_value: io.Io) Error!void {
         return platform.set_settings(self^.fd, self^.original)

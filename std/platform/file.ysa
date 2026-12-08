@@ -162,12 +162,18 @@ pub pipe :: proc() Error!Pipe {
     return backend.pipe()
 }
 
-
 pub SEEK_END :: 2
 
-pub resize :: proc(fd: i32, length: u64) Error!void { return backend.resize(fd, length) }
-pub read_at :: proc(fd: i32, out: []mut u8, offset: u64) Error!u64 { return backend.read_at(fd, out, offset) }
-pub write_at :: proc(fd: i32, bytes: []u8, offset: u64) Error!u64 { return backend.write_at(fd, bytes, offset) }
+pub resize :: proc(fd: i32, length: u64) Error!void {
+    return backend.resize(fd, length)
+}
+pub read_at :: proc(fd: i32, out: []mut u8, offset: u64) Error!u64 {
+    return backend.read_at(fd, out, offset)
+}
+pub write_at :: proc(fd: i32, bytes: []u8, offset: u64) Error!u64 {
+    return backend.write_at(fd, bytes, offset)
+}
 
-
-pub duplicate :: proc(fd: i32) Error!i32 { return backend.duplicate(fd) }
+pub duplicate :: proc(fd: i32) Error!i32 {
+    return backend.duplicate(fd)
+}

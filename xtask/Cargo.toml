@@ -15,6 +15,7 @@ toml.workspace = true
 ysa-diagnostics.workspace = true
 ysa-db.workspace = true
 ysa-driver.workspace = true
+ysa-format.workspace = true
 ysa-backend-llvm.workspace = true
 ysa-midend.workspace = true
 ysa-mir.workspace = true

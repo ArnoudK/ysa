@@ -78,5 +78,5 @@ pub Buffer :: struct {
 }
 
 pub init :: proc() Buffer {
-    return Buffer.{ len: 0, storage: @sliceFromPtr(@null([*]mut u8), 0) }
+    return Buffer.{len: 0, storage: @sliceFromPtr(@null([*]mut u8), 0)}
 }

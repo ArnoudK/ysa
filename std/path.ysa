@@ -28,8 +28,7 @@ pub is_separator :: proc(byte: u8) bool {
         true => {
             return true
         }
-        false => {
-        }
+        false => {}
     }
     return options.windows and byte == 92
 }
@@ -39,8 +38,7 @@ root_length :: proc(path: []u8) u64 {
         true => {
             return 0
         }
-        false => {
-        }
+        false => {}
     }
     match options.windows {
         true => {
@@ -48,19 +46,16 @@ root_length :: proc(path: []u8) u64 {
                 true => {
                     return 3
                 }
-                false => {
-                }
+                false => {}
             }
             match path.len >= 2 and network_path(path) {
                 true => {
                     return unc_root_length(path)
                 }
-                false => {
-                }
+                false => {}
             }
         }
-        false => {
-        }
+        false => {}
     }
     match is_separator(path.ptr[0]) {
         true => {
@@ -78,8 +73,7 @@ unc_root_length :: proc(path: []u8) u64 {
         true => {
             start = 8
         }
-        false => {
-        }
+        false => {}
     }
     index : u64 = start
     while index < path.len {
@@ -89,8 +83,7 @@ unc_root_length :: proc(path: []u8) u64 {
                     true => {
                         return 0
                     }
-                    false => {
-                    }
+                    false => {}
                 }
                 share_start :: index + 1
                 index = share_start
@@ -167,8 +160,7 @@ pub basename :: proc(path: []u8) []u8 {
         true => {
             return trimmed[trimmed.len..trimmed.len]
         }
-        false => {
-        }
+        false => {}
     }
     index : u64 = trimmed.len
     while index > 0 {
@@ -177,8 +169,7 @@ pub basename :: proc(path: []u8) []u8 {
             true => {
                 return trimmed[index + 1..trimmed.len]
             }
-            false => {
-            }
+            false => {}
         }
     }
     return trimmed
@@ -200,8 +191,7 @@ pub dirname :: proc(path: []u8) []u8 {
                     }
                 }
             }
-            false => {
-            }
+            false => {}
         }
     }
     return path[0..0]
@@ -224,8 +214,7 @@ pub extension :: proc(path: []u8) ?[]u8 {
                     }
                 }
             }
-            false => {
-            }
+            false => {}
         }
     }
     return None
@@ -251,15 +240,13 @@ pub join_needs_separator :: proc(
         true => {
             return false
         }
-        false => {
-        }
+        false => {}
     }
     match left.len == 0 or right.len == 0 or is_separator(right.ptr[0]) {
         true => {
             return false
         }
-        false => {
-        }
+        false => {}
     }
     match is_separator(left.ptr[left.len - 1]) {
         true => {
@@ -286,8 +273,7 @@ pub append_join :: proc(
                         true => {
                             prefix = prefix - 1
                         }
-                        false => {
-                        }
+                        false => {}
                     }
                 }
                 false => {
@@ -295,8 +281,7 @@ pub append_join :: proc(
                         true => {
                             prefix = 2
                         }
-                        false => {
-                        }
+                        false => {}
                     }
                 }
             }
@@ -304,24 +289,21 @@ pub append_join :: proc(
             try out^.append(alloc, right)
             return
         }
-        false => {
-        }
+        false => {}
     }
     match is_absolute(right) {
         true => {
             try out^.append(alloc, right)
             return
         }
-        false => {
-        }
+        false => {}
     }
     try out^.append(alloc, left)
     match join_needs_separator(left, right) {
         true => {
             try out^.append_byte(alloc, 47)
         }
-        false => {
-        }
+        false => {}
     }
     try out^.append(alloc, right)
     return
@@ -332,37 +314,32 @@ drive_prefix :: proc(path: []u8) bool {
         true => {
             return false
         }
-        false => {
-        }
+        false => {}
     }
     match path.ptr[1] == 58 {
         false => {
             return false
         }
-        true => {
-        }
+        true => {}
     }
     first :: path.ptr[0]
     match first < 65 {
         true => {
             return false
         }
-        false => {
-        }
+        false => {}
     }
     match first <= 90 {
         true => {
             return true
         }
-        false => {
-        }
+        false => {}
     }
     match first < 97 {
         true => {
             return false
         }
-        false => {
-        }
+        false => {}
     }
     return first <= 122
 }
@@ -372,15 +349,13 @@ network_path :: proc(path: []u8) bool {
         true => {
             return false
         }
-        false => {
-        }
+        false => {}
     }
     match is_separator(path.ptr[0]) {
         false => {
             return false
         }
-        true => {
-        }
+        true => {}
     }
     return is_separator(path.ptr[1])
 }
@@ -390,22 +365,19 @@ extended_unc :: proc(path: []u8) bool {
         true => {
             return false
         }
-        false => {
-        }
+        false => {}
     }
     match path.ptr[2] == 63 and is_separator(path.ptr[3]) and path.ptr[4] == 85 {
         false => {
             return false
         }
-        true => {
-        }
+        true => {}
     }
     match path.ptr[5] == 78 and path.ptr[6] == 67 {
         false => {
             return false
         }
-        true => {
-        }
+        true => {}
     }
     return is_separator(path.ptr[7])
 }
@@ -415,8 +387,7 @@ root_relative :: proc(path: []u8) bool {
         false => {
             return false
         }
-        true => {
-        }
+        true => {}
     }
     return root_length(path) == 1
 }

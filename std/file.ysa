@@ -12,42 +12,42 @@ pub OpenOptions :: flags.OpenOptions
 pub CreateFlags :: flags.CreateFlags
 
 pub FileHandle :: struct {
-    fd : i32,
+    fd: i32,
 }
 
 pub DirHandle :: struct {
-    fd : i32,
+    fd: i32,
 }
 
 pub Process :: struct {
-    stdin : File,
-    stdout : File,
-    stderr : File,
+    stdin: File,
+    stdout: File,
+    stderr: File,
 }
 
 pub StatKind :: tag {
-    file : void,
-    directory : void,
-    symlink : void,
-    other : void,
+    file: void,
+    directory: void,
+    symlink: void,
+    other: void,
 }
 
 pub Stat :: struct {
-    kind : StatKind,
-    size : u64,
+    kind: StatKind,
+    size: u64,
 }
 
 pub Entry :: struct {
-    name : []mut u8,
-    kind : StatKind,
-    eof : bool,
+    name: []mut u8,
+    kind: StatKind,
+    eof: bool,
 }
 
 pub DirIterator :: struct {
-    handle : DirHandle,
-    buffer : []mut u8,
-    cursor : u64,
-    end : u64,
+    handle: DirHandle,
+    buffer: []mut u8,
+    cursor: u64,
+    end: u64,
 
     next :: proc(self: ^mut DirIterator, io_value: io.Io, scratch: []mut u8) Error!Entry {
         match io_value.cancel_requested() {
@@ -137,7 +137,7 @@ pub DirIterator :: struct {
 }
 
 pub File :: struct {
-    handle : FileHandle,
+    handle: FileHandle,
 
     read :: proc(self: ^mut File, io_value: io.Io, out: []mut u8) Error!u64 {
         match io_value.cancel_requested() {
@@ -229,11 +229,14 @@ pub File :: struct {
     duplicate :: proc(self: ^mut File, io_value: io.Io) Error!File {
         try io.check_canceled(io_value)
         fd :: try file_platform.duplicate(self^.handle.fd)
-        return File.{ handle: FileHandle.{ fd: fd } }
+        return File.{handle: FileHandle.{fd: fd}}
     }
 
     seek_to :: proc(self: ^mut File, io_value: io.Io, offset: u64) Error!void {
-        match offset > 9223372036854775807 { true => { return Error.invalid_argument } false => {} }
+        match offset > 9223372036854775807 {
+            true => { return Error.invalid_argument }
+            false => {}
+        }
         _ = try seek_position(io_value, self^.handle.fd, @intCast(i64, offset), file_platform.SEEK_SET)
         return
     }
@@ -262,7 +265,12 @@ pub File :: struct {
             try io.check_canceled(io_value)
             result :: file_platform.read_at(self^.handle.fd, out, offset)
             match result {
-                .err |err| => { match err { .interrupted => {} _ => { return err } } }
+                .err |err| => {
+                    match err {
+                        .interrupted => {}
+                        _ => { return err }
+                    }
+                }
                 .ok |count| => { return count }
             }
         }
@@ -275,7 +283,12 @@ pub File :: struct {
             try io.check_canceled(io_value)
             result :: file_platform.write_at(self^.handle.fd, bytes, offset)
             match result {
-                .err |err| => { match err { .interrupted => {} _ => { return err } } }
+                .err |err| => {
+                    match err {
+                        .interrupted => {}
+                        _ => { return err }
+                    }
+                }
                 .ok |count| => { return count }
             }
         }
@@ -330,7 +343,7 @@ pub File :: struct {
 }
 
 pub Dir :: struct {
-    handle : DirHandle,
+    handle: DirHandle,
 
     open :: proc(self: ^mut Dir, io_value: io.Io, path: string, options: OpenFlags) Error!File {
         try io.check_canceled(io_value)
@@ -673,29 +686,27 @@ read_entries :: proc(io_value: io.Io, fd: i32, buffer: []mut u8) Error!i64 {
     return Error.unexpected
 }
 
-
 pub Pipe :: struct {
-    reader : File,
-    writer : File,
+    reader: File,
+    writer: File,
 }
 
 pub pipe :: proc(io_value: io.Io) Error!Pipe {
     try io.check_canceled(io_value)
     pair :: try file_platform.pipe()
     return Pipe.{
-    reader: File.{
-    handle: FileHandle.{
-    fd: pair.read_fd,
-},
-},
-    writer: File.{
-    handle: FileHandle.{
-    fd: pair.write_fd,
-},
-},
+        reader: File.{
+            handle: FileHandle.{
+                fd: pair.read_fd,
+            },
+        },
+        writer: File.{
+            handle: FileHandle.{
+                fd: pair.write_fd,
+            },
+        },
+    }
 }
-}
-
 
 seek_position :: proc(io_value: io.Io, fd: i32, offset: i64, origin: i32) Error!u64 {
     try io.check_canceled(io_value)

@@ -13,8 +13,7 @@ std :: @import("../std.ysa")
 thread :: @import("../thread.ysa")
 
 test "std root exports the runtime surface" {
-    marker :: debug.Debug.{
-    }
+    marker :: debug.Debug.{}
     _ = marker
     @assert(net.any_ipv4 == 0)
     @assert(net.loopback_ipv4 == 2130706433)
@@ -24,7 +23,10 @@ test "std root exports the runtime surface" {
     same_thread :: thread.equal(current_thread, current_thread)
     @assert(same_thread)
     alloc :: mem.default_allocator()
-    allocation :: alloc.alloc(u8, 1) catch |_| { @assert(false) return }
+    allocation :: alloc.alloc(u8, 1) catch |_| {
+        @assert(false)
+        return
+    }
     alloc.free(u8, allocation)
     status :: process.Exit.{
         raw_status: 10752,

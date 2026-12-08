@@ -25,7 +25,6 @@ test "std.math absolute value handles signed minimum" {
         Some(_) => {
             @assert(false)
         }
-        None => {
-        }
+        None => {}
     }
 }

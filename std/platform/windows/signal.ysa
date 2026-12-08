@@ -1,19 +1,19 @@
 pub Error :: @import("../../io/model.ysa").Error
 
 pub Mask :: struct {
-    bits : u64,
+    bits: u64,
 }
 
 pub Change :: tag {
-    block : void,
-    unblock : void,
-    replace : void,
+    block: void,
+    unblock: void,
+    replace: void,
 }
 
 pub empty_mask :: proc() Mask {
     return Mask.{
-    bits: 0,
-}
+        bits: 0,
+    }
 }
 
 signal_bit :: proc(signal_number: i32) Error!u64 {
@@ -21,8 +21,7 @@ signal_bit :: proc(signal_number: i32) Error!u64 {
         false => {
             return Error.invalid_argument
         }
-        true => {
-        }
+        true => {}
     }
     one : u64 = 1
     return one bShl @intCast(u64, signal_number - 1)
@@ -34,8 +33,8 @@ pub mask_with :: proc(
 ) Error!Mask {
     bit := try signal_bit(signal_number)
     return Mask.{
-    bits: mask.bits bOr bit,
-}
+        bits: mask.bits bOr bit,
+    }
 }
 
 pub mask_without :: proc(
@@ -47,8 +46,8 @@ pub mask_without :: proc(
     match present == bit {
         true => {
             return Mask.{
-    bits: mask.bits bXor bit,
-}
+                bits: mask.bits bXor bit,
+            }
         }
         false => {
             return mask
@@ -83,12 +82,9 @@ native_raise :: @extern(.c, "raise", proc(signal: i32) i32)
 
 pub raise :: proc(signal: i32) Error!void {
     match signal {
-        2 => {
-        }
-        6 => {
-        }
-        15 => {
-        }
+        2 => {}
+        6 => {}
+        15 => {}
         _ => {
             return Error.unsupported
         }

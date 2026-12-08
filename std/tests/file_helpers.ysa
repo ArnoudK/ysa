@@ -17,15 +17,13 @@ test "std.file flags map to platform bits" {
 
 test "std.file classifies stat and directory entry kinds" {
     match file.stat_kind_from_mode(platform.S_IFREG + 420) {
-        .file => {
-        }
+        .file => {}
         _ => {
             @assert(false)
         }
     }
     match file.linux_dirent_kind(4) {
-        .directory => {
-        }
+        .directory => {}
         _ => {
             @assert(false)
         }
@@ -34,7 +32,10 @@ test "std.file classifies stat and directory entry kinds" {
 
 test "std.file linux dirent helpers decode records" {
     alloc :: mem.default_allocator()
-    record :: alloc.alloc(u8, 24) catch |_| { @assert(false, "allocation failed") return }
+    record :: alloc.alloc(u8, 24) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
     defer { alloc.free(u8, record) }
     record[16] = 24
     record[19] = 46

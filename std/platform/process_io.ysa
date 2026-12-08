@@ -1,5 +1,5 @@
 pub Stdio :: struct {
-    stdin : i32,
-    stdout : i32,
-    stderr : i32,
+    stdin: i32,
+    stdout: i32,
+    stderr: i32,
 }

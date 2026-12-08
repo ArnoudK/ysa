@@ -16,13 +16,13 @@ pub ParentId :: platform.ParentId
 
 check_canceled :: proc(io_value: io.Io) Error!void {
     io.check_canceled(io_value) catch |err| {
-    return Error.canceled
-}
+        return Error.canceled
+    }
     return
 }
 
 pub Exit :: struct {
-    raw_status : i32,
+    raw_status: i32,
     pub exited :: proc(self: Exit) bool {
         return platform.backend.exited(self.raw_status)
     }
@@ -34,38 +34,43 @@ pub Exit :: struct {
 file :: @import("./file.ysa")
 
 pub Child :: struct {
-    id : ProcessId,
-    waited : bool,
+    id: ProcessId,
+    waited: bool,
     pub try_wait :: proc(self: ^mut Child, io_value: io.Io) Error!Poll {
         try check_canceled(io_value)
-        match self^.waited { true => { return Error.invalid_argument } false => {} }
+        match self^.waited {
+            true => { return Error.invalid_argument }
+            false => {}
+        }
         result := platform.try_wait(self^.id) catch |_| { return Error.launch_failed }
         match result {
             .pending => { return Poll.running{} }
             .ready |value| => {
                 self^.waited = true
-                return Poll.exited{Exit.{ raw_status: value.raw_status }}
+                return Poll.exited{Exit.{raw_status: value.raw_status}}
             }
         }
     }
 
     pub terminate :: proc(self: ^mut Child, io_value: io.Io) Error!void {
         try check_canceled(io_value)
-        match self^.waited { true => { return Error.invalid_argument } false => {} }
+        match self^.waited {
+            true => { return Error.invalid_argument }
+            false => {}
+        }
         return platform.terminate(self^.id) catch |_| { return Error.launch_failed }
     }
 
     pub wait :: proc(
-    self: ^mut Child,
-    io_value: io.Io,
-) Error!Exit {
+        self: ^mut Child,
+        io_value: io.Io,
+    ) Error!Exit {
         try check_canceled(io_value)
         match self^.waited {
             true => {
                 return Error.invalid_argument
             }
-            false => {
-            }
+            false => {}
         }
         status : mut i32 = 0
         waiting : bool = true
@@ -81,8 +86,7 @@ pub Child :: struct {
                                 .err |_| => {
                                     canceled = true
                                 }
-                                .ok => {
-                                }
+                                .ok => {}
                             }
                         }
                         _ => {
@@ -101,58 +105,57 @@ pub Child :: struct {
             true => {
                 return Error.canceled
             }
-            false => {
-            }
+            false => {}
         }
         return Exit.{
-    raw_status: status,
-}
+            raw_status: status,
+        }
     }
 }
 
 pub Command :: struct {
-    executable : string,
-    arguments : []string,
-    stdin : ?file.FileHandle,
-    stdout : ?file.FileHandle,
-    stderr : ?file.FileHandle,
+    executable: string,
+    arguments: []string,
+    stdin: ?file.FileHandle,
+    stdout: ?file.FileHandle,
+    stderr: ?file.FileHandle,
     pub spawn :: proc(
-    self: Command,
-    io_value: io.Io,
-    alloc: mem.Allocator,
-) Error!Child {
+        self: Command,
+        io_value: io.Io,
+        alloc: mem.Allocator,
+    ) Error!Child {
         try check_canceled(io_value)
         input :: try stdio_descriptor(self.stdin)
         output :: try stdio_descriptor(self.stdout)
         error_output :: try stdio_descriptor(self.stderr)
         stdio :: platform.Stdio.{
-    stdin: input,
-    stdout: output,
-    stderr: error_output,
-}
+            stdin: input,
+            stdout: output,
+            stderr: error_output,
+        }
         child_id := platform.spawn(self.executable, self.arguments, alloc, stdio) catch |err| {
-    match err {
-        .invalid_argument => {
-            return Error.invalid_argument
+            match err {
+                .invalid_argument => {
+                    return Error.invalid_argument
+                }
+                .out_of_memory => {
+                    return Error.out_of_memory
+                }
+                _ => {
+                    return Error.launch_failed
+                }
+            }
         }
-        .out_of_memory => {
-            return Error.out_of_memory
-        }
-        _ => {
-            return Error.launch_failed
-        }
-    }
-}
         return Child.{
-    id: child_id,
-    waited: false,
-}
+            id: child_id,
+            waited: false,
+        }
     }
     pub run :: proc(
-    self: Command,
-    io_value: io.Io,
-    alloc: mem.Allocator,
-) Error!Exit {
+        self: Command,
+        io_value: io.Io,
+        alloc: mem.Allocator,
+    ) Error!Exit {
         child : mut Child = try self.spawn(io_value, alloc)
         return child.wait(io_value)
     }
@@ -177,26 +180,26 @@ pub command :: proc(
     arguments: []string,
 ) Command {
     return Command.{
-    executable: executable,
-    arguments: arguments,
-    stdin: None,
-    stdout: None,
-    stderr: None,
-}
+        executable: executable,
+        arguments: arguments,
+        stdin: None,
+        stdout: None,
+        stderr: None,
+    }
 }
 
 pub id :: proc(io_value: io.Io) Error!ProcessId {
     try check_canceled(io_value)
     return platform.id() catch |_| {
-    return Error.launch_failed
-}
+        return Error.launch_failed
+    }
 }
 
 pub parent_id :: proc(io_value: io.Io) Error!ParentId {
     try check_canceled(io_value)
     return platform.parent_id() catch |_| {
-    return Error.launch_failed
-}
+        return Error.launch_failed
+    }
 }
 
 pub run_shell :: proc(
@@ -210,9 +213,9 @@ pub run_shell :: proc(
     arguments[1] = command_text
     shell :: command(executable, arguments)
     result := shell.run(io_value, alloc) catch |err| {
-    alloc.free(string, arguments)
-    return err
-}
+        alloc.free(string, arguments)
+        return err
+    }
     alloc.free(string, arguments)
     return result
 }
@@ -225,8 +228,7 @@ pub abort :: proc() void {
     platform.backend.abort()
 }
 
-
 pub Poll :: tag {
-    running : void,
-    exited : Exit,
+    running: void,
+    exited: Exit,
 }

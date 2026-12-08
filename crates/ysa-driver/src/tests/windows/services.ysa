@@ -8,21 +8,20 @@ main :: proc() i32 {
     std.random.fill(io, random_bytes) catch |_| { return 22 }
     alloc.free(u8, random_bytes)
     now := std.platform.time.clock_gettime(0) catch |_| {
-    return 1
-}
+        return 1
+    }
     match now.seconds > 0 {
         false => {
             return 2
         }
-        true => {
-        }
+        true => {}
     }
     std.platform.environment.set("YSA_WINDOWS_TEST", "working", true) catch |_| {
-    return 3
-}
+        return 3
+    }
     value := std.platform.environment.get(alloc, "YSA_WINDOWS_TEST") catch |_| {
-    return 4
-}
+        return 4
+    }
     match value {
         .missing => {
             return 5
@@ -32,39 +31,37 @@ main :: proc() i32 {
                 false => {
                     return 6
                 }
-                true => {
-                }
+                true => {}
             }
         }
     }
     std.platform.environment.unset("YSA_WINDOWS_TEST") catch |_| {
-    return 7
-}
+        return 7
+    }
     mutex :: std.sync.mutex_create(alloc) catch |_| { return 8 }
     std.sync.mutex_lock(io, mutex) catch |_| {
-    return 8
-}
+        return 8
+    }
     std.sync.mutex_unlock(io, mutex) catch |_| {
-    return 9
-}
+        return 9
+    }
     std.sync.mutex_destroy(alloc, mutex) catch |_| {
-    return 10
-}
+        return 10
+    }
     arguments :: alloc.alloc(string, 2) catch |_| { return 11 }
     arguments[0] = "/C"
     arguments[1] = "exit 42"
     child := std.platform.process.spawn("cmd.exe", arguments, alloc, std.platform.process.inherit_stdio()) catch |_| {
-    return 11
-}
+        return 11
+    }
     waited := std.platform.process.wait(child) catch |_| {
-    return 12
-}
+        return 12
+    }
     match waited.raw_status == 42 {
         false => {
             return 13
         }
-        true => {
-        }
+        true => {}
     }
     root :: alloc.alloc(u8, 3) catch |_| { return 14 }
     root[0] = 67
@@ -74,28 +71,24 @@ main :: proc() i32 {
         false => {
             return 14
         }
-        true => {
-        }
+        true => {}
     }
     match std.path.is_root(root) {
         false => {
             return 18
         }
-        true => {
-        }
+        true => {}
     }
     match std.path.trim_trailing_separators(root).len == 3 {
         false => {
             return 15
         }
-        true => {
-        }
+        true => {}
     }
     match std.platform.signal.current_mask() {
         .err |err| => {
             match err {
-                .unsupported => {
-                }
+                .unsupported => {}
                 _ => {
                     return 16
                 }
@@ -106,16 +99,15 @@ main :: proc() i32 {
         }
     }
     exit := std.process.run_shell(io, alloc, "exit 513") catch |_| {
-    return 19
-}
+        return 19
+    }
     match exit.code() {
         Some(code) => {
             match code == 513 {
                 false => {
                     return 20
                 }
-                true => {
-                }
+                true => {}
             }
         }
         None => {

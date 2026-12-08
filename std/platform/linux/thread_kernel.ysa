@@ -46,14 +46,14 @@ pub create :: proc(
 ) i32 {
     _ = attr
     mapping : mut mappings.Mapping = mappings.map_zeroed(MAPPING_BYTES) catch |err| {
-    return worker_error(err)
-}
+        return worker_error(err)
+    }
     base_bytes : [*]mut u8 = mappings.view(^mapping)
     base : ^mut u8 = @ptrCast(^mut u8, ^base_bytes[0])
     mappings.protect_range(^mapping, CONTROL_BYTES, GUARD_BYTES, mappings.Protection.none{}) catch |err| {
-    release_mapping(^mapping)
-    return worker_error(err)
-}
+        release_mapping(^mapping)
+        return worker_error(err)
+    }
     write_u64_at(base, 0, 1)
     write_u64_at(base, 8, 0)
     ; The child stack contains the control block, callback, and argument.
@@ -61,14 +61,14 @@ pub create :: proc(
     cb_bits : i64 = sys.pointer_to_int(@ptrCast(^u8, base))
     write_u64_at(base, @intCast(u64, MAPPING_BYTES) - 32, @intCast(u64, cb_bits))
     holder : mut CallbackHolder = CallbackHolder.{
-    target: start,
-}
+        target: start,
+    }
     holder_bytes : ^mut u8 = @ptrCast(^mut u8, ^holder)
     holder_word : ^mut u64 = @ptrCast(^mut u64, holder_bytes)
     write_u64_at(base, @intCast(u64, MAPPING_BYTES) - 24, holder_word^)
     argument_holder : mut ArgumentHolder = ArgumentHolder.{
-    target: argument,
-}
+        target: argument,
+    }
     argument_bytes : ^mut u8 = @ptrCast(^mut u8, ^argument_holder)
     argument_word : ^mut u64 = @ptrCast(^mut u64, argument_bytes)
     write_u64_at(base, @intCast(u64, MAPPING_BYTES) - 16, argument_word^)
@@ -79,19 +79,18 @@ pub create :: proc(
             release_mapping(^mapping)
             return -spawned
         }
-        false => {
-        }
+        false => {}
     }
     out^ = mappings.detach(^mapping)
     return 0
 }
 
 CallbackHolder :: struct {
-    target : proc(arg: [*]mut u8) [*]mut u8,
+    target: proc(arg: [*]mut u8) [*]mut u8,
 }
 
 ArgumentHolder :: struct {
-    target : [*]mut u8,
+    target: [*]mut u8,
 }
 
 pub join :: proc(
@@ -102,8 +101,7 @@ pub join :: proc(
         true => {
             return 22
         }
-        false => {
-        }
+        false => {}
     }
     mapping : mut mappings.Mapping = mappings.attach(handle, MAPPING_BYTES)
     mapping_bytes : [*]mut u8 = mappings.view(^mapping)
@@ -123,8 +121,7 @@ pub join :: proc(
     }
     result_address : i64 = sys.pointer_to_int(@ptrCast(^u8, result))
     match result_address == 0 {
-        true => {
-        }
+        true => {}
         false => {
             words : [*]mut u64 = @ptrCast([*]mut u64, control)
             pointer : ^mut u8 = sys.int_to_pointer(@intCast(i64, words[1]))
@@ -132,8 +129,8 @@ pub join :: proc(
         }
     }
     mapping.deinit() catch |err| {
-    return worker_error(err)
-}
+        return worker_error(err)
+    }
     return 0
 }
 
@@ -175,10 +172,8 @@ worker_error :: proc(err: mappings.Error) i32 {
 release_mapping :: proc(mapping: ^mut mappings.Mapping) void {
     result : mappings.Error!void = mapping^.deinit()
     match result {
-        .err |_| => {
-        }
-        .ok => {
-        }
+        .err |_| => {}
+        .ok => {}
     }
 }
 

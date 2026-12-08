@@ -4,76 +4,72 @@ main :: proc() i32 {
     io :: std.io.sync()
     cwd : mut std.file.Dir = std.file.cwd()
     cwd.make_dir(io, "directory") catch |_| {
-    return 1
-}
+        return 1
+    }
     file : mut std.file.File = cwd.create(io, "directory/héllo.txt", std.file.create_write_truncate()) catch |_| {
-    return 3
-}
+        return 3
+    }
     bytes_array : mut [1]u8 = @splat([1]u8, 0)
     bytes :: @sliceFromPtr(@ptrCast([*]mut u8, ^bytes_array[0]), 1)
     bytes[0] = 42
     _ = file.write(io, bytes) catch |_| {
-    return 4
-}
+        return 4
+    }
     metadata := file.stat(io) catch |_| {
-    return 5
-}
+        return 5
+    }
     match metadata.size == 1 {
         false => {
             return 6
         }
-        true => {
-        }
+        true => {}
     }
     file.close(io) catch |_| {
-    return 7
-}
+        return 7
+    }
     dir : mut std.file.Dir = cwd.open_dir(io, "directory") catch |_| {
-    return 2
-}
+        return 2
+    }
     buffer_array : mut [128]u8 = @splat([128]u8, 0)
     buffer :: @sliceFromPtr(@ptrCast([*]mut u8, ^buffer_array[0]), 128)
     scratch_array : mut [64]u8 = @splat([64]u8, 0)
     scratch :: @sliceFromPtr(@ptrCast([*]mut u8, ^scratch_array[0]), 64)
     iterator : mut std.file.DirIterator = dir.iterate(buffer)
     entry := iterator.next(io, scratch) catch |_| {
-    return 8
-}
+        return 8
+    }
     match entry.eof {
         true => {
             return 9
         }
-        false => {
-        }
+        false => {}
     }
     match entry.kind {
-        .file => {
-        }
+        .file => {}
         _ => {
             return 10
         }
     }
     last := iterator.next(io, scratch) catch |_| {
-    return 11
-}
+        return 11
+    }
     match last.eof {
         false => {
             return 12
         }
-        true => {
-        }
+        true => {}
     }
     dir.rename(io, "héllo.txt", ^dir, "renamed.txt") catch |_| {
-    return 13
-}
+        return 13
+    }
     dir.remove_file(io, "renamed.txt") catch |_| {
-    return 14
-}
+        return 14
+    }
     dir.close(io) catch |_| {
-    return 15
-}
+        return 15
+    }
     cwd.remove_dir(io, "directory") catch |_| {
-    return 16
-}
+        return 16
+    }
     return 0
 }

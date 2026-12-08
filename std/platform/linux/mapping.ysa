@@ -22,45 +22,42 @@ MAP_PRIVATE_ANONYMOUS :: 34
 INTERNAL_PAGE_BYTES :: 65536
 
 pub Protection :: tag {
-    none : void,
-    read : void,
-    read_write : void,
+    none: void,
+    read: void,
+    read_write: void,
 }
 
 pub Mapping :: struct {
-    base : ^mut u8,
-    byte_len : u64,
-    protection : Protection,
-    live : bool,
+    base: ^mut u8,
+    byte_len: u64,
+    protection: Protection,
+    live: bool,
     pub len :: proc(self: ^Mapping) u64 {
         return self^.byte_len
     }
     pub read :: proc(
-    self: ^Mapping,
-    index: u64,
-) Error!u8 {
+        self: ^Mapping,
+        index: u64,
+    ) Error!u8 {
         try validate_access(self, index)
         match self^.protection {
             .none => {
                 return Error.invalid_argument
             }
-            .read => {
-            }
-            .read_write => {
-            }
+            .read => {}
+            .read_write => {}
         }
         bytes : [*]mut u8 = @ptrCast([*]mut u8, self^.base)
         return bytes[index]
     }
     pub write :: proc(
-    self: ^mut Mapping,
-    index: u64,
-    value: u8,
-) Error!void {
+        self: ^mut Mapping,
+        index: u64,
+        value: u8,
+    ) Error!void {
         try validate_access(self, index)
         match self^.protection {
-            .read_write => {
-            }
+            .read_write => {}
             .none => {
                 return Error.invalid_argument
             }
@@ -73,9 +70,9 @@ pub Mapping :: struct {
         return
     }
     pub protect :: proc(
-    self: ^mut Mapping,
-    protection: Protection,
-) Error!void {
+        self: ^mut Mapping,
+        protection: Protection,
+    ) Error!void {
         try validate_live(self)
         status : Error!void = linux_result.status(@intCast(i64, sys.mprotect(self^.base, self^.byte_len, protection_bits(protection))))
         match status {
@@ -110,8 +107,7 @@ pub map_zeroed :: proc(byte_len: u64) Error!Mapping {
         true => {
             return Error.invalid_argument
         }
-        false => {
-        }
+        false => {}
     }
     return map(@null(^mut u8), byte_len, PROT_READ_WRITE, MAP_PRIVATE_ANONYMOUS, -1, 0)
 }
@@ -126,22 +122,19 @@ pub map_shared_file :: proc(
         true => {
             return Error.invalid_argument
         }
-        false => {
-        }
+        false => {}
     }
     match fd < 0 {
         true => {
             return Error.closed
         }
-        false => {
-        }
+        false => {}
     }
     match offset > 9223372036854775807 {
         true => {
             return Error.invalid_argument
         }
-        false => {
-        }
+        false => {}
     }
     return map(@null(^mut u8), byte_len, PROT_READ_WRITE, MAP_SHARED_POPULATE, fd, @intCast(i64, offset))
 }
@@ -164,12 +157,10 @@ pub protect_range :: proc(
         true => {
             return Error.invalid_argument
         }
-        false => {
-        }
+        false => {}
     }
     match offset % INTERNAL_PAGE_BYTES == 0 and byte_len % INTERNAL_PAGE_BYTES == 0 {
-        true => {
-        }
+        true => {}
         false => {
             return Error.invalid_argument
         }
@@ -178,8 +169,7 @@ pub protect_range :: proc(
         true => {
             return Error.invalid_argument
         }
-        false => {
-        }
+        false => {}
     }
     bytes : [*]mut u8 = @ptrCast([*]mut u8, mapping^.base)
     start : ^mut u8 = @ptrCast(^mut u8, ^bytes[offset])
@@ -201,20 +191,20 @@ pub attach :: proc(
 ) Mapping {
     base : ^mut u8 = sys.int_to_pointer(@intCast(i64, handle))
     return Mapping.{
-    base: base,
-    byte_len: byte_len,
-    protection: Protection.read_write{},
-    live: true,
-}
+        base: base,
+        byte_len: byte_len,
+        protection: Protection.read_write{},
+        live: true,
+    }
 }
 
 pub empty :: proc() Mapping {
     return Mapping.{
-    base: @null(^mut u8),
-    byte_len: 0,
-    protection: Protection.none{},
-    live: false,
-}
+        base: @null(^mut u8),
+        byte_len: 0,
+        protection: Protection.none{},
+        live: false,
+    }
 }
 
 map :: proc(
@@ -230,22 +220,20 @@ map :: proc(
         true => {
             return linux_result.from_result(result)
         }
-        false => {
-        }
+        false => {}
     }
     match result == 0 {
         true => {
             return Error.unexpected
         }
-        false => {
-        }
+        false => {}
     }
     return Mapping.{
-    base: sys.int_to_pointer(result),
-    byte_len: byte_len,
-    protection: Protection.read_write{},
-    live: true,
-}
+        base: sys.int_to_pointer(result),
+        byte_len: byte_len,
+        protection: Protection.read_write{},
+        live: true,
+    }
 }
 
 validate_live :: proc(mapping: ^Mapping) Error!void {
@@ -287,4 +275,3 @@ protection_bits :: proc(protection: Protection) i32 {
         }
     }
 }
-

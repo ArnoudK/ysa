@@ -2,10 +2,6 @@ std :: @import("std")
 
 build :: comptime proc(config: std.build.Config) std.build.Graph {
     graph : mut std.build.Graph = std.build.graph("multi_target", config)
-    graph.targets = [
-        std.build.targetOptions(std.build.Target.x86_64_linux),
-        std.build.targetOptions(std.build.Target.aarch64_linux),
-        std.build.targetOptions(std.build.Target.x86_64_windows),
-    ]
+    graph.targets = [std.build.targetOptions(std.build.Target.x86_64_linux), std.build.targetOptions(std.build.Target.aarch64_linux), std.build.targetOptions(std.build.Target.x86_64_windows)]
     return graph
 }

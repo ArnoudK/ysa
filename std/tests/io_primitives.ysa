@@ -18,8 +18,7 @@ test "std.io limits compose and slice safely" {
         Some(_) => {
             @assert(false)
         }
-        None => {
-        }
+        None => {}
     }
 }
 

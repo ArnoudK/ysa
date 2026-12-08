@@ -9,8 +9,7 @@ pub from_result :: proc(result: i64) Error {
         true => {
             return Error.unexpected
         }
-        false => {
-        }
+        false => {}
     }
     return from_code(@truncate(i32, -result))
 }
@@ -101,8 +100,7 @@ pub count :: proc(
         true => {
             return from_result(result)
         }
-        false => {
-        }
+        false => {}
     }
     byte_count : u64 = @intCast(u64, result)
     match byte_count > maximum {
@@ -121,8 +119,7 @@ pub status :: proc(result: i64) Error!void {
         true => {
             return from_result(result)
         }
-        false => {
-        }
+        false => {}
     }
     match result == 0 {
         true => {

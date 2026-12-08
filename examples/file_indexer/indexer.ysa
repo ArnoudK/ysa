@@ -1,7 +1,7 @@
 std :: @import("std")
 
 IndexEntry :: struct {
-    name : []mut u8,
+    name: []mut u8,
 }
 
 name_less :: proc(left: []u8, right: []u8) bool {

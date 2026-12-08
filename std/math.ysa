@@ -40,8 +40,7 @@ pub abs_i64 :: proc(value: i64) ?i64 {
         true => {
             return None
         }
-        false => {
-        }
+        false => {}
     }
     match value < 0 {
         true => {

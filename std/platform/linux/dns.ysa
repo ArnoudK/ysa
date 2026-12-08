@@ -7,7 +7,6 @@ types :: @import("./types.ysa")
 event :: @import("./event.ysa")
 file :: @import("./file.ysa")
 
-
 AF_INET :: 2
 
 SOCK_DGRAM :: 2
@@ -40,8 +39,7 @@ NAMESERVER_LABEL :: "nameserver"
 ; Resolves one IPv4 address for a validated hostname in host byte order.
 pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
     match valid_hostname(hostname) {
-        true => {
-        }
+        true => {}
         false => {
             return Error.invalid_argument
         }
@@ -57,12 +55,10 @@ pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
                     alloc.free(u8, hosts_view)
                     return address
                 }
-                None => {
-                }
+                None => {}
             }
         }
-        false => {
-        }
+        false => {}
     }
     alloc.free(u8, hosts_view)
     conf_view :: alloc.alloc(u8, 512) catch |_| { return Error.out_of_memory }
@@ -72,21 +68,19 @@ pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
         true => {
             server = first_nameserver(conf_view[0..@intCast(u64, conf_len)])
         }
-        false => {
-        }
+        false => {}
     }
     match server {
         None => {
             alloc.free(u8, conf_view)
             return Error.temporary_failure
         }
-        Some(_) => {
-        }
+        Some(_) => {}
     }
     alloc.free(u8, conf_view)
     identification := question_identifier() catch |err| {
-    return err
-}
+        return err
+    }
     return query_nameserver(unwrap_u32(server), hostname, identification)
 }
 
@@ -95,8 +89,7 @@ valid_hostname :: proc(hostname: string) bool {
         true => {
             return false
         }
-        false => {
-        }
+        false => {}
     }
     label_length : u64 = 0
     index : u64 = 0
@@ -106,8 +99,7 @@ valid_hostname :: proc(hostname: string) bool {
             true => {
                 return false
             }
-            false => {
-            }
+            false => {}
         }
         match byte == 46 {
             true => {
@@ -126,8 +118,7 @@ valid_hostname :: proc(hostname: string) bool {
                     true => {
                         return false
                     }
-                    false => {
-                    }
+                    false => {}
                 }
             }
         }
@@ -152,8 +143,7 @@ read_file :: proc(
         true => {
             return -1
         }
-        false => {
-        }
+        false => {}
     }
     total : i64 = 0
     reading : bool = true
@@ -164,12 +154,10 @@ read_file :: proc(
             true => {
                 reading = false
             }
-            false => {
-            }
+            false => {}
         }
         match reading {
-            false => {
-            }
+            false => {}
             true => {
                 chunk : []mut u8 = out[filled..out.len]
                 got : i64 = sys.read(fd, chunk.ptr, chunk.len)
@@ -178,8 +166,7 @@ read_file :: proc(
                         _ = sys.close(fd)
                         return -1
                     }
-                    false => {
-                    }
+                    false => {}
                 }
                 match got == 0 {
                     true => {
@@ -219,8 +206,7 @@ hosts_lookup :: proc(
             Some(address) => {
                 return Some(address)
             }
-            None => {
-            }
+            None => {}
         }
         match line_end >= lines.len {
             true => {
@@ -244,8 +230,7 @@ try_host_line :: proc(
         true => {
             return None
         }
-        false => {
-        }
+        false => {}
     }
     line : []u8 = bytes[start..end]
     address_end : u64 = token_end(line, 0)
@@ -255,8 +240,7 @@ try_host_line :: proc(
         None => {
             return None
         }
-        Some(_) => {
-        }
+        Some(_) => {}
     }
     name_start : u64 = skip_blanks(line, address_end)
     name_end : u64 = token_end(line, name_start)
@@ -282,8 +266,7 @@ first_nameserver :: proc(text: []u8) ?u32 {
             Some(address) => {
                 return Some(address)
             }
-            None => {
-            }
+            None => {}
         }
         match line_end >= text.len {
             true => {
@@ -306,13 +289,11 @@ try_nameserver_line :: proc(
         true => {
             return None
         }
-        false => {
-        }
+        false => {}
     }
     prefix : []u8 = bytes[start..start + 10]
     match is_nameserver_label(prefix) {
-        true => {
-        }
+        true => {}
         false => {
             return None
         }
@@ -329,8 +310,7 @@ is_nameserver_label :: proc(bytes: []u8) bool {
     index : u64 = 0
     while index < 10 {
         match bytes[index] == expected[index] {
-            true => {
-            }
+            true => {}
             false => {
                 return false
             }
@@ -371,12 +351,10 @@ skip_line_noise :: proc(
             true => {
                 skipping = false
             }
-            false => {
-            }
+            false => {}
         }
         match skipping {
-            false => {
-            }
+            false => {}
             true => {
                 byte : u8 = bytes[index]
                 match byte {
@@ -413,12 +391,10 @@ skip_blanks :: proc(
             true => {
                 skipping = false
             }
-            false => {
-            }
+            false => {}
         }
         match skipping {
-            false => {
-            }
+            false => {}
             true => {
                 byte : u8 = bytes[index]
                 match byte {
@@ -449,12 +425,10 @@ token_end :: proc(
             true => {
                 scanning = false
             }
-            false => {
-            }
+            false => {}
         }
         match scanning {
-            false => {
-            }
+            false => {}
             true => {
                 byte : u8 = bytes[index]
                 match byte {
@@ -485,8 +459,7 @@ matches_name :: proc(
         false => {
             return false
         }
-        true => {
-        }
+        true => {}
     }
     index : u64 = 0
     while index < name.len {
@@ -527,12 +500,10 @@ parse_ipv4 :: proc(text: []u8) ?u32 {
                 true => {
                     consuming = false
                 }
-                false => {
-                }
+                false => {}
             }
             match consuming {
-                false => {
-                }
+                false => {}
                 true => {
                     byte : u8 = text[position]
                     match byte {
@@ -544,8 +515,7 @@ parse_ipv4 :: proc(text: []u8) ?u32 {
                                 true => {
                                     return None
                                 }
-                                false => {
-                                }
+                                false => {}
                             }
                             digit : u32 = @intCast(u32, byte - 48)
                             number = number * 10 + digit
@@ -563,8 +533,7 @@ parse_ipv4 :: proc(text: []u8) ?u32 {
             true => {
                 return None
             }
-            false => {
-            }
+            false => {}
         }
         shifted : u32 = value bShl 8
         value = shifted bOr number
@@ -573,12 +542,10 @@ parse_ipv4 :: proc(text: []u8) ?u32 {
             true => {
                 parsing = false
             }
-            false => {
-            }
+            false => {}
         }
         match parsing {
-            false => {
-            }
+            false => {}
             true => {
                 match text[position] == 46 {
                     true => {
@@ -625,15 +592,14 @@ query_nameserver :: proc(
             free_query(alloc, packet, response)
             return Error.temporary_failure
         }
-        false => {
-        }
+        false => {}
     }
     destination : mut types.SockAddrIn = types.SockAddrIn.{
-    family: @truncate(u16, AF_INET),
-    port: swap_u16(DNS_PORT),
-    address: swap_u32(server),
-    zero: [0, 0, 0, 0, 0, 0, 0, 0],
-}
+        family: @truncate(u16, AF_INET),
+        port: swap_u16(DNS_PORT),
+        address: swap_u32(server),
+        zero: [0, 0, 0, 0, 0, 0, 0, 0],
+    }
     connected : i32 = sys.connect(fd, @ptrCast(^sys.SockAddrIn, ^destination), 16)
     match connected < 0 {
         true => {
@@ -641,8 +607,7 @@ query_nameserver :: proc(
             free_query(alloc, packet, response)
             return Error.temporary_failure
         }
-        false => {
-        }
+        false => {}
     }
     sent : i64 = sys.sendto(fd, packet.ptr, cursor, 0, @ptrCast(^sys.SockAddrIn, ^destination), 16)
     match sys.is_error(sent) {
@@ -651,12 +616,10 @@ query_nameserver :: proc(
             free_query(alloc, packet, response)
             return Error.temporary_failure
         }
-        false => {
-        }
+        false => {}
     }
     match @intCast(u64, sent) == cursor {
-        true => {
-        }
+        true => {}
         false => {
             _ = sys.close(fd)
             free_query(alloc, packet, response)
@@ -664,10 +627,10 @@ query_nameserver :: proc(
         }
     }
     descriptor :: event.PollFd.{
-    fd: fd,
-    events: POLLIN,
-    returned_events: 0,
-}
+        fd: fd,
+        events: POLLIN,
+        returned_events: 0,
+    }
     descriptors : mut [1]event.PollFd = [descriptor]
     ready := event.poll(@sliceFromPtr(@ptrCast([*]mut event.PollFd, ^descriptors[0]), 1), QUERY_TIMEOUT_MS) catch |_| {
         _ = sys.close(fd)
@@ -680,8 +643,7 @@ query_nameserver :: proc(
             free_query(alloc, packet, response)
             return Error.temporary_failure
         }
-        false => {
-        }
+        false => {}
     }
     received : i64 = sys.recvfrom(fd, response.ptr, 1024, 0, @null(^mut sys.SockAddrIn), @null(^mut u32))
     _ = sys.close(fd)
@@ -690,16 +652,14 @@ query_nameserver :: proc(
             free_query(alloc, packet, response)
             return Error.temporary_failure
         }
-        false => {
-        }
+        false => {}
     }
     match @intCast(u64, received) > response.len {
         true => {
             free_query(alloc, packet, response)
             return Error.unexpected
         }
-        false => {
-        }
+        false => {}
     }
     view : []mut u8 = response[0..@intCast(u64, received)]
     answer : Error!u32 = first_answer(view, packet[0..cursor], identification)
@@ -728,12 +688,10 @@ write_question :: proc(
             true => {
                 building = false
             }
-            false => {
-            }
+            false => {}
         }
         match building {
-            false => {
-            }
+            false => {}
             true => {
                 label_end : u64 = find_hostname_dot(hostname, label_start)
                 label_length : u64 = label_end - label_start
@@ -741,12 +699,10 @@ write_question :: proc(
                     true => {
                         building = false
                     }
-                    false => {
-                    }
+                    false => {}
                 }
                 match building {
-                    false => {
-                    }
+                    false => {}
                     true => {
                         packet[cursor] = @truncate(u8, label_length)
                         offset : u64 = 0
@@ -784,27 +740,23 @@ first_answer :: proc(
         true => {
             return Error.temporary_failure
         }
-        false => {
-        }
+        false => {}
     }
     match question.len < 12 {
         true => {
             return Error.unexpected
         }
-        false => {
-        }
+        false => {}
     }
     match be16(message, 0) == @intCast(u32, identification) {
-        true => {
-        }
+        true => {}
         false => {
             return Error.temporary_failure
         }
     }
     flags : u32 = be16(message, 2)
     match flags bAnd 32768 == 32768 and flags bAnd 30720 == 0 and flags bAnd 512 == 0 {
-        true => {
-        }
+        true => {}
         false => {
             return Error.temporary_failure
         }
@@ -812,8 +764,7 @@ first_answer :: proc(
     questions : u32 = be16(message, 4)
     answers : u32 = be16(message, 6)
     match questions == 1 {
-        true => {
-        }
+        true => {}
         false => {
             return Error.temporary_failure
         }
@@ -823,8 +774,7 @@ first_answer :: proc(
         true => {
             return Error.temporary_failure
         }
-        false => {
-        }
+        false => {}
     }
     question_index : u64 = 0
     while question_index < question_length {
@@ -839,8 +789,7 @@ first_answer :: proc(
     }
     response_code : u32 = flags bAnd 15
     match response_code {
-        0 => {
-        }
+        0 => {}
         3 => {
             return Error.not_found
         }
@@ -856,8 +805,7 @@ first_answer :: proc(
             true => {
                 return Error.temporary_failure
             }
-            false => {
-            }
+            false => {}
         }
         record_type : u32 = be16(message, cursor)
         record_class : u32 = be16(message, cursor + 2)
@@ -867,16 +815,14 @@ first_answer :: proc(
             true => {
                 return Error.temporary_failure
             }
-            false => {
-            }
+            false => {}
         }
         matching_address : bool = false
         match record_type == TYPE_A and record_class == CLASS_IN {
             true => {
                 matching_address = true
             }
-            false => {
-            }
+            false => {}
         }
         match matching_address and record_length == 4 {
             true => {
@@ -891,8 +837,7 @@ first_answer :: proc(
                 upper : u32 = part2 bOr byte3
                 return lower bOr upper
             }
-            false => {
-            }
+            false => {}
         }
         cursor = data + @intCast(u64, record_length)
         answered = answered + 1
@@ -906,15 +851,13 @@ question_identifier :: proc() Error!u16 {
     while filled < 2 {
         result : i64 = sys.getrandom(@ptrCast([*]mut u8, ^bytes[filled]), 2 - filled, 0)
         match result == -4 {
-            true => {
-            }
+            true => {}
             false => {
                 match result < 0 {
                     true => {
                         return Error.temporary_failure
                     }
-                    false => {
-                    }
+                    false => {}
                 }
                 match result == 0 {
                     true => {
@@ -1001,12 +944,10 @@ skip_name :: proc(
             true => {
                 walking = false
             }
-            false => {
-            }
+            false => {}
         }
         match walking {
-            false => {
-            }
+            false => {}
             true => {
                 length : u8 = message[cursor]
                 match length == 0 {
@@ -1014,12 +955,10 @@ skip_name :: proc(
                         cursor = cursor + 1
                         walking = false
                     }
-                    false => {
-                    }
+                    false => {}
                 }
                 match walking {
-                    false => {
-                    }
+                    false => {}
                     true => {
                         masked : u8 = length bAnd 192
                         match masked == 192 {
@@ -1198,8 +1137,7 @@ test "DNS responses require the expected transaction and question" {
     match wrong_transaction {
         .err |err| => {
             match err {
-                .temporary_failure => {
-                }
+                .temporary_failure => {}
                 _ => {
                     @assert(false)
                 }
@@ -1215,8 +1153,7 @@ test "DNS responses require the expected transaction and question" {
     match wrong_question {
         .err |err| => {
             match err {
-                .temporary_failure => {
-                }
+                .temporary_failure => {}
                 _ => {
                     @assert(false)
                 }
@@ -1232,8 +1169,7 @@ test "DNS responses require the expected transaction and question" {
     match invalid_pointer {
         .err |err| => {
             match err {
-                .temporary_failure => {
-                }
+                .temporary_failure => {}
                 _ => {
                     @assert(false)
                 }
@@ -1249,8 +1185,7 @@ test "DNS responses require the expected transaction and question" {
     match missing {
         .err |err| => {
             match err {
-                .not_found => {
-                }
+                .not_found => {}
                 _ => {
                     @assert(false)
                 }
@@ -1265,8 +1200,7 @@ test "DNS responses require the expected transaction and question" {
     match truncated {
         .err |err| => {
             match err {
-                .temporary_failure => {
-                }
+                .temporary_failure => {}
                 _ => {
                     @assert(false)
                 }

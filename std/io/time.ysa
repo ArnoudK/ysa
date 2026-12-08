@@ -1,26 +1,26 @@
 pub platform :: @import("../platform/time.ysa")
 
 pub Clock :: tag {
-    real : void,
-    awake : void,
-    boot : void,
-    cpu_process : void,
-    cpu_thread : void,
+    real: void,
+    awake: void,
+    boot: void,
+    cpu_process: void,
+    cpu_thread: void,
 }
 
 pub Duration :: struct {
-    nanoseconds : i64,
+    nanoseconds: i64,
 }
 
 pub Timestamp :: struct {
-    clock : Clock,
-    nanoseconds : i64,
+    clock: Clock,
+    nanoseconds: i64,
 }
 
 pub Timeout :: tag {
-    none : void,
-    duration : Duration,
-    deadline : Timestamp,
+    none: void,
+    duration: Duration,
+    deadline: Timestamp,
 }
 
 pub clock_id :: proc(clock: Clock) i32 {

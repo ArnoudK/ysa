@@ -623,6 +623,7 @@ dependencies = [
  "ysa-db",
  "ysa-diagnostics",
  "ysa-driver",
+ "ysa-format",
  "ysa-midend",
  "ysa-mir",
  "ysa-runtime",

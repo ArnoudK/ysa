@@ -3,17 +3,17 @@ collector :: @import("./collector.ysa")
 abs :: @extern(.c, "abs", proc(value: i32) i32)
 
 Result :: struct {
-    value : i32,
-    first : i64,
-    second : i64,
+    value: i32,
+    first: i64,
+    second: i64,
 }
 
 native_helper :: proc(value: i32) Result {
     return Result.{
-    value: abs(value),
-    first: 1,
-    second: 2,
-}
+        value: abs(value),
+        first: 1,
+        second: 2,
+    }
 }
 
 main :: proc() i32 {
@@ -29,8 +29,7 @@ main :: proc() i32 {
             false => {
                 return 1
             }
-            true => {
-            }
+            true => {}
         }
         iteration = iteration + 1
     }

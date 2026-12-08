@@ -61,5 +61,5 @@ pub Slots :: struct {
 }
 
 pub slots :: proc(occupied: []bool) Slots {
-    return Slots.{ occupied: occupied, cursor: 0 }
+    return Slots.{occupied: occupied, cursor: 0}
 }

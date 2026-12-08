@@ -32,7 +32,7 @@ SetCore :: comptime proc(T: type, M: type, I: type) type {
         map: M,
 
         init :: proc(hash: proc(key: T) u64, equal: proc(left: T, right: T) bool) @This() {
-            return @This().{ map: M.init(hash, equal) }
+            return @This().{map: M.init(hash, equal)}
         }
 
         insert :: proc(self: ^mut @This(), alloc: mem.Allocator, value: T) mem.Error!void {
@@ -61,7 +61,7 @@ SetCore :: comptime proc(T: type, M: type, I: type) type {
         }
 
         iterator :: proc(self: @This()) I {
-            return I.{ slots: table.slots(self.map.occupied), keys: self.map.keys }
+            return I.{slots: table.slots(self.map.occupied), keys: self.map.keys}
         }
 
         deinit :: proc(self: ^mut @This(), alloc: mem.Allocator) void {

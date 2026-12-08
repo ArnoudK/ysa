@@ -1,7 +1,7 @@
 pub Iterator :: comptime proc(T: type) type {
     return struct {
-        items : []T,
-        cursor : u64,
+        items: []T,
+        cursor: u64,
 
         init :: proc(items: []T) @This() {
             return @This().{

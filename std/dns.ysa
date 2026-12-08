@@ -9,7 +9,7 @@ pub resolve_ipv4 :: proc(
     hostname: string,
 ) Error!u32 {
     io.check_canceled(io_value) catch |err| {
-    return Error.canceled
-}
+        return Error.canceled
+    }
     return platform.resolve_ipv4(hostname)
 }

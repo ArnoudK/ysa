@@ -19,11 +19,11 @@ FUTEX_WAIT_PRIVATE :: 128
 FUTEX_WAKE_PRIVATE :: 129
 
 MutexStorage :: struct {
-    word : types.AtomicU32,
+    word: types.AtomicU32,
 }
 
 ConditionStorage :: struct {
-    word : types.AtomicU32,
+    word: types.AtomicU32,
 }
 
 mutex_word :: proc(storage: ^mut MutexStorage) ^mut types.AtomicU32 {

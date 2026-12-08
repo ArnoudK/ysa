@@ -5,8 +5,8 @@ result :: @import("../result.ysa")
 pub Error :: result.Error
 
 pub Value :: tag {
-    missing : void,
-    found : []mut u8,
+    missing: void,
+    found: []mut u8,
 }
 
 native_get :: @extern(.c, "ysa_windows_env_get", proc(name: [*]u8, length: u64, out: ^mut [*]mut u8, size: ^mut u64) i32)
@@ -28,8 +28,7 @@ pub get :: proc(
         true => {
             return Value.missing{}
         }
-        false => {
-        }
+        false => {}
     }
     try result.status(@intCast(i64, code))
     defer { native_free(bytes, size) }
@@ -52,8 +51,7 @@ pub set :: proc(
         true => {
             replace = 1
         }
-        false => {
-        }
+        false => {}
     }
     return result.status(@intCast(i64, native_set(name.ptr, name.len, value.ptr, value.len, replace)))
 }

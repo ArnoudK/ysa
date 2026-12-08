@@ -15,9 +15,9 @@ pub POLLHUP :: 16
 pub POLLNVAL :: 32
 
 pub PollFd :: struct {
-    fd : i32,
-    events : i16,
-    returned_events : i16,
+    fd: i32,
+    events: i16,
+    returned_events: i16,
 }
 
 pub Event :: PollFd

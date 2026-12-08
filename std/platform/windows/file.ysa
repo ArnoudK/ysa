@@ -3,8 +3,8 @@ result :: @import("../result.ysa")
 pub Timespec :: @import("./time.ysa").Timespec
 
 pub StatBuffer :: struct {
-    size : i64,
-    mode : u32,
+    size: i64,
+    mode: u32,
 }
 
 pub Error :: result.Error
@@ -147,9 +147,9 @@ pub stat_size :: proc(raw: StatBuffer) i64 {
 
 pub zero_stat :: proc() StatBuffer {
     return StatBuffer.{
-    size: 0,
-    mode: 0,
-}
+        size: 0,
+        mode: 0,
+    }
 }
 
 native_openat :: @extern(.c, "ysa_windows_openat", proc(dirfd: i32, path: [*]u8, path_length: u64, flags: i32, mode: i32) i32)
@@ -177,21 +177,20 @@ native_renameat :: @extern(.c, "ysa_windows_renameat", proc(oldfd: i32, old: [*]
 native_getdents64 :: @extern(.c, "ysa_windows_getdents64", proc(fd: i32, out: [*]mut u8, count: u64) i64)
 
 pub Pipe :: struct {
-    read_fd : i32,
-    write_fd : i32,
+    read_fd: i32,
+    write_fd: i32,
 }
 
 pub pipe :: proc() Error!Pipe {
     pair : mut Pipe = Pipe.{
-    read_fd: -1,
-    write_fd: -1,
-}
+        read_fd: -1,
+        write_fd: -1,
+    }
     try result.status(@intCast(i64, native_pipe(^pair.read_fd)))
     return pair
 }
 
 native_pipe :: @extern(.c, "ysa_windows_pipe", proc(fds: ^mut i32) i32)
-
 
 pub SEEK_END :: 2
 
@@ -211,10 +210,12 @@ pub write_at :: proc(fd: i32, bytes: []u8, offset: u64) Error!u64 {
     return result.count(native_write_at(fd, bytes.ptr, bytes.len, offset), bytes.len)
 }
 
-
 native_duplicate :: @extern(.c, "ysa_windows_file_duplicate", proc(fd: i32) i32)
 
 pub duplicate :: proc(fd: i32) Error!i32 {
     raw :: native_duplicate(fd)
-    match raw < 0 { true => { return result.from_result(@intCast(i64, raw)) } false => { return raw } }
+    match raw < 0 {
+        true => { return result.from_result(@intCast(i64, raw)) }
+        false => { return raw }
+    }
 }

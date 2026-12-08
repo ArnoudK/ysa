@@ -3,8 +3,14 @@ io :: @import("../io.ysa")
 
 test "std.io buffer reader and writer transfer bytes" {
     alloc :: mem.CBytesAllocator.{}
-    source :: alloc.alloc(3, 1) catch |_| { @assert(false) return }
-    destination :: alloc.alloc(3, 1) catch |_| { @assert(false) return }
+    source :: alloc.alloc(3, 1) catch |_| {
+        @assert(false)
+        return
+    }
+    destination :: alloc.alloc(3, 1) catch |_| {
+        @assert(false)
+        return
+    }
     source[0] = 4
     source[1] = 5
     source[2] = 6

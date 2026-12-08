@@ -8,12 +8,12 @@ linux_result :: @import("../result.ysa")
 pub Error :: linux_result.Error
 
 pub Value :: tag {
-    missing : void,
-    found : []mut u8,
+    missing: void,
+    found: []mut u8,
 }
 
 ArgumentPointer :: struct {
-    value : [*]u8,
+    value: [*]u8,
 }
 
 ; The backend exposes the environment captured by hosted or kernel-direct
@@ -38,16 +38,14 @@ valid_name :: proc(
         true => {
             return false
         }
-        false => {
-        }
+        false => {}
     }
     name_pointer : ^u8 = @ptrCast(^u8, name)
     match sys.pointer_to_int(name_pointer) == 0 {
         true => {
             return false
         }
-        false => {
-        }
+        false => {}
     }
     index : u64 = 0
     while index < name_len {
@@ -55,8 +53,7 @@ valid_name :: proc(
             true => {
                 return false
             }
-            false => {
-            }
+            false => {}
         }
         index = index + 1
     }
@@ -74,12 +71,10 @@ valid_value :: proc(
                 true => {
                     return false
                 }
-                false => {
-                }
+                false => {}
             }
         }
-        false => {
-        }
+        false => {}
     }
     index : u64 = 0
     while index < value_len {
@@ -87,8 +82,7 @@ valid_value :: proc(
             true => {
                 return false
             }
-            false => {
-            }
+            false => {}
         }
         index = index + 1
     }
@@ -117,12 +111,10 @@ entry_matches :: proc(
             true => {
                 return false
             }
-            false => {
-            }
+            false => {}
         }
         match entry_byte == name[index] {
-            true => {
-            }
+            true => {}
             false => {
                 return false
             }
@@ -172,8 +164,7 @@ environment_mutate :: proc(
     overwrite: bool,
 ) i32 {
     match valid_name(name, name_len) {
-        true => {
-        }
+        true => {}
         false => {
             return -1
         }
@@ -181,15 +172,13 @@ environment_mutate :: proc(
     match setting {
         true => {
             match valid_value(value, value_len) {
-                true => {
-                }
+                true => {}
                 false => {
                     return -1
                 }
             }
         }
-        false => {
-        }
+        false => {}
     }
     environment_lock()
     defer { environment_unlock() }
@@ -242,15 +231,13 @@ environment_mutate :: proc(
             match found {
                 true => {
                     match overwrite {
-                        true => {
-                        }
+                        true => {}
                         false => {
                             return 0
                         }
                     }
                 }
-                false => {
-                }
+                false => {}
             }
             match retained_count == MAX_TABLE_ENTRIES {
                 true => {
@@ -262,24 +249,21 @@ environment_mutate :: proc(
             }
             name_and_separator : mut u64 = 0
             match checked_add(name_len, 1, ^name_and_separator) {
-                true => {
-                }
+                true => {}
                 false => {
                     return -1
                 }
             }
             replacement_length : mut u64 = 0
             match checked_add(name_and_separator, value_len, ^replacement_length) {
-                true => {
-                }
+                true => {}
                 false => {
                     return -1
                 }
             }
             replacement_bytes : mut u64 = 0
             match checked_add(replacement_length, 1, ^replacement_bytes) {
-                true => {
-                }
+                true => {}
                 false => {
                     return -1
                 }
@@ -296,8 +280,7 @@ environment_mutate :: proc(
         }
         false => {
             match found {
-                true => {
-                }
+                true => {}
                 false => {
                     return 0
                 }
@@ -308,8 +291,7 @@ environment_mutate :: proc(
     table_bytes : u64 = pointer_count * 8
     allocation_bytes : mut u64 = 0
     match checked_add(table_bytes, retained_bytes, ^allocation_bytes) {
-        true => {
-        }
+        true => {}
         false => {
             return -1
         }
@@ -338,8 +320,7 @@ environment_mutate :: proc(
             false => {
                 length :: entry_length(entry)
                 match entry_matches(entry, name, name_len) {
-                    true => {
-                    }
+                    true => {}
                     false => {
                         table[write_index].value = @ptrCast([*]u8, ^bytes[write_offset])
                         copy_entry(entry, length, bytes, write_offset)
@@ -371,8 +352,7 @@ environment_mutate :: proc(
             bytes[write_offset] = 0
             write_index = write_index + 1
         }
-        false => {
-        }
+        false => {}
     }
     table[write_index].value = @null([*]u8)
     previous_len : mut u64 = 0
@@ -393,8 +373,7 @@ pub set :: proc(
     overwrite: bool,
 ) Error!void {
     match valid_name(name.ptr, name.len) and valid_value(value.ptr, value.len) {
-        true => {
-        }
+        true => {}
         false => {
             return Error.invalid_argument
         }
@@ -419,8 +398,7 @@ pub set :: proc(
 
 pub unset :: proc(name: string) Error!void {
     match valid_name(name.ptr, name.len) {
-        true => {
-        }
+        true => {}
         false => {
             return Error.invalid_argument
         }
@@ -448,8 +426,7 @@ pub get :: proc(
     name: string,
 ) Error!Value {
     match valid_name(name.ptr, name.len) {
-        true => {
-        }
+        true => {}
         false => {
             return Error.invalid_argument
         }
@@ -461,8 +438,7 @@ pub get :: proc(
         true => {
             return Value.missing{}
         }
-        false => {
-        }
+        false => {}
     }
     entries : [*]mut ArgumentPointer = @ptrCast([*]mut ArgumentPointer, raw_base)
     entry_index : u64 = 0
@@ -492,15 +468,13 @@ pub get :: proc(
                         }
                         return Value.found{storage}
                     }
-                    false => {
-                    }
+                    false => {}
                 }
                 match entry_index == MAX_TABLE_ENTRIES {
                     true => {
                         return Error.unexpected
                     }
-                    false => {
-                    }
+                    false => {}
                 }
                 entry_index = entry_index + 1
             }
@@ -518,15 +492,13 @@ copy_stdio :: proc(fd: i32) Error!i32 {
         true => {
             return -2
         }
-        false => {
-        }
+        false => {}
     }
     match fd < 0 {
         true => {
             return Error.invalid_argument
         }
-        false => {
-        }
+        false => {}
     }
     raw :: sys.duplicate_cloexec(fd, 3)
     match raw < 0 {
@@ -544,22 +516,19 @@ close_stdio :: proc(stdio: Stdio) void {
         true => {
             _ = sys.close(stdio.stdin)
         }
-        false => {
-        }
+        false => {}
     }
     match stdio.stdout >= 0 {
         true => {
             _ = sys.close(stdio.stdout)
         }
-        false => {
-        }
+        false => {}
     }
     match stdio.stderr >= 0 {
         true => {
             _ = sys.close(stdio.stderr)
         }
-        false => {
-        }
+        false => {}
     }
 }
 
@@ -571,8 +540,7 @@ redirect :: proc(
         true => {
             return 0
         }
-        false => {
-        }
+        false => {}
     }
     return sys.dup3(source, destination, 0)
 }
@@ -592,8 +560,7 @@ child_failure :: proc(
             }
             false => {
                 match count == -4 {
-                    true => {
-                    }
+                    true => {}
                     false => {
                         sys.exit_group(127)
                         return
@@ -611,31 +578,30 @@ pub fork_execve :: proc(
     stdio: Stdio,
 ) Error!u32 {
     copies : mut Stdio = Stdio.{
-    stdin: -2,
-    stdout: -2,
-    stderr: -2,
-}
+        stdin: -2,
+        stdout: -2,
+        stderr: -2,
+    }
     copies.stdin = try copy_stdio(stdio.stdin)
     copies.stdout = copy_stdio(stdio.stdout) catch |err| {
-    close_stdio(copies)
-    return err
-}
+        close_stdio(copies)
+        return err
+    }
     copies.stderr = copy_stdio(stdio.stderr) catch |err| {
-    close_stdio(copies)
-    return err
-}
+        close_stdio(copies)
+        return err
+    }
     pair : mut Pipe = Pipe.{
-    read_fd: -1,
-    write_fd: -1,
-}
+        read_fd: -1,
+        write_fd: -1,
+    }
     created :: sys.pipe2(^pair.read_fd, 524288)
     match created < 0 {
         true => {
             close_stdio(copies)
             return linux_result.from_result(@intCast(i64, created))
         }
-        false => {
-        }
+        false => {}
     }
     match pair.write_fd < 3 {
         true => {
@@ -653,8 +619,7 @@ pub fork_execve :: proc(
                 }
             }
         }
-        false => {
-        }
+        false => {}
     }
     environment_lock()
     base : ^mut u8 = environment_base()
@@ -668,8 +633,7 @@ pub fork_execve :: proc(
                     child_failure(pair.write_fd, input)
                     return Error.unexpected
                 }
-                false => {
-                }
+                false => {}
             }
             output :: redirect(copies.stdout, 1)
             match output < 0 {
@@ -677,8 +641,7 @@ pub fork_execve :: proc(
                     child_failure(pair.write_fd, output)
                     return Error.unexpected
                 }
-                false => {
-                }
+                false => {}
             }
             error_output :: redirect(copies.stderr, 2)
             match error_output < 0 {
@@ -686,15 +649,13 @@ pub fork_execve :: proc(
                     child_failure(pair.write_fd, error_output)
                     return Error.unexpected
                 }
-                false => {
-                }
+                false => {}
             }
             failure :: sys.execve(path, arguments, base)
             child_failure(pair.write_fd, failure)
             return Error.unexpected
         }
-        false => {
-        }
+        false => {}
     }
     environment_unlock()
     close_stdio(copies)
@@ -704,8 +665,7 @@ pub fork_execve :: proc(
             _ = sys.close(pair.read_fd)
             return linux_result.from_result(@intCast(i64, raw))
         }
-        false => {
-        }
+        false => {}
     }
     failure : mut i32 = 0
     bytes : [*]mut u8 = @ptrCast([*]mut u8, ^failure)
@@ -720,16 +680,14 @@ pub fork_execve :: proc(
             }
             false => {
                 match count == -4 {
-                    true => {
-                    }
+                    true => {}
                     false => {
                         reading = false
                         match count < 0 {
                             true => {
                                 failure = @intCast(i32, count)
                             }
-                            false => {
-                            }
+                            false => {}
                         }
                     }
                 }
@@ -748,8 +706,7 @@ pub fork_execve :: proc(
                 }
             }
         }
-        false => {
-        }
+        false => {}
     }
     status : mut i32 = 0
     waiting : bool = true

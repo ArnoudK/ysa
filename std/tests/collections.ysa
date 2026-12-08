@@ -32,7 +32,7 @@ CountingAllocator :: struct {
     }
 
     allocator :: proc(self: ^mut CountingAllocator) mem.Allocator {
-        return mem.Allocator.{ context: @ptrCast(^mut u8, self), alloc_fn: counting_alloc, realloc_fn: counting_realloc, free_fn: counting_free }
+        return mem.Allocator.{context: @ptrCast(^mut u8, self), alloc_fn: counting_alloc, realloc_fn: counting_realloc, free_fn: counting_free}
     }
 }
 
@@ -75,17 +75,29 @@ less_u64 :: proc(
 
 test "std hash collections update, deduplicate, collide, and grow" {
     allocations : mut u64 = 0
-    byte_alloc : mut CountingAllocator = CountingAllocator.{ backing: mem.CBytesAllocator.{}, allocations: ^allocations }
+    byte_alloc : mut CountingAllocator = CountingAllocator.{backing: mem.CBytesAllocator.{}, allocations: ^allocations}
     map : mut hash_map.Map(u64, u64) = hash_map.Map(u64, u64).init(hash_u64, equal_u64)
     set : mut hash_set.Set(u64) = hash_set.Set(u64).init(hash_u64, equal_u64)
     index : u64 = 0
     while index < 20 {
-        map.put(byte_alloc.allocator(), index * 8, index) catch |_| { @assert(false, "allocation failed") return }
-        set.insert(byte_alloc.allocator(), index * 8) catch |_| { @assert(false, "allocation failed") return }
+        map.put(byte_alloc.allocator(), index * 8, index) catch |_| {
+            @assert(false, "allocation failed")
+            return
+        }
+        set.insert(byte_alloc.allocator(), index * 8) catch |_| {
+            @assert(false, "allocation failed")
+            return
+        }
         index = index + 1
     }
-    map.put(byte_alloc.allocator(), 16, 99) catch |_| { @assert(false, "allocation failed") return }
-    set.insert(byte_alloc.allocator(), 16) catch |_| { @assert(false, "allocation failed") return }
+    map.put(byte_alloc.allocator(), 16, 99) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
+    set.insert(byte_alloc.allocator(), 16) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
     @assert(map.len == 20)
     @assert(set.len() == 20)
     map_has_sixteen :: map.contains(16)
@@ -107,7 +119,10 @@ test "std hash collections update, deduplicate, collide, and grow" {
 
 test "std iter, search, sort, and hash table handle boundaries" {
     alloc :: mem.default_allocator()
-    values :: alloc.alloc(u64, 5) catch |_| { @assert(false, "allocation failed") return }
+    values :: alloc.alloc(u64, 5) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
     defer { alloc.free(u64, values) }
     values[0] = 5
     values[1] = 1
@@ -136,7 +151,10 @@ test "std iter, search, sort, and hash table handle boundaries" {
             @assert(false)
         }
     }
-    occupied :: alloc.alloc(bool, 3) catch |_| { @assert(false, "allocation failed") return }
+    occupied :: alloc.alloc(bool, 3) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
     defer { alloc.free(bool, occupied) }
     occupied[0] = true
     occupied[1] = true
@@ -176,7 +194,10 @@ test "std.hash_map removes with backward shift and keeps colliding keys reachabl
     defer { map.deinit(alloc) }
     index : u64 = 0
     while index < 200 {
-        map.put(alloc, index, index + 1000) catch |_| { @assert(false, "allocation failed") return }
+        map.put(alloc, index, index + 1000) catch |_| {
+            @assert(false, "allocation failed")
+            return
+        }
         index = index + 1
     }
     @assert(map.len == 200)
@@ -220,7 +241,10 @@ test "std.hash_map clears, iterates, and keeps capacity" {
     defer { map.deinit(alloc) }
     index : u64 = 1
     while index <= 10 {
-        map.put(alloc, index, index * 3) catch |_| { @assert(false, "allocation failed") return }
+        map.put(alloc, index, index * 3) catch |_| {
+            @assert(false, "allocation failed")
+            return
+        }
         index = index + 1
     }
     key_sum : u64 = 0
@@ -244,7 +268,10 @@ test "std.hash_map clears, iterates, and keeps capacity" {
     empty : mut hash_map.Entries(u64, u64) = map.iterator()
     has_entry :: empty.next()
     @assert(not has_entry, "cleared map yielded an entry")
-    map.put(alloc, 4, 40) catch |_| { @assert(false, "allocation failed") return }
+    map.put(alloc, 4, 40) catch |_| {
+        @assert(false, "allocation failed")
+        return
+    }
     @assert(map.occupied.len == capacity)
     @assert(map.len == 1)
 }
@@ -255,7 +282,10 @@ test "std.hash_set removes, clears, and iterates members" {
     defer { set.deinit(alloc) }
     index : u64 = 0
     while index < 12 {
-        set.insert(alloc, index) catch |_| { @assert(false, "allocation failed") return }
+        set.insert(alloc, index) catch |_| {
+            @assert(false, "allocation failed")
+            return
+        }
         index = index + 1
     }
     removed_three :: set.remove(3)

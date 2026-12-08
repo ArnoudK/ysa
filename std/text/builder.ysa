@@ -8,7 +8,7 @@ pub Error :: error {
 }
 
 pub Builder :: struct {
-    storage : buffer.Buffer,
+    storage: buffer.Buffer,
 
     pub append_scalar :: proc(self: ^mut Builder, alloc: mem.Allocator, scalar: u32) Error!void {
         match scalar > 1114111 {
@@ -93,7 +93,7 @@ pub Builder :: struct {
 }
 
 pub init :: proc() Builder {
-    return Builder.{ storage: buffer.init() }
+    return Builder.{storage: buffer.init()}
 }
 
 allocation_error :: proc(err: mem.Error) Error {

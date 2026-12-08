@@ -1,7 +1,7 @@
 pub Error :: @import("../../io/model.ysa").Error
 
 pub Termios :: struct {
-    mode : u32,
+    mode: u32,
 }
 
 get_handle :: @extern(.c, "GetStdHandle", proc(which: u32) ^mut u8)
@@ -30,8 +30,8 @@ handle :: proc(fd: i32) Error!^mut u8 {
 pub get_settings :: proc(fd: i32) Error!Termios {
     console := try handle(fd)
     settings : mut Termios = Termios.{
-    mode: 0,
-}
+        mode: 0,
+    }
     match get_mode(console, ^settings.mode) {
         0 => {
             return Error.not_terminal
@@ -77,6 +77,6 @@ pub set_settings :: proc(
 
 pub make_raw :: proc(original: Termios) Termios {
     return Termios.{
-    mode: original.mode bAnd 4294967288,
-}
+        mode: original.mode bAnd 4294967288,
+    }
 }

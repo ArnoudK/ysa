@@ -77,7 +77,10 @@ pub openat :: proc(
     storage_array : mut [4096]u8 = @splat([4096]u8, 0)
     storage :: @sliceFromPtr(@ptrCast([*]mut u8, ^storage_array[0]), 4096)
     status :: pathname.encode(path, storage)
-    match status < 0 { true => { return status } false => {} }
+    match status < 0 {
+        true => { return status }
+        false => {}
+    }
     return sys.openat(dirfd, storage.ptr, flags, mode)
 }
 
@@ -104,8 +107,7 @@ pub write :: proc(
             try linux_result.status(@intCast(i64, sys.rt_sigprocmask(2, ^old_mask, @null(^mut u64), 8)))
             return linux_result.from_result(@intCast(i64, pending_status))
         }
-        false => {
-        }
+        false => {}
     }
     raw :: sys.write(fd, bytes.ptr, bytes.len)
     match raw == -32 {
@@ -114,20 +116,18 @@ pub write :: proc(
             match retained bAnd pipe_signal == 0 {
                 true => {
                     zero :: Timespec.{
-    seconds: 0,
-    nanoseconds: 0,
-}
+                        seconds: 0,
+                        nanoseconds: 0,
+                    }
                     waiting : bool = true
                     while waiting {
                         waiting = sys.rt_sigtimedwait(^pipe_signal, @null(^mut u8), ^zero, 8) == -4
                     }
                 }
-                false => {
-                }
+                false => {}
             }
         }
-        false => {
-        }
+        false => {}
     }
     try linux_result.status(@intCast(i64, sys.rt_sigprocmask(2, ^old_mask, @null(^mut u64), 8)))
     return linux_result.count(raw, bytes.len)
@@ -169,7 +169,10 @@ pub fstatat :: proc(
     storage_array : mut [4096]u8 = @splat([4096]u8, 0)
     storage :: @sliceFromPtr(@ptrCast([*]mut u8, ^storage_array[0]), 4096)
     status :: pathname.encode(path, storage)
-    match status < 0 { true => { return status } false => {} }
+    match status < 0 {
+        true => { return status }
+        false => {}
+    }
     return sys.fstatat(dirfd, storage.ptr, buf, flags)
 }
 
@@ -181,7 +184,10 @@ pub mkdirat :: proc(
     storage_array : mut [4096]u8 = @splat([4096]u8, 0)
     storage :: @sliceFromPtr(@ptrCast([*]mut u8, ^storage_array[0]), 4096)
     status :: pathname.encode(path, storage)
-    match status < 0 { true => { return status } false => {} }
+    match status < 0 {
+        true => { return status }
+        false => {}
+    }
     return sys.mkdirat(dirfd, storage.ptr, mode)
 }
 
@@ -193,7 +199,10 @@ pub unlinkat :: proc(
     storage_array : mut [4096]u8 = @splat([4096]u8, 0)
     storage :: @sliceFromPtr(@ptrCast([*]mut u8, ^storage_array[0]), 4096)
     status :: pathname.encode(path, storage)
-    match status < 0 { true => { return status } false => {} }
+    match status < 0 {
+        true => { return status }
+        false => {}
+    }
     return sys.unlinkat(dirfd, storage.ptr, flags)
 }
 
@@ -208,9 +217,15 @@ pub renameat :: proc(
     new_storage_array : mut [4096]u8 = @splat([4096]u8, 0)
     new_storage :: @sliceFromPtr(@ptrCast([*]mut u8, ^new_storage_array[0]), 4096)
     old_status :: pathname.encode(old_path, old_storage)
-    match old_status < 0 { true => { return old_status } false => {} }
+    match old_status < 0 {
+        true => { return old_status }
+        false => {}
+    }
     new_status :: pathname.encode(new_path, new_storage)
-    match new_status < 0 { true => { return new_status } false => {} }
+    match new_status < 0 {
+        true => { return new_status }
+        false => {}
+    }
     return sys.renameat(old_dirfd, old_storage.ptr, new_dirfd, new_storage.ptr)
 }
 
@@ -235,42 +250,58 @@ pub zero_stat :: proc() StatBuffer {
 }
 
 pub Pipe :: struct {
-    read_fd : i32,
-    write_fd : i32,
+    read_fd: i32,
+    write_fd: i32,
 }
 
 pub pipe :: proc() Error!Pipe {
     pair : mut Pipe = Pipe.{
-    read_fd: -1,
-    write_fd: -1,
-}
+        read_fd: -1,
+        write_fd: -1,
+    }
     try linux_result.status(@intCast(i64, sys.pipe2(^pair.read_fd, 524288)))
     return pair
 }
 
-
 pub SEEK_END :: 2
 
 pub resize :: proc(fd: i32, length: u64) Error!void {
-    match length > 9223372036854775807 { true => { return Error.invalid_argument } false => {} }
+    match length > 9223372036854775807 {
+        true => { return Error.invalid_argument }
+        false => {}
+    }
     return linux_result.status(@intCast(i64, sys.ftruncate(fd, @intCast(i64, length))))
 }
 
 pub read_at :: proc(fd: i32, out: []mut u8, offset: u64) Error!u64 {
-    match offset > 9223372036854775807 { true => { return Error.invalid_argument } false => {} }
+    match offset > 9223372036854775807 {
+        true => { return Error.invalid_argument }
+        false => {}
+    }
     return linux_result.count(sys.pread64(fd, out.ptr, out.len, @intCast(i64, offset)), out.len)
 }
 
 pub write_at :: proc(fd: i32, bytes: []u8, offset: u64) Error!u64 {
-    match offset > 9223372036854775807 { true => { return Error.invalid_argument } false => {} }
+    match offset > 9223372036854775807 {
+        true => { return Error.invalid_argument }
+        false => {}
+    }
     flags :: sys.fcntl_getfl(fd)
-    match flags < 0 { true => { return linux_result.from_result(@intCast(i64, flags)) } false => {} }
-    match flags bAnd O_APPEND > 0 { true => { return Error.invalid_argument } false => {} }
+    match flags < 0 {
+        true => { return linux_result.from_result(@intCast(i64, flags)) }
+        false => {}
+    }
+    match flags bAnd O_APPEND > 0 {
+        true => { return Error.invalid_argument }
+        false => {}
+    }
     return linux_result.count(sys.pwrite64(fd, bytes.ptr, bytes.len, @intCast(i64, offset)), bytes.len)
 }
 
-
 pub duplicate :: proc(fd: i32) Error!i32 {
     raw :: sys.duplicate_cloexec(fd, 3)
-    match raw < 0 { true => { return linux_result.from_result(@intCast(i64, raw)) } false => { return raw } }
+    match raw < 0 {
+        true => { return linux_result.from_result(@intCast(i64, raw)) }
+        false => { return raw }
+    }
 }

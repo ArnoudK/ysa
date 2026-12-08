@@ -11,28 +11,28 @@ main :: proc() u8 {
     io_value :: std.io.sync()
     dir : mut std.file.Dir = std.file.cwd()
     created : mut std.file.File = dir.create(io_value, "ysa-windows-file.txt", std.file.create_write_truncate()) catch |err| {
-    return 1
-}
+        return 1
+    }
     std.io.transfers.write_all(std.file.File, io_value, ^created, out) catch |err| {
-    return 2
-}
+        return 2
+    }
     std.io.transfers.flush(std.file.File, io_value, ^created) catch |err| {
-    return 2
-}
+        return 2
+    }
     created.close(io_value) catch |err| {
-    return 2
-}
+        return 2
+    }
     opened : mut std.file.File = dir.open(io_value, "ysa-windows-file.txt", std.file.open_read_only()) catch |err| {
-    return 3
-}
+        return 3
+    }
     std.io.transfers.read_exact(std.file.File, io_value, ^opened, input) catch |err| {
-    return 4
-}
+        return 4
+    }
     opened.close(io_value) catch |err| {
-    return 4
-}
+        return 4
+    }
     dir.remove_file(io_value, "ysa-windows-file.txt") catch |_| {
-    return 5
-}
+        return 5
+    }
     return input[0] + input[1] + input[2] - 60
 }
