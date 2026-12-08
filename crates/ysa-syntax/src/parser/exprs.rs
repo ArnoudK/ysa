@@ -143,9 +143,19 @@ impl Parser<'_> {
             _ => None,
         };
         if let Some(prefix) = prefix {
+            let address_of = self.at(&TokenKind::Caret);
             let span = self.current_span();
             self.bump();
             let expr = self.parse_unary_expr(allow_tag_value);
+            // `^place` spans the whole place, so diagnostics about the
+            // resulting pointer underline what it points at. The other
+            // prefixes keep the operator's span: traps and propagation
+            // report at the `-`, `not`, or `try` itself.
+            let span = if address_of {
+                Span::new(span.start, crate::syntax_expr_span(&expr).end)
+            } else {
+                span
+            };
             return prefix(Box::new(expr), span);
         }
 

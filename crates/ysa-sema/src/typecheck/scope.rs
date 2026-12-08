@@ -40,12 +40,15 @@ pub(crate) fn expr_place_is_mutable(
             expr_place_is_mutable(base, struct_table, env)
                 && lookup_field_decl(&base.ty, field, struct_table).is_some()
         }
-        ExprKind::SliceIndex(base, _) => {
-            matches!(
-                base.ty,
-                Type::Slice { .. } | Type::UnknownArray { .. } | Type::FixedArray { .. }
-            ) && expr_is_place(base)
-        }
+        // A view's elements are writable only through a `mut` view; a fixed
+        // array owns its elements, so they are as mutable as the array.
+        ExprKind::SliceIndex(base, _) => match &base.ty {
+            Type::Slice { mutable, .. } | Type::UnknownArray { mutable, .. } => *mutable,
+            Type::FixedArray { .. } => {
+                expr_is_place(base) && expr_place_is_mutable(base, struct_table, env)
+            }
+            _ => false,
+        },
         _ => false,
     }
 }

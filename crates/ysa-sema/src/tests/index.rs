@@ -593,7 +593,7 @@ fn readonly_fixed_array_bindings_reject_index_assignment() {
 #[test]
 fn can_take_address_of_slice_index_places() {
     let source = r"
-            main :: proc(items: []i32) ^mut i32 {
+            main :: proc(items: []mut i32) ^mut i32 {
                 return ^items[0]
             }
         ";
@@ -623,6 +623,45 @@ fn can_take_address_of_slice_index_places() {
         ExprKind::AddressOf(ref inner) if matches!(inner.kind, ExprKind::SliceIndex(_, _))
     ));
     assert!(matches!(value.ty, Type::Pointer { mutable: true, .. }));
+}
+
+#[test]
+fn element_addresses_are_only_as_writable_as_their_view_or_array() {
+    let source = r"
+            read_only :: proc(items: []i32) ^mut i32 {
+                return ^items[0]
+            }
+            frozen :: proc() i32 {
+                values : [2]i32 : [1, 2]
+                pointer :: ^values[0]
+                pointer^ = 40
+                return values[0]
+            }
+        ";
+    let analyzed = analyze(&parse(source).module);
+    let found: Vec<_> = analyzed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let text = diagnostic
+                .span
+                .map_or("", |span| &source[span.start..span.end]);
+            (diagnostic.message.as_str(), text)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "Return type mismatch. Expected `^mut i32`. Found `^i32` instead.",
+                "^items[0]"
+            ),
+            (
+                "cannot assign through `pointer` because the referenced view is read-only; use a `mut` pointer, slice, or unknown-length array view",
+                "pointer^"
+            ),
+        ]
+    );
 }
 #[test]
 fn readonly_slice_views_reject_index_assignment() {
