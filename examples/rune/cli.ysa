@@ -15,7 +15,6 @@ rune :: @import("./rune.ysa")
 tasks :: @import("./tasks.ysa")
 
 Buffer :: std.buffer.Buffer
-TaskProgram :: rune.Program(tasks.App)
 Allocator :: std.mem.Allocator
 text :: std.bytes.of_string
 
@@ -145,7 +144,7 @@ open_window :: proc(alloc: Allocator, io: std.io.Io, stderr: ^mut std.file.File)
     app :: tasks.create(alloc) catch |_| { return 3 }
     defer { tasks.destroy(app) }
     title :: text("Tasks")
-    match TaskProgram.run_window(title.ptr, title.len, tasks.WIDTH, tasks.HEIGHT, tasks.build_view, tasks.handle_event, app) == 0 {
+    match tasks.Program.run_window(title.ptr, title.len, tasks.WIDTH, tasks.HEIGHT, tasks.build_view, tasks.handle_event, app) == 0 {
         true => { return 0 }
         false => {
             write_out(io, stderr, text("cannot open a window\n"))
@@ -159,7 +158,7 @@ open_window :: proc(alloc: Allocator, io: std.io.Io, stderr: ^mut std.file.File)
 render_scene :: proc(alloc: Allocator, scene: Scene, log: ^mut Buffer) SceneError!Frame {
     app :: tasks.create(alloc) catch |_| { return SceneError.out_of_memory }
     defer { tasks.destroy(app) }
-    session :: TaskProgram.open_session(tasks.WIDTH, tasks.HEIGHT, SCALE, tasks.build_view, tasks.handle_event, app)
+    session :: tasks.Program.open_session(tasks.WIDTH, tasks.HEIGHT, SCALE, tasks.build_view, tasks.handle_event, app)
     match session == @null(^mut rune.Session) {
         true => { return SceneError.no_gpu }
         false => {}

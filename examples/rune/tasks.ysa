@@ -12,9 +12,9 @@ bytes :: std.bytes.of_string
 pub WIDTH : f32 : 520.0
 pub HEIGHT : f32 : 400.0
 
-; What a control fired. The bridge passes actions as integers; `code` and
-; `action_from_code` are the only places that number them.
-Action :: tag {
+; What a control fired. Rune stores each action as its integer and hands it
+; back to `handle_event` unchanged.
+Action :: tag(u32) {
     edit_draft,
     add,
     toggle,
@@ -22,31 +22,6 @@ Action :: tag {
     filter,
     dark_mode,
     clear_done,
-}
-
-code :: proc(action: Action) u32 {
-    match action {
-        .edit_draft => { return 1 }
-        .add => { return 2 }
-        .toggle => { return 3 }
-        .remove => { return 4 }
-        .filter => { return 5 }
-        .dark_mode => { return 6 }
-        .clear_done => { return 7 }
-    }
-}
-
-action_from_code :: proc(value: u32) ?Action {
-    match value {
-        1 => { return Some(Action.edit_draft) }
-        2 => { return Some(Action.add) }
-        3 => { return Some(Action.toggle) }
-        4 => { return Some(Action.remove) }
-        5 => { return Some(Action.filter) }
-        6 => { return Some(Action.dark_mode) }
-        7 => { return Some(Action.clear_done) }
-        _ => { return None }
-    }
 }
 
 Filter :: tag {
@@ -133,6 +108,10 @@ pub App :: struct {
     }
 }
 
+; Rune's entry points for the task list, and the controls that fire its
+; actions.
+pub Program :: rune.Program(App, Action)
+
 ; Allocates the starting task list. Rune keeps a pointer to it while a window
 ; or session runs, so it does not live on the stack; free it with `destroy`.
 pub create :: proc(alloc: Allocator) std.mem.Error!^mut App {
@@ -173,15 +152,10 @@ pub build_view :: proc(ui: ^mut rune.Ui, app: ^App) void {
     view(ui, app)
 }
 
-pub handle_event :: proc(app: ^mut App, action: u32, item: u32, payload: [*]u8, payload_len: u64) void {
-    match action_from_code(action) {
-        Some(known) => {
-            update(app, known, item, @sliceFromPtr(payload, payload_len)) catch |_| {
-                @assert(false, "out of memory while handling a task list event")
-                give
-            }
-        }
-        None => { @assert(false, "Rune reported an action the task list never registered") }
+pub handle_event :: proc(app: ^mut App, action: Action, item: u32, payload: [*]u8, payload_len: u64) void {
+    update(app, action, item, @sliceFromPtr(payload, payload_len)) catch |_| {
+        @assert(false, "out of memory while handling a task list event")
+        give
     }
 }
 
@@ -301,7 +275,7 @@ view :: proc(ui: ^mut rune.Ui, app: ^App) void {
     rune.row(ui, bytes("header"), 12.0)
     rune.text(ui, bytes("Tasks"), rune.TextStyle.title)
     rune.spacer(ui)
-    rune.toggle(ui, bytes("dark"), bytes("Dark mode"), app^.dark, code(Action.dark_mode), 0)
+    Program.toggle(ui, bytes("dark"), bytes("Dark mode"), app^.dark, Action.dark_mode, 0)
     rune.end(ui)
 
     rune.row(ui, bytes("summary"), 8.0)
@@ -335,11 +309,11 @@ view :: proc(ui: ^mut rune.Ui, app: ^App) void {
     rune.progress(ui, fraction, scratch.buffer.bytes())
 
     rune.row(ui, bytes("new"), 8.0)
-    rune.input(ui, bytes("draft"), app^.draft.bytes(), bytes("What needs doing?"), code(Action.edit_draft), code(Action.add))
-    rune.button(ui, bytes("add"), bytes("Add"), rune.ButtonVariant.primary, code(Action.add), 0)
+    Program.input(ui, bytes("draft"), app^.draft.bytes(), bytes("What needs doing?"), Action.edit_draft, Action.add)
+    Program.button(ui, bytes("add"), bytes("Add"), rune.ButtonVariant.primary, Action.add, 0)
     rune.end(ui)
 
-    rune.segmented(ui, bytes("filter"), filter_index(app^.filter), code(Action.filter))
+    Program.segmented(ui, bytes("filter"), filter_index(app^.filter), Action.filter)
     names :: FILTER_NAMES
     for names[0..3] |name| {
         rune.segment(ui, bytes(name))
@@ -357,7 +331,7 @@ view :: proc(ui: ^mut rune.Ui, app: ^App) void {
                 scratch.start(bytes("task"))
                 scratch.add_count(@intCast(u64, task.id))
                 rune.row(ui, scratch.buffer.bytes(), 10.0)
-                rune.checkbox(ui, bytes("done"), task.title.bytes(), false, task.done, code(Action.toggle), task.id)
+                Program.checkbox(ui, bytes("done"), task.title.bytes(), false, task.done, Action.toggle, task.id)
                 rune.column(ui, bytes(""), 0.0)
                 rune.grow(ui)
                 match task.done {
@@ -365,7 +339,7 @@ view :: proc(ui: ^mut rune.Ui, app: ^App) void {
                     false => { rune.text(ui, task.title.bytes(), rune.TextStyle.body) }
                 }
                 rune.end(ui)
-                rune.button(ui, bytes("remove"), bytes("Remove"), rune.ButtonVariant.ghost, code(Action.remove), task.id)
+                Program.button(ui, bytes("remove"), bytes("Remove"), rune.ButtonVariant.ghost, Action.remove, task.id)
                 rune.end(ui)
             }
             false => {}
@@ -379,7 +353,7 @@ view :: proc(ui: ^mut rune.Ui, app: ^App) void {
 
     rune.row(ui, bytes("footer"), 8.0)
     rune.spacer(ui)
-    rune.button(ui, bytes("clear"), bytes("Clear done"), rune.ButtonVariant.neutral, code(Action.clear_done), 0)
+    Program.button(ui, bytes("clear"), bytes("Clear done"), rune.ButtonVariant.neutral, Action.clear_done, 0)
     rune.end(ui)
 
     rune.end(ui)

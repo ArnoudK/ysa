@@ -135,6 +135,14 @@ Done items are listed here and removed from the sections below; git history has 
 - Builtin completions come from `BuiltinKind::SOURCE` instead of a hand-kept list.
 - `examples/gui/png.ysa` decodes PNGs as well; `examples/raylib` type-checks again.
 - `examples/rune`: a task list drawn by Rune through a Rust C-ABI bridge, with headless snapshot checks (`cargo run -p xtask -- rune-example`).
+- C ABI:
+  - native code calls a YSA callback through a generated C-ABI entry point. Before, a by-value struct reached the callback in the YSA ABI and arrived scrambled;
+  - `tag(u32)` (or `u8`, `u16`, `u64`) gives a payloadless tag a stable integer form that crosses the C ABI. Each one that arrives by value, from an extern's result or in a callback's arguments, is checked against its variants. `examples/rune` passes styles, keys and its own `Action` tag this way instead of hand-numbered `u32` codes.
+- Comptime:
+  - constants of a generated struct resolve names in the factory's module, and their errors point into that file;
+  - a generated struct's members can call its private members wherever the struct is instantiated.
+- Layout: an array field of an aggregate declared in the same module (`pairs: [3]Pair`) is laid out instead of rejected.
+- The e2e harness renders each compile-error diagnostic against the file it points into.
 
 **Repo and tooling**
 - §8 Repo: core dumps untracked; e2e ELF/`.o` files, `.codex`, `ysa.lock` and `tools/split_model.py` removed; `.gitignore` extended.
@@ -176,8 +184,13 @@ Done items are listed here and removed from the sections below; git history has 
 - **[med]** `ysa check` and LSP diagnostics skip `test` blocks. A test body is only analyzed when that test is selected and rewritten into `main`, so a type error in a test appears only when the test runs.
 - **[med]** `orelse` has no block form, and `match` is not an expression. Taking an option's value with an early exit (`value orelse { return }`) has to nest the rest of the procedure inside a `match` arm, while `catch` has a block form. A block form that ends in `return` or `give value`, like `catch`, would close the gap.
 - **[low]** A match pattern cannot name a constant: a bare name binds and is a shadowing error. The workaround is a guard (`value if value == LIMIT`); the shadowing error could suggest it.
-- **[low]** A C callback argument must be a named procedure at the call site, so a bindings module cannot wrap an extern that takes callbacks in a procedure that takes them as parameters. `examples/rune` declares those two externs in `rune.Program(State)`, which types the state pointer without a wrapper.
+- **[low]** A C callback argument must be a named procedure at the call site, so a bindings module cannot wrap an extern that takes callbacks in a procedure that takes them as parameters. `examples/rune` declares those two externs in `rune.Program(State, Action)`, which types the state pointer and actions without a wrapper.
 - **[low]** The formatter has no line width: a long `@extern` declaration is joined onto one line.
+- **[high]** A procedure that nothing calls is never type-checked: `unused :: proc() i32 { return missing_name + true }` passes `ysa check` and `ysa build`.
+- **[med]** `ysa check` skips native C ABI validation, so an extern signature that `ysa build` rejects (an unrepresented tag, a union by value) checks clean, and the LSP shows no error.
+- **[med]** A represented tag that native code writes through a pointer is not checked; only values that arrive by value are. A `match` on such a value assumes a valid discriminant. Checking at the `match` of a represented tag, which could see any value, would close this.
+- **[low]** A C export's parameters must be scalars or pointers, so an export cannot take a represented tag or a struct by value, although callbacks can.
+- **[low]** Nothing checks that `Action` in `rune.Program(State, Action)` is a `tag(u32)`: there is no compile-time reflection to ask what kind of type a parameter is.
 
 Resolved since the previous status: cross-module comptime factory field access, the extra "type that cannot be lowered" error after a failed module member lookup, same-name types in mismatch messages, and the sanitizer claims.
 
