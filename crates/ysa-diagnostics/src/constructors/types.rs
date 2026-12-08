@@ -33,6 +33,13 @@ impl Diagnostic {
         )
     }
 
+    /// Creates a structured diagnostic for slicing a fixed array that is not
+    /// stored in a place.
+    #[must_use]
+    pub fn slice_of_temporary_array(span: Option<Span>) -> Self {
+        Self::from_kind(Severity::Error, DiagnosticKind::SliceOfTemporaryArray, span)
+    }
+
     /// Creates a structured diagnostic for a runtime read of a module
     /// constant whose value has no runtime form.
     #[must_use]

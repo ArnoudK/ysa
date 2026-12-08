@@ -239,3 +239,57 @@ fn allows_returning_a_pointer_minted_by_inline_assembly() {
         analyzed.diagnostics
     );
 }
+
+#[test]
+fn views_of_frame_storage_cannot_be_returned() {
+    let source = r"
+            Holder :: struct { items: [4]i32 }
+            local_slice :: proc() []i32 {
+                local : [2]i32 : [1, 2]
+                return local[0..2]
+            }
+            by_value :: proc(items: [4]i32) []i32 {
+                view :: items[1..3]
+                return view
+            }
+            long_hand :: proc() []i32 {
+                local : mut [2]i32 = [1, 2]
+                return @sliceFromPtr(@ptrCast([*]i32, ^local[0]), 2)
+            }
+            through_pointer :: proc(holder: ^mut Holder) []mut i32 {
+                return holder^.items[0..2]
+            }
+            temporary :: proc() i32 {
+                view :: make()[0..1]
+                return view[0]
+            }
+            make :: proc() [2]i32 {
+                return [1, 2]
+            }
+        ";
+    let analyzed = analyze(&parse(source).module);
+    let found: Vec<_> = analyzed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let text = diagnostic
+                .span
+                .map_or("", |span| &source[span.start..span.end]);
+            (diagnostic.message.as_str(), text)
+        })
+        .collect();
+    let escape =
+        "cannot return a view of storage in the current frame; it ends when the procedure returns";
+    assert_eq!(
+        found,
+        [
+            (
+                "only a fixed array stored in a binding, field, or element can be sliced; bind this value to a name first",
+                "make()"
+            ),
+            (escape, "local[0..2]"),
+            (escape, "view"),
+            (escape, "@sliceFromPtr(@ptrCast([*]i32, ^local[0]), 2)"),
+        ]
+    );
+}

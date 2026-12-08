@@ -420,6 +420,8 @@ pub enum DiagnosticKind {
     ComptimeEqualityTypeMismatch,
     /// Reports anonymous struct nested item unsupported.
     AnonymousStructNestedItemUnsupported,
+    /// Reports a range slice of a fixed array that has no storage of its own.
+    SliceOfTemporaryArray,
     /// Reports a runtime read of a module constant whose value has no runtime form.
     ConstantNotReadableAtRuntime {
         /// Name of the constant.
@@ -954,8 +956,6 @@ pub enum DiagnosticKind {
     InvalidReferenceLifetime {
         /// Precise lifetime rule that was violated.
         reason: String,
-        /// Source span where the reference origin was created.
-        origin: Span,
     },
     /// Reports incompatible simultaneously-live reference access.
     BorrowConflict {

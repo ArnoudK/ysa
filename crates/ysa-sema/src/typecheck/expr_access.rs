@@ -526,6 +526,117 @@ impl Analyzer {
         }
     }
 
+    /// Views a fixed array stored in a place as a slice of all its elements,
+    /// built as `@sliceFromPtr(@ptrCast([*]T, ^array[0]), N)`. The view is
+    /// writable when the array is a mutable place, and it borrows the array
+    /// like any other address of its storage.
+    fn fixed_array_view(
+        &mut self,
+        array: Expr,
+        element: &Arc<Type>,
+        len: u64,
+        ctx: &ExprAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> Option<Expr> {
+        let span = array.span;
+        if !expr_is_place(&array) {
+            self.diagnostics
+                .push(Diagnostic::slice_of_temporary_array(Some(span)));
+            return None;
+        }
+        let mutable = expr_place_is_mutable(&array, ctx.struct_table, env);
+        let many = Type::UnknownArray {
+            element: Arc::clone(element),
+            zero_terminated: false,
+            mutable,
+        };
+        let pointer = if len == 0 {
+            let target = self.synthetic_type_expr(many.clone(), span);
+            self.builtin_call(syntax::BuiltinKind::Null, span, vec![target], many.clone())
+        } else {
+            let first = Expr {
+                expr_id: self.alloc_expr_id(),
+                span,
+                kind: ExprKind::SliceIndex(Box::new(array), Box::new(self.u64_expr(0, span))),
+                ty: element.as_ref().clone(),
+                const_value: None,
+                resolved_to: None,
+            };
+            let address = Expr {
+                expr_id: self.alloc_expr_id(),
+                span,
+                kind: ExprKind::AddressOf(Box::new(first)),
+                ty: Type::Pointer {
+                    pointee: Arc::clone(element),
+                    mutable,
+                },
+                const_value: None,
+                resolved_to: None,
+            };
+            let target = self.synthetic_type_expr(many.clone(), span);
+            self.builtin_call(
+                syntax::BuiltinKind::PtrCast,
+                span,
+                vec![target, address],
+                many.clone(),
+            )
+        };
+        let count = self.u64_expr(len, span);
+        Some(self.builtin_call(
+            syntax::BuiltinKind::SliceFromPtr,
+            span,
+            vec![pointer, count],
+            Type::Slice {
+                element: Arc::clone(element),
+                zero_terminated: false,
+                mutable,
+            },
+        ))
+    }
+
+    fn builtin_call(
+        &mut self,
+        kind: syntax::BuiltinKind,
+        span: Span,
+        args: Vec<Expr>,
+        ty: Type,
+    ) -> Expr {
+        let callee = super::expr::builtin_callee(
+            self.alloc_expr_id(),
+            &syntax::BuiltinExprSyntax {
+                name: kind.name().to_string(),
+                kind,
+                span,
+            },
+        );
+        Expr {
+            expr_id: self.alloc_expr_id(),
+            span,
+            kind: ExprKind::Call(Box::new(callee), args),
+            ty,
+            const_value: None,
+            resolved_to: None,
+        }
+    }
+
+    fn synthetic_type_expr(&mut self, ty: Type, span: Span) -> Expr {
+        Self::type_expr(self.alloc_expr_id(), ty, span)
+    }
+
+    fn u64_expr(&mut self, value: u64, span: Span) -> Expr {
+        let value = i64::try_from(value).unwrap_or_else(|_| {
+            panic!("fixed array length {value} exceeds the integer literal range")
+        });
+        Expr {
+            expr_id: self.alloc_expr_id(),
+            span,
+            kind: ExprKind::Int(value),
+            ty: Type::U64,
+            const_value: Some(Value::Int(value)),
+            resolved_to: None,
+        }
+    }
+
     pub(super) fn analyze_slice_range_expr(
         &mut self,
         expr_id: super::ExprId,
@@ -537,6 +648,16 @@ impl Analyzer {
     ) -> Expr {
         let (start, end) = bounds;
         let base = self.analyze_expr(base, ctx, env);
+        let base = match &base.ty {
+            Type::FixedArray { element, len } => {
+                let (element, len) = (Arc::clone(element), *len);
+                match self.fixed_array_view(base, &element, len, ctx, env) {
+                    Some(view) => view,
+                    None => return unknown_expr(expr_id, *span),
+                }
+            }
+            _ => base,
+        };
         let start = self.analyze_expr(start, ctx, env);
         if !integer_argument_valid(&start) {
             self.diagnostics.push(Diagnostic::invalid_slice_range_bound(

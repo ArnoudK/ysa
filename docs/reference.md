@@ -435,6 +435,13 @@ Slices contain a pointer and length. Unknown-length array views contain a
 pointer without a runtime length. Bounds checks are required when a length is
 available.
 
+`items[start..end]` is a view of the elements from `start` up to, but not
+including, `end`. On a slice or unknown-length view it keeps the view's
+mutability. On a fixed array it views the array in place, so the array must be
+stored in a binding, field, or element; slicing a temporary array is a located
+error. The view is writable only when the array place is writable. A view of
+storage in the current frame cannot be returned.
+
 Array indices, slice bounds, and allocation lengths accept integer types, including `usize` and `isize`.
 An inferred type follows the same rules as an explicit type.
 Fixed-array and slice indexing checks the bounds before a read, write, or address operation, including in release builds.

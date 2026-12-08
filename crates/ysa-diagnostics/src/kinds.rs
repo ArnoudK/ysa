@@ -264,7 +264,8 @@ impl DiagnosticKind {
             } => {
                 format!("unsupported C layout for field `{field_name}` in struct `{struct_name}`")
             }
-            Self::UnsupportedNativeCExternSignature { reason } => reason.clone(),
+            Self::UnsupportedNativeCExternSignature { reason }
+            | Self::InvalidReferenceLifetime { reason } => reason.clone(),
             Self::NativeBuildJsModuleUnsupported { module } => {
                 format!(
                     "native builds do not support JavaScript module link requirements; `{module}` requires a JavaScript module dependency"
@@ -361,6 +362,7 @@ impl DiagnosticKind {
                 "generated anonymous structs currently only support nested `proc` and `const` items".to_string()
             }
             Self::NotCallable { actual } => format!("cannot call a value of type `{actual}`"),
+            Self::SliceOfTemporaryArray => "only a fixed array stored in a binding, field, or element can be sliced; bind this value to a name first".to_string(),
             Self::ConstantNotReadableAtRuntime { name, actual } => format!(
                 "module constant `{name}` of type `{actual}` cannot be read at runtime; only numbers, booleans, strings, and arrays, structs, tags, or options of them can"
             ),
@@ -759,10 +761,6 @@ impl DiagnosticKind {
                 expected,
                 actual,
                 format!("`give` expects `{expected}`. Found `{actual}` instead."),
-            ),
-            Self::InvalidReferenceLifetime { reason, origin } => format!(
-                "{reason}; reference originates at byte range {}..{}",
-                origin.start, origin.end
             ),
             Self::BorrowConflict {
                 reason,

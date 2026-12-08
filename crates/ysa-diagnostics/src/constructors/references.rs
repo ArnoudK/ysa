@@ -6,16 +6,11 @@ impl Diagnostic {
     /// Creates a structured diagnostic for a reference lifetime violation.
     #[must_use]
     /// Creates a structured diagnostic for a reference lifetime violation.
-    pub fn invalid_reference_lifetime(
-        reason: impl Into<String>,
-        origin: Span,
-        span: Option<Span>,
-    ) -> Self {
+    pub fn invalid_reference_lifetime(reason: impl Into<String>, span: Option<Span>) -> Self {
         Self::from_kind(
             Severity::Error,
             DiagnosticKind::InvalidReferenceLifetime {
                 reason: reason.into(),
-                origin,
             },
             span,
         )

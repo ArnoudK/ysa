@@ -27,7 +27,6 @@ pub(super) fn evaluate_gc_spawn(
     {
         diagnostics.push(Diagnostic::invalid_reference_lifetime(
             "cannot transfer an address into the current frame to a thread",
-            args[2].span,
             Some(args[2].span),
         ));
         valid = false;
