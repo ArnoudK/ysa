@@ -66,14 +66,15 @@ impl Analyzer {
                 ),
                 syntax_expr_span(expr),
             ),
-            syntax::ExprSyntax::Builtin(name) => Expr {
-                expr_id,
-                span: name.span,
-                kind: ExprKind::Builtin(name.kind.clone()),
-                ty: Type::Unknown,
-                const_value: Some(Value::Builtin(name.kind.clone())),
-                resolved_to: None,
-            },
+            syntax::ExprSyntax::Builtin(builtin) => {
+                self.diagnostics
+                    .push(ysa_diagnostics::Diagnostic::invalid_builtin_use(
+                        builtin.kind.name(),
+                        "must be called with its arguments in parentheses",
+                        Some(builtin.span),
+                    ));
+                builtin_callee(expr_id, builtin)
+            }
             syntax::ExprSyntax::AddressOf(inner, span) => {
                 self.analyze_address_of_expr(expr_id, inner, span, ctx, env)
             }
@@ -162,6 +163,19 @@ pub(super) fn unknown_expr(expr_id: super::ExprId, span: super::Span) -> Expr {
         kind: ExprKind::OptionNone,
         ty: Type::Unknown,
         const_value: None,
+        resolved_to: None,
+    }
+}
+
+/// Builds the callee of a builtin call. The builtin itself has no type; the
+/// call's type comes from evaluating the builtin with its arguments.
+pub(super) fn builtin_callee(expr_id: super::ExprId, builtin: &syntax::BuiltinExprSyntax) -> Expr {
+    Expr {
+        expr_id,
+        span: builtin.span,
+        kind: ExprKind::Builtin(builtin.kind.clone()),
+        ty: Type::Unknown,
+        const_value: Some(Value::Builtin(builtin.kind.clone())),
         resolved_to: None,
     }
 }

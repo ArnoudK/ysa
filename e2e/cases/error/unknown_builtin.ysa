@@ -1,0 +1,4 @@
+main :: proc() i32 {
+    @panic("boom")
+    return 0
+}

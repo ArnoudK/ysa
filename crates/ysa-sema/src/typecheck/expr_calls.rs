@@ -34,7 +34,12 @@ impl Analyzer {
                 return expr;
             }
         }
-        let callee = self.analyze_expr(callee_syntax, ctx, env);
+        let callee = match callee_syntax {
+            syntax::ExprSyntax::Builtin(builtin) => {
+                super::expr::builtin_callee(self.alloc_expr_id(), builtin)
+            }
+            _ => self.analyze_expr(callee_syntax, ctx, env),
+        };
         let called_proc = find_called_proc_head(
             &callee,
             ctx.heads,
@@ -223,6 +228,15 @@ impl Analyzer {
                     const_value,
                     resolved_to,
                 };
+            }
+            // A builtin callee reported its own errors, and an unknown callee
+            // type means an error was already reported for the callee.
+            if !matches!(callee.kind, ExprKind::Builtin(_)) && callee.ty != Type::Unknown {
+                self.diagnostics
+                    .push(ysa_diagnostics::Diagnostic::not_callable(
+                        callee.ty.display(),
+                        Some(callee.span),
+                    ));
             }
         }
         Expr {

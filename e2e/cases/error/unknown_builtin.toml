@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "/e2e/cases/error/unknown_builtin.ysa:2:5: error: unknown builtin `@panic`; stop with a message using `@assert(false, \"message\")`",
+]

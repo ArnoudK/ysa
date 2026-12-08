@@ -1,7 +1,7 @@
 //! Parser token-cursor helpers and recovery routines.
 
 use crate::lexer::TokenKind;
-use crate::{Checkpoint, ExprSyntax, Parser};
+use crate::{BuiltinKind, Checkpoint, ExprSyntax, Parser};
 use ysa_diagnostics::{Diagnostic, Span};
 
 impl Parser<'_> {
@@ -280,6 +280,16 @@ impl Parser<'_> {
         }
     }
 
+    /// Reports `@name`, which is not a builtin, with the closest builtin name
+    /// or the builtin to use instead.
+    pub(crate) fn report_unknown_builtin(&mut self, name: &str, span: Span) {
+        self.diagnostics.push(Diagnostic::unknown_builtin(
+            name,
+            unknown_builtin_hint(name),
+            Some(span),
+        ));
+    }
+
     pub(crate) fn error_here(&mut self, message: &str) {
         let span = self.tokens.get(self.index).map(|token| token.span);
         self.diagnostics
@@ -395,4 +405,42 @@ impl TokenKind {
     pub(crate) fn same_variant(&self, other: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }
+}
+
+/// Names a replacement for `@name`: `@assert` for the stop-with-a-message
+/// builtins of other languages, else the source builtin within two edits.
+fn unknown_builtin_hint(name: &str) -> Option<String> {
+    if matches!(name, "panic" | "unreachable" | "abort" | "trap") {
+        return Some("stop with a message using `@assert(false, \"message\")`".to_string());
+    }
+    let lowered = name.to_ascii_lowercase();
+    BuiltinKind::SOURCE
+        .iter()
+        .map(|kind| {
+            (
+                edit_distance(&lowered, &kind.name().to_ascii_lowercase()),
+                kind.name(),
+            )
+        })
+        .filter(|(distance, _)| *distance <= 2)
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, candidate)| format!("did you mean `@{candidate}`?"))
+}
+
+/// Levenshtein distance between two short ASCII names.
+fn edit_distance(left: &str, right: &str) -> usize {
+    let right = right.as_bytes();
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    let mut current = vec![0; right.len() + 1];
+    for (row, left_byte) in left.bytes().enumerate() {
+        current[0] = row + 1;
+        for (column, right_byte) in right.iter().enumerate() {
+            let substitution = previous[column] + usize::from(left_byte != *right_byte);
+            current[column + 1] = substitution
+                .min(previous[column + 1] + 1)
+                .min(current[column] + 1);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[right.len()]
 }

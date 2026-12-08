@@ -73,13 +73,23 @@ pub(crate) fn evaluate_splat_builtin(
     (ty.clone(), None, None)
 }
 
-pub(crate) fn reject_global_asm(
+/// Reports a builtin called in an expression although it belongs elsewhere:
+/// a top-level directive, an `@asm` statement, or a type position.
+pub(crate) fn reject_builtin_in_expression(
+    kind: &BuiltinKind,
     callee_span: Span,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Type, Option<Value>, Option<Arc<ResolvedName>>) {
+    let message = match kind {
+        BuiltinKind::GlobalAsm | BuiltinKind::Export | BuiltinKind::Link => {
+            "is only valid as a top-level directive"
+        }
+        BuiltinKind::Asm => "is only valid as a statement",
+        _ => "is only valid where a type is expected",
+    };
     diagnostics.push(Diagnostic::invalid_builtin_use(
-        "@globalAsm",
-        "is only valid as a top-level directive",
+        kind.name(),
+        message,
         Some(callee_span),
     ));
     (Type::Unknown, None, None)

@@ -1247,34 +1247,6 @@ fn rejects_single_argument_link_system_library_directive() {
     }
 }
 #[test]
-fn rejects_invalid_link_system_library_directive() {
-    let temp_dir = unique_temp_dir("ysa-driver-link-directive-invalid-test").required();
-    let source_path = temp_dir.join("main.ysa");
-    fs::create_dir_all(&temp_dir).required();
-    fs::write(
-        &source_path,
-        r#"
-            @linkSystemLibrary(.linux, "m")
-
-            main :: proc() i32 {
-                return 0
-            }
-        "#,
-    )
-    .required();
-
-    match build_native_executable(
-        source_path.to_str().required(),
-        &NativeBuildOptions::default(),
-    ) {
-        Err(NativeBuildError::Diagnostics(diagnostics)) => {
-            let rendered = format!("{diagnostics:?}");
-            assert!(rendered.contains("`@linkSystemLibrary` is not valid YSA"));
-        }
-        other => panic!("expected directive removal diagnostic, got {other:?}"),
-    }
-}
-#[test]
 fn skips_inactive_target_conditioned_link_requirements() {
     let temp_dir = unique_temp_dir("ysa-driver-link-directive-condition-test").required();
     let source_path = temp_dir.join("main.ysa");

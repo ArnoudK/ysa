@@ -388,8 +388,6 @@ pub enum DiagnosticKind {
     },
     /// Reports comptime match no arm.
     ComptimeMatchNoArm,
-    /// Reports legacy link system library builtin.
-    LegacyLinkSystemLibraryBuiltin,
     /// Reports link expects comptime expression.
     LinkExpectsComptimeExpression,
     /// Reports link result type mismatch.
@@ -422,6 +420,18 @@ pub enum DiagnosticKind {
     ComptimeEqualityTypeMismatch,
     /// Reports anonymous struct nested item unsupported.
     AnonymousStructNestedItemUnsupported,
+    /// Reports a call whose callee is a value that cannot be called.
+    NotCallable {
+        /// Display form of the callee's type.
+        actual: String,
+    },
+    /// Reports a `@name` that is not a builtin.
+    UnknownBuiltin {
+        /// Name written after `@`.
+        name: String,
+        /// How to fix the name, when one is known.
+        hint: Option<String>,
+    },
     /// Reports unknown builtin type constructor.
     UnknownBuiltinTypeConstructor {
         /// name information used to render this diagnostic.

@@ -130,11 +130,9 @@ impl Parser<'_> {
                 return self.invalid_type_at_current();
             };
             let kind = BuiltinKind::from_name(&name);
-            let builtin = BuiltinExprSyntax {
-                name,
-                kind,
-                span: builtin_span,
-            };
+            if kind.is_none() {
+                self.report_unknown_builtin(&name, builtin_span);
+            }
             let start = builtin_span.start;
             self.expect(
                 TokenKind::LParen,
@@ -143,9 +141,9 @@ impl Parser<'_> {
             let mut args = Vec::new();
             self.skip_newlines();
             while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-                if (builtin.kind.argument_is_type(args.len())
-                    || builtin.kind == BuiltinKind::Protocol)
-                    && self.at_type_start()
+                if kind.as_ref().is_some_and(|kind| {
+                    kind.argument_is_type(args.len()) || *kind == BuiltinKind::Protocol
+                }) && self.at_type_start()
                 {
                     args.push(ExprSyntax::Type(self.parse_type()));
                 } else {
@@ -163,10 +161,18 @@ impl Parser<'_> {
                 TokenKind::RParen,
                 "expected `)` after builtin type arguments",
             );
+            let span = Span::new(start, end);
+            let Some(kind) = kind else {
+                return TypeSyntax::Invalid { span };
+            };
             TypeSyntax::BuiltinCall {
-                builtin,
+                builtin: BuiltinExprSyntax {
+                    name,
+                    kind,
+                    span: builtin_span,
+                },
                 args,
-                span: Span::new(start, end),
+                span,
             }
         } else {
             let Some((name, span)) = self.expect_ident_with_span("expected type name") else {

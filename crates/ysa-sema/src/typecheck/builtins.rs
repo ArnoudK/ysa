@@ -18,6 +18,10 @@ pub(crate) use misc::*;
 use syntax::BuiltinKind;
 pub(crate) use volatile::*;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one dispatch arm per builtin keeps every builtin visibly handled"
+)]
 pub(crate) fn evaluate_builtin_call(
     callee: &Expr,
     args: &[Expr],
@@ -102,7 +106,21 @@ pub(crate) fn evaluate_builtin_call(
         ExprKind::Builtin(BuiltinKind::Import) => {
             evaluate_import_builtin(callee.span, args, ctx, diagnostics)
         }
-        ExprKind::Builtin(BuiltinKind::GlobalAsm) => reject_global_asm(callee.span, diagnostics),
+        ExprKind::Builtin(
+            kind @ (BuiltinKind::GlobalAsm
+            | BuiltinKind::Export
+            | BuiltinKind::Link
+            | BuiltinKind::Asm
+            | BuiltinKind::Atomic
+            | BuiltinKind::Conforms),
+        ) => reject_builtin_in_expression(kind, callee.span, diagnostics),
+        ExprKind::Builtin(BuiltinKind::InternalTypeExpr | BuiltinKind::InternalTypeArg) => {
+            diagnostics.push(Diagnostic::not_callable("type", Some(callee.span)));
+            (Type::Unknown, None, None)
+        }
+        ExprKind::Builtin(BuiltinKind::Protocol) => {
+            unreachable!("protocol objects are built before builtin calls are evaluated")
+        }
         ExprKind::Builtin(
             kind @ (BuiltinKind::AtomicInit
             | BuiltinKind::AtomicLoad
@@ -118,6 +136,7 @@ pub(crate) fn evaluate_builtin_call(
         ExprKind::Builtin(kind @ (BuiltinKind::VolatileLoad | BuiltinKind::VolatileStore)) => {
             evaluate_volatile_builtin(kind, callee.span, args, diagnostics)
         }
+        // The callee is not a builtin; the caller resolves it as a proc call.
         _ => (Type::Unknown, None, None),
     }
 }

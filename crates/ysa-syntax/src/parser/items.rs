@@ -6,8 +6,8 @@ use crate::ast::{
     StructSyntax, TagSyntax, TestSyntax, UnionSyntax,
 };
 use crate::lexer::TokenKind;
-use crate::{Parser, with_visibility};
-use ysa_diagnostics::Span;
+use crate::{ExprSyntax, Parser, with_visibility};
+use ysa_diagnostics::{Diagnostic, Span};
 
 impl Parser<'_> {
     pub(crate) fn parse_item(&mut self) -> Option<ItemSyntax> {
@@ -40,6 +40,17 @@ impl Parser<'_> {
                 return None;
             }
             let expr = self.parse_expr();
+            let directive = matches!(
+                &expr,
+                ExprSyntax::Call(callee, _, _)
+                    if matches!(callee.as_ref(), ExprSyntax::Builtin(builtin) if builtin.kind.is_directive())
+            );
+            if !directive && !matches!(expr, ExprSyntax::Invalid(_)) {
+                self.diagnostics.push(Diagnostic::parse_error(
+                    "only `@export`, `@globalAsm`, and `@link` calls can appear at the top level of a module",
+                    Some(crate::syntax_expr_span(&expr)),
+                ));
+            }
             return Some(ItemSyntax::Directive(DirectiveSyntax { expr }));
         }
         if self.at(&TokenKind::Comptime) {

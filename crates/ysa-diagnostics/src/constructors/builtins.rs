@@ -3,6 +3,35 @@
 use crate::{Diagnostic, DiagnosticKind, Severity, Span};
 
 impl Diagnostic {
+    /// Creates a structured diagnostic for calling a value that cannot be called.
+    #[must_use]
+    pub fn not_callable(actual: impl Into<String>, span: Option<Span>) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::NotCallable {
+                actual: actual.into(),
+            },
+            span,
+        )
+    }
+
+    /// Creates a structured diagnostic for a `@name` that is not a builtin.
+    #[must_use]
+    pub fn unknown_builtin(
+        name: impl Into<String>,
+        hint: Option<String>,
+        span: Option<Span>,
+    ) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::UnknownBuiltin {
+                name: name.into(),
+                hint,
+            },
+            span,
+        )
+    }
+
     /// Creates a structured diagnostic for builtin argument count mismatch.
     #[must_use]
     pub fn builtin_argument_count_mismatch(

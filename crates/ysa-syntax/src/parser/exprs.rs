@@ -187,7 +187,11 @@ impl Parser<'_> {
             }),
             TokenKind::Builtin => {
                 let name = self.current_builtin_name();
-                let kind = BuiltinKind::from_name(&name);
+                let Some(kind) = BuiltinKind::from_name(&name) else {
+                    self.report_unknown_builtin(&name, span);
+                    self.bump();
+                    return Some(self.invalid_expr(span));
+                };
                 ExprSyntax::Builtin(BuiltinExprSyntax { name, kind, span })
             }
             TokenKind::LBracket => return Some(self.parse_array_value()),

@@ -497,17 +497,6 @@ impl Diagnostic {
         Self::from_kind(Severity::Error, DiagnosticKind::ComptimeMatchNoArm, span)
     }
 
-    /// Creates a structured diagnostic for legacy link system library builtin.
-    #[must_use]
-    /// Creates a structured diagnostic for legacy link system library builtin.
-    pub fn legacy_link_system_library_builtin(span: Option<Span>) -> Self {
-        Self::from_kind(
-            Severity::Error,
-            DiagnosticKind::LegacyLinkSystemLibraryBuiltin,
-            span,
-        )
-    }
-
     /// Creates a structured diagnostic for link expects comptime expression.
     #[must_use]
     /// Creates a structured diagnostic for link expects comptime expression.

@@ -885,6 +885,8 @@ pub enum BuiltinKind {
     ObjectFile,
     /// Represents an exact native library file.
     LibraryFile,
+    /// Top-level directive that records link requirements.
+    Link,
     /// Represents link set syntax.
     LinkSet,
     /// Represents this syntax.
@@ -925,8 +927,6 @@ pub enum BuiltinKind {
     InternalTypeExpr,
     /// Represents internal type arg syntax.
     InternalTypeArg,
-    /// Represents unknown syntax.
-    Unknown(String),
 }
 
 impl BuiltinKind {
@@ -951,67 +951,77 @@ impl BuiltinKind {
         }
     }
 
-    /// Returns the from name representation for this syntax value.
+    /// Returns whether the builtin is a module-level directive: the only
+    /// builtin calls allowed at the top level of a module.
     #[must_use]
-    pub fn from_name(name: &str) -> Self {
-        match name {
-            "withGC" => Self::WithGc,
-            "createGC" => Self::CreateGc,
-            "gcSpawn" => Self::GcSpawn,
-            "gcJoin" => Self::GcJoin,
-            "null" => Self::Null,
-            "compileError" => Self::CompileError,
-            "assert" => Self::Assert,
-            "intCast" => Self::IntCast,
-            "truncate" => Self::Truncate,
-            "ptrCast" => Self::PtrCast,
-            "sliceFromPtr" => Self::SliceFromPtr,
-            "memCopy" => Self::MemCopy,
-            "memCopyN" => Self::MemCopyN,
-            "memSet" => Self::MemSet,
-            "splat" => Self::Splat,
-            "extern" => Self::Extern,
-            "callbackBorrowed" => Self::CallbackBorrowed,
-            "callbackRetained" => Self::CallbackRetained,
-            "export" => Self::Export,
-            "closure" => Self::Closure,
-            "sizeOf" => Self::SizeOf,
-            "typeTrace" => Self::TypeTrace,
-            "globalAsm" => Self::GlobalAsm,
-            "asm" => Self::Asm,
-            "alignOf" => Self::AlignOf,
-            "protocol" => Self::Protocol,
-            "systemLibrary" => Self::SystemLibrary,
-            "jsModule" => Self::JsModule,
-            "objectFile" => Self::ObjectFile,
-            "libraryFile" => Self::LibraryFile,
-            "linkSet" => Self::LinkSet,
-            "This" => Self::This,
-            "import" => Self::Import,
-            "conforms" => Self::Conforms,
-            "offsetOf" => Self::OffsetOf,
-            "atomic" => Self::Atomic,
-            "atomicInit" => Self::AtomicInit,
-            "atomicLoad" => Self::AtomicLoad,
-            "atomicStore" => Self::AtomicStore,
-            "volatileLoad" => Self::VolatileLoad,
-            "volatileStore" => Self::VolatileStore,
-            "atomicExchange" => Self::AtomicExchange,
-            "atomicCompareExchange" => Self::AtomicCompareExchange,
-            "atomicFetchAdd" => Self::AtomicFetchAdd,
-            "atomicFetchSub" => Self::AtomicFetchSub,
-            "atomicFetchAnd" => Self::AtomicFetchAnd,
-            "atomicFetchOr" => Self::AtomicFetchOr,
-            "atomicFetchXor" => Self::AtomicFetchXor,
-            "__type_expr" => Self::InternalTypeExpr,
-            "__type_arg" => Self::InternalTypeArg,
-            _ => Self::Unknown(name.to_string()),
-        }
+    pub fn is_directive(&self) -> bool {
+        matches!(self, Self::Export | Self::GlobalAsm | Self::Link)
+    }
+
+    /// Every builtin that source code may name. The `__type_*` kinds are
+    /// created by semantic analysis only.
+    pub const SOURCE: [Self; 49] = [
+        Self::WithGc,
+        Self::CreateGc,
+        Self::GcSpawn,
+        Self::GcJoin,
+        Self::Null,
+        Self::CompileError,
+        Self::Assert,
+        Self::IntCast,
+        Self::Truncate,
+        Self::PtrCast,
+        Self::SliceFromPtr,
+        Self::MemCopy,
+        Self::MemCopyN,
+        Self::MemSet,
+        Self::Splat,
+        Self::Extern,
+        Self::CallbackBorrowed,
+        Self::CallbackRetained,
+        Self::Export,
+        Self::Closure,
+        Self::SizeOf,
+        Self::TypeTrace,
+        Self::GlobalAsm,
+        Self::Asm,
+        Self::AlignOf,
+        Self::Protocol,
+        Self::SystemLibrary,
+        Self::JsModule,
+        Self::ObjectFile,
+        Self::LibraryFile,
+        Self::Link,
+        Self::LinkSet,
+        Self::This,
+        Self::Import,
+        Self::Conforms,
+        Self::OffsetOf,
+        Self::Atomic,
+        Self::AtomicInit,
+        Self::AtomicLoad,
+        Self::AtomicStore,
+        Self::VolatileLoad,
+        Self::VolatileStore,
+        Self::AtomicExchange,
+        Self::AtomicCompareExchange,
+        Self::AtomicFetchAdd,
+        Self::AtomicFetchSub,
+        Self::AtomicFetchAnd,
+        Self::AtomicFetchOr,
+        Self::AtomicFetchXor,
+    ];
+
+    /// Returns the builtin that source code names `@name`, or `None` for a
+    /// name that is not a builtin.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::SOURCE.into_iter().find(|kind| kind.name() == name)
     }
 
     /// Returns the name representation for this syntax value.
     #[must_use]
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &'static str {
         match self {
             Self::WithGc => "withGC",
             Self::CreateGc => "createGC",
@@ -1043,6 +1053,7 @@ impl BuiltinKind {
             Self::JsModule => "jsModule",
             Self::ObjectFile => "objectFile",
             Self::LibraryFile => "libraryFile",
+            Self::Link => "link",
             Self::LinkSet => "linkSet",
             Self::This => "This",
             Self::Import => "import",
@@ -1063,7 +1074,6 @@ impl BuiltinKind {
             Self::AtomicFetchXor => "atomicFetchXor",
             Self::InternalTypeExpr => "__type_expr",
             Self::InternalTypeArg => "__type_arg",
-            Self::Unknown(name) => name,
         }
     }
 }

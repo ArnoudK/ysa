@@ -337,10 +337,6 @@ impl DiagnosticKind {
             Self::ComptimeMatchNoArm => {
                 "comptime match did not match any arm".to_string()
             }
-            Self::LegacyLinkSystemLibraryBuiltin => {
-                "`@linkSystemLibrary` is not valid YSA; use `@link(@systemLibrary(\"name\"))`"
-                    .to_string()
-            }
             Self::LinkExpectsComptimeExpression => {
                 "@link expects a comptime expression that the VM can evaluate".to_string()
             }
@@ -364,6 +360,11 @@ impl DiagnosticKind {
             Self::AnonymousStructNestedItemUnsupported => {
                 "generated anonymous structs currently only support nested `proc` and `const` items".to_string()
             }
+            Self::NotCallable { actual } => format!("cannot call a value of type `{actual}`"),
+            Self::UnknownBuiltin { name, hint } => match hint {
+                Some(hint) => format!("unknown builtin `@{name}`; {hint}"),
+                None => format!("unknown builtin `@{name}`"),
+            },
             Self::UnknownBuiltinTypeConstructor { name } => {
                 format!("unknown builtin type constructor `@{name}`")
             }

@@ -1,6 +1,7 @@
 use super::{ItemSyntax, StructMemberSyntax, parse};
 
 mod audit;
+mod builtins;
 mod grouping;
 mod logical;
 mod params;
@@ -1359,7 +1360,7 @@ fn parses_cast_builtin_type_argument() {
 
 #[test]
 fn parses_top_level_builtin_directive_item() {
-    let source = r#"@linkSystemLibrary(.linux, "m")"#;
+    let source = r#"@link(@systemLibrary("m"))"#;
     let parsed = parse(source);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     assert!(matches!(

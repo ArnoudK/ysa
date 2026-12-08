@@ -299,7 +299,7 @@ pub fn collect_global_asm(module: &ModuleSyntax) -> (Vec<GlobalAsmLine>, Vec<Dia
         }
         if args.is_empty() || args.len() > 2 {
             diagnostics.push(Diagnostic::invalid_builtin_use(
-                "@globalAsm",
+                "globalAsm",
                 "expects an array of assembly-line strings plus an optional option array",
                 Some(builtin.span),
             ));
@@ -307,7 +307,7 @@ pub fn collect_global_asm(module: &ModuleSyntax) -> (Vec<GlobalAsmLine>, Vec<Dia
         }
         let ExprSyntax::ArrayValue(elements, _) = &args[0] else {
             diagnostics.push(Diagnostic::invalid_builtin_use(
-                "@globalAsm",
+                "globalAsm",
                 "expects an array of assembly-line strings",
                 Some(expr_span(&args[0])),
             ));
@@ -322,7 +322,7 @@ pub fn collect_global_asm(module: &ModuleSyntax) -> (Vec<GlobalAsmLine>, Vec<Dia
         for element in elements {
             let ExprSyntax::String(text, span) = element else {
                 diagnostics.push(Diagnostic::invalid_builtin_use(
-                    "@globalAsm",
+                    "globalAsm",
                     "assembly lines must be string literals",
                     Some(expr_span(element)),
                 ));
@@ -347,7 +347,7 @@ fn collect_global_asm_options(
     let expected = "an option array of `.non_recursive`";
     let ExprSyntax::ArrayValue(elements, _) = options else {
         diagnostics.push(Diagnostic::invalid_builtin_use(
-            "@globalAsm",
+            "globalAsm",
             expected,
             Some(expr_span(options)),
         ));
@@ -358,7 +358,7 @@ fn collect_global_asm_options(
             ExprSyntax::InferredMember(name) | ExprSyntax::Name(name) => name.name.as_str(),
             _ => {
                 diagnostics.push(Diagnostic::invalid_builtin_use(
-                    "@globalAsm",
+                    "globalAsm",
                     expected,
                     Some(expr_span(element)),
                 ));
@@ -367,7 +367,7 @@ fn collect_global_asm_options(
         };
         if name != "non_recursive" {
             diagnostics.push(Diagnostic::invalid_builtin_use(
-                "@globalAsm",
+                "globalAsm",
                 format!("unknown option `.{name}`; expected {expected}"),
                 Some(expr_span(element)),
             ));
@@ -375,7 +375,7 @@ fn collect_global_asm_options(
         }
         if contract.trusted() {
             diagnostics.push(Diagnostic::invalid_builtin_use(
-                "@globalAsm",
+                "globalAsm",
                 format!("duplicate `.{name}` option"),
                 Some(expr_span(element)),
             ));

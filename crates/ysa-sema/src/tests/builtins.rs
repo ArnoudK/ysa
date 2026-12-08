@@ -101,3 +101,48 @@ fn volatile_access_rejects_aggregates_and_readonly_writes() {
         );
     }
 }
+
+#[test]
+fn calling_a_value_or_misplacing_a_builtin_is_a_located_error() {
+    let source = r#"
+main :: proc() i32 {
+    count :: 3
+    a :: count()
+    b :: i32(5)
+    @export(.c, "x", main)
+    c :: @atomic(i32)
+    d :: @assert
+    return 0
+}
+"#;
+    let analyzed = analyze(&parse(source).module);
+    let found: Vec<_> = analyzed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let text = diagnostic
+                .span
+                .map_or("", |span| &source[span.start..span.end]);
+            (diagnostic.message.as_str(), text)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("cannot call a value of type `untyped int`", "count"),
+            ("cannot call a value of type `type`", "i32"),
+            (
+                "invalid use of `@export`: is only valid as a top-level directive",
+                "@export"
+            ),
+            (
+                "invalid use of `@atomic`: is only valid where a type is expected",
+                "@atomic"
+            ),
+            (
+                "invalid use of `@assert`: must be called with its arguments in parentheses",
+                "@assert"
+            ),
+        ]
+    );
+}

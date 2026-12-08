@@ -14,7 +14,7 @@ worker :: proc(raw: ^mut u8) ^mut u8 {
     io.sleep(std.io.Timeout.duration{std.io.Duration.{
         nanoseconds: 20000000,
     }}) catch |_| {
-        @panic("worker sleep failed")
+        @assert(false, "worker sleep failed")
         return raw
     }
     iteration : mut i32 = 0
@@ -26,15 +26,15 @@ worker :: proc(raw: ^mut u8) ^mut u8 {
     bytes :: @sliceFromPtr(@ptrCast([*]mut u8, ^bytes_array[0]), 1)
     bytes[0] = 7
     socket := net.socket(net.SocketKind.datagram{}) catch |_| {
-        @panic("worker socket failed")
+        @assert(false, "worker socket failed")
         return raw
     }
     _ = net.send_to(socket, state^.address, state^.port, bytes) catch |_| {
-        @panic("worker send failed")
+        @assert(false, "worker send failed")
         return raw
     }
     net.close(socket) catch |_| {
-        @panic("worker close failed")
+        @assert(false, "worker close failed")
         return raw
     }
     return raw

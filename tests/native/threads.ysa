@@ -25,7 +25,7 @@ worker :: proc(raw: ^mut u8) ^mut u8 {
     _ = gc.collect()
     match live[0] == 42 {
         false => {
-            @panic("worker lost its GC root")
+            @assert(false, "worker lost its GC root")
         }
         true => {}
     }

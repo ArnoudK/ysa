@@ -132,7 +132,7 @@ impl ComptimeVm<'_, '_> {
         if let Err(span) = collect_captures(condition, &mut captures) {
             self.diagnostics.push(
                 Diagnostic::invalid_builtin_use(
-                    "@assert",
+                    "assert",
                     "exceeds 64 captured expressions; split the condition",
                     Some(span),
                 )

@@ -17,14 +17,7 @@ impl ComptimeVm<'_, '_> {
         let syntax::ExprSyntax::Builtin(name) = callee.as_ref() else {
             return None;
         };
-        if name.name == "linkSystemLibrary" {
-            self.diagnostics
-                .push(Diagnostic::legacy_link_system_library_builtin(Some(
-                    name.span,
-                )));
-            return None;
-        }
-        if name.name != "link" {
+        if name.kind != syntax::BuiltinKind::Link {
             return None;
         }
         if args.len() != 1 {

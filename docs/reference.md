@@ -19,7 +19,7 @@ Declarations are name-first:
 constant :: 1
 variable := 1
 typed : i32 = 1
-Point :: struct { x : i32, y : i32 }
+Point :: struct { x: i32, y: i32 }
 main :: proc() i32 { return 0 }
 ```
 
@@ -27,6 +27,12 @@ main :: proc() i32 { return 0 }
 binding. `: T :` creates a typed non-reassignable binding, `: T =` creates a
 typed reassignable binding, and `: mut T =` additionally permits mutation of
 owned subobjects.
+
+Names that begin with `@` are builtins. The set is fixed: an unknown `@name` is
+a compile error that names the closest builtin, and a builtin is always called
+with parentheses. The top level of a module holds declarations, `test` bodies,
+and three directives: `@export`, `@globalAsm`, and `@link`. Any other builtin
+call at the top level is rejected.
 
 Every file is a module. Imports are explicit and use only `@import`:
 
