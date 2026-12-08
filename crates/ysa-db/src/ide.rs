@@ -234,6 +234,7 @@ impl LspWorkspace {
     pub fn located_full_diagnostics(&self, path: &str) -> Option<Vec<LocatedDiagnostic>> {
         let source_id = self.source_id_for_path(path)?;
         let mut diagnostics = self.db.full_diagnostics(source_id);
+        diagnostics.extend(self.db.test_diagnostics(source_id));
         if let Some(errors) = self.project_diagnostics.get(path) {
             diagnostics.extend(errors.iter().cloned());
         }

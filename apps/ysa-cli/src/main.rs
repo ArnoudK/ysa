@@ -67,8 +67,11 @@ fn command_check(args: Vec<String>) -> ExitCode {
         Ok(output) => output,
         Err(code) => return code,
     };
-    emit_compile_diagnostics(&output, &output.diagnostics);
-    exit_from_diagnostics(output.diagnostics.is_empty())
+    // `check` also analyzes the `test` blocks that a build leaves out.
+    let mut diagnostics = output.diagnostics.clone();
+    diagnostics.extend(output.test_diagnostics());
+    emit_compile_diagnostics(&output, &diagnostics);
+    exit_from_diagnostics(diagnostics.is_empty())
 }
 
 fn command_doc(args: Vec<String>) -> ExitCode {

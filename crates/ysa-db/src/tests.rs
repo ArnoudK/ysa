@@ -4,6 +4,7 @@ mod incremental;
 mod integers;
 mod nesting;
 mod source_limits;
+mod test_blocks;
 use std::{collections::HashSet, sync::Arc};
 
 trait RequiredOption<T> {

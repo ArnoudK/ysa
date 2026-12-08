@@ -1087,7 +1087,13 @@ impl Database {
 
     /// Performs the database `full_diagnostics` operation.
     pub fn full_diagnostics(&self, source_id: SourceId) -> Vec<Diagnostic> {
-        let source = self.lookup_source(source_id);
+        let mut diagnostics = self.unit_semantic_diagnostics(self.lookup_source(source_id));
+        diagnostics.extend(self.check_diagnostics(source_id));
+        dedup_diagnostics(diagnostics)
+    }
+
+    /// Every semantic diagnostic of one compilation unit and the modules it imports.
+    fn unit_semantic_diagnostics(&self, source: SourceProgram) -> Vec<Diagnostic> {
         let mut diagnostics = (*full_diagnostics_query(self, source)).clone();
         diagnostics.extend(
             assertion_checks::diagnostics_query(self, source)
@@ -1095,8 +1101,7 @@ impl Database {
                 .cloned(),
         );
         diagnostics.extend(self.native_abi_diagnostics(source));
-        diagnostics.extend(self.check_diagnostics(source_id));
-        dedup_diagnostics(diagnostics)
+        diagnostics
     }
 
     /// Performs the database `located_full_diagnostics` operation.

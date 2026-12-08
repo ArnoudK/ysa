@@ -46,6 +46,18 @@ impl CompileOutput {
     pub fn locate(&self, diagnostics: &[Diagnostic]) -> Vec<SourceDiagnostic> {
         locate_in_database(&self.db, self.source_id, diagnostics.to_vec())
     }
+
+    /// Diagnostics in the `test` blocks of the program's own modules, which a
+    /// build never analyzes; see [`Database::test_diagnostics`].
+    #[must_use]
+    pub fn test_diagnostics(&self) -> Vec<Diagnostic> {
+        self.source_ids
+            .iter()
+            .filter(|source_id| ysa_sema::is_program_module(&self.db.source(**source_id).path))
+            .flat_map(|source_id| self.db.test_diagnostics(*source_id))
+            .filter(|diagnostic| !self.diagnostics.contains(diagnostic))
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

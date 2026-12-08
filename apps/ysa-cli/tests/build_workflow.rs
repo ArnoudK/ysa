@@ -134,6 +134,19 @@ fn initialized_project_checks_and_runs() -> Result<(), Box<dyn Error>> {
             && errors.contains("main.ysa:4:"),
         "{errors}"
     );
+    // A build leaves test bodies out; `check` type-checks them.
+    fs::write(
+        project.join("src/main.ysa"),
+        "main :: proc() i32 { return 0 }\ntest \"typed\" {\n    flag : bool = 5\n    @assert(flag)\n}",
+    )?;
+    assert_success(&ysa(&project, &["build"])?);
+    let output = ysa(&project, &["check"])?;
+    let errors = String::from_utf8(output.stderr)?;
+    assert!(
+        !output.status.success()
+            && errors.contains("main.ysa:3:19: error: Binding `flag` expects `bool`"),
+        "{errors}"
+    );
     fs::remove_dir_all(directory)?;
     Ok(())
 }

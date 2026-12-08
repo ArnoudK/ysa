@@ -351,6 +351,11 @@ ysa test tests/parser.ysa
 A file outside any project still runs its own tests with the default build
 settings. The standard library's tests in `std/tests` run this way.
 
+A running test is the program's entry, so a file's own `main` is left out
+while one of its tests runs. `ysa build` and `ysa run` never analyze test
+bodies; `ysa check` and the editor check every test in the program's own
+modules, so a type error in a test is reported before the test runs.
+
 Discovery and reporting order is deterministic. A parse, compile, assertion, or
 runtime failure does not prevent later tests from running. Exit status is zero
 only when every selected test passes; invalid command usage is reported with a

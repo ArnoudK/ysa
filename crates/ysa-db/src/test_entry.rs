@@ -8,8 +8,11 @@ pub(super) fn select(parsed: &ParseResult, name: &str) -> ParseResult {
     let mut parsed = parsed.clone();
     let mut found = false;
     Arc::make_mut(&mut parsed.module).items.retain_mut(|item| {
-        let ItemSyntax::Test(test) = item else {
-            return true;
+        let test = match item {
+            // The selected test replaces the module's own entry.
+            ItemSyntax::Proc(proc) => return proc.name != "main",
+            ItemSyntax::Test(test) => test,
+            _ => return true,
         };
         if test.display_name != name {
             return false;
@@ -67,5 +70,34 @@ impl Database {
     /// Returns the selected test declaration, which is part of the compilation identity.
     pub fn selected_test_name(&self, source_id: SourceId) -> Option<String> {
         self.lookup_source(source_id).test_entry(self)
+    }
+
+    /// Semantic diagnostics in the source's declaration tests.
+    ///
+    /// A test body is analyzed as the entry of its own compilation unit, so
+    /// the plain module never type-checks it. Each test's unit is checked
+    /// here, and what the plain module already reports is left out.
+    pub fn test_diagnostics(&self, source_id: SourceId) -> Vec<Diagnostic> {
+        let input = self.lookup_source(source_id).input(self);
+        let parsed = crate::source::raw_parse_query(self, input);
+        let names = parsed.module.items.iter().filter_map(|item| match item {
+            ItemSyntax::Test(test) => Some(test.display_name.clone()),
+            _ => None,
+        });
+        let mut reported = None;
+        let mut diagnostics = Vec::new();
+        for name in names {
+            let reported = reported.get_or_insert_with(|| {
+                self.unit_semantic_diagnostics(SourceProgram::new(self, input, None))
+            });
+            for diagnostic in
+                self.unit_semantic_diagnostics(SourceProgram::new(self, input, Some(name)))
+            {
+                if !reported.contains(&diagnostic) && !diagnostics.contains(&diagnostic) {
+                    diagnostics.push(diagnostic);
+                }
+            }
+        }
+        crate::dedup_diagnostics(diagnostics)
     }
 }
