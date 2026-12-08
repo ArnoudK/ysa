@@ -135,7 +135,7 @@ fn invalid_operator_diagnostics_are_structured() {
     let source = r#"
             main :: proc(text: string) bool {
                 incompatible_add :: text + 1
-                invalid_bitwise :: true & false
+                invalid_bitwise :: true bAnd false
                 invalid_compare :: text < "b"
                 ordered_bool :: true < false
                 div_zero :: 1 / 0

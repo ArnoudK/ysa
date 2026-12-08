@@ -183,7 +183,6 @@ Done items are listed here and removed from the sections below; git history has 
 - **[low]** `BorrowConflict` messages still print raw byte ranges.
 - **[low]** A payload-free tag variant has two constructor spellings: `Shape.empty` and `Shape.empty{}`.
 - **[low]** Each runtime use of a module array constant rebuilds the array; read-only static data would avoid the copy.
-- **[low]** The sema test helper `parse` ignores parse errors, so a test can pass on a module the parser only partly understood. `tests/control_flow.rs` has `analyze_clean_parse`; the other test files should use it.
 - **[low]** A failed comptime instantiation is reported once per use site, followed by a generic "could not evaluate" error.
 - **[low]** `[]u8(5)` parses with `u8` alone as the callee.
 - **[low]** Statements need no separator: `{ @assert(false) return }` is two statements on one line (see §1).

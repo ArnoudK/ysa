@@ -4,7 +4,20 @@ pub use ysa_diagnostics::{
     AssignmentTargetReason, CallableKind, Diagnostic, DiagnosticKind, ForSourceKind,
     SliceRangeBound, TypeMismatchGuidance, VoidValueUse,
 };
-pub use ysa_syntax::parse;
+
+/// Parses source that must be free of syntax errors, so a test cannot pass on
+/// a module the parser only partly understood. Tests of parse errors call
+/// `ysa_syntax::parse` directly.
+pub fn parse(source: &str) -> ysa_syntax::ParseResult {
+    let parsed = ysa_syntax::parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    parsed
+}
+
+/// Parses and analyzes source that must be free of syntax errors.
+pub fn analyze_source(source: &str) -> AnalysisResult {
+    analyze(&parse(source).module)
+}
 
 use crate::*;
 

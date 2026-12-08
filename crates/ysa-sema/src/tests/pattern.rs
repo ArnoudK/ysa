@@ -261,7 +261,7 @@ fn duplicate_recursive_pattern_bindings_are_located_errors() {
         }
     ";
 
-    let analyzed = analyze(&parse(source).module);
+    let analyzed = analyze(&ysa_syntax::parse(source).module);
     assert!(analyzed.diagnostics.iter().any(|diagnostic| matches!(
         &diagnostic.kind,
         DiagnosticKind::DuplicatePatternBinding { name }

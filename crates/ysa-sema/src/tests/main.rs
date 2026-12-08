@@ -37,7 +37,7 @@ fn rejects_multiple_top_level_main_procs() {
             }
         ";
 
-    let parsed = parse(source);
+    let parsed = ysa_syntax::parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
         ModuleKey::SourcePath("src/main.ysa".to_string().into()),

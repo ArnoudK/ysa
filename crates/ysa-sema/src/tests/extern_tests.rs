@@ -342,7 +342,7 @@ fn callback_lifetime_bindings_are_explicit_and_validate_userdata_storage() {
     let retained_stack = analyze(
         &parse(
             r#"
-                callback :: proc(userdata: ^mut u8) void {}
+                notify :: proc(userdata: ^mut u8) void {}
                 register :: @extern(
                     .c,
                     "register",
@@ -351,7 +351,7 @@ fn callback_lifetime_bindings_are_explicit_and_validate_userdata_storage() {
                 )
                 main :: proc() void {
                     state : mut u8 = 0
-                    register(callback, ^state)
+                    register(notify, ^state)
                 }
             "#,
         )
@@ -366,7 +366,7 @@ fn callback_lifetime_bindings_are_explicit_and_validate_userdata_storage() {
     let borrowed_stack = analyze(
         &parse(
             r#"
-                callback :: proc(userdata: ^mut u8) void {}
+                notify :: proc(userdata: ^mut u8) void {}
                 invoke :: @extern(
                     .c,
                     "invoke",
@@ -375,7 +375,7 @@ fn callback_lifetime_bindings_are_explicit_and_validate_userdata_storage() {
                 )
                 main :: proc() void {
                     state : mut u8 = 0
-                    invoke(callback, ^state)
+                    invoke(notify, ^state)
                 }
             "#,
         )

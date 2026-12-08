@@ -234,7 +234,7 @@ fn defer_rejects_control_transfer_and_constant_shifts_are_checked() {
 }
 #[test]
 fn cleanup_owns_its_loops_and_catch_blocks_but_cannot_jump_out() {
-    let allowed = analyze_clean_parse(
+    let allowed = analyze_source(
         r"
                 Failure :: error { bad }
                 fail :: proc() Failure!void { return Failure.bad }
@@ -252,7 +252,7 @@ fn cleanup_owns_its_loops_and_catch_blocks_but_cannot_jump_out() {
     );
     assert!(allowed.diagnostics.is_empty(), "{:?}", allowed.diagnostics);
 
-    let escaping = analyze_clean_parse(
+    let escaping = analyze_source(
         r"
                 Failure :: error { bad }
                 fail :: proc() Failure!void { return Failure.bad }
@@ -295,7 +295,7 @@ fn cleanup_owns_its_loops_and_catch_blocks_but_cannot_jump_out() {
 
 #[test]
 fn void_calls_are_only_statements() {
-    let analyzed = analyze_clean_parse(
+    let analyzed = analyze_source(
         r"
                 Failure :: error { bad }
                 fail :: proc() Failure!void { return Failure.bad }
@@ -338,7 +338,7 @@ fn void_calls_are_only_statements() {
 #[test]
 fn while_true_leaves_only_through_a_break_that_names_it() {
     let unreachable_after = |source: &str| {
-        analyze_clean_parse(source)
+        analyze_source(source)
             .diagnostics
             .iter()
             .filter(|diagnostic| matches!(diagnostic.kind, DiagnosticKind::UnreachableCode))
@@ -359,7 +359,7 @@ fn while_true_leaves_only_through_a_break_that_names_it() {
     );
     assert_eq!(returns_only, 1);
     // A labelled `break` in a nested loop leaves the outer loop.
-    let labelled = analyze_clean_parse(
+    let labelled = analyze_source(
         r"
             main :: proc() i32 {
                 while :outer true {
@@ -374,14 +374,6 @@ fn while_true_leaves_only_through_a_break_that_names_it() {
         "{:?}",
         labelled.diagnostics
     );
-}
-
-/// Analyzes source that must parse without errors, so a test cannot pass on
-/// a module the parser only partly understood.
-fn analyze_clean_parse(source: &str) -> AnalysisResult {
-    let parsed = parse(source);
-    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-    analyze(&parsed.module)
 }
 
 #[test]

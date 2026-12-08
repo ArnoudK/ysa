@@ -201,7 +201,7 @@ fn bindings_with_unparsable_values_are_still_declared() {
             }
         ";
 
-    let parsed = parse(source);
+    let parsed = ysa_syntax::parse(source);
     assert_eq!(parsed.diagnostics.len(), 1, "{:?}", parsed.diagnostics);
     let analyzed = analyze(&parsed.module);
     assert!(
@@ -221,7 +221,7 @@ fn invalid_values_never_report_their_binding_as_unknown() {
             }
         ";
 
-    let parsed = parse(source);
+    let parsed = ysa_syntax::parse(source);
     assert_eq!(parsed.diagnostics.len(), 1, "{:?}", parsed.diagnostics);
     let analyzed = analyze(&parsed.module);
     assert!(
