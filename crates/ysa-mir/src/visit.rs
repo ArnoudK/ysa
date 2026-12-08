@@ -162,7 +162,10 @@ macro_rules! place_visitors {
                 match self {
                     Self::Return { value: Some(value), .. } => value.$method(visit),
                     Self::Switch { discr, .. } => discr.$method(visit),
-                    Self::Unreachable { .. } | Self::Return { value: None, .. } | Self::Goto { .. } => Ok(()),
+                    Self::Unreachable { .. }
+                    | Self::NoArmMatched { .. }
+                    | Self::Return { value: None, .. }
+                    | Self::Goto { .. } => Ok(()),
                 }
             }
         }
@@ -188,7 +191,7 @@ impl Terminator {
                     visit(*target);
                 }
             }
-            Self::Return { .. } | Self::Unreachable { .. } => {}
+            Self::Return { .. } | Self::Unreachable { .. } | Self::NoArmMatched { .. } => {}
         }
     }
 }

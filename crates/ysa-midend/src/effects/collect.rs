@@ -308,7 +308,9 @@ pub(super) fn reachable_blocks(function: &MirFunction) -> Vec<bool> {
                 stack.extend(arms.iter().map(|(_, target)| target.0 as usize));
                 stack.extend(otherwise.iter().map(|target| target.0 as usize));
             }
-            Terminator::Return { .. } | Terminator::Unreachable { .. } => {}
+            Terminator::Return { .. }
+            | Terminator::Unreachable { .. }
+            | Terminator::NoArmMatched { .. } => {}
         }
     }
     reachable

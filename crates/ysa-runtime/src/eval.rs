@@ -190,7 +190,8 @@ fn execute_function(
                 Terminator::Return { source, .. } => source.map(|source| source.span),
                 Terminator::Switch { source, .. }
                 | Terminator::Goto { source, .. }
-                | Terminator::Unreachable { source } => Some(source.span),
+                | Terminator::Unreachable { source }
+                | Terminator::NoArmMatched { source } => Some(source.span),
             };
             state.step(function_source_path, span)?;
             if let Some(current_frame) = state.frame_mut(frame) {
@@ -199,7 +200,14 @@ fn execute_function(
             match &block.terminator {
                 Terminator::Unreachable { source } => {
                     break Err(RuntimeError::message(
-                        "semantically unreachable match path reached at runtime",
+                        "execution reached a path that nothing enters",
+                        function_source_path.map(str::to_owned),
+                        Some(source.span),
+                    ));
+                }
+                Terminator::NoArmMatched { source } => {
+                    break Err(RuntimeError::message(
+                        ysa_mir::NO_ARM_MATCHED,
                         function_source_path.map(str::to_owned),
                         Some(source.span),
                     ));

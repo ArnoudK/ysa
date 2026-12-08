@@ -249,7 +249,8 @@ fn compact_locals(function: &mut MirFunction) -> Result<(), MirOptimizationError
         let span = match &block.terminator {
             ysa_mir::Terminator::Return { source, .. } => source.map(|source| source.span),
             ysa_mir::Terminator::Switch { source, .. }
-            | ysa_mir::Terminator::Unreachable { source } => Some(source.span),
+            | ysa_mir::Terminator::Unreachable { source }
+            | ysa_mir::Terminator::NoArmMatched { source } => Some(source.span),
             ysa_mir::Terminator::Goto { .. } => None,
         };
         block

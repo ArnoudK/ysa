@@ -205,7 +205,7 @@ fn validate_terminator(
     terminator: &Terminator,
 ) -> Result<(), MirValidationError> {
     match terminator {
-        Terminator::Unreachable { .. } => {}
+        Terminator::Unreachable { .. } | Terminator::NoArmMatched { .. } => {}
         Terminator::Return { value, .. } => {
             let span = terminator_source(terminator).map(|source| source.span);
             let expects_value = function.return_type != Type::Unit;
@@ -609,6 +609,7 @@ fn statement_source(statement: &Statement) -> crate::SourceInfo {
 fn terminator_source(terminator: &Terminator) -> Option<crate::SourceInfo> {
     match terminator {
         Terminator::Unreachable { source }
+        | Terminator::NoArmMatched { source }
         | Terminator::Switch { source, .. }
         | Terminator::Goto { source, .. } => Some(*source),
         Terminator::Return { source, .. } => *source,

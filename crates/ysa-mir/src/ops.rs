@@ -82,12 +82,25 @@ pub enum Statement {
     },
 }
 
+/// What a program reports when it reaches [`Terminator::NoArmMatched`].
+pub const NO_ARM_MATCHED: &str =
+    "the matched value is none of its type's variants, so no arm of the match accepts it";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// MIR alternatives for `Terminator`.
 pub enum Terminator {
-    /// Reaches a semantically impossible path, trapping in native code and reporting in the interpreter.
+    /// A path no execution reaches: the end of a body that nothing enters, or
+    /// the point after `noreturn` assembly.
     Unreachable {
-        /// Source pattern whose exhaustiveness made this path impossible.
+        /// Source construct that ends the path.
+        source: SourceInfo,
+    },
+    /// A `match` whose arms cover every value of its type was given a value
+    /// none of them accepts, such as a tag discriminant outside its variants
+    /// that native code wrote through a pointer. Execution stops with a
+    /// located message.
+    NoArmMatched {
+        /// The `match` expression.
         source: SourceInfo,
     },
     /// The `Return` alternative.

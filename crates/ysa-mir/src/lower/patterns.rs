@@ -46,7 +46,7 @@ impl<'a> FunctionLowerer<'a, '_> {
         let unmatched = self.try_alloc_block(Some(span))?;
         self.set_terminator(
             unmatched,
-            Terminator::Unreachable {
+            Terminator::NoArmMatched {
                 source: SourceInfo { span },
             },
         )?;

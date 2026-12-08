@@ -352,7 +352,8 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
             }
             | Terminator::Switch { source, .. }
             | Terminator::Goto { source, .. }
-            | Terminator::Unreachable { source } => {
+            | Terminator::Unreachable { source }
+            | Terminator::NoArmMatched { source } => {
                 self.set_debug_location(source.span);
                 Some(source.span)
             }
@@ -365,6 +366,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;
                 Ok(())
             }
+            Terminator::NoArmMatched { .. } => self.emit_checked_failure(ysa_mir::NO_ARM_MATCHED),
             Terminator::Return {
                 value: Some(value), ..
             } => {

@@ -402,7 +402,9 @@ impl MirStats {
                     self.count_operand(value);
                 }
             }
-            Terminator::Unreachable { .. } | Terminator::Goto { .. } => {}
+            Terminator::Unreachable { .. }
+            | Terminator::NoArmMatched { .. }
+            | Terminator::Goto { .. } => {}
             Terminator::Switch { discr, arms, .. } => {
                 self.count_operand(discr);
                 self.switch_arm_count += arms.len();

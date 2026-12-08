@@ -484,6 +484,11 @@ from every nested pattern are visible to that guard and its arm. Exhaustiveness
 and unreachable-arm analysis use the same ordered recursive pattern tree as
 compile-time execution, MIR, and native lowering.
 
+An exhaustive match still checks its value at run time. A value that is none of
+its type's variants, such as a represented tag that native code wrote out of
+range through a pointer, matches an `_` arm if there is one; otherwise the
+program stops with a located message.
+
 ## Memory, pointers, and aliasing
 
 `^T` is a read-only pointer and `^mut T` permits writes to a valid referent.
@@ -975,8 +980,8 @@ or array element. Native code can produce any integer, so every represented tag
 that arrives by value is checked against its variants where it enters: in an
 extern's result and in the arguments of a callback or export. A value outside
 the variants stops the program with a located message naming the tag. A tag
-that native code writes through a pointer is not checked; like any other
-pointee, keeping it valid is part of the foreign declaration's contract.
+that native code writes through a pointer is not checked when it is written; a
+`match` on it checks it (see Matching).
 
 Capturing closures are never converted to C callbacks implicitly. A module can
 declare a representation-hidden handle with `pub Handle :: opaque`. Other

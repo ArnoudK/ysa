@@ -15,6 +15,7 @@ const TAGS_C: &str = r#"
         Text text = { style, 3.0f };
         return f(text);
     }
+    void write_style(uint32_t *style) { *style = 7; }
     int32_t test_mode(void) {
         const char *mode = getenv("YSA_TAG_MODE");
         return mode ? atoi(mode) : 0;
@@ -39,6 +40,7 @@ const TAGS_YSA: &str = r#"
     make_large :: @extern(.c, "make_large", proc(second: u32) Large)
     call_with_style :: @extern(.c, "call_with_style", proc(f: proc(style: Style, base: i32) i32, style: u32) i32, @callbackBorrowed("f"))
     call_with_text :: @extern(.c, "call_with_text", proc(f: proc(text: Text) i32, style: u32) i32, @callbackBorrowed("f"))
+    write_style :: @extern(.c, "write_style", proc(style: ^mut Style) void)
     test_mode :: @extern(.c, "test_mode", proc() i32)
 
     weight :: proc(style: Style) i32 {
@@ -64,6 +66,11 @@ const TAGS_YSA: &str = r#"
             2 => { return weight(make_text(3).style) }
             3 => { return weight(make_large(5).styles[1]) }
             4 => { return call_with_style(on_style, 7) }
+            6 => {
+                written : mut Style = Style.body
+                write_style(^written)
+                return weight(written)
+            }
             _ => { return call_with_text(on_text, 9) }
         }
         ; The tag is passed to C as its index and comes back as one.
@@ -127,11 +134,15 @@ fn represented_tags_cross_the_c_abi_and_are_checked_on_entry() {
         ),
         (
             "4",
-            "main.ysa:29:22: checked operation failed in on_style: native code passed `style` a `Style` outside its 3 variants",
+            "main.ysa:30:22: checked operation failed in on_style: native code passed `style` a `Style` outside its 3 variants",
+        ),
+        (
+            "6",
+            "checked operation failed in weight: the matched value is none of its type's variants",
         ),
         (
             "5",
-            "main.ysa:33:21: checked operation failed in on_text: native code passed `text` a `Style` outside its 3 variants",
+            "main.ysa:34:21: checked operation failed in on_text: native code passed `text` a `Style` outside its 3 variants",
         ),
     ] {
         let output = run(mode);
