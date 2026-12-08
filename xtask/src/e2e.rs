@@ -595,9 +595,9 @@ fn run_compile_error_case(case: &E2eCase) -> Result<(), String> {
     }
 
     let rendered = output
-        .diagnostics
+        .locate(&output.diagnostics)
         .iter()
-        .map(|diagnostic| diagnostic.render(&output.source))
+        .map(ysa_driver::SourceDiagnostic::render)
         .collect::<Vec<_>>()
         .join("\n");
 
