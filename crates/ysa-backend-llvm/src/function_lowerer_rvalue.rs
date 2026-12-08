@@ -7,7 +7,7 @@ use inkwell::{
     types::{BasicMetadataTypeEnum, BasicType},
     values::{BasicMetadataValueEnum, BasicValueEnum, CallSiteValue, FunctionValue},
 };
-use ysa_mir::{CallAbi, CallOperands, CallTarget, Operand, Rvalue, SourceInfo};
+use ysa_mir::{CallAbi, CallOperands, CallTarget, Constant, Operand, Rvalue, SourceInfo};
 use ysa_sema::Type;
 
 use super::{
@@ -828,14 +828,14 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         let mut llvm_args = Vec::new();
         for (operand, operand_ty) in args.iter().zip(params) {
             if matches!(operand_ty, Type::Proc { .. }) {
-                let callable = self
-                    .lower_operand_with_type(operand, Some(operand_ty))?
-                    .into_struct_value();
-                let code = self
-                    .builder
-                    .build_extract_value(callable, 0, "c_callback_code")
-                    .map_err(|error| BackendError::Llvm(error.to_string()))?;
-                llvm_args.push(code.into());
+                // C calls a callback through its C-ABI entry point.
+                let Operand::Const(Constant::ProcRef { function, .. }) = operand else {
+                    return Err(BackendError::InvalidMir(format!(
+                        "C callback argument of `{callee_symbol}` is not a named procedure"
+                    )));
+                };
+                let entry = self.module.native_callback_entry(*function)?;
+                llvm_args.push(entry.as_global_value().as_pointer_value().into());
                 continue;
             }
             match self

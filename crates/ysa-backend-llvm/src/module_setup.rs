@@ -51,6 +51,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
             struct_types,
             mir_function_values: Vec::new(),
             symbol_function_values: HashMap::new(),
+            native_callback_entries: Vec::new(),
         }
     }
 
@@ -151,7 +152,7 @@ impl<'ctx, 'mir, 'm> ModuleLowerer<'ctx, 'mir, 'm> {
     pub(super) fn declare_functions(&mut self) -> Result<(), BackendError> {
         self.mir_function_values.clear();
         self.declare_mir_functions()?;
-        self.declare_native_export_wrappers()?;
+        self.declare_native_entries()?;
         for function in &self.mir.functions {
             for block in &function.blocks {
                 for statement in &block.statements {

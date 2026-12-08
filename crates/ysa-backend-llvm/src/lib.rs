@@ -66,7 +66,7 @@ mod kernel_alloc;
 mod lowering_helpers;
 mod module_setup;
 mod native_abi;
-mod native_exports;
+mod native_entries;
 mod target;
 mod types_intrinsics;
 use debug_info::{
@@ -272,7 +272,7 @@ fn lower_module<'ctx>(
             .lower_functions()
             .map_err(|error| capture_failure(error, &llvm_module))?;
         lowerer
-            .define_native_export_wrappers()
+            .define_native_entries()
             .map_err(|error| capture_failure(error, &llvm_module))?;
         lowerer
             .define_kernel_allocators(options.entry.kernel_runtime.defines_runtime())
@@ -370,6 +370,8 @@ struct ModuleLowerer<'ctx, 'mir, 'm> {
     struct_types: HashMap<AggregateKey, StructType<'ctx>>,
     mir_function_values: Vec<FunctionValue<'ctx>>,
     symbol_function_values: HashMap<String, FunctionValue<'ctx>>,
+    /// C-ABI entry points of procedures passed to C as callbacks, by MIR function.
+    native_callback_entries: Vec<Option<FunctionValue<'ctx>>>,
 }
 
 struct ModuleDebugInfo<'ctx> {

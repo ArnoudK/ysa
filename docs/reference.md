@@ -893,7 +893,11 @@ Native dependency inputs are declared only through source-level `@link` values.
 target-specific selection imports `builtin` and matches fields on `builtin.target`.
 
 Noncapturing procedures with C-compatible parameter and result types can be
-passed explicitly as callbacks in an extern C signature. Every callback
+passed explicitly as callbacks in an extern C signature. Native code calls a
+callback through a C-ABI entry point that the compiler generates for it, so a
+callback can take and return by-value structs with a supported C layout, under
+the same rules as extern C declarations. A callback cannot use the YSA garbage
+collector. Every callback
 parameter has one named lifetime binding. A synchronous callback declaration
 uses `@callbackBorrowed("callback", "userdata")`; native code may invoke that
 callback and borrow its optional userdata only during the dynamic call. An API
