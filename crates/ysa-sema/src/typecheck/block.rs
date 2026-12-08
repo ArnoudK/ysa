@@ -1,9 +1,9 @@
 use super::{
-    Analyzer, Binding, Block, BodyAnalysisCtx, Diagnostic, ForSource, ForStmt, HashSet, MatchArm,
-    MatchPattern, PatternCoverage, ScopeStack, Span, Stmt, Type, WhileStmt, analyze_match_pattern,
-    expr_is_place, expr_place_is_mutable, lower_type_in_scope_with_module, resolve_for_range_type,
-    statement_guarantees_exit, syntax, syntax_expr_span, syntax_type_span, type_mismatch_guidance,
-    types_compatible_with_value,
+    Analyzer, Binding, Block, BodyAnalysisCtx, Diagnostic, ExprKind, ForSource, ForStmt, HashSet,
+    MatchArm, MatchPattern, PatternCoverage, ScopeStack, Span, Stmt, Type, Value, WhileStmt,
+    analyze_match_pattern, expr_is_place, expr_place_is_mutable, lower_type_in_body,
+    resolve_for_range_type, statement_guarantees_exit, syntax, syntax_expr_span, syntax_type_span,
+    type_mismatch_guidance, types_compatible_with_value,
 };
 use crate::{AsmDirection, AsmOperand, AsmStmt};
 
@@ -94,17 +94,22 @@ impl Analyzer {
         ctx: &BodyAnalysisCtx<'_>,
         env: &mut ScopeStack,
     ) -> Stmt {
-        let value = self.analyze_expr(&statement.value, &ctx.expr(), env);
-        let explicit_type = statement.ty.as_ref().map_or(Type::Unknown, |ty| {
-            lower_type_in_scope_with_module(
-                ty,
-                ctx.current_container_id,
-                ctx.heads,
-                ctx.decl_table,
-                ctx.local_module,
-                ctx.module_registry,
-            )
-        });
+        let mut value = self.analyze_expr(&statement.value, &ctx.expr(), env);
+        if ctx.runtime_lowerable && matches!(value.kind, ExprKind::StructTypeLiteral(_)) {
+            self.diagnostics.push(Diagnostic::local_struct_type(
+                statement.name.clone(),
+                value.span,
+            ));
+        }
+        if matches!(value.const_value, Some(Value::Type(_))) && !value.ty.is_compile_time_only() {
+            // A struct's name has the struct as its expression type, but a
+            // constant that names a type is a compile-time type alias.
+            value.ty = Type::Type;
+        }
+        let explicit_type = statement
+            .ty
+            .as_ref()
+            .map_or(Type::Unknown, |ty| lower_type_in_body(ty, &ctx.expr(), env));
         if explicit_type.contains_invalid_atomic_storage() {
             self.diagnostics
                 .push(Diagnostic::builtin_argument_expectation_mismatch(

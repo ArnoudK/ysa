@@ -1,0 +1,27 @@
+; A local constant whose value is a type names that type in the rest of the body.
+Point :: struct {
+    x: i32,
+    y: i32,
+}
+Bits :: flags(u8) {
+    low,
+    high,
+}
+
+main :: proc() i32 {
+    P :: Point
+    T :: i32
+    B :: Bits
+    first : P = P.{x: 3, y: 1}
+    second := P.{x: 4, y: 0}
+    narrow := @intCast(T, 5)
+    values : [2]T = [1, 2]
+    view : []T = values[0..2]
+    pointer : ^P = ^first
+    missing : ?T = None
+    _ = missing
+    bits := B.{high}
+    @assert(@sizeOf(T) == 4)
+    @assert(bits == Bits.{high})
+    return pointer^.x + second.x + narrow + view[1] + 28
+}

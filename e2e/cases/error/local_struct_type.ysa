@@ -1,0 +1,8 @@
+; A struct type has no runtime identity inside a runtime procedure.
+main :: proc() i32 {
+    Pair :: struct {
+        left: i32,
+        right: i32,
+    }
+    return 0
+}

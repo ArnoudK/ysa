@@ -299,14 +299,7 @@ impl Analyzer {
         args.push(receiver);
         for (arg_syntax, param) in arg_syntaxes.iter().zip(proc.params.iter().skip(1)) {
             let arg = if param.mode == ParamMode::Comptime && param.binding.ty == Type::Type {
-                self.analyze_type_argument_expr(
-                    arg_syntax,
-                    ctx.current_container_id,
-                    ctx.heads,
-                    ctx.decl_table,
-                    ctx.local_module,
-                    ctx.module_registry,
-                )?
+                self.analyze_type_argument_expr(arg_syntax, ctx, env)?
             } else {
                 self.analyze_expr(arg_syntax, ctx, env)
             };
@@ -615,14 +608,7 @@ impl Analyzer {
         {
             analyzed_base
         } else {
-            self.analyze_type_argument_expr(
-                base_syntax,
-                ctx.current_container_id,
-                ctx.heads,
-                ctx.decl_table,
-                ctx.local_module,
-                ctx.module_registry,
-            )?
+            self.analyze_type_argument_expr(base_syntax, ctx, env)?
         };
         if !can_resolve_container_member(&base) {
             return None;
@@ -689,11 +675,8 @@ impl Analyzer {
                     Some(param) if param.mode == ParamMode::Comptime && param.binding.ty == Type::Type
                 ) && let Some(type_expr) = self.analyze_type_argument_expr(
                     arg,
-                    ctx.current_container_id,
-                    ctx.heads,
-                    ctx.decl_table,
-                    ctx.local_module,
-                    ctx.module_registry,
+                    ctx,
+                    env,
                 ) {
                     type_expr
                 } else {

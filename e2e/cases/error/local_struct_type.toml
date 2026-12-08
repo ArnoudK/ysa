@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "/e2e/cases/error/local_struct_type.ysa:3:13: error: a struct type cannot be declared inside a runtime procedure; declare `Pair` at module level, or return the struct from a `comptime proc`",
+]

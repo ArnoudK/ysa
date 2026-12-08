@@ -2,7 +2,7 @@
 use super::expr::unknown_expr;
 use super::{
     AggregateKind, Analyzer, Expr, ExprAnalysisCtx, ExprKind, FieldDecl, FieldValueExpr,
-    ScopeStack, Type, Value, lower_type_in_scope_with_module, type_mismatch_guidance,
+    ScopeStack, Type, Value, lower_type_in_body, type_mismatch_guidance,
     types_compatible_with_value,
 };
 use crate::StructInfo;
@@ -16,6 +16,7 @@ impl Analyzer {
         members: &[syntax::StructMemberSyntax],
         span: super::Span,
         ctx: &ExprAnalysisCtx<'_>,
+        env: &ScopeStack,
     ) -> Expr {
         let fields = members
             .iter()
@@ -24,14 +25,7 @@ impl Analyzer {
                     name: field.name.clone(),
                     definition_span: field.name_span,
                     mutable: field.mutable,
-                    ty: lower_type_in_scope_with_module(
-                        &field.ty,
-                        ctx.current_container_id,
-                        ctx.heads,
-                        ctx.decl_table,
-                        ctx.local_module,
-                        ctx.module_registry,
-                    ),
+                    ty: lower_type_in_body(&field.ty, ctx, env),
                 }),
                 syntax::StructMemberSyntax::Item(_) => None,
             })
@@ -55,14 +49,7 @@ impl Analyzer {
         ctx: &ExprAnalysisCtx<'_>,
         env: &ScopeStack,
     ) -> Expr {
-        let struct_ty = lower_type_in_scope_with_module(
-            ty,
-            ctx.current_container_id,
-            ctx.heads,
-            ctx.decl_table,
-            ctx.local_module,
-            ctx.module_registry,
-        );
+        let struct_ty = lower_type_in_body(ty, ctx, env);
         if matches!(struct_ty, Type::Flags { .. }) && fields.is_empty() {
             return self.analyze_flags_value_expr(expr_id, ty, &[], span, ctx, env);
         }
@@ -207,14 +194,7 @@ impl Analyzer {
         ctx: &ExprAnalysisCtx<'_>,
         env: &ScopeStack,
     ) -> Expr {
-        let flags_ty = lower_type_in_scope_with_module(
-            ty,
-            ctx.current_container_id,
-            ctx.heads,
-            ctx.decl_table,
-            ctx.local_module,
-            ctx.module_registry,
-        );
+        let flags_ty = lower_type_in_body(ty, ctx, env);
         let Type::Flags { aggregate, repr } = &flags_ty else {
             if members.is_empty() {
                 return self.analyze_struct_value_expr(expr_id, ty, &[], span, ctx, env);

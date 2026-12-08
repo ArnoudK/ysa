@@ -1,14 +1,14 @@
 use super::type_lowering::{
-    lower_type_expr_argument_with_module, lower_type_in_scope_with_module,
-    resolve_type_in_scope_with_module,
+    lower_type_expr_argument_in_body, lower_type_expr_argument_with_module,
+    lower_type_in_scope_with_module, resolve_type_in_scope_with_module,
 };
 use super::{
     Analyzer, Arc, BinaryOp, Block, BodyAnalysisCtx, ConstAnalysisResult, ConstDecl, ConstHead,
-    ContainerId, DeclHead, DeclTable, Diagnostic, Expr, ExprAnalysisCtx, ExprFact, ExprId,
-    ExprKind, ModuleId, ModuleKey, ModuleRegistry, ProcBodyAnalysisContext, ProcBodyResult,
-    ProcDecl, ProcHead, ScopeStack, Span, StructTable, Type, Value, block_guarantees_exit, calls,
-    current_module_key, integer_bit_width, proc_is_runtime_lowerable, syntax, syntax_expr_span,
-    type_mismatch_guidance, types_compatible_with_value, wrap_expr_for_expected_type,
+    DeclHead, DeclTable, Diagnostic, Expr, ExprAnalysisCtx, ExprFact, ExprId, ExprKind, ModuleId,
+    ModuleRegistry, ProcBodyAnalysisContext, ProcBodyResult, ProcDecl, ProcHead, ScopeStack, Span,
+    StructTable, Type, Value, block_guarantees_exit, calls, current_module_key, integer_bit_width,
+    proc_is_runtime_lowerable, syntax, syntax_expr_span, type_mismatch_guidance,
+    types_compatible_with_value, wrap_expr_for_expected_type,
 };
 
 /// Public analyze proc body semantic operation.
@@ -309,27 +309,17 @@ impl Analyzer {
     pub(super) fn analyze_type_argument_expr(
         &mut self,
         expr: &syntax::ExprSyntax,
-        current_container_id: ContainerId,
-        heads: &[DeclHead],
-        decl_table: &DeclTable,
-        local_module: &ModuleKey,
-        module_registry: &ModuleRegistry,
+        ctx: &ExprAnalysisCtx<'_>,
+        env: &ScopeStack,
     ) -> Option<Expr> {
-        let mut ty = lower_type_expr_argument_with_module(
-            expr,
-            current_container_id,
-            heads,
-            decl_table,
-            local_module,
-            module_registry,
-        )?;
+        let mut ty = lower_type_expr_argument_in_body(expr, ctx, env)?;
         resolve_type_in_scope_with_module(
             &mut ty,
-            current_container_id,
-            heads,
-            decl_table,
-            local_module,
-            module_registry,
+            ctx.current_container_id,
+            ctx.heads,
+            ctx.decl_table,
+            ctx.local_module,
+            ctx.module_registry,
         );
         let expr_id = self.alloc_expr_id();
         Some(self.finish_expr(Expr {

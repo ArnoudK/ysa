@@ -4,9 +4,9 @@ use super::type_paths::{
     resolve_type_call_display,
 };
 use super::{
-    AggregateType, Arc, CanonicalPath, ContainerId, DeclHead, DeclTable, HashSet, ModuleKey,
-    ModuleRegistry, ProcTypeParam, Type, current_module_key, lower_type, resolve_type_in_heads,
-    syntax,
+    AggregateType, Arc, CanonicalPath, ContainerId, DeclHead, DeclTable, ExprAnalysisCtx, HashSet,
+    ModuleKey, ModuleRegistry, ProcTypeParam, ScopeStack, Type, Value, current_module_key,
+    lower_type, resolve_type_in_heads, syntax,
 };
 
 pub(super) fn resolve_type_in_scope(
@@ -79,8 +79,29 @@ pub(super) fn lower_type_in_scope_with_module(
         decl_table,
         local_module,
         module_registry,
+        locals: None,
     }
     .lower(ty)
+}
+
+/// Lowers a type written in a procedure body, where a local constant whose
+/// value is a type (`T :: i32`) names that type.
+pub(super) fn lower_type_in_body(
+    ty: &syntax::TypeSyntax,
+    ctx: &ExprAnalysisCtx<'_>,
+    env: &ScopeStack,
+) -> Type {
+    TypeScopeLowerer::in_body(ctx, env).lower(ty)
+}
+
+/// Lowers a type argument written in a procedure body, such as the `T` of
+/// `@sizeOf(T)`; see [`lower_type_in_body`].
+pub(super) fn lower_type_expr_argument_in_body(
+    expr: &syntax::ExprSyntax,
+    ctx: &ExprAnalysisCtx<'_>,
+    env: &ScopeStack,
+) -> Option<Type> {
+    TypeScopeLowerer::in_body(ctx, env).lower_expr_argument(expr)
 }
 
 #[derive(Clone, Copy)]
@@ -90,25 +111,35 @@ struct TypeScopeLowerer<'a> {
     decl_table: &'a DeclTable,
     local_module: &'a ModuleKey,
     module_registry: &'a ModuleRegistry,
+    /// The bindings of the procedure body being analyzed, if any.
+    locals: Option<&'a ScopeStack>,
 }
 
-impl TypeScopeLowerer<'_> {
+impl<'a> TypeScopeLowerer<'a> {
+    fn in_body(ctx: &ExprAnalysisCtx<'a>, env: &'a ScopeStack) -> Self {
+        Self {
+            container_id: ctx.current_container_id,
+            heads: ctx.heads,
+            decl_table: ctx.decl_table,
+            local_module: ctx.local_module,
+            module_registry: ctx.module_registry,
+            locals: Some(env),
+        }
+    }
+
     fn lower(self, ty: &syntax::TypeSyntax) -> Type {
         match ty {
             syntax::TypeSyntax::Invalid { .. } => Type::Unknown,
             syntax::TypeSyntax::Builtin { .. } | syntax::TypeSyntax::Resolved { .. } => {
                 lower_type(ty)
             }
-            syntax::TypeSyntax::Named { .. } => self.lower_named(ty),
+            syntax::TypeSyntax::Named { name, .. } => self
+                .local_type(name)
+                .unwrap_or_else(|| self.lower_named(ty)),
             syntax::TypeSyntax::Call { callee, args, .. } => self.lower_call(callee, args),
-            syntax::TypeSyntax::BuiltinCall { builtin, args, .. } => lower_builtin_type_in_scope(
-                &builtin.kind,
-                args,
-                self.container_id,
-                self.heads,
-                self.decl_table,
-                self.module_registry,
-            ),
+            syntax::TypeSyntax::BuiltinCall { builtin, args, .. } => {
+                self.lower_builtin(&builtin.kind, args)
+            }
             syntax::TypeSyntax::Path { segments, .. } => lower_qualified_type_path(
                 segments,
                 self.container_id,
@@ -158,6 +189,14 @@ impl TypeScopeLowerer<'_> {
                         .map_or(Type::Unit, |ty| self.lower(ty)),
                 ),
             },
+        }
+    }
+
+    /// The type a local constant such as `T :: i32` names.
+    fn local_type(self, name: &str) -> Option<Type> {
+        match self.locals?.get(name)?.const_value.as_ref()? {
+            Value::Type(ty) => Some(ty.clone()),
+            _ => None,
         }
     }
 
@@ -239,89 +278,89 @@ pub(super) fn lower_type_expr_argument_with_module(
     local_module: &ModuleKey,
     module_registry: &ModuleRegistry,
 ) -> Option<Type> {
-    match expr {
-        syntax::ExprSyntax::Name(name) => Some(lower_type_in_scope_with_module(
-            &syntax::TypeSyntax::Named {
+    TypeScopeLowerer {
+        container_id,
+        heads,
+        decl_table,
+        local_module,
+        module_registry,
+        locals: None,
+    }
+    .lower_expr_argument(expr)
+}
+
+impl TypeScopeLowerer<'_> {
+    fn lower_expr_argument(self, expr: &syntax::ExprSyntax) -> Option<Type> {
+        match expr {
+            syntax::ExprSyntax::Name(name) => Some(self.lower(&syntax::TypeSyntax::Named {
                 name: name.name.clone(),
                 span: name.span,
-            },
-            container_id,
-            heads,
-            decl_table,
-            local_module,
-            module_registry,
-        )),
-        syntax::ExprSyntax::Field(_, _) => expr_type_path_segments(expr).map(|segments| {
-            lower_qualified_type_path(
-                &segments,
-                container_id,
-                decl_table,
-                local_module,
-                module_registry,
-            )
-        }),
-        syntax::ExprSyntax::Call(callee, args, _) => match callee.as_ref() {
-            syntax::ExprSyntax::Builtin(builtin)
-                if builtin.kind == syntax::BuiltinKind::This && args.is_empty() =>
-            {
-                heads
-                    .iter()
-                    .find_map(|head| match head {
-                        DeclHead::Struct(item) if item.container_id == container_id => {
-                            Some(Type::Aggregate(AggregateType {
-                                decl_id: item.decl_id,
-                                module_key: Some(item.canonical_path.module.clone()),
-                                generated_identity: item.generated_identity.clone(),
-                                name: item.name.clone().into(),
-                            }))
-                        }
-                        _ => None,
+            })),
+            syntax::ExprSyntax::Field(_, _) => expr_type_path_segments(expr).map(|segments| {
+                lower_qualified_type_path(
+                    &segments,
+                    self.container_id,
+                    self.decl_table,
+                    self.local_module,
+                    self.module_registry,
+                )
+            }),
+            syntax::ExprSyntax::Call(callee, args, _) => match callee.as_ref() {
+                syntax::ExprSyntax::Builtin(builtin)
+                    if builtin.kind == syntax::BuiltinKind::This && args.is_empty() =>
+                {
+                    self.this_type().or_else(|| {
+                        (self.container_id == ContainerId(0))
+                            .then(|| Type::Module(CanonicalPath::new(self.local_module.clone())))
                     })
-                    .or_else(|| {
-                        (container_id == ContainerId(0))
-                            .then(|| Type::Module(CanonicalPath::new(local_module.clone())))
-                    })
-            }
-            _ => {
-                let callee_segments = expr_type_path_segments(callee)?;
-                let display = resolve_type_call_display(
-                    &callee_segments,
-                    args,
-                    container_id,
-                    decl_table,
-                    local_module,
-                    module_registry,
-                );
-                if let Some(resolved) = resolve_type_call_alias(
-                    &display,
-                    container_id,
-                    decl_table,
-                    local_module,
-                    module_registry,
-                ) {
-                    return Some(resolved);
                 }
-                let mut lowered = Type::Aggregate(AggregateType::unresolved(display));
-                resolve_type_in_scope_with_module(
-                    &mut lowered,
-                    container_id,
-                    heads,
-                    decl_table,
-                    local_module,
-                    module_registry,
-                );
-                Some(lowered)
+                _ => {
+                    let callee_segments = expr_type_path_segments(callee)?;
+                    Some(self.lower_call(&callee_segments, args))
+                }
+            },
+            syntax::ExprSyntax::Type(ty) => Some(self.lower(ty)),
+            _ => None,
+        }
+    }
+
+    /// The struct whose body contains this scope, for `@This()`.
+    fn this_type(self) -> Option<Type> {
+        self.heads.iter().find_map(|head| match head {
+            DeclHead::Struct(item) if item.container_id == self.container_id => {
+                Some(Type::Aggregate(AggregateType {
+                    decl_id: item.decl_id,
+                    module_key: Some(item.canonical_path.module.clone()),
+                    generated_identity: item.generated_identity.clone(),
+                    name: item.name.clone().into(),
+                }))
             }
-        },
-        syntax::ExprSyntax::Type(ty) => Some(lower_type_in_scope_with_module(
-            ty,
-            container_id,
-            heads,
-            decl_table,
-            local_module,
-            module_registry,
-        )),
-        _ => None,
+            DeclHead::Struct(_)
+            | DeclHead::Protocol(_)
+            | DeclHead::Const(_)
+            | DeclHead::Proc(_) => None,
+        })
+    }
+
+    fn lower_builtin(self, kind: &syntax::BuiltinKind, args: &[syntax::ExprSyntax]) -> Type {
+        match kind {
+            syntax::BuiltinKind::Conforms => Type::Type,
+            syntax::BuiltinKind::Protocol if args.len() == 1 => resolve_protocol_type_argument(
+                &args[0],
+                self.container_id,
+                self.heads,
+                self.decl_table,
+                self.module_registry,
+            )
+            .map_or(Type::Unknown, Type::DynamicProtocol),
+            syntax::BuiltinKind::Atomic if args.len() == 1 => self
+                .lower_expr_argument(&args[0])
+                .map_or(Type::Unknown, |ty| Type::Atomic(Arc::new(ty))),
+            syntax::BuiltinKind::This if args.is_empty() => {
+                self.this_type().unwrap_or(Type::Unknown)
+            }
+            _ => Type::Unknown,
+        }
     }
 }
 
@@ -345,54 +384,6 @@ pub(super) fn lower_builtin_type_syntax(
                     Some(Type::Atomic(Arc::new(lower_type(ty))))
                 }
                 _ => None,
-            })
-            .unwrap_or(Type::Unknown),
-        _ => Type::Unknown,
-    }
-}
-
-fn lower_builtin_type_in_scope(
-    kind: &syntax::BuiltinKind,
-    args: &[syntax::ExprSyntax],
-    container_id: ContainerId,
-    heads: &[DeclHead],
-    decl_table: &DeclTable,
-    module_registry: &ModuleRegistry,
-) -> Type {
-    match kind {
-        syntax::BuiltinKind::Conforms => Type::Type,
-        syntax::BuiltinKind::Protocol if args.len() == 1 => resolve_protocol_type_argument(
-            &args[0],
-            container_id,
-            heads,
-            decl_table,
-            module_registry,
-        )
-        .map_or(Type::Unknown, Type::DynamicProtocol),
-        syntax::BuiltinKind::Atomic if args.len() == 1 => lower_type_expr_argument_with_module(
-            &args[0],
-            container_id,
-            heads,
-            decl_table,
-            &current_module_key(heads),
-            module_registry,
-        )
-        .map_or(Type::Unknown, |ty| Type::Atomic(Arc::new(ty))),
-        syntax::BuiltinKind::This if args.is_empty() => heads
-            .iter()
-            .find_map(|head| match head {
-                DeclHead::Struct(item) if item.container_id == container_id => {
-                    Some(Type::Aggregate(AggregateType {
-                        decl_id: item.decl_id,
-                        module_key: Some(item.canonical_path.module.clone()),
-                        generated_identity: item.generated_identity.clone(),
-                        name: item.name.clone().into(),
-                    }))
-                }
-                DeclHead::Struct(_)
-                | DeclHead::Protocol(_)
-                | DeclHead::Const(_)
-                | DeclHead::Proc(_) => None,
             })
             .unwrap_or(Type::Unknown),
         _ => Type::Unknown,

@@ -803,6 +803,9 @@ impl DiagnosticKind {
                 }
             }
             Self::GiveOutsideCatch => "`give` is only valid inside `catch` blocks".to_string(),
+            Self::LocalStructType { name } => format!(
+                "a struct type cannot be declared inside a runtime procedure; declare `{name}` at module level, or return the struct from a `comptime proc`"
+            ),
             Self::VoidValue { usage } => match usage {
                 VoidValueUse::Jump(keyword) => format!(
                     "a `void` call has no value to pass to `{keyword}`; call it as its own statement, then write a bare `{keyword}`"

@@ -952,6 +952,11 @@ pub enum DiagnosticKind {
     },
     /// Reports give outside catch.
     GiveOutsideCatch,
+    /// Reports a struct type declared in the body of a runtime procedure.
+    LocalStructType {
+        /// The local constant the struct type was bound to.
+        name: String,
+    },
     /// Reports a `void` call used as a value instead of as a statement.
     VoidValue {
         /// Where the call's value was used.

@@ -279,6 +279,16 @@ impl Diagnostic {
         Self::from_kind(Severity::Error, DiagnosticKind::GiveOutsideCatch, span)
     }
 
+    /// Creates a structured diagnostic for a struct type declared in a runtime procedure body.
+    #[must_use]
+    pub fn local_struct_type(name: String, span: Span) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::LocalStructType { name },
+            Some(span),
+        )
+    }
+
     /// Creates a structured diagnostic for a `void` call used as a value.
     #[must_use]
     pub fn void_value(usage: VoidValueUse, span: Span) -> Self {

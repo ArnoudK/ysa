@@ -3,8 +3,8 @@
 use ysa_syntax as syntax;
 
 use super::{
-    Analyzer, Expr, ExprAnalysisCtx, ExprKind, ScopeStack, Type, Value,
-    lower_type_in_scope_with_module, syntax_expr_span,
+    Analyzer, Expr, ExprAnalysisCtx, ExprKind, ScopeStack, Type, Value, lower_type_in_body,
+    syntax_expr_span,
 };
 
 impl Analyzer {
@@ -31,7 +31,7 @@ impl Analyzer {
                 Self::string_expr(expr_id, value.clone(), *span)
             }
             syntax::ExprSyntax::StructType(members, span) => {
-                Self::analyze_struct_type_expr(expr_id, members, *span, ctx)
+                Self::analyze_struct_type_expr(expr_id, members, *span, ctx, env)
             }
             syntax::ExprSyntax::StructValue(ty, fields, span) => {
                 self.analyze_struct_value_expr(expr_id, ty, fields, *span, ctx, env)
@@ -56,14 +56,7 @@ impl Analyzer {
             }
             syntax::ExprSyntax::Type(ty) => Self::type_expr(
                 expr_id,
-                lower_type_in_scope_with_module(
-                    ty,
-                    ctx.current_container_id,
-                    ctx.heads,
-                    ctx.decl_table,
-                    ctx.local_module,
-                    ctx.module_registry,
-                ),
+                lower_type_in_body(ty, ctx, env),
                 syntax_expr_span(expr),
             ),
             syntax::ExprSyntax::Builtin(builtin) => {

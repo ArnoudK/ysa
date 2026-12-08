@@ -52,6 +52,14 @@ runtime form, such as a type, is a located error when read at runtime. An array 
 numbers has no runtime type, so `TABLE :: [1, 2, 3]`, or the same binding in a
 procedure, is a located error that asks for a declared element type.
 
+A constant whose value is a type is a type alias, at module level or in a
+procedure body: after `T :: i32` and `P :: Point`, the body can write
+`x : T = 1`, `P.{ x: 1, y: 2 }`, `[]T`, or `@sizeOf(T)`. A struct type cannot
+be declared inside a runtime procedure, because a runtime body gives it no
+identity: `Pair :: struct { ... }` there is a located error. Declare it at
+module level, or return it from a `comptime proc`, whose body may declare
+local struct types.
+
 Names that begin with `@` are builtins. The set is fixed: an unknown `@name` is
 a compile error that names the closest builtin, and a builtin is always called
 with parentheses. The top level of a module holds declarations, `test` bodies,

@@ -174,7 +174,7 @@ Done items are listed here and removed from the sections below; git history has 
 ### Open findings
 - **[med]** Named fixed-array lengths: `[N]T` with a constant `N` is rejected; the length must be a literal.
 - **[med]** A module constant cannot hold a value computed by a `comptime proc`.
-- **[med]** Local type aliases do not resolve: `T :: i32` inside a body, then `x : T = 1`, reports `expects T`.
+- **[high]** An unknown type name is not reported where it is written. `f :: proc(v: Foo) i32` compiles when `f` is unused, `x : Bar = 1` reports "expects `Bar`", and `S :: struct { field: Qux }` fails in layout with "missing struct declaration for layout `Qux`" at the struct. Type lowering leaves the name as an unresolved aggregate, because comptime type parameters (`T` in `proc(comptime T: type, ...)`) are also unresolved until specialization. Fix: give type lowering the type parameters in scope and report any other unresolved name at its span.
 - **[med]** `std.platform.thread.worker.join(handle: u64)` (kernel) turns a user integer into a mapping. Worker handles should be an opaque type. `MmapBytesAllocator.free` unmaps any slice it is given.
 - **[med]** No allocator runs in the MIR interpreter: every std allocator calls libc, syscalls or the GC. A fixed-buffer allocator written in ysa cannot check its storage's alignment, because no builtin exposes a pointer's address or alignment. Programs that allocate, such as `examples/gui`, are therefore only tested natively.
 - **[med]** A view of frame storage is only checked at `return`. Storing `local[0..2]` into a field reached through a parameter, or into longer-lived storage, is not detected.

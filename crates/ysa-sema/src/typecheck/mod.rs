@@ -175,5 +175,5 @@ pub use analysis::{analyze_proc_body, analyze_proc_body_with_context};
 pub use headers::resolve_proc_head_syntax_types;
 pub use module::{typecheck_elaborated_module, typecheck_elaborated_module_headers};
 use type_lowering::{
-    lower_builtin_type_syntax, lower_type_in_scope_with_module, resolve_type_in_scope_with_module,
+    lower_builtin_type_syntax, lower_type_in_body, resolve_type_in_scope_with_module,
 };

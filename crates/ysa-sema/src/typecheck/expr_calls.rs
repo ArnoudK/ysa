@@ -132,14 +132,7 @@ impl Analyzer {
             Some(param) if param.mode == ParamMode::Comptime && param.binding.ty == Type::Type
         );
         if (builtin_type_arg || proc_type_arg)
-            && let Some(expr) = self.analyze_type_argument_expr(
-                syntax,
-                ctx.current_container_id,
-                ctx.heads,
-                ctx.decl_table,
-                ctx.local_module,
-                ctx.module_registry,
-            )
+            && let Some(expr) = self.analyze_type_argument_expr(syntax, ctx, env)
         {
             return expr;
         }
