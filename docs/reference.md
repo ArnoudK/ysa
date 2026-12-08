@@ -499,7 +499,10 @@ Evaluation order). `if` appears only as a guard on a match arm.
 Patterns are tested in source order and the first matching arm executes. `_` is
 the wildcard. Integer ranges use `start..<end` for an exclusive boundary and
 `start..=end` for an inclusive boundary. Empty and reversed ranges are located
-errors. Bindings introduced by a pattern exist only in that arm.
+errors. Bindings introduced by a pattern exist only in that arm. A bare name in
+a pattern always binds a new name, so it never compares with a constant of
+that name; the shadowing error for `LIMIT => ...` suggests the guard
+`other if other == LIMIT`.
 
 Matches over closed domains must be exhaustive. Duplicate or subsumed arms are
 unreachable and must be diagnosed. Exhaustiveness is implemented for booleans,

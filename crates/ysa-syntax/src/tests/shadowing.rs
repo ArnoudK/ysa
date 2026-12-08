@@ -85,10 +85,29 @@ fn shadowing_rejects_each_binding_form_at_both_declarations() {
                 name: "name".into(),
                 previous: Span::new(first, first + 4),
                 location: SourceLocation::after_prefix(&text[..first]),
+                in_pattern: inner.starts_with("match"),
             },
             "{text}"
         );
     }
+}
+
+#[test]
+fn a_match_pattern_that_names_a_constant_suggests_a_guard() {
+    let result = parse(
+        "LIMIT :: 3\nread :: proc(value: i32) i32 {\n    match value {\n        LIMIT => { return 1 }\n        _ => { return 0 }\n    }\n}\n",
+    );
+    let messages: Vec<_> = result
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "match pattern `LIMIT` binds a new name, which shadows the declaration at 1:1; to compare with `LIMIT`, bind another name and add a guard, as in `other if other == LIMIT`"
+        ]
+    );
 }
 
 #[test]

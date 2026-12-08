@@ -131,6 +131,8 @@ pub enum DiagnosticKind {
         previous: Span,
         /// Original declaration's line and character column.
         location: SourceLocation,
+        /// Whether the new name is a match pattern binding.
+        in_pattern: bool,
     },
     /// Reports return type mismatch.
     ReturnTypeMismatch {

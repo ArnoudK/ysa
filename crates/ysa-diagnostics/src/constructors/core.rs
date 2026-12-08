@@ -20,6 +20,7 @@ impl Diagnostic {
         span: Span,
         previous: Span,
         location: SourceLocation,
+        in_pattern: bool,
     ) -> Self {
         Self::from_kind(
             Severity::Error,
@@ -27,6 +28,7 @@ impl Diagnostic {
                 name: name.into(),
                 previous,
                 location,
+                in_pattern,
             },
             Some(span),
         )

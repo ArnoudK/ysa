@@ -665,9 +665,23 @@ impl DiagnosticKind {
             Self::DuplicateMatchArm { pattern } => {
                 format!("duplicate `{pattern}` match arm")
             }
-            Self::ShadowedName { name, location, .. } => {
+            Self::ShadowedName {
+                name,
+                location,
+                in_pattern: false,
+                ..
+            } => {
                 format!("`{name}` shadows a declaration at {}:{}; use a different name", location.line, location.column)
             }
+            Self::ShadowedName {
+                name,
+                location,
+                in_pattern: true,
+                ..
+            } => format!(
+                "match pattern `{name}` binds a new name, which shadows the declaration at {}:{}; to compare with `{name}`, bind another name and add a guard, as in `other if other == {name}`",
+                location.line, location.column
+            ),
             Self::ShadowedBuiltinType { name } => {
                 format!("`{name}` shadows a primitive type; use a different name")
             }

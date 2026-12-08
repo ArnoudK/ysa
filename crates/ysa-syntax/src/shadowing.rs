@@ -31,6 +31,10 @@ impl<'syntax> ShadowingVisitor<'syntax, '_> {
     }
 
     fn bind(&mut self, name: &'syntax str, span: Span) {
+        self.bind_as(name, span, false);
+    }
+
+    fn bind_as(&mut self, name: &'syntax str, span: Span, in_pattern: bool) {
         if name == "_" {
             return;
         }
@@ -39,7 +43,7 @@ impl<'syntax> ShadowingVisitor<'syntax, '_> {
                 .push(Diagnostic::shadowed_builtin_type(name, span));
         }
         if let Some(previous) = self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
-            self.report(name, span, *previous);
+            self.report(name, span, *previous, in_pattern);
         }
         let Some(scope) = self.scopes.last_mut() else {
             panic!("shadowing check has no lexical scope");
@@ -47,10 +51,11 @@ impl<'syntax> ShadowingVisitor<'syntax, '_> {
         scope.insert(name, span);
     }
 
-    fn report(&mut self, name: &str, span: Span, previous: Span) {
+    fn report(&mut self, name: &str, span: Span, previous: Span, in_pattern: bool) {
         let location = SourceLocation::after_prefix(&self.text[..previous.start]);
-        self.diagnostics
-            .push(Diagnostic::shadowed_name(name, span, previous, location));
+        self.diagnostics.push(Diagnostic::shadowed_name(
+            name, span, previous, location, in_pattern,
+        ));
     }
 
     fn control_scope(&mut self, visit: impl FnOnce(&mut Self)) {
@@ -67,7 +72,7 @@ impl<'syntax> ShadowingVisitor<'syntax, '_> {
         if let Some((name, span)) = label {
             if let Some((_, previous)) = self.labels.iter().rev().find(|(outer, _)| *outer == name)
             {
-                self.report(name, *span, *previous);
+                self.report(name, *span, *previous, false);
             }
             self.labels.push((name, *span));
         }
@@ -127,7 +132,7 @@ impl<'syntax> ShadowingVisitor<'syntax, '_> {
     fn pattern(&mut self, pattern: &'syntax syntax::MatchPatternSyntax) {
         use syntax::MatchPatternSyntax;
         match pattern {
-            MatchPatternSyntax::Binding(name, span) => self.bind(name, *span),
+            MatchPatternSyntax::Binding(name, span) => self.bind_as(name, *span, true),
             MatchPatternSyntax::TagVariant { payload, .. } => {
                 if let Some(payload) = payload {
                     self.pattern(payload);
