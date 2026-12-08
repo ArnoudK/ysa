@@ -43,6 +43,9 @@ impl Analyzer {
             ctx.local_module_id,
         )
         .map(|(proc, _)| proc);
+        if let Some(proc) = called_proc {
+            self.check_comptime_callee(proc, callee.span);
+        }
         let mut args = self.analyze_call_arguments(&callee, arg_syntaxes, called_proc, ctx, env);
         self.contextualize_call_arguments(expr_id, &callee, &mut args, called_proc);
         self.finish_call_expr(expr_id, callee, args, ctx)

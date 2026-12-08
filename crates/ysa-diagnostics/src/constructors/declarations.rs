@@ -455,9 +455,26 @@ impl Diagnostic {
         )
     }
 
+    /// Creates a structured diagnostic for a runtime call to a compile-time
+    /// procedure whose result is a runtime value.
+    #[must_use]
+    pub fn comptime_proc_called_at_runtime(
+        name: impl Into<String>,
+        return_type: impl Into<String>,
+        span: Span,
+    ) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::ComptimeProcCalledAtRuntime {
+                name: name.into(),
+                return_type: return_type.into(),
+            },
+            Some(span),
+        )
+    }
+
     /// Creates a structured diagnostic for comptime proc return type required.
     #[must_use]
-    /// Creates a structured diagnostic for comptime proc return type required.
     pub fn comptime_proc_return_type_required(
         call: impl Into<String>,
         actual: impl Into<String>,

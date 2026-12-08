@@ -703,6 +703,21 @@ impl Analyzer {
             .collect()
     }
 
+    /// Reports a call to a compile-time procedure from code that does not run at
+    /// compile time. Outside compile-time code the compiler evaluates only calls
+    /// whose result is compile-time-only (a type or a link), so a runtime result
+    /// from such a call would never exist.
+    pub(super) fn check_comptime_callee(&mut self, proc: &ProcHead, span: ysa_diagnostics::Span) {
+        if proc.comptime && !self.comptime && !proc.return_type.is_compile_time_only() {
+            self.diagnostics
+                .push(Diagnostic::comptime_proc_called_at_runtime(
+                    proc.name.clone(),
+                    proc.return_type.display(),
+                    span,
+                ));
+        }
+    }
+
     fn finish_proc_container_call(
         &mut self,
         site: CallSite,
@@ -715,6 +730,7 @@ impl Analyzer {
             let expr = std::mem::replace(arg, placeholder_expr(site.expr_id, arg.span));
             *arg = self.contextualize_expr_type(expr, &param.binding.ty);
         }
+        self.check_comptime_callee(proc, site.span);
         let default_result = || (proc.return_type.clone(), None, callee.resolved_to.clone());
         let (ty, const_value, resolved_to) = if !proc.comptime
             && proc

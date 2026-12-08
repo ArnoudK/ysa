@@ -38,6 +38,14 @@ impl Parser<'_> {
                     self.bump();
                     Some(len)
                 }
+                TokenKind::Ident if self.peek_kind_n(1) == Some(&TokenKind::RBracket) => {
+                    self.error_here(
+                        "a fixed array length must be an integer literal; \
+                         named constants are not supported as lengths yet",
+                    );
+                    self.bump();
+                    Some(0)
+                }
                 _ => None,
             };
             let many = if fixed_len.is_none() && matches!(self.current_kind(), TokenKind::Star) {

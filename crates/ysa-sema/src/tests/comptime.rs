@@ -481,10 +481,35 @@ fn comptime_value_calls_are_not_collected_as_type_generators() {
     let result = assertion_requests(source);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     assert!(result.requests.is_empty());
+    // The runtime call itself is a located error: no compiler stage would ever
+    // produce its `bool` result at runtime.
     let parsed = parse(source);
     let analyzed = analyze_with_module_key(
         &parsed.module,
         ModuleKey::SourcePath("assert-comptime.ysa".into()),
+    );
+    let [diagnostic] = analyzed.diagnostics.as_slice() else {
+        panic!("expected one diagnostic: {:?}", analyzed.diagnostics);
+    };
+    assert!(
+        matches!(
+            &diagnostic.kind,
+            DiagnosticKind::ComptimeProcCalledAtRuntime { name, return_type }
+                if name == "predicate" && return_type == "bool"
+        ),
+        "{diagnostic:?}"
+    );
+    let span = diagnostic.span.required();
+    assert_eq!(&source[span.start..span.end], "predicate");
+}
+
+#[test]
+fn compile_time_code_may_call_value_returning_comptime_procs() {
+    let source = "double :: comptime proc(value: i32) i32 { return value * 2 }\nMake :: comptime proc() type { width :: double(2) @assert(width == 4) return struct { value: i32 } }\nHolder :: struct { item: Make() }";
+    let parsed = parse(source);
+    let analyzed = analyze_with_module_key(
+        &parsed.module,
+        ModuleKey::SourcePath("comptime-caller.ysa".into()),
     );
     assert!(
         analyzed.diagnostics.is_empty(),

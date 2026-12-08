@@ -112,3 +112,17 @@ fn several_errors_each_report_once_and_keep_later_code() {
     assert_eq!(names, ["a", "b", "c"]);
     assert_eq!(main.body.statements.len(), 4);
 }
+
+#[test]
+fn a_named_array_length_reports_one_error_that_names_the_rule() {
+    let (parsed, statements) = parse_body("buffer : [N]u8 = [1, 2]\n    after := 1");
+    assert_eq!(parsed.diagnostics.len(), 1, "{:?}", parsed.diagnostics);
+    assert!(
+        parsed.diagnostics[0]
+            .to_string()
+            .contains("fixed array length must be an integer literal"),
+        "{:?}",
+        parsed.diagnostics
+    );
+    assert_eq!(statements.len(), 2, "{statements:?}");
+}

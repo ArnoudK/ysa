@@ -326,6 +326,11 @@ impl DiagnosticKind {
             Self::ComptimeProcCouldNotEvaluate { call } => {
                 format!("could not evaluate comptime proc `{call}`")
             }
+            Self::ComptimeProcCalledAtRuntime { name, return_type } => format!(
+                "`{name}` is a compile-time procedure returning `{return_type}`, so only \
+                 compile-time code can call it; call it from a `comptime proc`, or make \
+                 `{name}` a runtime procedure"
+            ),
             Self::ComptimeProcReturnTypeRequired { call, actual } => {
                 format!("comptime proc `{call}` returned `{actual}` where a struct type was required")
             }

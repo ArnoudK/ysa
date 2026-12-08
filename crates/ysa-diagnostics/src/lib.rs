@@ -372,6 +372,14 @@ pub enum DiagnosticKind {
         call: String,
     },
     /// Reports comptime proc return type required.
+    /// Reports a runtime call to a compile-time procedure whose result is a runtime value.
+    ComptimeProcCalledAtRuntime {
+        /// The called procedure.
+        name: String,
+        /// Its return type.
+        return_type: String,
+    },
+    /// Reports comptime proc return type required.
     ComptimeProcReturnTypeRequired {
         /// call information used to render this diagnostic.
         call: String,

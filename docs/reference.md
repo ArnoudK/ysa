@@ -592,6 +592,34 @@ arithmetic, and failure behavior as runtime execution. It may perform only
 operations explicitly supported at compile time. Unsupported operations produce
 located diagnostics; they do not fall back to a second evaluator.
 
+A `comptime proc` runs only inside the compiler:
+
+```ysa
+Pair :: comptime proc(T: type) type {
+    return struct { first : T, second : T }
+}
+
+bytes_for :: comptime proc(bits: i32) i32 {
+    @assert(bits % 8 == 0)
+    return bits / 8
+}
+
+Word :: comptime proc(bits: i32) type {
+    @assert(bytes_for(bits) <= 8)
+    return struct { value : u64 }
+}
+```
+
+Compile-time code, meaning another `comptime proc` (a build script's `build`
+included), can call it and use any result, as `Word` uses `bytes_for`. Other
+code can call it only where the result is compile-time-only: a `type`, as in
+`point : Pair(i32) = ...` or `word : Word(16) = ...`, or a `Link` value for
+`@link`. The compiler evaluates such a call once per distinct argument list; a
+failed assertion inside it is a located compile error with the call stack. Any
+other call, such as `bytes_for(16)` in a runtime procedure or in a module
+constant, is a located error, because no runtime value exists for its result.
+A module constant cannot hold a value computed by a `comptime proc` yet.
+
 Compile-time procedures support assignment to local bindings and struct fields.
 Assignments in a selected match arm update enclosing bindings. The usual mutability and type rules apply.
 Integer values retain their declared width and signedness through arguments,
