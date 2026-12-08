@@ -1,0 +1,30 @@
+; Unary `-` negates constants, runtime signed integers, and runtime floats.
+negate :: proc(value: i32) i32 {
+    return -value
+}
+
+halve :: proc(value: f64) f64 {
+    return -value *. 0.5
+}
+
+main :: proc() i32 {
+    a : i32 = 4
+    @assert(-a + 4 == 0)
+    @assert(negate(negate(7)) == 7)
+    @assert(-(a - 10) == 6)
+    smallest : i8 = -128
+    @assert(smallest + 1 == -127)
+    wide : i64 = 9000000000
+    @assert(-wide < 0)
+    f : f64 = -1.5
+    @assert(halve(f) ==. 0.75)
+    g : f64 = 2.0
+    @assert(-g ==. -2.0)
+    ; Float negation flips the sign of zero too.
+    zero : f64 = 0.0
+    negative_zero : f64 = -zero
+    @assert(negative_zero ==. 0.0)
+    @assert(1.0 /. negative_zero <. 0.0)
+    @assert(1.0 /. -negative_zero >. 0.0)
+    return 0
+}

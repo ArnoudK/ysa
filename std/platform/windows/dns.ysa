@@ -12,7 +12,7 @@ native_resolve :: @extern(.c, "ysa_windows_dns", proc(name: [*]u8, length: u64, 
 pub resolve_ipv4 :: proc(hostname: string) Error!u32 {
     address : mut u32 = 0
     code :: native_resolve(hostname.ptr, hostname.len, ^address)
-    match 0 - code {
+    match -code {
         0 => {
             return address
         }

@@ -26,11 +26,17 @@ impl Diagnostic {
         )
     }
 
-    /// Creates a structured diagnostic for invalid unary negation.
+    /// Creates a structured diagnostic for unary `-` on an operand that is not
+    /// a signed integer or a float.
     #[must_use]
-    /// Creates a structured diagnostic for invalid unary negation.
-    pub fn invalid_unary_negation(span: Option<Span>) -> Self {
-        Self::from_kind(Severity::Error, DiagnosticKind::InvalidUnaryNegation, span)
+    pub fn invalid_unary_negation(actual: impl Into<String>, span: Span) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::InvalidUnaryNegation {
+                actual: actual.into(),
+            },
+            Some(span),
+        )
     }
 
     /// Creates a structured diagnostic for logical not requires bool.

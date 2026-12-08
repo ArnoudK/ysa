@@ -406,8 +406,8 @@ impl DiagnosticKind {
             Self::NonPointerDereference { actual } => {
                 format!("cannot dereference non-pointer type `{actual}`")
             }
-            Self::InvalidUnaryNegation => {
-                "unary `-` currently requires an integer constant operand".to_string()
+            Self::InvalidUnaryNegation { actual } => {
+                format!("unary `-` requires a signed integer or float operand, got `{actual}`")
             }
             Self::LogicalNotRequiresBool { actual } => {
                 format!("logical `not` requires `bool`, got `{actual}`")

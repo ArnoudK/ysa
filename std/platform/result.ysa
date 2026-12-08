@@ -12,7 +12,7 @@ pub from_result :: proc(result: i64) Error {
         false => {
         }
     }
-    return from_code(@truncate(i32, 0 - result))
+    return from_code(@truncate(i32, -result))
 }
 
 pub from_code :: proc(code: i32) Error {

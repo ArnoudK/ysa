@@ -180,6 +180,13 @@ Rotation counts use the remainder modulo the left operand's bit width.
 Comparisons produce `bool`. Integer division truncates toward zero. Signed
 remainder has the sign of the dividend. YSA does not use C integer promotion.
 
+Unary `-` negates a signed integer or a float, constant or runtime. Integer
+negation is checked like subtraction from zero, so negating the signed minimum
+traps with "checked arithmetic overflow in `-`" at the `-`. Float negation
+flips the sign of every value, including zero: `-(0.0)` is `-0.0`. An unsigned
+operand is a located error, because an unsigned value has no negation; write
+`0 - value` when a trap on any nonzero value is intended.
+
 Wrapping arithmetic uses the `+%`, `-%`, and `*%` operators. Saturating
 arithmetic uses the `+|`, `-|`, and `*|` operators. Both families require two
 operands of the same integer type and produce that type. Wrapping operators use

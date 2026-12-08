@@ -564,6 +564,21 @@ fn runtime_arithmetic_errors_retain_source_locations() {
 }
 
 #[test]
+fn negating_the_smallest_signed_integer_traps_at_the_minus() {
+    let source = "check :: proc(value: i8) i8 {\n    return -value\n}\nmain :: proc() i8 { return check(-128) }";
+    let mut mir = checked_mir(source);
+    for function in &mut mir.functions {
+        function.source = Some(Arc::new(SourceFile::new("negate.ysa", source)));
+    }
+    let error = run_main(&mir).required_error();
+    let file = SourceFile::new("negate.ysa", source);
+    assert_eq!(
+        error.render(Some(&file)),
+        "negate.ysa:2:12: panic: checked arithmetic overflow in `-`"
+    );
+}
+
+#[test]
 fn interpreter_limits_report_locations_instead_of_hanging_or_overflowing_the_stack() {
     for (source, config, message) in [
         (

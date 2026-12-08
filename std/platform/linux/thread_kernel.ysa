@@ -77,7 +77,7 @@ pub create :: proc(
     match spawned < 0 {
         true => {
             release_mapping(^mapping)
-            return 0 - spawned
+            return -spawned
         }
         false => {
         }

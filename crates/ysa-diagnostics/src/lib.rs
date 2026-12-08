@@ -485,8 +485,11 @@ pub enum DiagnosticKind {
         /// actual information used to render this diagnostic.
         actual: String,
     },
-    /// Reports invalid unary negation.
-    InvalidUnaryNegation,
+    /// Reports unary `-` on an operand that is not a signed integer or a float.
+    InvalidUnaryNegation {
+        /// The operand type.
+        actual: String,
+    },
     /// Reports logical not requires bool.
     LogicalNotRequiresBool {
         /// actual information used to render this diagnostic.

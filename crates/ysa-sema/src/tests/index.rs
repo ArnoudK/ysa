@@ -230,7 +230,8 @@ fn invalid_expression_diagnostics_are_structured() {
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| matches!(
             &diagnostic.kind,
-            DiagnosticKind::InvalidUnaryNegation if diagnostic.span.is_some()
+            DiagnosticKind::InvalidUnaryNegation { actual }
+                if actual == "bool" && diagnostic.span.is_some()
         )),
         "{:?}",
         analyzed.diagnostics

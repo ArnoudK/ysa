@@ -196,9 +196,7 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
             field_span: field.span,
             span: syntax_expr_span(expr),
         }),
-        syntax::ExprSyntax::StructType(members, span) => {
-            lower_comptime_struct_type(members, *span)
-        }
+        syntax::ExprSyntax::StructType(members, span) => lower_comptime_struct_type(members, *span),
         syntax::ExprSyntax::TagValue(base, payload, span) => {
             lower_comptime_tag_value(base, payload.as_deref(), *span)
         }

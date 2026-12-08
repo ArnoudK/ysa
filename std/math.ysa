@@ -45,7 +45,7 @@ pub abs_i64 :: proc(value: i64) ?i64 {
     }
     match value < 0 {
         true => {
-            return Some(0 - value)
+            return Some(-value)
         }
         false => {
             return Some(value)

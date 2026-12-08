@@ -9,7 +9,17 @@ use super::{
 use ysa_diagnostics::{Diagnostic, Span};
 use ysa_syntax as syntax;
 
+/// The IEEE 754 sign bit of the `f64` storage that float values use.
+const FLOAT_SIGN_BIT: u64 = 1 << 63;
+
 impl Analyzer {
+    /// Analyzes unary `-`.
+    ///
+    /// A constant folds with the operand's checked arithmetic. A runtime signed
+    /// integer becomes checked `0 - x`, so `-MIN` traps like any other overflow
+    /// in `-`. A runtime float becomes `-0.0 -. x`, which flips the sign of every
+    /// value including zeros (`-(0.0)` is `-0.0`). Unsigned operands have no
+    /// negation and are a located error.
     pub(super) fn analyze_neg_expr(
         &mut self,
         expr_id: super::ExprId,
@@ -19,30 +29,75 @@ impl Analyzer {
         env: &ScopeStack,
     ) -> Expr {
         let inner = self.analyze_expr(expr, ctx, env);
-        let (ty, const_value) = if let Some(Value::Int(value)) = inner.const_value {
-            if let Ok(value) = crate::integer::binary(&inner.ty, crate::BinaryOp::Sub, 0, value) {
-                (inner.ty, Some(Value::Int(value)))
-            } else {
-                self.diagnostics
-                    .push(Diagnostic::const_int_operation_overflow_or_invalid(Some(
-                        *span,
-                    )));
-                (Type::Unknown, None)
-            }
-        } else {
-            self.diagnostics
-                .push(Diagnostic::invalid_unary_negation(Some(*span)));
-            (Type::Unknown, None)
-        };
-        Expr {
+        let negated = |kind, ty, const_value| Expr {
             expr_id,
             span: *span,
-            kind: ExprKind::Int(match const_value {
-                Some(Value::Int(value)) => value,
-                _ => 0,
-            }),
+            kind,
             ty,
             const_value,
+            resolved_to: None,
+        };
+        match (&inner.const_value, &inner.ty) {
+            (_, ty) if matches!(crate::integer::layout(ty), Some((_, false))) => {
+                self.diagnostics
+                    .push(Diagnostic::invalid_unary_negation(ty.display(), *span));
+                negated(ExprKind::Int(0), Type::Unknown, None)
+            }
+            (Some(Value::Int(value)), ty) => {
+                if let Ok(value) = crate::integer::binary(ty, crate::BinaryOp::Sub, 0, *value) {
+                    negated(ExprKind::Int(value), inner.ty, Some(Value::Int(value)))
+                } else {
+                    self.diagnostics
+                        .push(Diagnostic::const_int_operation_overflow_or_invalid(Some(
+                            *span,
+                        )));
+                    negated(ExprKind::Int(0), Type::Unknown, None)
+                }
+            }
+            (Some(Value::Float(bits)), _) => {
+                let bits = bits ^ FLOAT_SIGN_BIT;
+                negated(ExprKind::Float(bits), inner.ty, Some(Value::Float(bits)))
+            }
+            (_, ty) if matches!(crate::integer::layout(ty), Some((_, true))) => {
+                let ty = inner.ty.clone();
+                let zero = self.negation_operand(ExprKind::Int(0), Value::Int(0), &ty, *span);
+                negated(
+                    ExprKind::Binary(Box::new(zero), crate::BinaryOp::Sub, Box::new(inner)),
+                    ty,
+                    None,
+                )
+            }
+            (_, Type::F32 | Type::F64) => {
+                let ty = inner.ty.clone();
+                let zero = self.negation_operand(
+                    ExprKind::Float(FLOAT_SIGN_BIT),
+                    Value::Float(FLOAT_SIGN_BIT),
+                    &ty,
+                    *span,
+                );
+                negated(
+                    ExprKind::Binary(Box::new(zero), crate::BinaryOp::FloatSub, Box::new(inner)),
+                    ty,
+                    None,
+                )
+            }
+            (_, Type::Unknown) => negated(ExprKind::Int(0), Type::Unknown, None),
+            (_, ty) => {
+                self.diagnostics
+                    .push(Diagnostic::invalid_unary_negation(ty.display(), *span));
+                negated(ExprKind::Int(0), Type::Unknown, None)
+            }
+        }
+    }
+
+    /// Builds the constant left operand that `-x` subtracts from.
+    fn negation_operand(&mut self, kind: ExprKind, value: Value, ty: &Type, span: Span) -> Expr {
+        Expr {
+            expr_id: self.alloc_expr_id(),
+            span,
+            kind,
+            ty: ty.clone(),
+            const_value: Some(value),
             resolved_to: None,
         }
     }
