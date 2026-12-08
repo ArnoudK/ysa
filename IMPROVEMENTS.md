@@ -123,6 +123,19 @@ Done items are listed here and removed from the sections below; git history has 
 - Calls through a procedure alias (`twice :: lib.double`) no longer fail in MIR lowering.
 - `examples/gui`: an immediate-mode widget toolkit, a software rasterizer and a PNG encoder. The `apps/gui_snapshots` e2e case checks its snapshots byte for byte.
 
+**Gaps found by the Rune test application (2026-12-08)**
+- Soundness: a call through a module member (`lib.scale(true)`) now checks argument types and count like a call by plain name. Before, std tests and examples passed `string` to `[]u8` parameters unnoticed.
+- Floats:
+  - `@floatFromInt`, `@intFromFloat` (traps on NaN, infinities and out-of-range values; a constant out of range is a compile error) and `@floatCast`, with one rule set for constant folding, the interpreter and native code;
+  - an untyped integer is no longer accepted where a float is expected. Sema used to accept `x : f32 = 5` and MIR then failed; the error now suggests `5.0`, and the IDE offers the fix.
+- Control flow:
+  - `while true` can end a procedure, and a labeled `break` from a nested loop counts as leaving the outer loop;
+  - every MIR `Goto` carries a source span, so a step-limit error in `while true {}` has a location.
+- Comptime: a constant can alias a `comptime proc` (`Vec :: std.vec.Vec`, then `Vec(u8)`).
+- Builtin completions come from `BuiltinKind::SOURCE` instead of a hand-kept list.
+- `examples/gui/png.ysa` decodes PNGs as well; `examples/raylib` type-checks again.
+- `examples/rune`: a task list drawn by Rune through a Rust C-ABI bridge, with headless snapshot checks (`cargo run -p xtask -- rune-example`).
+
 **Repo and tooling**
 - §8 Repo: core dumps untracked; e2e ELF/`.o` files, `.codex`, `ysa.lock` and `tools/split_model.py` removed; `.gitignore` extended.
 - §8 Tooling:
@@ -160,6 +173,11 @@ Done items are listed here and removed from the sections below; git history has 
 - **[low]** A failed comptime instantiation is reported once per use site, followed by a generic "could not evaluate" error.
 - **[low]** `[]u8(5)` parses with `u8` alone as the callee.
 - **[low]** Statements need no separator: `{ @assert(false) return }` is two statements on one line (see §1).
+- **[med]** `ysa check` and LSP diagnostics skip `test` blocks. A test body is only analyzed when that test is selected and rewritten into `main`, so a type error in a test appears only when the test runs.
+- **[med]** `orelse` has no block form, and `match` is not an expression. Taking an option's value with an early exit (`value orelse { return }`) has to nest the rest of the procedure inside a `match` arm, while `catch` has a block form. A block form that ends in `return` or `give value`, like `catch`, would close the gap.
+- **[low]** A match pattern cannot name a constant: a bare name binds and is a shadowing error. The workaround is a guard (`value if value == LIMIT`); the shadowing error could suggest it.
+- **[low]** A C callback argument must be a named procedure at the call site, so a bindings module cannot wrap an extern that takes callbacks in a procedure that takes them as parameters. `examples/rune` exports those two externs directly.
+- **[low]** The formatter has no line width: a long `@extern` declaration is joined onto one line.
 
 Resolved since the previous status: cross-module comptime factory field access, the extra "type that cannot be lowered" error after a failed module member lookup, same-name types in mismatch messages, and the sanitizer claims.
 
