@@ -245,7 +245,8 @@ fn resolve_type_reference_in_expr(
         | syntax::ExprSyntax::Field(inner, _)
         | syntax::ExprSyntax::Try(inner, _)
         | syntax::ExprSyntax::Neg(inner, _)
-        | syntax::ExprSyntax::Not(inner, _) => resolve_type_reference_in_expr(inner, lookup),
+        | syntax::ExprSyntax::Not(inner, _)
+        | syntax::ExprSyntax::Group(inner, _) => resolve_type_reference_in_expr(inner, lookup),
         syntax::ExprSyntax::SliceRange {
             base, start, end, ..
         } => resolve_slice_range_reference(base, start, end.as_deref(), lookup),

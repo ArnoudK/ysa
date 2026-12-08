@@ -804,6 +804,11 @@ fn format_expr(out: &mut String, expr: &ExprSyntax) {
             out.push('-');
             format_expr(out, expr);
         }
+        ExprSyntax::Group(inner, _) => {
+            out.push('(');
+            format_expr(out, inner);
+            out.push(')');
+        }
         ExprSyntax::Binary(lhs, op, rhs, _) => {
             format_expr(out, lhs);
             out.push(' ');

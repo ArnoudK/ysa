@@ -122,11 +122,14 @@ interpreter all follow this rule. `not` binds tightest, then comparisons, then
 `a or (b and c)`. A line may end after `and` or `or` to continue the condition
 on the next line. YSA branches only with `match`; there is no `if`/`else`.
 
-YSA has no grouping parentheses. Parentheses appear only around call
-arguments, parameter lists and `Some(...)` patterns, so `(a + b) * c` is a
-located parse error. A form such as `a or (b and c)` in this document only
-shows how operators group. To group differently, bind the inner expression to
-a name first: `sum :: a + b`, then `sum * c`.
+Parentheses group an expression: `(a + b) * c` adds first, `a - (b - c)`
+subtracts the inner difference, and `(flag or ready) and armed` decides the
+`or` before the `and`. A group only changes how operators associate. Its value
+and type are those of the inner expression, and the operands still evaluate
+left to right, so in `f() * (g() + h())` the calls run in the order `f`, `g`,
+`h`. A group can be the base of a field access, call, or index, such as
+`(fallback orelse default).x`. A line may break after `(` and before `)`. The
+formatter keeps every written group.
 
 Procedure calls complete before the surrounding expression continues. YSA has
 no implicit asynchronous execution or hidden exception control flow.

@@ -31,7 +31,8 @@ slices separately control mutation of their referents.
 Control flow includes `match`, `while`, range `for`, labeled loops with
 `break :name` and `continue :name`, and `defer`. Options and error unions
 require explicit handling or propagation.
-Every expression evaluates from left to right.
+Every expression evaluates from left to right. Parentheses group
+subexpressions, as in `(a + b) * c`, without changing that order.
 
 Integer arithmetic is checked for overflow. Wrapping operators (`+%`, `-%`,
 `*%`) and saturating operators (`+|`, `-|`, `*|`) make the overflow behavior

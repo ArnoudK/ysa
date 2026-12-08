@@ -669,6 +669,11 @@ pub enum ExprSyntax {
     Binary(Box<ExprSyntax>, BinaryOpSyntax, Box<ExprSyntax>, Span),
     /// Short-circuiting boolean `and` / `or`. The span covers both operands.
     Logical(Box<ExprSyntax>, LogicalOpSyntax, Box<ExprSyntax>, Span),
+    /// A parenthesized expression `(inner)`. The span covers both parentheses.
+    ///
+    /// Grouping only decides how operators associate. The value, type and
+    /// evaluation of the group are exactly those of `inner`.
+    Group(Box<ExprSyntax>, Span),
     /// An expression that failed to parse, covering the source it consumed.
     ///
     /// The parser or lexer has already reported a located diagnostic for it.

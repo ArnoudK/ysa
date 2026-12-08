@@ -448,3 +448,14 @@ fn parsed_modules_with_invalid_types_return_a_located_error() {
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].span, Some(span));
 }
+
+#[test]
+fn keeps_written_groups_and_drops_their_inner_line_breaks() {
+    let source = "check :: proc(a: i32, b: i32) i32 {\n    return (a + b) * (\n        a - b\n    ) - -(a)\n}\n";
+    let formatted = format_source(source).required();
+    assert_eq!(
+        formatted,
+        "check :: proc(a: i32, b: i32) i32 {\n    return (a + b) * (a - b) - -(a)\n}\n"
+    );
+    assert_eq!(format_source(&formatted).required(), formatted);
+}

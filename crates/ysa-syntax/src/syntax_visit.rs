@@ -224,7 +224,8 @@ where
         | syntax::ExprSyntax::Deref(inner, _)
         | syntax::ExprSyntax::Not(inner, _)
         | syntax::ExprSyntax::Try(inner, _)
-        | syntax::ExprSyntax::Neg(inner, _) => visitor.visit_expr(inner),
+        | syntax::ExprSyntax::Neg(inner, _)
+        | syntax::ExprSyntax::Group(inner, _) => visitor.visit_expr(inner),
         syntax::ExprSyntax::Field(base, _) => visitor.visit_expr(base),
         syntax::ExprSyntax::Index(base, index, _) => {
             visitor.visit_expr(base);

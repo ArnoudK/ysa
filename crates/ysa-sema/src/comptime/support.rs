@@ -126,6 +126,7 @@ pub(crate) fn format_comptime_arg_syntax(expr: &syntax::ExprSyntax) -> String {
             format!("{} catch {{ ... }}", format_comptime_arg_syntax(expr))
         }
         syntax::ExprSyntax::Neg(expr, _) => format!("-{}", format_comptime_arg_syntax(expr)),
+        syntax::ExprSyntax::Group(inner, _) => format!("({})", format_comptime_arg_syntax(inner)),
         syntax::ExprSyntax::Not(expr, _) => format!("not {}", format_comptime_arg_syntax(expr)),
         syntax::ExprSyntax::Binary(lhs, op, rhs, _) => format!(
             "{} {} {}",

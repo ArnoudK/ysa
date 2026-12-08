@@ -1,0 +1,35 @@
+; Parentheses only change how operators group; operands still run left to right.
+Point :: struct { x : i32, y : i32 }
+
+SCALE :: (2 + 3) * 4
+
+record :: proc(order: ^mut i32, digit: i32) i32 {
+    order^ = order^ * 10 + digit
+    return digit
+}
+
+make :: proc(x: i32) Point {
+    return Point.{x: x, y: x + 1}
+}
+
+main :: proc() i32 {
+    a : i32 = 7
+    b : i32 = 3
+    c : i32 = 2
+    @assert(a - b - c == 2)
+    @assert(a - (b - c) == 6)
+    @assert((a + b) * c == 20)
+    @assert(a + b * c == 13)
+    @assert(SCALE == 20)
+    order : mut i32 = 0
+    grouped : i32 = record(^order, 1) * (record(^order, 2) + record(^order, 3))
+    @assert(grouped == 5)
+    @assert(order == 123)
+    @assert((make(4)).y == 5)
+    fallback : ?i32 = None
+    @assert((fallback orelse 9) + 1 == 10)
+    flag : bool = false
+    @assert(not (flag and true))
+    @assert((flag or true) and not flag)
+    return 0
+}

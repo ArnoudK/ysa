@@ -150,6 +150,29 @@ fn lower_comptime_logical(
     ))
 }
 
+fn lower_comptime_struct_type(
+    members: &[syntax::StructMemberSyntax],
+    span: Span,
+) -> Option<ComptimeExprIr> {
+    let members = members
+        .iter()
+        .map(|member| match member {
+            syntax::StructMemberSyntax::Field(field) => {
+                Some(ComptimeStructMemberIr::Field(ComptimeFieldIr {
+                    name: field.name.clone(),
+                    definition_span: field.name_span,
+                    mutable: field.mutable,
+                    ty: lower_comptime_type(&field.ty)?,
+                }))
+            }
+            syntax::StructMemberSyntax::Item(item) => {
+                Some(ComptimeStructMemberIr::Item(item.clone()))
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(ComptimeExprIr::StructType { members, span })
+}
+
 pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeExprIr> {
     match expr {
         syntax::ExprSyntax::Int(value, _) => Some(ComptimeExprIr::Int(*value)),
@@ -173,25 +196,9 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
             field_span: field.span,
             span: syntax_expr_span(expr),
         }),
-        syntax::ExprSyntax::StructType(members, span) => Some(ComptimeExprIr::StructType {
-            members: members
-                .iter()
-                .map(|member| match member {
-                    syntax::StructMemberSyntax::Field(field) => {
-                        Some(ComptimeStructMemberIr::Field(ComptimeFieldIr {
-                            name: field.name.clone(),
-                            definition_span: field.name_span,
-                            mutable: field.mutable,
-                            ty: lower_comptime_type(&field.ty)?,
-                        }))
-                    }
-                    syntax::StructMemberSyntax::Item(item) => {
-                        Some(ComptimeStructMemberIr::Item(item.clone()))
-                    }
-                })
-                .collect::<Option<Vec<_>>>()?,
-            span: *span,
-        }),
+        syntax::ExprSyntax::StructType(members, span) => {
+            lower_comptime_struct_type(members, *span)
+        }
         syntax::ExprSyntax::TagValue(base, payload, span) => {
             lower_comptime_tag_value(base, payload.as_deref(), *span)
         }
@@ -215,6 +222,7 @@ pub(super) fn lower_comptime_expr(expr: &syntax::ExprSyntax) -> Option<ComptimeE
         syntax::ExprSyntax::Not(expr, _) => {
             Some(ComptimeExprIr::Not(Box::new(lower_comptime_expr(expr)?)))
         }
+        syntax::ExprSyntax::Group(inner, _) => lower_comptime_expr(inner),
         syntax::ExprSyntax::OrElse(value, fallback, span) => Some(ComptimeExprIr::OrElse(
             Box::new(lower_comptime_expr(value)?),
             Box::new(lower_comptime_expr(fallback)?),

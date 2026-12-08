@@ -1,6 +1,7 @@
 use super::{ItemSyntax, StructMemberSyntax, parse};
 
 mod audit;
+mod grouping;
 mod logical;
 mod params;
 mod recovery;

@@ -553,6 +553,9 @@ pub(super) fn instantiate_expr_syntax(
         syntax::ExprSyntax::Neg(inner, span) => {
             syntax::ExprSyntax::Neg(Box::new(instantiate_expr_syntax(inner, frame)), *span)
         }
+        syntax::ExprSyntax::Group(inner, span) => {
+            syntax::ExprSyntax::Group(Box::new(instantiate_expr_syntax(inner, frame)), *span)
+        }
         syntax::ExprSyntax::Binary(lhs, op, rhs, span) => syntax::ExprSyntax::Binary(
             Box::new(instantiate_expr_syntax(lhs, frame)),
             *op,

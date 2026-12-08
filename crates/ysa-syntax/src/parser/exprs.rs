@@ -191,6 +191,7 @@ impl Parser<'_> {
                 ExprSyntax::Builtin(BuiltinExprSyntax { name, kind, span })
             }
             TokenKind::LBracket => return Some(self.parse_array_value()),
+            TokenKind::LParen => return Some(self.parse_group()),
             TokenKind::Dot => {
                 self.bump();
                 let Some((name, end_span)) =
@@ -228,6 +229,27 @@ impl Parser<'_> {
         };
         self.bump();
         Some(expr)
+    }
+
+    /// Parses a grouping `(expr)`. Newlines may follow `(` and precede `)`.
+    fn parse_group(&mut self) -> ExprSyntax {
+        let start = self.current_span().start;
+        self.bump();
+        self.skip_newlines();
+        let inner = self.parse_expr();
+        let before_newlines = self.checkpoint();
+        self.skip_newlines();
+        if !self.at(&TokenKind::RParen) {
+            // Leave the line break in place so the next statement still parses.
+            self.rewind(before_newlines);
+            if !matches!(inner, ExprSyntax::Invalid(_)) {
+                self.error_here("expected `)` to close the parenthesized expression");
+            }
+            return self.invalid_expr_from(start);
+        }
+        let end = self.current_span().end;
+        self.bump();
+        ExprSyntax::Group(Box::new(inner), Span::new(start, end))
     }
 
     fn parse_array_value(&mut self) -> ExprSyntax {

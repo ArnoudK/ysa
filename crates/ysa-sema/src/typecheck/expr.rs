@@ -18,6 +18,10 @@ impl Analyzer {
         ctx: &ExprAnalysisCtx<'_>,
         env: &ScopeStack,
     ) -> Expr {
+        if let syntax::ExprSyntax::Group(inner, _) = expr {
+            // Grouping only decides how operators associate, so a group is its inner expression.
+            return self.analyze_expr(inner, ctx, env);
+        }
         let expr_id = self.alloc_expr_id();
         let expr = match expr {
             syntax::ExprSyntax::Int(value, span) => Self::int_expr(expr_id, *value, *span),
@@ -128,6 +132,9 @@ impl Analyzer {
             }
             // The parser already reported this expression.
             syntax::ExprSyntax::Invalid(span) => unknown_expr(expr_id, *span),
+            syntax::ExprSyntax::Group(..) => {
+                unreachable!("a group is analyzed as its inner expression before dispatch")
+            }
         };
         self.finish_expr(expr)
     }

@@ -234,6 +234,7 @@ pub fn syntax_expr_span(expr: &ExprSyntax) -> Span {
         | ExprSyntax::Logical(_, _, _, span)
         | ExprSyntax::Catch { span, .. }
         | ExprSyntax::Call(_, _, span)
+        | ExprSyntax::Group(_, span)
         | ExprSyntax::Invalid(span) => *span,
         ExprSyntax::AddressOf(inner, span)
         | ExprSyntax::Not(inner, span)
