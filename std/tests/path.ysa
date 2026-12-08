@@ -8,15 +8,15 @@ path :: @import("../path.ysa")
 
 test "std.path splits and classifies paths" {
     @assert(path.is_separator(47))
-    @assert(path.is_absolute("/tmp/file.txt"))
-    @assert(path.is_root("///"))
-    @assert(bytes.equal(path.trim_trailing_separators("/tmp///"), "/tmp"))
-    @assert(bytes.equal(path.basename("/tmp/file.txt"), "file.txt"))
-    @assert(bytes.equal(path.dirname("/tmp/file.txt"), "/tmp"))
-    @assert(bytes.equal(path.stem("/tmp/file.txt"), "file"))
-    match path.extension("/tmp/file.txt") {
+    @assert(path.is_absolute(bytes.of_string("/tmp/file.txt")))
+    @assert(path.is_root(bytes.of_string("///")))
+    @assert(bytes.equal(path.trim_trailing_separators(bytes.of_string("/tmp///")), bytes.of_string("/tmp")))
+    @assert(bytes.equal(path.basename(bytes.of_string("/tmp/file.txt")), bytes.of_string("file.txt")))
+    @assert(bytes.equal(path.dirname(bytes.of_string("/tmp/file.txt")), bytes.of_string("/tmp")))
+    @assert(bytes.equal(path.stem(bytes.of_string("/tmp/file.txt")), bytes.of_string("file")))
+    match path.extension(bytes.of_string("/tmp/file.txt")) {
         Some(extension) => {
-            @assert(bytes.equal(extension, "txt"))
+            @assert(bytes.equal(extension, bytes.of_string("txt")))
         }
         None => {
             @assert(false)
@@ -27,16 +27,16 @@ test "std.path splits and classifies paths" {
 test "std.path joins relative and absolute paths" {
     backing :: mem.CBytesAllocator.{}
     out : mut buffer.Buffer = buffer.init()
-    path.append_join(^out, backing.allocator(), "/tmp", "child") catch |_| {
+    path.append_join(^out, backing.allocator(), bytes.of_string("/tmp"), bytes.of_string("child")) catch |_| {
         @assert(false, "allocation failed")
         return
     }
-    @assert(bytes.equal(out.bytes(), "/tmp/child"))
+    @assert(bytes.equal(out.bytes(), bytes.of_string("/tmp/child")))
     out.clear()
-    path.append_join(^out, backing.allocator(), "/tmp", "/absolute") catch |_| {
+    path.append_join(^out, backing.allocator(), bytes.of_string("/tmp"), bytes.of_string("/absolute")) catch |_| {
         @assert(false, "allocation failed")
         return
     }
-    @assert(bytes.equal(out.bytes(), "/absolute"))
+    @assert(bytes.equal(out.bytes(), bytes.of_string("/absolute")))
     out.deinit(backing.allocator())
 }

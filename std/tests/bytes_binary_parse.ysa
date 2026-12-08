@@ -7,23 +7,23 @@ bytes :: @import("../bytes.ysa")
 parse :: @import("../parse.ysa")
 
 parse_fails :: proc(input: string) bool {
-    _ = parse.u64_decimal(input) catch |_| {
+    _ = parse.u64_decimal(bytes.of_string(input)) catch |_| {
         return true
     }
     return false
 }
 
 test "std.bytes compares and clones byte slices" {
-    @assert(bytes.compare("abc", "abd") < 0)
-    @assert(bytes.less("abc", "abd"))
-    @assert(bytes.equal("abc", "abc"))
+    @assert(bytes.compare(bytes.of_string("abc"), bytes.of_string("abd")) < 0)
+    @assert(bytes.less(bytes.of_string("abc"), bytes.of_string("abd")))
+    @assert(bytes.equal(bytes.of_string("abc"), bytes.of_string("abc")))
     backing :: mem.CBytesAllocator.{}
     alloc :: backing.allocator()
-    copy :: bytes.clone(alloc, "copied") catch |_| {
+    copy :: bytes.clone(alloc, bytes.of_string("copied")) catch |_| {
         @assert(false)
         return
     }
-    @assert(bytes.equal(copy, "copied"))
+    @assert(bytes.equal(copy, bytes.of_string("copied")))
     alloc.free_bytes(copy, 1)
 }
 
@@ -47,11 +47,11 @@ test "std.binary round trips little endian u32 values" {
 }
 
 test "std.parse accepts bounds and rejects invalid decimals" {
-    zero :: parse.u64_decimal("0") catch |_| {
+    zero :: parse.u64_decimal(bytes.of_string("0")) catch |_| {
         @assert(false)
         return
     }
-    maximum :: parse.u64_decimal("18446744073709551615") catch |_| {
+    maximum :: parse.u64_decimal(bytes.of_string("18446744073709551615")) catch |_| {
         @assert(false)
         return
     }

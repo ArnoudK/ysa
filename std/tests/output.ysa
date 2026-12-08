@@ -35,7 +35,7 @@ test "std buffer grows, mutates, clears, and formats integers" {
     }
     mutable_bytes :: out.bytes_mut()
     mutable_bytes[0] = 65
-    @assert(bytes.equal(out.bytes(), "Abcd"))
+    @assert(bytes.equal(out.bytes(), bytes.of_string("Abcd")))
     out.clear()
     format.append_u64(^out, backing.allocator(), 0) catch |_| {
         @assert(false, "allocation failed")
@@ -49,7 +49,7 @@ test "std buffer grows, mutates, clears, and formats integers" {
         @assert(false, "allocation failed")
         return
     }
-    @assert(bytes.equal(out.bytes(), "0 9223372036854775807"))
+    @assert(bytes.equal(out.bytes(), bytes.of_string("0 9223372036854775807")))
     out.deinit(backing.allocator())
 }
 
@@ -72,25 +72,25 @@ test "std json escapes strings and writes primitives" {
         @assert(false, "allocation failed")
         return
     }
-    json.append_string(^out, backing.allocator(), "a\n\"\\") catch |_| {
+    json.append_string(^out, backing.allocator(), bytes.of_string("a\n\"\\")) catch |_| {
         @assert(false, "allocation failed")
         return
     }
-    @assert(bytes.equal(out.bytes(), "null true \"a\\u000a\\\"\\\\\""))
+    @assert(bytes.equal(out.bytes(), bytes.of_string("null true \"a\\u000a\\\"\\\\\"")))
     out.deinit(backing.allocator())
 }
 
 test "std log prefixes each level" {
     backing :: mem.CBytesAllocator.{}
     out : mut buffer.Buffer = buffer.init()
-    log.append(^out, backing.allocator(), log.Level.debug{}, "debug") catch |_| {
+    log.append(^out, backing.allocator(), log.Level.debug{}, bytes.of_string("debug")) catch |_| {
         @assert(false, "allocation failed")
         return
     }
-    log.append(^out, backing.allocator(), log.Level.failure{}, "failed") catch |_| {
+    log.append(^out, backing.allocator(), log.Level.failure{}, bytes.of_string("failed")) catch |_| {
         @assert(false, "allocation failed")
         return
     }
-    @assert(bytes.equal(out.bytes(), "[D] debug\n[E] failed\n"))
+    @assert(bytes.equal(out.bytes(), bytes.of_string("[D] debug\n[E] failed\n")))
     out.deinit(backing.allocator())
 }

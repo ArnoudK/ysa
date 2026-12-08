@@ -1,10 +1,12 @@
+bytes :: @import("../bytes.ysa")
+
 hash :: @import("../hash.ysa")
 
 random :: @import("../random.ysa")
 
 test "std.hash has stable known vectors" {
-    @assert(hash.fnv1a_32("") == 2166136261)
-    @assert(hash.fnv1a_32("hello") == 1335831723)
+    @assert(hash.fnv1a_32(bytes.of_string("")) == 2166136261)
+    @assert(hash.fnv1a_32(bytes.of_string("hello")) == 1335831723)
     @assert(hash.combine(1, 2) == hash.combine(1, 2))
 }
 

@@ -1,3 +1,5 @@
+bytes :: @import("../bytes.ysa")
+
 limits :: @import("../io/limit.ysa")
 
 times :: @import("../io/time.ysa")
@@ -5,7 +7,7 @@ times :: @import("../io/time.ysa")
 test "std.io limits compose and slice safely" {
     @assert(limits.min_int(limits.unlimited(), 8) == 8)
     @assert(limits.min_int(limits.limited(3), 8) == 3)
-    @assert(limits.slice(limits.limited(2), "abcd").len == 2)
+    @assert(limits.slice(limits.limited(2), bytes.of_string("abcd")).len == 2)
     match limits.to_int(limits.min(limits.limited(4), limits.limited(7))) {
         Some(value) => {
             @assert(value == 4)

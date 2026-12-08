@@ -110,7 +110,7 @@ lifecycle :: proc(io_value: std.io.Io, endpoint: net.Endpoint) std.io.Error!void
         false => { return std.io.Error.unexpected }
         true => {}
     }
-    match net.send(client, "x") {
+    match net.send(client, std.bytes.of_string("x")) {
         .ok |_| => { return std.io.Error.unexpected }
         .err |err| => {
             match err {

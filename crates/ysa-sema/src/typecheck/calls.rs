@@ -667,7 +667,7 @@ impl Analyzer {
             return Some(self.finish_proc_container_call(site, callee, args, proc, ctx));
         }
         if let Some(extern_ty) = extern_proc_type(&callee).cloned() {
-            return Some(self.finish_extern_container_call(site, callee, args, &extern_ty));
+            return Some(self.finish_extern_container_call(site, callee, args, &extern_ty, ctx));
         }
 
         None
@@ -731,36 +731,36 @@ impl Analyzer {
             *arg = self.contextualize_expr_type(expr, &param.binding.ty);
         }
         self.check_comptime_callee(proc, site.span);
-        let default_result = || (proc.return_type.clone(), None, callee.resolved_to.clone());
-        let (ty, const_value, resolved_to) = if !proc.comptime
-            && proc
-                .params
-                .iter()
-                .any(|param| param.mode == ParamMode::Comptime)
-        {
-            resolve_direct_call(&callee, &args, ctx, &mut self.diagnostics).map_or_else(
-                default_result,
-                |resolved_call| {
-                    if let Some(specialization_use) = resolved_call.specialization_use {
-                        self.specialization_uses.push(specialization_use);
-                    }
-                    (
-                        resolved_call.ty,
-                        resolved_call.const_value,
-                        resolved_call.resolved_to,
-                    )
-                },
-            )
-        } else {
-            default_result()
+        // The same check as a call by plain name: argument count and types,
+        // then specialization of a runtime-generic procedure.
+        let Some(resolved_call) = resolve_direct_call(&callee, &args, ctx, &mut self.diagnostics)
+        else {
+            self.diagnostics.push(Diagnostic::compile_error(
+                format!(
+                    "compiler lost the definition of `{}` while checking a member call",
+                    proc.name
+                ),
+                Some(site.span),
+            ));
+            return Expr {
+                expr_id: site.expr_id,
+                span: site.span,
+                kind: ExprKind::Call(Box::new(callee), args),
+                ty: Type::Unknown,
+                const_value: None,
+                resolved_to: None,
+            };
         };
+        if let Some(specialization_use) = resolved_call.specialization_use {
+            self.specialization_uses.push(specialization_use);
+        }
         Expr {
             expr_id: site.expr_id,
             span: site.span,
             kind: ExprKind::Call(Box::new(callee), args),
-            ty,
-            const_value,
-            resolved_to,
+            ty: resolved_call.ty,
+            const_value: resolved_call.const_value,
+            resolved_to: resolved_call.resolved_to,
         }
     }
 
@@ -770,6 +770,7 @@ impl Analyzer {
         callee: Expr,
         mut args: Vec<Expr>,
         extern_ty: &Type,
+        ctx: &ExprAnalysisCtx<'_>,
     ) -> Expr {
         let Type::Proc {
             params,
@@ -805,16 +806,8 @@ impl Analyzer {
             let expr = std::mem::replace(arg, placeholder_expr(site.expr_id, arg.span));
             *arg = self.contextualize_expr_type(expr, &param.ty);
         }
-        if args.len() != params.len() {
-            self.diagnostics
-                .push(Diagnostic::call_argument_count_mismatch(
-                    ysa_diagnostics::CallableKind::ExternProc,
-                    None,
-                    params.len(),
-                    args.len(),
-                    Some(site.span),
-                ));
-        }
+        // Checks argument count and types as for a call by plain name.
+        resolve_direct_call(&callee, &args, ctx, &mut self.diagnostics);
         Expr {
             expr_id: site.expr_id,
             span: site.span,

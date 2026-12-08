@@ -1,0 +1,9 @@
+; A call through a module member checks its arguments like a call by plain
+; name, for ysa procedures and for externs.
+targets :: @import("./_support/member_call_targets.ysa")
+
+pub main :: proc() i32 {
+    scaled :: targets.scale(true)
+    distance :: targets.magnitude(scaled)
+    return 0
+}

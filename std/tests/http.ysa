@@ -11,7 +11,7 @@ response :: @import("../http/response.ysa")
 test "std.http parses request lines and headers" {
     backing :: mem.CBytesAllocator.{}
     byte_alloc :: backing.allocator()
-    input :: bytes.clone(byte_alloc, "GET /health HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain\r\n\r\n") catch |_| {
+    input :: bytes.clone(byte_alloc, bytes.of_string("GET /health HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain\r\n\r\n")) catch |_| {
         @assert(false)
         return
     }
@@ -19,13 +19,13 @@ test "std.http parses request lines and headers" {
         @assert(false)
         return
     }
-    @assert(bytes.equal(parsed.method, "GET"))
-    @assert(bytes.equal(parsed.target, "/health"))
+    @assert(bytes.equal(parsed.method, bytes.of_string("GET")))
+    @assert(bytes.equal(parsed.target, bytes.of_string("/health")))
     headers : mut request.Headers = parsed.headers()
     match headers.next() {
         Some(header) => {
-            @assert(bytes.equal(header.name, "Host"))
-            @assert(bytes.equal(header.value, "localhost"))
+            @assert(bytes.equal(header.name, bytes.of_string("Host")))
+            @assert(bytes.equal(header.value, bytes.of_string("localhost")))
         }
         None => {
             @assert(false)
@@ -38,15 +38,15 @@ test "std.http builds responses" {
     backing :: mem.CBytesAllocator.{}
     byte_alloc :: backing.allocator()
     out : mut buffer.Buffer = buffer.init()
-    reason :: bytes.clone(byte_alloc, "OK") catch |_| {
+    reason :: bytes.clone(byte_alloc, bytes.of_string("OK")) catch |_| {
         @assert(false)
         return
     }
-    content_type :: bytes.clone(byte_alloc, "text/plain") catch |_| {
+    content_type :: bytes.clone(byte_alloc, bytes.of_string("text/plain")) catch |_| {
         @assert(false)
         return
     }
-    body :: bytes.clone(byte_alloc, "hello") catch |_| {
+    body :: bytes.clone(byte_alloc, bytes.of_string("hello")) catch |_| {
         @assert(false)
         return
     }
@@ -54,7 +54,7 @@ test "std.http builds responses" {
         @assert(false)
         return
     }
-    @assert(bytes.equal(out.bytes(), "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nhello"))
+    @assert(bytes.equal(out.bytes(), bytes.of_string("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nhello")))
     byte_alloc.free_bytes(body, 1)
     byte_alloc.free_bytes(content_type, 1)
     byte_alloc.free_bytes(reason, 1)

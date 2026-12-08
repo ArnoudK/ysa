@@ -1,0 +1,5 @@
+kind = "compile_error"
+messages = [
+  "/e2e/cases/error/member_call_argument_types.ysa:6:29: error: argument for `size` expects `f32` but got `bool`",
+  "/e2e/cases/error/member_call_argument_types.ysa:7:35: error: argument for `value` expects `i64` but got `f32`",
+]

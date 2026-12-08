@@ -57,7 +57,7 @@ test "std.text builder encodes scalars and rejects invalid UTF-8" {
         @assert(false)
         return
     }
-    @assert(bytes.equal(builder.bytes(), "A€"))
+    @assert(bytes.equal(builder.bytes(), bytes.of_string("A€")))
     invalid :: alloc.alloc(u8, 2) catch |_| {
         @assert(false, "allocation failed")
         return

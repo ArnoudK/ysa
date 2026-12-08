@@ -64,11 +64,12 @@ fn builds_and_runs_imported_std_path_helpers() {
         &source_path,
         r#"
                 std :: @import("std")
+                text :: std.bytes.of_string
 
                 main :: proc() u8 {
-                    pbase :: std.path.basename("/tmp/archive.tar")
-                    dir :: std.path.dirname("/tmp/archive.tar")
-                    ext_option :: std.path.extension("/tmp/archive.tar")
+                    pbase :: std.path.basename(text("/tmp/archive.tar"))
+                    dir :: std.path.dirname(text("/tmp/archive.tar"))
+                    ext_option :: std.path.extension(text("/tmp/archive.tar"))
                     match ext_option {
                         Some(ext) => {
                             match pbase.len == 11 {
@@ -89,28 +90,28 @@ fn builds_and_runs_imported_std_path_helpers() {
                                     return 4
                                 }
                             }
-                            match std.path.join_needs_separator("/tmp", "file") {
+                            match std.path.join_needs_separator(text("/tmp"), text("file")) {
                                 true => {}
                                 false => {
                                     return 5
                                 }
                             }
-                            match std.path.is_absolute("/tmp") {
+                            match std.path.is_absolute(text("/tmp")) {
                                 true => {}
                                 false => { return 6 }
                             }
-                            match std.path.is_root("/") {
+                            match std.path.is_root(text("/")) {
                                 true => {}
                                 false => { return 7 }
                             }
-                            stem :: std.path.stem("archive.tar")
+                            stem :: std.path.stem(text("archive.tar"))
                             match stem.len == 7 {
                                 true => {}
                                 false => { return 8 }
                             }
                             backing :: std.mem.CBytesAllocator.{}
                             joined : mut std.buffer.Buffer = std.buffer.init()
-                            std.path.append_join(^joined, backing.allocator(), "/tmp", "file.txt") catch |_| { return 1 }
+                            std.path.append_join(^joined, backing.allocator(), text("/tmp"), text("file.txt")) catch |_| { return 1 }
                             match joined.len == 13 {
                                 true => {}
                                 false => {

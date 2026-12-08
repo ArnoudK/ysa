@@ -1,0 +1,5 @@
+pub scale :: proc(size: f32) f32 {
+    return size
+}
+
+pub magnitude :: @extern(.c, "labs", proc(value: i64) i64)

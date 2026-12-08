@@ -32,17 +32,17 @@ pub serve_one :: proc(listener: ^mut std.net.TcpListener, io: std.io.Io, alloc: 
 
     response : mut std.buffer.Buffer = std.buffer.init()
     defer { response.deinit(alloc) }
-    reason :: std.bytes.clone(alloc, "OK") catch |_| {
+    reason :: std.bytes.clone(alloc, std.bytes.of_string("OK")) catch |_| {
         close_ignoring_error(^stream, io)
         return 5
     }
     defer { alloc.free(u8, reason) }
-    content_type :: std.bytes.clone(alloc, "text/plain") catch |_| {
+    content_type :: std.bytes.clone(alloc, std.bytes.of_string("text/plain")) catch |_| {
         close_ignoring_error(^stream, io)
         return 5
     }
     defer { alloc.free(u8, content_type) }
-    body :: std.bytes.clone(alloc, "YSA HTTP server\n") catch |_| {
+    body :: std.bytes.clone(alloc, std.bytes.of_string("YSA HTTP server\n")) catch |_| {
         close_ignoring_error(^stream, io)
         return 5
     }

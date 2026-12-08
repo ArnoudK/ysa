@@ -44,12 +44,12 @@ EnvironmentWorkerState :: struct {
 }
 
 is_concurrent_value :: proc(bytes: []u8) bool {
-    match std.bytes.equal(bytes, "main") {
+    match std.bytes.equal(bytes, std.bytes.of_string("main")) {
         true => {
             return true
         }
         false => {
-            return std.bytes.equal(bytes, "worker")
+            return std.bytes.equal(bytes, std.bytes.of_string("worker"))
         }
     }
 }
@@ -149,7 +149,7 @@ pub run :: proc(alloc: std.mem.Allocator) i32 {
             return 7
         }
         .found |bytes| => {
-            match std.bytes.equal(bytes, "first") {
+            match std.bytes.equal(bytes, std.bytes.of_string("first")) {
                 true => {
                 }
                 false => {
@@ -171,7 +171,7 @@ pub run :: proc(alloc: std.mem.Allocator) i32 {
             return 11
         }
         .found |bytes| => {
-            match std.bytes.equal(bytes, "replacement") {
+            match std.bytes.equal(bytes, std.bytes.of_string("replacement")) {
                 true => {
                 }
                 false => {

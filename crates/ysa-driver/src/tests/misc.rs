@@ -1995,7 +1995,7 @@ fn builds_and_runs_kernel_direct_executable() {
 
                 main :: proc() u8 {
                     data : string = "kernel direct\n"
-                    written : std.io.Error!u64 = std.platform.linux.file.write(1, data)
+                    written : std.io.Error!u64 = std.platform.linux.file.write(1, std.bytes.of_string(data))
                     match written {
                         .ok |count| => {
                             match count == 14 {

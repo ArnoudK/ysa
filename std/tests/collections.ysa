@@ -1,3 +1,5 @@
+bytes :: @import("../bytes.ysa")
+
 mem :: @import("../mem.ysa")
 
 hash_map :: @import("../hash_map.ysa")
@@ -174,9 +176,9 @@ hash_four_homes :: proc(value: u64) u64 {
 }
 
 test "std.hash fnv1a_64 and mix64 have stable known vectors" {
-    empty_high :: hash.fnv1a_64("") bShr 32
-    a_high :: hash.fnv1a_64("a") bShr 32
-    hello :: hash.fnv1a_64("hello")
+    empty_high :: hash.fnv1a_64(bytes.of_string("")) bShr 32
+    a_high :: hash.fnv1a_64(bytes.of_string("a")) bShr 32
+    hello :: hash.fnv1a_64(bytes.of_string("hello"))
     hello_high :: hello bShr 32
     hello_low :: hello bAnd 4294967295
     @assert(empty_high == 3421674724)

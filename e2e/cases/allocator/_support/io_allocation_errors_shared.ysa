@@ -100,7 +100,7 @@ pub run :: proc(backing: std.mem.Allocator) i32 {
     alloc :: faults.allocator()
     io_value :: std.io.sync()
     while faults.fail_at <= 4 {
-        reader : mut std.io.buffers.BufferReader = std.io.buffer_reader("abc")
+        reader : mut std.io.buffers.BufferReader = std.io.buffer_reader(std.bytes.of_string("abc"))
         result :: std.io.transfers.read_all_alloc(std.io.buffers.BufferReader, io_value, ^reader, alloc, std.io.limits.unlimited())
         match result {
             .err |err| => {
@@ -117,15 +117,15 @@ pub run :: proc(backing: std.mem.Allocator) i32 {
         faults.fail_at = faults.fail_at + 1
     }
     faults.fail_at = 0
-    reader : mut std.io.buffers.BufferReader = std.io.buffer_reader("abc")
+    reader : mut std.io.buffers.BufferReader = std.io.buffer_reader(std.bytes.of_string("abc"))
     bytes :: std.io.transfers.read_all_alloc(std.io.buffers.BufferReader, io_value, ^reader, alloc, std.io.limits.unlimited()) catch |_| {
         return 1
     }
-    @assert(std.bytes.equal(bytes, "abc"))
+    @assert(std.bytes.equal(bytes, std.bytes.of_string("abc")))
     alloc.free(u8, bytes)
     @assert(faults.live == 0)
     faults.calls = 0
-    empty_reader : mut std.io.buffers.BufferReader = std.io.buffer_reader("abc")
+    empty_reader : mut std.io.buffers.BufferReader = std.io.buffer_reader(std.bytes.of_string("abc"))
     empty :: std.io.transfers.read_all_alloc(std.io.buffers.BufferReader, io_value, ^empty_reader, alloc, std.io.limits.limited(0)) catch |_| {
         return 2
     }

@@ -48,7 +48,7 @@ pub run :: proc() i32 {
         true => {
         }
     }
-    invalid_send : std.platform.net.Error!u64 = std.platform.net.send(-2, message)
+    invalid_send : std.platform.net.Error!u64 = std.platform.net.send(-2, std.bytes.of_string(message))
     match is_closed(invalid_send) {
         false => {
             return 2
@@ -64,7 +64,7 @@ pub run :: proc() i32 {
         true => {
         }
     }
-    invalid_send_to : std.platform.net.Error!u64 = std.platform.net.send_to(-2, std.net.loopback_ipv4, 1, message)
+    invalid_send_to : std.platform.net.Error!u64 = std.platform.net.send_to(-2, std.net.loopback_ipv4, 1, std.bytes.of_string(message))
     match is_closed(invalid_send_to) {
         false => {
             return 4
