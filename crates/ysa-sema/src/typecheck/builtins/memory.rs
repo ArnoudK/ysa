@@ -36,9 +36,10 @@ pub(crate) fn evaluate_mem_set_builtin(
     if value.ty != Type::Unknown
         && !types_compatible_with_value(element, &value.ty, value.const_value.as_ref())
     {
+        let (expected, actual) = Type::display_mismatch(element, &value.ty);
         diagnostics.push(Diagnostic::mem_set_value_type_mismatch(
-            element.display(),
-            value.ty.display(),
+            expected,
+            actual,
             Some(value.span),
         ));
         return (Type::Unknown, None, None);

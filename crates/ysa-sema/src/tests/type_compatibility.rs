@@ -218,3 +218,38 @@ fn generated_declarations_follow_all_protocol_method_ids() {
     );
     assert!(requests.requests.iter().any(|request| matches!(request, RegistrationRequest::Struct { head, .. } if head.decl_id.0 > max_method)));
 }
+
+#[test]
+fn mismatch_display_qualifies_only_same_named_distinct_types() {
+    let point = |module: &str, decl: u32| {
+        Type::Aggregate(AggregateType {
+            decl_id: DeclId(decl),
+            module_key: Some(ModuleKey::SourcePath(module.into())),
+            generated_identity: None,
+            name: "Point".into(),
+        })
+    };
+    let local = point("main.ysa", 1);
+    let imported = point("geometry.ysa", 1);
+    assert_eq!(
+        Type::display_mismatch(&local, &imported),
+        (
+            "main.ysa::Point".to_string(),
+            "geometry.ysa::Point".to_string()
+        )
+    );
+    assert_eq!(
+        Type::display_mismatch(
+            &pointer(local.clone(), false),
+            &pointer(imported.clone(), false)
+        ),
+        (
+            "^main.ysa::Point".to_string(),
+            "^geometry.ysa::Point".to_string()
+        )
+    );
+    assert_eq!(
+        Type::display_mismatch(&local, &Type::I32),
+        ("Point".to_string(), "i32".to_string())
+    );
+}

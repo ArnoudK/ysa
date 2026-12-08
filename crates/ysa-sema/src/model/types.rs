@@ -238,10 +238,40 @@ pub enum Value {
     Type(Type),
 }
 
+/// How a displayed type names its structs, tags, and other aggregates.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AggregateNames {
+    /// The declared name alone: `Point`.
+    Short,
+    /// The name prefixed with its module: `package:geometry/lib.ysa::Point`.
+    Qualified,
+}
+
 impl Type {
-    /// Performs the `display` operation for this semantic value.
+    /// Displays the type as source code names it, such as `^mut []Point`.
     #[must_use]
     pub fn display(&self) -> String {
+        self.render(AggregateNames::Short)
+    }
+
+    /// Displays an expected and an actual type for a mismatch message.
+    ///
+    /// Two different types can print the same text, such as two `Point`
+    /// structs from different modules. Then both are displayed with each
+    /// aggregate qualified by its module, so the message tells them apart.
+    #[must_use]
+    pub fn display_mismatch(expected: &Type, actual: &Type) -> (String, String) {
+        let short = (expected.display(), actual.display());
+        if short.0 != short.1 || expected == actual {
+            return short;
+        }
+        (
+            expected.render(AggregateNames::Qualified),
+            actual.render(AggregateNames::Qualified),
+        )
+    }
+
+    fn render(&self, names: AggregateNames) -> String {
         match self {
             Type::Type => "type".to_string(),
             Type::Abi => "Abi".to_string(),
@@ -271,6 +301,7 @@ impl Type {
                 if *zero_terminated { "[:0]" } else { "[]" },
                 element,
                 *mutable,
+                names,
             ),
             Type::UnknownArray {
                 element,
@@ -281,31 +312,37 @@ impl Type {
                 if *zero_terminated { "[*:0]" } else { "[*]" },
                 element,
                 *mutable,
+                names,
             ),
             Type::FixedArray { element, len } => {
-                format!("[{len}]{}", element.display())
+                format!("[{len}]{}", element.render(names))
             }
-            Type::Option(inner) => format!("?{}", inner.display()),
+            Type::Option(inner) => format!("?{}", inner.render(names)),
             Type::ErrorUnion { error, payload } => {
-                format!("{}!{}", error.display(), payload.display())
+                format!("{}!{}", error.render(names), payload.render(names))
             }
-            Type::Atomic(inner) => format!("@atomic({})", inner.display()),
+            Type::Atomic(inner) => format!("@atomic({})", inner.render(names)),
             Type::Pointer {
                 pointee, mutable, ..
             } => {
                 if *mutable {
-                    format!("^mut {}", pointee.display())
+                    format!("^mut {}", pointee.render(names))
                 } else {
-                    format!("^{}", pointee.display())
+                    format!("^{}", pointee.render(names))
                 }
             }
             Type::Proc {
                 params,
                 return_type,
-            } => display_proc_type(params, return_type),
+            } => display_proc_type(params, return_type, names),
             Type::DynamicProtocol(protocol) => format!("@protocol({})", protocol.name),
             Type::Aggregate(aggregate) | Type::Flags { aggregate, .. } => {
-                aggregate.name.to_string()
+                match (&aggregate.module_key, names) {
+                    (Some(module), AggregateNames::Qualified) => {
+                        format!("{}::{}", module.display(), aggregate.name)
+                    }
+                    _ => aggregate.name.to_string(),
+                }
             }
             Type::Module(_) => "module".to_string(),
             Type::ConstInt => "untyped int".to_string(),
@@ -316,12 +353,21 @@ impl Type {
     }
 }
 
-fn display_sequence_type(prefix: &str, element: &Type, mutable: bool) -> String {
+fn display_sequence_type(
+    prefix: &str,
+    element: &Type,
+    mutable: bool,
+    names: AggregateNames,
+) -> String {
     let mutability = if mutable { "mut " } else { "" };
-    format!("{prefix}{mutability}{}", element.display())
+    format!("{prefix}{mutability}{}", element.render(names))
 }
 
-fn display_proc_type(params: &[ProcTypeParam], return_type: &Type) -> String {
+fn display_proc_type(
+    params: &[ProcTypeParam],
+    return_type: &Type,
+    names: AggregateNames,
+) -> String {
     let mut display = String::from("proc(");
     for (index, param) in params.iter().enumerate() {
         if index > 0 {
@@ -329,10 +375,10 @@ fn display_proc_type(params: &[ProcTypeParam], return_type: &Type) -> String {
         }
         display.push_str(&param.name);
         display.push_str(": ");
-        display.push_str(&param.ty.display());
+        display.push_str(&param.ty.render(names));
     }
     display.push_str(") ");
-    display.push_str(&return_type.display());
+    display.push_str(&return_type.render(names));
     display
 }
 

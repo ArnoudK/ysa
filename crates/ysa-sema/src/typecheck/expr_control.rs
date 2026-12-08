@@ -237,12 +237,13 @@ impl Analyzer {
                         value.const_value.as_ref(),
                     )
                 {
+                    let (expected, actual) = Type::display_mismatch(&variant_field.ty, &value.ty);
                     self.diagnostics
                         .push(Diagnostic::tag_variant_payload_type_mismatch(
                             tag.name.as_ref(),
                             field_name.name.as_str(),
-                            variant_field.ty.display(),
-                            value.ty.display(),
+                            expected,
+                            actual,
                             Some(*span),
                         ));
                 }
@@ -307,9 +308,10 @@ impl Analyzer {
                         payload.as_ref().clone()
                     }
                     Some(return_error) => {
+                        let (expected, actual) = Type::display_mismatch(error, return_error);
                         self.diagnostics.push(Diagnostic::try_error_type_mismatch(
-                            error.display(),
-                            return_error.display(),
+                            expected,
+                            actual,
                             Some(*span),
                         ));
                         Type::Unknown
@@ -371,10 +373,11 @@ impl Analyzer {
                 fallback.const_value.as_ref(),
             )
         {
+            let (expected, actual) = Type::display_mismatch(&option_inner_ty, &fallback.ty);
             self.diagnostics
                 .push(Diagnostic::orelse_fallback_type_mismatch(
-                    option_inner_ty.display(),
-                    fallback.ty.display(),
+                    expected,
+                    actual,
                     type_mismatch_guidance(&option_inner_ty, &fallback.ty),
                     Some(fallback.span),
                 ));

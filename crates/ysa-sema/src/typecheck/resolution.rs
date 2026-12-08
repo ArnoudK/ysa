@@ -254,10 +254,11 @@ pub(crate) fn resolve_direct_call(
         if arg.ty != Type::Unknown
             && !types_compatible_with_value(&expected_ty, &arg.ty, arg.const_value.as_ref())
         {
+            let (expected, actual) = Type::display_mismatch(&expected_ty, &arg.ty);
             diagnostics.push(Diagnostic::call_argument_type_mismatch(
                 param.binding.name.clone(),
-                expected_ty.display(),
-                arg.ty.display(),
+                expected,
+                actual,
                 type_mismatch_guidance(&expected_ty, &arg.ty),
                 Some(arg.span),
             ));
@@ -368,10 +369,11 @@ fn resolve_proc_value_call(
             if arg.ty != Type::Unknown
                 && !types_compatible_with_value(&param.ty, &arg.ty, arg.const_value.as_ref())
             {
+                let (expected, actual) = Type::display_mismatch(&param.ty, &arg.ty);
                 diagnostics.push(Diagnostic::call_argument_type_mismatch(
                     param.name.clone(),
-                    param.ty.display(),
-                    arg.ty.display(),
+                    expected,
+                    actual,
                     type_mismatch_guidance(&param.ty, &arg.ty),
                     Some(arg.span),
                 ));

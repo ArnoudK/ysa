@@ -161,11 +161,12 @@ impl Analyzer {
         if value.ty != Type::Unknown
             && !types_compatible_with_value(&member.ty, &value.ty, value.const_value.as_ref())
         {
+            let (expected, actual) = Type::display_mismatch(&member.ty, &value.ty);
             self.diagnostics
                 .push(Diagnostic::struct_field_type_mismatch(
                     field.name.as_str(),
-                    member.ty.display(),
-                    value.ty.display(),
+                    expected,
+                    actual,
                     Some(field.name_span),
                 ));
         }
@@ -388,11 +389,12 @@ impl Analyzer {
                         value.const_value.as_ref(),
                     ) =>
             {
+                let (expected, actual) = Type::display_mismatch(&expected.ty, &value.ty);
                 self.diagnostics
                     .push(Diagnostic::struct_field_type_mismatch(
                         field.name.as_str(),
-                        expected.ty.display(),
-                        value.ty.display(),
+                        expected,
+                        actual,
                         Some(field.name_span),
                     ));
             }

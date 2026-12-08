@@ -155,10 +155,11 @@ impl Analyzer {
         if value.ty != Type::Unknown
             && !types_compatible_with_value(&binding_type, &value.ty, value.const_value.as_ref())
         {
+            let (expected, actual) = Type::display_mismatch(&binding_type, &value.ty);
             self.diagnostics.push(Diagnostic::binding_type_mismatch(
                 statement.name.clone(),
-                binding_type.display(),
-                value.ty.display(),
+                expected,
+                actual,
                 type_mismatch_guidance(&binding_type, &value.ty),
                 Some(value.span),
             ));
@@ -204,9 +205,10 @@ impl Analyzer {
             && value.ty != Type::Unknown
             && !types_compatible_with_value(&target.ty, &value.ty, value.const_value.as_ref())
         {
+            let (expected, actual) = Type::display_mismatch(&target.ty, &value.ty);
             self.diagnostics.push(Diagnostic::assignment_type_mismatch(
-                target.ty.display(),
-                value.ty.display(),
+                expected,
+                actual,
                 type_mismatch_guidance(&target.ty, &value.ty),
                 Some(value.span),
             ));
@@ -513,10 +515,11 @@ impl Analyzer {
         if expr.ty != Type::Unknown
             && !types_compatible_with_value(give_type, &expr.ty, expr.const_value.as_ref())
         {
+            let (expected, actual) = Type::display_mismatch(give_type, &expr.ty);
             self.diagnostics
                 .push(Diagnostic::give_type_mismatch_with_guidance(
-                    give_type.display(),
-                    expr.ty.display(),
+                    expected,
+                    actual,
                     type_mismatch_guidance(give_type, &expr.ty),
                     Some(expr.span),
                 ));
@@ -552,11 +555,13 @@ impl Analyzer {
                 expr.as_ref().and_then(|expr| expr.const_value.as_ref()),
             )
         {
+            let guidance = type_mismatch_guidance(ctx.return_type, &actual);
+            let (expected, actual) = Type::display_mismatch(ctx.return_type, &actual);
             self.diagnostics
                 .push(Diagnostic::return_type_mismatch_with_guidance(
-                    ctx.return_type.display(),
-                    actual.display(),
-                    type_mismatch_guidance(ctx.return_type, &actual),
+                    expected,
+                    actual,
+                    guidance,
                     expr.as_ref().map(|expr| expr.span),
                 ));
         }

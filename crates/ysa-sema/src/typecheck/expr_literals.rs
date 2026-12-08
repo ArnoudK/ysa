@@ -77,10 +77,11 @@ impl Analyzer {
             .map_or(Type::Unknown, |value| value.ty.clone());
         for value in values.iter().skip(1) {
             if !super::types::types_compatible_with_value(&element_ty, &value.ty, None) {
+                let (expected, actual) = Type::display_mismatch(&element_ty, &value.ty);
                 self.diagnostics
                     .push(Diagnostic::array_element_type_mismatch(
-                        element_ty.display(),
-                        value.ty.display(),
+                        expected,
+                        actual,
                         Some(value.span),
                     ));
             }
