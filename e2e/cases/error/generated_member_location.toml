@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "/e2e/cases/error/_support/generated_member_error.ysa:3:18: error: unknown binding `MISSING`",
+]

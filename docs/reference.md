@@ -725,7 +725,8 @@ collections such as `types : []type = [i32, bool]`.
 Local struct types created in different loop iterations have distinct identities.
 Methods and constants in a generated struct capture factory locals when its
 struct expression is evaluated. Captured integers retain their declared types
-and values after the factory returns.
+and values after the factory returns. Every other name in its members resolves
+in the factory's module, not in the module that calls the factory.
 
 Compile-time loops use the supported expression and statement forms. Range bounds
 and slice sources are evaluated once. A `while` condition is evaluated before

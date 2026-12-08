@@ -231,24 +231,6 @@ impl TypeScopeLowerer<'_> {
     }
 }
 
-pub(super) fn lower_type_expr_argument(
-    expr: &syntax::ExprSyntax,
-    container_id: ContainerId,
-    heads: &[DeclHead],
-    decl_table: &DeclTable,
-    module_registry: &ModuleRegistry,
-) -> Option<Type> {
-    let local_module = current_module_key(heads);
-    lower_type_expr_argument_with_module(
-        expr,
-        container_id,
-        heads,
-        decl_table,
-        &local_module,
-        module_registry,
-    )
-}
-
 pub(super) fn lower_type_expr_argument_with_module(
     expr: &syntax::ExprSyntax,
     container_id: ContainerId,

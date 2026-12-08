@@ -13,9 +13,9 @@ use super::{
     ModuleRegistry, ParamMode, ProcBodyAnalysisContext, ProcBodyResult, ProcDecl, ProcHead,
     SemanticModule, SourceSyntaxMaps, StructTable, Type, TypedModule, collect_decl_table,
     collect_source_syntax_maps, collect_struct_table_from_heads_with_imports,
-    elaborated_containers, elaborated_heads, generated_analysis_context, generated_syntax_maps,
-    normalize_proc_body_types, normalize_proc_body_types_with_context, provenance_analysis_context,
-    syntax, validate_struct_layouts_from_heads_with_imports,
+    elaborated_containers, elaborated_heads, generated_syntax_maps, normalize_proc_body_types,
+    normalize_proc_body_types_with_context, provenance_analysis_context, syntax,
+    validate_struct_layouts_from_heads_with_imports,
 };
 
 /// Public typecheck elaborated module semantic operation.
@@ -79,32 +79,67 @@ fn analyze_module_consts(
         _ => None,
     });
     for const_head in generated.chain(source) {
+        let generated = context.generated_syntaxes.consts.get(const_head.decl_id);
         let Some(const_syntax) = context
             .source_syntaxes
             .consts
             .get(const_head.decl_id)
             .copied()
-            .or_else(|| {
-                context
-                    .generated_syntaxes
-                    .consts
-                    .get(const_head.decl_id)
-                    .copied()
-            })
+            .or_else(|| generated.map(|entry| entry.syntax))
         else {
             typed_consts.insert(const_head.decl_id, unknown_const_decl(const_head));
             continue;
+        };
+        let local = ProcBodyAnalysisContext::new(
+            decl_table,
+            &context.elaborated.module_key,
+            context.elaborated.module_id,
+            const_head.container_id,
+        );
+        let analysis = match generated {
+            Some(generated) => {
+                let Some(origin) = provenance_analysis_context(
+                    generated.provenance,
+                    const_head.container_id,
+                    &context.elaborated.module_key,
+                    context.elaborated.module_id,
+                    decl_table,
+                    context.module_registry,
+                ) else {
+                    diagnostics.push(Diagnostic::compile_error(
+                        format!(
+                            "compiler lost the module that generated `{}`",
+                            const_head.name
+                        ),
+                        Some(const_head.source_name.span),
+                    ));
+                    typed_consts.insert(const_head.decl_id, unknown_const_decl(const_head));
+                    continue;
+                };
+                origin
+            }
+            None => local,
         };
         let result = analyze_const_decl(
             const_syntax,
             const_head,
             struct_table,
-            decl_table,
             heads,
-            context.elaborated.module_id,
+            analysis,
             context.module_registry,
         );
-        diagnostics.extend(result.diagnostics);
+        // A generated constant's spans point into the module that generated it.
+        let origin_path =
+            (analysis.module_id != context.elaborated.module_id).then(|| analysis.module.display());
+        diagnostics.extend(
+            result
+                .diagnostics
+                .into_iter()
+                .map(|diagnostic| match &origin_path {
+                    Some(path) => diagnostic.with_source_path(*path),
+                    None => diagnostic,
+                }),
+        );
         insert_typed_const(decl_table, &result.decl, context.elaborated.module_id);
         typed_consts.insert(result.decl.decl_id, result.decl);
     }
@@ -234,8 +269,8 @@ fn resolve_module_proc_head(
         .procs
         .get(proc.decl_id)
         .and_then(|generated| {
-            generated_analysis_context(
-                generated,
+            provenance_analysis_context(
+                generated.provenance,
                 proc.container_id,
                 &context.elaborated.module_key,
                 context.elaborated.module_id,
@@ -328,8 +363,8 @@ fn typecheck_module_proc(
         };
     }
     let origin = generated.and_then(|generated| {
-        generated_analysis_context(
-            generated,
+        provenance_analysis_context(
+            generated.provenance,
             head.container_id,
             &context.elaborated.module_key,
             context.elaborated.module_id,

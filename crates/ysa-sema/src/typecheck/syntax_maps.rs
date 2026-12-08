@@ -33,17 +33,20 @@ pub(super) struct SourceSyntaxMaps<'a> {
 
 pub(super) struct GeneratedSyntaxMaps<'a> {
     pub(super) structs: DeclIdMap<&'a Provenance>,
-    pub(super) procs: DeclIdMap<GeneratedProcSyntax<'a>>,
-    pub(super) consts: DeclIdMap<&'a syntax::ConstSyntax>,
+    pub(super) procs: DeclIdMap<GeneratedSyntax<'a, syntax::ProcSyntax>>,
+    pub(super) consts: DeclIdMap<GeneratedSyntax<'a, syntax::ConstSyntax>>,
 }
 
-pub(super) struct GeneratedProcSyntax<'a> {
-    pub(super) syntax: &'a syntax::ProcSyntax,
-    provenance: &'a Provenance,
+/// A generated declaration's syntax and where it came from. Its names resolve
+/// in the origin module, not in the module that instantiated it.
+pub(super) struct GeneratedSyntax<'a, T> {
+    pub(super) syntax: &'a T,
+    pub(super) provenance: &'a Provenance,
 }
 
 #[derive(Clone, Copy)]
-/// Explicit lexical resolution context and owning container for procedure body analysis.
+/// Explicit lexical resolution context and owning container for procedure body
+/// and constant analysis.
 pub struct ProcBodyAnalysisContext<'a> {
     pub(crate) decl_table: &'a DeclTable,
     pub(crate) module: &'a ModuleKey,
@@ -103,24 +106,6 @@ pub(super) fn provenance_analysis_context<'a>(
     })
 }
 
-pub(super) fn generated_analysis_context<'a>(
-    generated: &'a GeneratedProcSyntax<'a>,
-    origin_container: ContainerId,
-    local_module: &'a ModuleKey,
-    local_module_id: ModuleId,
-    local_decl_table: &'a DeclTable,
-    module_registry: &'a ModuleRegistry,
-) -> Option<ProcBodyAnalysisContext<'a>> {
-    provenance_analysis_context(
-        generated.provenance,
-        origin_container,
-        local_module,
-        local_module_id,
-        local_decl_table,
-        module_registry,
-    )
-}
-
 pub(super) fn generated_syntax_maps(elaborated: &ElaboratedModule) -> GeneratedSyntaxMaps<'_> {
     let mut maps = GeneratedSyntaxMaps {
         structs: DeclIdMap::new(),
@@ -133,12 +118,18 @@ pub(super) fn generated_syntax_maps(elaborated: &ElaboratedModule) -> GeneratedS
                 maps.structs.insert(head.decl_id, &decl.provenance);
             }
             (DeclHead::Const(head), Some(GeneratedDeclSyntax::Const(syntax))) => {
-                maps.consts.insert(head.decl_id, syntax);
+                maps.consts.insert(
+                    head.decl_id,
+                    GeneratedSyntax {
+                        syntax,
+                        provenance: &decl.provenance,
+                    },
+                );
             }
             (DeclHead::Proc(head), Some(GeneratedDeclSyntax::Proc(syntax))) => {
                 maps.procs.insert(
                     head.decl_id,
-                    GeneratedProcSyntax {
+                    GeneratedSyntax {
                         syntax,
                         provenance: &decl.provenance,
                     },

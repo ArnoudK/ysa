@@ -1,0 +1,14 @@
+; Constants of a generated struct resolve names in the module that generated
+; it, so its `Point` is the same type as `lib.Point` here.
+lib :: @import("./_support/generated_members.ysa")
+Members :: lib.Members(i32)
+
+x_of :: proc(point: ^lib.Point) i32 {
+    return point^.x
+}
+
+pub main :: proc() i32 {
+    point : mut Members.Item = lib.Point.{x: 7}
+    cleared :: Members.clear(^point, 0, 4)
+    return Members.limit + x_of(cleared) + 2
+}

@@ -1,6 +1,6 @@
 use super::type_lowering::{
-    lower_type_expr_argument, lower_type_expr_argument_with_module,
-    lower_type_in_scope_with_module, resolve_type_in_scope, resolve_type_in_scope_with_module,
+    lower_type_expr_argument_with_module, lower_type_in_scope_with_module,
+    resolve_type_in_scope_with_module,
 };
 use super::{
     Analyzer, Arc, BinaryOp, Block, BodyAnalysisCtx, ConstAnalysisResult, ConstDecl, ConstHead,
@@ -109,27 +109,27 @@ pub(super) fn empty_proc_decl_from_head(head: &ProcHead) -> ProcDecl {
     )
 }
 
+/// Analyzes a constant. `analysis` names the module its names resolve in: the
+/// constant's own, or for a generated constant the module that generated it.
 pub(super) fn analyze_const_decl(
     item: &syntax::ConstSyntax,
     head: &ConstHead,
     struct_table: &StructTable,
-    decl_table: &DeclTable,
     heads: &[DeclHead],
-    local_module_id: ModuleId,
+    analysis: ProcBodyAnalysisContext<'_>,
     module_registry: &ModuleRegistry,
 ) -> ConstAnalysisResult {
     let mut analyzer = Analyzer::default();
     let env = ScopeStack::new();
-    let local_module = current_module_key(heads);
     let expr_ctx = ExprAnalysisCtx {
         struct_table,
-        decl_table,
+        decl_table: analysis.decl_table,
         heads,
-        local_module: &local_module,
-        local_module_id,
+        local_module: analysis.module,
+        local_module_id: analysis.module_id,
         module_registry,
-        lexical_container_id: head.container_id,
-        current_container_id: head.container_id,
+        lexical_container_id: analysis.lexical_container,
+        current_container_id: analysis.container,
         current_proc: None,
         return_type: &Type::Unknown,
         runtime_lowerable: false,
@@ -138,10 +138,10 @@ pub(super) fn analyze_const_decl(
     let declared_type = item.ty.as_ref().map(|ty| {
         lower_type_in_scope_with_module(
             ty,
-            head.container_id,
+            analysis.lexical_container,
             heads,
-            decl_table,
-            &local_module,
+            analysis.decl_table,
+            analysis.module,
             module_registry,
         )
     });
@@ -171,19 +171,21 @@ pub(super) fn analyze_const_decl(
     }
     if declared_type.is_none()
         && value.const_value.is_none()
-        && let Some(mut ty) = lower_type_expr_argument(
+        && let Some(mut ty) = lower_type_expr_argument_with_module(
             &item.value,
-            head.container_id,
+            analysis.lexical_container,
             heads,
-            decl_table,
+            analysis.decl_table,
+            analysis.module,
             module_registry,
         )
     {
-        resolve_type_in_scope(
+        resolve_type_in_scope_with_module(
             &mut ty,
-            head.container_id,
+            analysis.lexical_container,
             heads,
-            decl_table,
+            analysis.decl_table,
+            analysis.module,
             module_registry,
         );
         value.ty = Type::Type;

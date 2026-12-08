@@ -1,0 +1,15 @@
+pub LIMIT : i32 : 40
+
+pub Point :: struct {
+    x: i32,
+}
+
+; The members name declarations of this module, which a module that
+; instantiates `Members` does not have.
+pub Members :: comptime proc(T: type) type {
+    return struct {
+        limit :: LIMIT
+        Item :: Point
+        clear :: @extern(.c, "memset", proc(target: ^mut Point, value: T, size: u64) ^mut Point)
+    }
+}

@@ -27,8 +27,8 @@ use crate::{
     substitute_type_args,
     typecheck::normalize::{normalize_proc_body_types, normalize_proc_body_types_with_context},
     typecheck::syntax_maps::{
-        GeneratedSyntaxMaps, SourceSyntaxMaps, collect_source_syntax_maps,
-        generated_analysis_context, generated_syntax_maps, provenance_analysis_context,
+        GeneratedSyntaxMaps, SourceSyntaxMaps, collect_source_syntax_maps, generated_syntax_maps,
+        provenance_analysis_context,
     },
 };
 

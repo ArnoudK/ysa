@@ -1,0 +1,6 @@
+; An error in a generated constant is reported in the file that declares it.
+lib :: @import("./_support/generated_member_error.ysa")
+
+pub main :: proc() i32 {
+    return lib.Members(i32).limit
+}

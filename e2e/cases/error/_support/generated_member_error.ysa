@@ -1,0 +1,5 @@
+pub Members :: comptime proc(T: type) type {
+    return struct {
+        limit :: MISSING
+    }
+}
