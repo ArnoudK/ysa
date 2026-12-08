@@ -62,7 +62,12 @@ pub(crate) fn evaluate_builtin_call(
             evaluate_assert_builtin(callee.span, args, diagnostics)
         }
         ExprKind::Builtin(
-            kind @ (BuiltinKind::IntCast | BuiltinKind::Truncate | BuiltinKind::PtrCast),
+            kind @ (BuiltinKind::IntCast
+            | BuiltinKind::Truncate
+            | BuiltinKind::PtrCast
+            | BuiltinKind::FloatFromInt
+            | BuiltinKind::IntFromFloat
+            | BuiltinKind::FloatCast),
         ) => evaluate_cast_builtin(kind, callee.span, args, ctx, diagnostics),
         ExprKind::Builtin(kind @ (BuiltinKind::MemCopy | BuiltinKind::MemCopyN)) => {
             evaluate_mem_copy_builtin(kind, callee.span, args, diagnostics)

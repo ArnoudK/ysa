@@ -48,6 +48,44 @@ fn invalid_core_builtin_diagnostics_are_structured() {
     );
 }
 #[test]
+fn float_conversions_reject_mismatched_operands_and_constants_out_of_range() {
+    let source = r"
+            WHOLE : u8 : @intFromFloat(u8, 255.9)
+            main :: proc(count: u32, ratio: f64) void {
+                _wrong_source := @floatFromInt(f32, ratio)
+                _too_large := @intFromFloat(u8, 256.0)
+                _not_float := @floatCast(f32, count)
+                _whole := @intFromFloat(i32, ratio)
+                _scaled := @floatFromInt(f64, count)
+                _narrow := @floatCast(f32, ratio)
+            }
+        ";
+
+    let analyzed = analyze(&parse(source).module);
+    let mut rejected = analyzed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| match &diagnostic.kind {
+            DiagnosticKind::BuiltinConversionNotAllowed {
+                builtin,
+                actual,
+                target,
+            } if diagnostic.span.is_some() => (builtin.as_str(), actual.as_str(), target.as_str()),
+            _ => panic!("unexpected diagnostic {diagnostic:?}"),
+        })
+        .collect::<Vec<_>>();
+    rejected.sort_unstable();
+    assert_eq!(
+        rejected,
+        [
+            ("@floatCast", "u32", "f32"),
+            ("@floatFromInt", "f64", "f32"),
+            ("@intFromFloat", "untyped float", "u8"),
+        ]
+    );
+}
+
+#[test]
 fn accepts_unknown_length_array_types() {
     let source = r"
             main :: proc(bytes: [*:0]u8) void {

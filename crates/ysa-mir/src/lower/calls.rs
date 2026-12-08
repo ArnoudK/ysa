@@ -8,6 +8,7 @@ use crate::{
 
 use super::{
     MirLowerError,
+    constants::contextual_operand_type,
     helpers::builtin_element_type_at,
     state::{FunctionLowerer, LocalIds, proc_ref_constant_from_expr},
 };
@@ -45,7 +46,12 @@ impl<'a> FunctionLowerer<'a, '_> {
                 })
             }
             ExprKind::Builtin(
-                BuiltinKind::IntCast | BuiltinKind::Truncate | BuiltinKind::PtrCast,
+                BuiltinKind::IntCast
+                | BuiltinKind::Truncate
+                | BuiltinKind::PtrCast
+                | BuiltinKind::FloatFromInt
+                | BuiltinKind::IntFromFloat
+                | BuiltinKind::FloatCast,
             ) => self.lower_cast_call(expr, callee, args, current, local_ids),
             ExprKind::Builtin(BuiltinKind::MemCopy | BuiltinKind::MemCopyN) => {
                 self.lower_mem_copy_call(expr, args, current, local_ids)
@@ -319,17 +325,22 @@ impl<'a> FunctionLowerer<'a, '_> {
             ExprKind::Builtin(ysa_syntax::BuiltinKind::IntCast) => CastKind::Int,
             ExprKind::Builtin(ysa_syntax::BuiltinKind::Truncate) => CastKind::Truncate,
             ExprKind::Builtin(ysa_syntax::BuiltinKind::PtrCast) => CastKind::Ptr,
+            ExprKind::Builtin(ysa_syntax::BuiltinKind::FloatFromInt) => CastKind::FloatFromInt,
+            ExprKind::Builtin(ysa_syntax::BuiltinKind::IntFromFloat) => CastKind::IntFromFloat,
+            ExprKind::Builtin(ysa_syntax::BuiltinKind::FloatCast) => CastKind::Float,
             _ => {
                 return Err(self.error(Some(callee.span), "non-cast builtin reached cast lowering"));
             }
         };
         let value = self.call_arg(args, 1, expr, "cast")?;
+        // An untyped float source converts with `f64` precision.
+        let source_ty = contextual_operand_type(value, Some(&Type::F64));
         Ok(Rvalue::Cast {
             source: SourceInfo { span: expr.span },
             kind,
             ty: expr.ty.clone(),
-            source_ty: value.ty.clone(),
-            value: self.lower_expr_operand(value, current, local_ids)?,
+            value: self.lower_expr_operand_as(value, Some(&source_ty), current, local_ids)?,
+            source_ty,
         })
     }
 

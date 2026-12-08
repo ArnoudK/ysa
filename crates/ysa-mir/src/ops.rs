@@ -662,6 +662,12 @@ pub enum CastKind {
     Truncate,
     /// The `Ptr` alternative.
     Ptr,
+    /// Integer to the nearest float of the target type.
+    FloatFromInt,
+    /// Float to integer, rounding toward zero; traps on NaN, infinities, and values out of range.
+    IntFromFloat,
+    /// Float to float with IEEE rounding.
+    Float,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

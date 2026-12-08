@@ -628,7 +628,12 @@ fn lsp_workspace_completes_local_bindings_and_params() {
 
 #[test]
 fn lsp_workspace_completes_builtin_names() {
-    for (prefix, label) in [("@imp", "@import"), ("@ass", "@assert")] {
+    for (prefix, label) in [
+        ("@imp", "@import"),
+        ("@ass", "@assert"),
+        ("@floatF", "@floatFromInt"),
+        ("@offs", "@offsetOf"),
+    ] {
         let source = format!(
             r"
             main :: proc() i32 {{

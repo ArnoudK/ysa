@@ -1,0 +1,41 @@
+; Conversions between integers and floats, and between float widths, agree
+; across constant folding, the MIR interpreter, and native code.
+
+SCALE :: @floatFromInt(f32, 3)
+WHOLE : u8 : @intFromFloat(u8, 255.9)
+F32_MAX : f32 : 340282346638528859811704183484516925440.0
+
+ratio :: proc(done: u32, total: u32) f32 {
+    return @floatFromInt(f32, done) /. @floatFromInt(f32, total)
+}
+
+pub main :: proc() i32 {
+    @assert(SCALE ==. 3.0, "a constant integer folds to a float")
+    @assert(WHOLE == 255, "a constant float folds toward zero")
+    @assert(ratio(7, 8) ==. 0.875, "counts divide as floats")
+
+    half : u64 = 9223372036854775807
+    largest := half * 2 + 1
+    @assert(@floatFromInt(f64, largest) ==. 18446744073709551616.0, "u64 max rounds up to 2^64")
+    odd : i64 = 16777217
+    @assert(@floatFromInt(f32, odd) ==. 16777216.0, "a tie rounds to even")
+    negative : i8 = -128
+    @assert(@floatFromInt(f64, negative) ==. -128.0, "signed sources keep their sign")
+
+    @assert(@intFromFloat(i32, ratio(11, 4)) == 2, "rounds toward zero")
+    minus : f64 = -2.75
+    @assert(@intFromFloat(i32, minus) == -2, "negative values round toward zero")
+    edge : f64 = 255.99
+    @assert(@intFromFloat(u8, edge) == 255, "the whole part decides the range")
+    small : f64 = -0.5
+    @assert(@intFromFloat(u8, small) == 0, "a negative fraction has whole part zero")
+    lowest : f64 = -9223372036854775808.0
+    @assert(@intFromFloat(i64, lowest) == -9223372036854775807 - 1, "i64 min is exact")
+
+    tenth : f64 = 0.1
+    narrowed := @floatCast(f32, tenth)
+    @assert(@floatCast(f64, narrowed) ==. 0.100000001490116119384765625, "narrowing rounds to f32")
+    huge : f64 = 1000000000000000000000000000000000000000000.0
+    @assert(@floatCast(f32, huge) >. F32_MAX, "narrowing past f32 gives infinity")
+    return 0
+}

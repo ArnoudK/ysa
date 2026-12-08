@@ -852,6 +852,12 @@ pub enum BuiltinKind {
     Truncate,
     /// Represents ptr cast syntax.
     PtrCast,
+    /// Converts an integer to the nearest value of a float type.
+    FloatFromInt,
+    /// Converts a float to an integer type, rounding toward zero; traps when out of range.
+    IntFromFloat,
+    /// Converts between float types with IEEE rounding.
+    FloatCast,
     /// Forms a slice from an externally valid pointer and length.
     SliceFromPtr,
     /// Represents mem copy syntax.
@@ -946,6 +952,9 @@ impl BuiltinKind {
             Self::IntCast
             | Self::Truncate
             | Self::PtrCast
+            | Self::FloatFromInt
+            | Self::IntFromFloat
+            | Self::FloatCast
             | Self::Null
             | Self::AtomicInit
             | Self::Splat
@@ -967,7 +976,7 @@ impl BuiltinKind {
 
     /// Every builtin that source code may name. The `__type_*` kinds are
     /// created by semantic analysis only.
-    pub const SOURCE: [Self; 49] = [
+    pub const SOURCE: [Self; 52] = [
         Self::WithGc,
         Self::CreateGc,
         Self::GcSpawn,
@@ -978,6 +987,9 @@ impl BuiltinKind {
         Self::IntCast,
         Self::Truncate,
         Self::PtrCast,
+        Self::FloatFromInt,
+        Self::IntFromFloat,
+        Self::FloatCast,
         Self::SliceFromPtr,
         Self::MemCopy,
         Self::MemCopyN,
@@ -1040,6 +1052,9 @@ impl BuiltinKind {
             Self::IntCast => "intCast",
             Self::Truncate => "truncate",
             Self::PtrCast => "ptrCast",
+            Self::FloatFromInt => "floatFromInt",
+            Self::IntFromFloat => "intFromFloat",
+            Self::FloatCast => "floatCast",
             Self::SliceFromPtr => "sliceFromPtr",
             Self::MemCopy => "memCopy",
             Self::MemCopyN => "memCopyN",

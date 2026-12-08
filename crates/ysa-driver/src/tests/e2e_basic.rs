@@ -107,6 +107,69 @@ fn native_index_bounds_trap_before_reads_writes_and_addresses() {
     }
     fs::remove_dir_all(directory).required();
 }
+/// Each case's whole part is outside the target range, or the value is NaN
+/// or infinite, so the conversion traps instead of producing poison.
+#[cfg(unix)]
+#[test]
+fn native_int_from_float_traps_outside_the_target_range() {
+    let target = native_e2e_target();
+    match target {
+        Target::LinuxX86_64 | Target::LinuxAarch64 => {}
+        _ => return,
+    }
+    let directory = unique_temp_dir("ysa-int-from-float").required();
+    fs::create_dir_all(&directory).required();
+    let path = directory.join("main.ysa");
+    for (float, value, scale, integer) in [
+        ("f64", "256.0", "1.0", "u8"),
+        ("f64", "-1.0", "1.0", "u8"),
+        ("f32", "2147483648.0", "1.0", "i32"),
+        ("f32", "-32769.0", "1.0", "i16"),
+        ("f64", "9223372036854775808.0", "1.0", "i64"),
+        ("f64", "0.0", "0.0", "i64"),
+        ("f32", "1.0", "0.0", "u64"),
+    ] {
+        fs::write(
+            &path,
+            format!(
+                "convert :: proc(value: {float}, scale: {float}) {integer} {{ return @intFromFloat({integer}, value /. scale) }}\nmain :: proc() i32 {{ converted :: convert({value}, {scale}) return 0 }}"
+            ),
+        )
+        .required();
+        for profile in [BuildProfile::Dev, BuildProfile::Release] {
+            let artifact = build_native_executable(
+                path.to_str().required(),
+                &NativeBuildOptions {
+                    target,
+                    profile,
+                    output_path: Some(directory.join("convert")),
+                    ..NativeBuildOptions::default()
+                },
+            )
+            .required();
+            let output = Command::new(&artifact.execution_plan.program)
+                .current_dir(&directory)
+                .args(&artifact.execution_plan.args)
+                .output()
+                .required();
+            assert_eq!(
+                output.status.code(),
+                Some(134),
+                "{value} /. {scale} to {integer}: {output:?}"
+            );
+            let report = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                report.contains(&format!("{}:1:", path.display())),
+                "{report}"
+            );
+            assert!(
+                report.contains("@intFromFloat value out of range"),
+                "{report}"
+            );
+        }
+    }
+    fs::remove_dir_all(directory).required();
+}
 #[test]
 fn builds_and_runs_a_native_host_executable_with_explicit_integer_conversions() {
     let temp_dir = unique_temp_dir("ysa-driver-explicit-integer-conversions").required();

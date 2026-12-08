@@ -1,7 +1,7 @@
 //! Arithmetic, comparison, slicing, casting, and checked-trap lowering.
 
 use inkwell::{
-    IntPredicate,
+    FloatPredicate, IntPredicate,
     values::{BasicValueEnum, IntValue},
 };
 use std::num::NonZeroU32;
@@ -453,6 +453,13 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         match kind {
             CastKind::Int => return self.lower_int_cast(target_ty, actual_ty, value),
             CastKind::Truncate => return self.lower_truncate(target_ty, actual_ty, value),
+            CastKind::FloatFromInt => {
+                return self.lower_float_from_int(target_ty, actual_ty, value);
+            }
+            CastKind::IntFromFloat => {
+                return self.lower_int_from_float(target_ty, actual_ty, value);
+            }
+            CastKind::Float => return self.lower_float_cast(target_ty, actual_ty, value),
             CastKind::Ptr => {}
         }
         match (target_ty, actual_ty) {
@@ -585,6 +592,134 @@ impl<'ctx> FunctionLowerer<'ctx, '_, '_, '_> {
         Ok(self
             .builder
             .build_int_cast(value, target_int_ty, "truncate")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into())
+    }
+
+    fn lower_float_from_int(
+        &mut self,
+        target_ty: &Type,
+        actual_ty: &Type,
+        value: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let float_ty = self.module.lower_basic_type(target_ty)?.into_float_type();
+        let value = self
+            .lower_operand_with_type(value, Some(actual_ty))?
+            .into_int_value();
+        let converted = if self.module.is_signed_int(actual_ty) {
+            self.builder
+                .build_signed_int_to_float(value, float_ty, "float_from_int")
+        } else {
+            self.builder
+                .build_unsigned_int_to_float(value, float_ty, "float_from_int")
+        };
+        Ok(converted
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into())
+    }
+
+    /// Traps unless the value's whole part fits the target, then rounds
+    /// toward zero. `fptosi`/`fptoui` alone would produce poison outside the
+    /// range. The check reads the value itself, so no libm `trunc` call is
+    /// needed: `trunc(v) < high` is `v < high` because `high` is an integer,
+    /// and `trunc(v) >= low` is `v > low - 1`. When `low - 1` is not
+    /// representable in the source type, no source value lies strictly between
+    /// `low - 1` and `low`, so the lower check is `v >= low`.
+    fn lower_int_from_float(
+        &mut self,
+        target_ty: &Type,
+        actual_ty: &Type,
+        value: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let target_int_ty = self.module.integer_type_for(target_ty)?;
+        let (low, high) = ysa_sema::float::int_range(target_ty).ok_or_else(|| {
+            BackendError::InvalidMir(format!(
+                "@intFromFloat target `{}` is not an integer type",
+                display_type(target_ty)
+            ))
+        })?;
+        // `low - 1` rounds back to `low` exactly when it is not representable.
+        let below = ysa_sema::float::round_to(actual_ty, low - 1.0).map_err(|_| {
+            BackendError::InvalidMir(format!(
+                "@intFromFloat source `{}` is not a float type",
+                display_type(actual_ty)
+            ))
+        })?;
+        let (lower_predicate, lower_bound) = if below < low {
+            (FloatPredicate::OGT, below)
+        } else {
+            (FloatPredicate::OGE, low)
+        };
+        let value = self
+            .lower_operand_with_type(value, Some(actual_ty))?
+            .into_float_value();
+        let float_ty = value.get_type();
+        // Ordered predicates are false for NaN, so NaN traps.
+        let above_low = self
+            .builder
+            .build_float_compare(
+                lower_predicate,
+                value,
+                float_ty.const_float(lower_bound),
+                "int_from_float_low",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let below_high = self
+            .builder
+            .build_float_compare(
+                FloatPredicate::OLT,
+                value,
+                float_ty.const_float(high),
+                "int_from_float_high",
+            )
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let in_range = self
+            .builder
+            .build_and(above_low, below_high, "int_from_float_in_range")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        let out_of_range = self
+            .builder
+            .build_not(in_range, "int_from_float_out_of_range")
+            .map_err(|error| BackendError::Llvm(error.to_string()))?;
+        self.build_checked_trap(out_of_range, "@intFromFloat value out of range")?;
+        let converted = if self.module.is_signed_int(target_ty) {
+            self.builder
+                .build_float_to_signed_int(value, target_int_ty, "int_from_float")
+        } else {
+            self.builder
+                .build_float_to_unsigned_int(value, target_int_ty, "int_from_float")
+        };
+        Ok(converted
+            .map_err(|error| BackendError::Llvm(error.to_string()))?
+            .into())
+    }
+
+    fn lower_float_cast(
+        &mut self,
+        target_ty: &Type,
+        actual_ty: &Type,
+        value: &Operand,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let float_ty = self.module.lower_basic_type(target_ty)?.into_float_type();
+        let value = self
+            .lower_operand_with_type(value, Some(actual_ty))?
+            .into_float_value();
+        let converted = match (target_ty, actual_ty) {
+            (target, actual) if target == actual => return Ok(value.into()),
+            (Type::F64, Type::F32) => self.builder.build_float_ext(value, float_ty, "float_ext"),
+            (Type::F32, Type::F64) => {
+                self.builder
+                    .build_float_trunc(value, float_ty, "float_trunc")
+            }
+            _ => {
+                return Err(BackendError::InvalidMir(format!(
+                    "@floatCast from `{}` to `{}` reached LLVM lowering",
+                    display_type(actual_ty),
+                    display_type(target_ty)
+                )));
+            }
+        };
+        Ok(converted
             .map_err(|error| BackendError::Llvm(error.to_string()))?
             .into())
     }

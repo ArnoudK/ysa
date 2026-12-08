@@ -43,6 +43,13 @@ pub(crate) fn evaluate_cast_builtin(
         BuiltinKind::IntCast => int_cast_allowed(target_ty, &value.ty, value.const_value.as_ref()),
         BuiltinKind::Truncate => truncate_allowed(target_ty, &value.ty),
         BuiltinKind::PtrCast => ptr_cast_allowed(target_ty, &value.ty),
+        BuiltinKind::FloatFromInt => {
+            is_float(target_ty) && crate::integer::layout(&value.ty).is_some()
+        }
+        BuiltinKind::IntFromFloat => {
+            int_from_float_allowed(target_ty, &value.ty, value.const_value.as_ref())
+        }
+        BuiltinKind::FloatCast => is_float(target_ty) && is_float_value(&value.ty),
         _ => {
             diagnostics.push(Diagnostic::compile_error(
                 format!("compiler routed non-cast builtin `@{name}` to cast evaluation"),
@@ -70,6 +77,23 @@ pub(crate) fn evaluate_cast_builtin(
             crate::integer::truncate(target_ty, &value.ty, *integer)
                 .ok()
                 .map(Value::Int)
+        }
+        (BuiltinKind::FloatFromInt, Some(Value::Int(integer))) => {
+            crate::float::from_int(target_ty, &value.ty, *integer)
+                .ok()
+                .map(|float| Value::Float(float.to_bits()))
+        }
+        (BuiltinKind::IntFromFloat, Some(Value::Float(bits))) => {
+            crate::float::round_to(&value.ty, f64::from_bits(*bits))
+                .and_then(|float| crate::float::to_int(target_ty, float))
+                .ok()
+                .map(Value::Int)
+        }
+        (BuiltinKind::FloatCast, Some(Value::Float(bits))) => {
+            crate::float::round_to(&value.ty, f64::from_bits(*bits))
+                .and_then(|float| crate::float::round_to(target_ty, float))
+                .ok()
+                .map(|float| Value::Float(float.to_bits()))
         }
         _ => None,
     };
@@ -107,6 +131,28 @@ pub(crate) fn int_cast_allowed(target: &Type, actual: &Type, const_value: Option
     }
     if let Some(Value::Int(value)) = const_value {
         return crate::integer::cast(target, actual, *value).is_ok();
+    }
+    true
+}
+
+fn is_float(ty: &Type) -> bool {
+    matches!(ty, Type::F32 | Type::F64)
+}
+
+fn is_float_value(ty: &Type) -> bool {
+    matches!(ty, Type::F32 | Type::F64 | Type::ConstFloat)
+}
+
+/// A constant source must convert without leaving the target range, so the
+/// error appears at compile time instead of as a trap.
+fn int_from_float_allowed(target: &Type, actual: &Type, const_value: Option<&Value>) -> bool {
+    if crate::integer::layout(target).is_none() || !is_float_value(actual) {
+        return false;
+    }
+    if let Some(Value::Float(bits)) = const_value {
+        return crate::float::round_to(actual, f64::from_bits(*bits))
+            .and_then(|float| crate::float::to_int(target, float))
+            .is_ok();
     }
     true
 }

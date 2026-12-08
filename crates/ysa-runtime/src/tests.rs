@@ -212,6 +212,44 @@ fn run_main_executes_explicit_integer_conversions() {
 }
 
 #[test]
+fn run_main_traps_float_to_integer_conversions_outside_the_target() {
+    for (float, value, integer) in [
+        ("f64", "256.0", "u8"),
+        ("f64", "-1.0", "u8"),
+        ("f32", "2147483648.0", "i32"),
+        ("f32", "-32769.0", "i16"),
+        ("f64", "0.0", "i64"),
+    ] {
+        let source = format!(
+            "convert :: proc(value: {float}, scale: {float}) {integer} {{
+                return @intFromFloat({integer}, value /. scale)
+            }}
+            main :: proc() i32 {{
+                scale : {float} = {scale}
+                converted :: convert({value}, scale)
+                return 0
+            }}",
+            scale = if value == "0.0" { "0.0" } else { "1.0" },
+        );
+        let analysis = analyze(&parse(&source).module);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let mir = lower_to_mir(&analysis.module).required();
+        let error = run_main(&mir).required_error();
+        assert!(
+            error
+                .render(None)
+                .contains("@intFromFloat value out of range"),
+            "{float} {value} to {integer}: {error:?}"
+        );
+        assert!(error.span.is_some());
+    }
+}
+
+#[test]
 fn run_main_executes_defers_in_lifo_order() {
     let source = r"
         cleanup :: proc(values: []mut i32) void {

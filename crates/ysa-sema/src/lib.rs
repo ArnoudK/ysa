@@ -8,6 +8,8 @@ mod comptime;
 mod decls;
 mod elaboration;
 mod exports;
+/// Shared float conversions for semantic constants and interpreters.
+pub mod float;
 mod generated_names;
 /// Shared checked integer evaluation for semantic constants and interpreters.
 pub mod integer;

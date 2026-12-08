@@ -197,6 +197,23 @@ The formatter keeps each literal as written.
 Integer types have the exact width and signedness in their name. `usize` and
 `isize` are pointer-sized integers; every native target gives them 64-bit
 storage. Integer conversions that can change value require an explicit cast.
+`@intCast(T, value)` converts between integer types and traps with "@intCast
+value out of range" when the value does not fit `T`. `@truncate(T, value)`
+keeps the low bits of a value in a strictly narrower integer type `T`.
+
+Integers and floats never convert into each other implicitly, and neither do
+`f32` and `f64`. Three builtins convert explicitly. A constant argument
+converts at compile time.
+
+- `@floatFromInt(F, value)` gives the `F` nearest to an integer, with ties
+  rounding to even. It never traps.
+- `@intFromFloat(I, value)` rounds a float toward zero. It traps with
+  "@intFromFloat value out of range" when the value is NaN or infinite, or
+  when its whole part does not fit `I`. A constant that does not fit is a
+  located compile error.
+- `@floatCast(F, value)` converts between `f32` and `f64`, rounding to the
+  nearest value. Narrowing a value beyond the range of `f32` gives an
+  infinity, and NaN stays NaN.
 
 Ordinary integer arithmetic is checked. Overflow, division by zero, invalid
 shifts, and the signed minimum divided by `-1` trap with a source-located runtime
@@ -694,7 +711,8 @@ returns, fields, tag payloads, arrays, and loop captures. Compile-time execution
 supports checked, wrapping, saturating, and bitwise integer operations, including
 the full unsigned 64-bit range. It also supports `@intCast` and `@truncate`.
 Integer failures identify the operation's source location and stop execution
-without running cleanup. Floating-point value execution remains unsupported.
+without running cleanup. Floating-point value execution remains unsupported,
+including `@floatFromInt`, `@intFromFloat`, and `@floatCast`.
 Compile-time `orelse` evaluates its right operand only when its left operand is `None`.
 Array literals in compile-time procedures can initialize plain read-only slices (`[]T`) when every element has a compatible type.
 The interpreter owns these sequence values. This rule does not create runtime pointers or extend runtime array lifetimes.
