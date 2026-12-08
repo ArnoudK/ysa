@@ -451,6 +451,33 @@ fn structs_use_c_style_field_order_and_padding_by_default() {
 }
 
 #[test]
+fn array_fields_of_local_aggregates_use_the_element_layout() {
+    let source = r"
+            Pair :: struct {
+                low : u16,
+                high : u64,
+            }
+            Holder :: struct {
+                first : u8,
+                pairs : [3]Pair,
+            }
+        ";
+
+    let parsed = parse(source);
+    let heads = collect_decl_heads(
+        &parsed.module,
+        &ModuleKey::SourcePath("src/layout.ysa".to_string().into()),
+    );
+    let table = collect_struct_table_from_heads(heads.iter());
+    let layout = &table.get("Holder").required().layout;
+    assert_eq!(layout.align, 8);
+    assert_eq!(layout.size, 56);
+    assert_eq!(layout.fields[1].name, "pairs");
+    assert_eq!(layout.fields[1].offset, 8);
+    assert_eq!(layout.fields[1].size, 48);
+}
+
+#[test]
 fn scalar_unions_overlap_members_and_use_maximum_layout() {
     let source = r"
             Value :: union {

@@ -490,6 +490,16 @@ fn compute_type_layout_from_decls(
                 align,
             }))
         }
+        Type::FixedArray { element, len } => Ok(compute_type_layout_from_decls(
+            element, decls, layouts, visiting, target, imported,
+        )?
+        .map(|element| TypeLayout {
+            size: element.size.saturating_mul(*len),
+            align: element.align,
+        })),
+        Type::Atomic(inner) => {
+            compute_type_layout_from_decls(inner, decls, layouts, visiting, target, imported)
+        }
         other => Ok(layout_of_type(other, &StructTable::default(), target)),
     }
 }
