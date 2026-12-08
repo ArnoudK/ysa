@@ -269,8 +269,10 @@ impl<'a> FunctionLowerer<'a, '_> {
         let mut condition_current = condition_block;
         let discr =
             self.lower_expr_operand(&statement.condition, &mut condition_current, local_ids)?;
+        // The condition can add blocks (`and`/`or` branch), so the switch goes
+        // on the block where the condition finished, not on its first block.
         self.set_terminator(
-            condition_block,
+            condition_current,
             Terminator::Switch {
                 source: SourceInfo {
                     span: statement.span,

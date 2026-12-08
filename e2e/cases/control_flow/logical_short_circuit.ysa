@@ -32,6 +32,12 @@ main :: proc() i32 {
         in_range : bool = index < 2 and values[index] > 0
         @assert(in_range or index == 2)
     }
+    ; A `while` condition branches too: the guard keeps the loop from reading past the end.
+    seen : mut i32 = 0
+    while seen < 2 and values[seen] > 0 {
+        seen = seen + 1
+    }
+    @assert(seen == 2)
     match calls == 9 and
         not chain {
         true => {}
