@@ -55,3 +55,11 @@ test "std.parse accepts bounds and rejects invalid decimals" {
     @assert(parse_fails("12x"))
     @assert(parse_fails("18446744073709551616"))
 }
+
+test "std bytes views a string without copying" {
+    text :: "ysa"
+    view :: bytes.of_string(text)
+    @assert(view.len == 3)
+    @assert(view[0] == 121 and view[2] == 97)
+    @assert(bytes.equal(view, bytes.of_string("ysa")))
+}

@@ -13,8 +13,35 @@ ysa run
 ```
 
 `ysa init` creates `build.ysa` and `src/main.ysa`. Development builds are the
-default and retain source locations and debug information. Format and test the
-whole package before publishing an artifact:
+default and retain source locations and debug information.
+
+## Write a program
+
+Replace `src/main.ysa` with a program that prints a line:
+
+```ysa
+std :: @import("std")
+
+main :: proc() i32 {
+    io :: std.io.sync()
+    streams : mut std.file.Process = std.file.process()
+    greeting :: std.bytes.of_string("hello, world\n")
+    std.io.transfers.write_all(std.file.File, io, ^streams.stdout, greeting) catch |_| {
+        return 1
+    }
+    return 0
+}
+```
+
+`ysa run` prints `hello, world` and exits with the status that `main` returns.
+Every effect is explicit: `std.io.sync()` is the IO capability, `std.file.process()`
+returns the standard streams, and `std.bytes.of_string` views the string's bytes
+without copying. Writing can fail, so `write_all` returns an error union. `catch`
+handles the error at the call site; `try` would pass it to the caller instead.
+The [language reference](reference.md) and the
+[IO guide](io-and-protocols.md) describe these forms.
+
+Format and test the whole package before publishing an artifact:
 
 ```text
 ysa fmt --check

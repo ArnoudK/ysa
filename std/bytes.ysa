@@ -1,5 +1,10 @@
 mem :: @import("./mem.ysa")
 
+; Views the bytes of `text` without copying. The view shares the string's storage.
+pub of_string :: proc(text: string) []u8 {
+    return @sliceFromPtr(text.ptr, text.len)
+}
+
 pub compare :: proc(left: []u8, right: []u8) i8 {
     shared : u64 = left.len
     match right.len < shared {

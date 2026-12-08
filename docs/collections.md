@@ -37,8 +37,10 @@ Allocation failures leave containers valid. Capacity overflow returns
 ## Bytes And UTF-8 Text
 
 `[]u8` and `std.buffer.Buffer` are byte-oriented and impose no encoding.
-`std.bytes` provides comparison and equality. `std.bytes.clone(alloc, source)`
-returns `std.mem.Error![]mut u8`; the caller owns and frees the copy.
+`std.bytes` provides comparison and equality. `std.bytes.of_string(text)` views
+a string's bytes as `[]u8` without copying; the view shares the string's storage.
+`std.bytes.clone(alloc, source)` returns `std.mem.Error![]mut u8`; the caller
+owns and frees the copy.
 
 `std.text.validate(bytes)` is the explicit conversion from bytes to
 `std.text.Text`. It rejects truncated encodings, invalid continuation bytes,

@@ -1,0 +1,12 @@
+; The getting-started guide shows this program; keep the two identical.
+std :: @import("std")
+
+main :: proc() i32 {
+    io :: std.io.sync()
+    streams : mut std.file.Process = std.file.process()
+    greeting :: std.bytes.of_string("hello, world\n")
+    std.io.transfers.write_all(std.file.File, io, ^streams.stdout, greeting) catch |_| {
+        return 1
+    }
+    return 0
+}
