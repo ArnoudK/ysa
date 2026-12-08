@@ -1,0 +1,7 @@
+; Renders the settings window's scenes to PNG snapshots, or checks them
+; against snapshots on disk. See `cli.ysa` for the commands.
+cli :: @import("./cli.ysa")
+
+pub main :: proc(arguments: []string) u8 {
+    return cli.run(arguments)
+}

@@ -1,0 +1,159 @@
+; The snapshot command line: renders the settings window's scenes to PNG
+; snapshots, or checks them against snapshots on disk.
+;
+;     gui render <directory>   writes <directory>/<scene>.png for each scene
+;     gui check <directory>    compares each scene with <directory>/<scene>.png
+;
+; Both commands print each scene's event log. `check` exits with status 1
+; when a snapshot differs and names the first differing byte.
+std :: @import("std")
+app :: @import("./app.ysa")
+canvas_module :: @import("./canvas.ysa")
+png :: @import("./png.ysa")
+
+Buffer :: std.buffer.Buffer
+Allocator :: std.mem.Allocator
+text :: std.bytes.of_string
+
+Mode :: tag {
+    render,
+    check,
+}
+
+pub run :: proc(arguments: []string) u8 {
+    backing :: std.mem.CBytesAllocator.{}
+    alloc :: backing.allocator()
+    io :: std.io.sync()
+    streams : mut std.file.Process = std.file.process()
+    match arguments.len == 2 {
+        true => {}
+        false => {
+            write_out(io, ^streams.stderr, text("usage: gui render|check <directory>\n"))
+            return 2
+        }
+    }
+    mode : mut Mode = Mode.render
+    match std.bytes.equal(text(arguments[0]), text("render")) {
+        true => {}
+        false => {
+            match std.bytes.equal(text(arguments[0]), text("check")) {
+                true => { mode = Mode.check }
+                false => {
+                    write_out(io, ^streams.stderr, text("unknown command; use render or check\n"))
+                    return 2
+                }
+            }
+        }
+    }
+    cwd : mut std.file.Dir = std.file.cwd()
+    directory : mut std.file.Dir = cwd.open_dir(io, arguments[1]) catch |_| {
+        write_out(io, ^streams.stderr, text("cannot open the snapshot directory\n"))
+        return 2
+    }
+    defer {
+        directory.close(io) catch |_| { give }
+    }
+    target : mut canvas_module.Canvas = canvas_module.create(alloc, app.WIDTH, app.HEIGHT) catch |_| { return 3 }
+    defer { canvas_module.destroy(alloc, ^target) }
+
+    all_match : mut bool = true
+    scenes : [2]app.Scene : [app.Scene.settings, app.Scene.interaction]
+    for scenes[0..2] |scene| {
+        log : mut Buffer = std.buffer.init()
+        defer { log.deinit(alloc) }
+        encoded : mut Buffer = std.buffer.init()
+        defer { encoded.deinit(alloc) }
+        app.run(scene, ^target, ^log, alloc) catch |_| { return 3 }
+        png.encode(alloc, ^encoded, @intCast(u32, target.width), @intCast(u32, target.height), target.pixels) catch |_| { return 3 }
+
+        report : mut Buffer = std.buffer.init()
+        defer { report.deinit(alloc) }
+        name :: text(app.scene_name(scene))
+        match mode {
+            .render => {
+                write_snapshot(io, ^directory, scene, encoded.bytes()) catch |_| {
+                    write_out(io, ^streams.stderr, text("cannot write a snapshot\n"))
+                    return 2
+                }
+                report_line(alloc, ^report, name, text(": wrote snapshot")) catch |_| { return 3 }
+            }
+            .check => {
+                expected :: read_snapshot(io, ^directory, scene, alloc) catch |_| {
+                    report_line(alloc, ^report, name, text(": snapshot missing")) catch |_| { return 3 }
+                    write_out(io, ^streams.stdout, report.bytes())
+                    return 1
+                }
+                defer { alloc.free(u8, expected) }
+                difference :: first_difference(expected, encoded.bytes())
+                match difference {
+                    None => { report_line(alloc, ^report, name, text(": matches snapshot")) catch |_| { return 3 } }
+                    Some(offset) => {
+                        all_match = false
+                        report.append(alloc, name) catch |_| { return 3 }
+                        report.append(alloc, text(": differs from snapshot at byte ")) catch |_| { return 3 }
+                        std.format.append_u64(^report, alloc, offset) catch |_| { return 3 }
+                        report.append_byte(alloc, 10) catch |_| { return 3 }
+                    }
+                }
+            }
+        }
+        report.append(alloc, log.bytes()) catch |_| { return 3 }
+        write_out(io, ^streams.stdout, report.bytes())
+    }
+    match all_match {
+        true => { return 0 }
+        false => { return 1 }
+    }
+}
+
+report_line :: proc(alloc: Allocator, report: ^mut Buffer, name: []u8, message: []u8) std.mem.Error!void {
+    try report^.append(alloc, name)
+    try report^.append(alloc, message)
+    try report^.append_byte(alloc, 10)
+    return
+}
+
+; Returns the first offset where the two byte strings differ, if any.
+first_difference :: proc(expected: []u8, actual: []u8) ?u64 {
+    shared :: std.math.min_u64(expected.len, actual.len)
+    for 0..<shared |index| {
+        match expected[index] == actual[index] {
+            true => {}
+            false => { return Some(index) }
+        }
+    }
+    match expected.len == actual.len {
+        true => { return None }
+        false => { return Some(shared) }
+    }
+}
+
+write_out :: proc(io: std.io.Io, stream: ^mut std.file.File, bytes: []u8) void {
+    std.io.transfers.write_all(std.file.File, io, stream, bytes) catch |_| { give }
+}
+
+; Snapshot files are named after their scene. Paths are compile-time strings
+; because the standard library opens files only by `string` path.
+write_snapshot :: proc(io: std.io.Io, directory: ^mut std.file.Dir, scene: app.Scene, bytes: []u8) std.io.Error!void {
+    file : mut std.file.File = try directory^.create(io, snapshot_path(scene), std.file.create_write_truncate())
+    defer {
+        file.close(io) catch |_| { give }
+    }
+    try std.io.transfers.write_all(std.file.File, io, ^file, bytes)
+    return
+}
+
+read_snapshot :: proc(io: std.io.Io, directory: ^mut std.file.Dir, scene: app.Scene, alloc: Allocator) std.io.Error![]mut u8 {
+    file : mut std.file.File = try directory^.open(io, snapshot_path(scene), std.file.open_read_only())
+    defer {
+        file.close(io) catch |_| { give }
+    }
+    return try std.io.transfers.read_all_alloc(std.file.File, io, ^file, alloc, std.io.limit_limited(1048576))
+}
+
+snapshot_path :: proc(scene: app.Scene) string {
+    match scene {
+        .settings => { return "settings.png" }
+        .interaction => { return "interaction.png" }
+    }
+}

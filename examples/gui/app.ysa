@@ -1,0 +1,207 @@
+; A settings window built from the widgets in `ui.ysa`, and the scripted
+; input that drives it for each snapshot scene.
+std :: @import("std")
+canvas_module :: @import("./canvas.ysa")
+ui :: @import("./ui.ysa")
+
+Canvas :: canvas_module.Canvas
+rect :: canvas_module.rect
+text :: std.bytes.of_string
+
+pub WIDTH :: 480
+pub HEIGHT :: 330
+
+QUALITY_NAMES : [3]string : ["Low", "Medium", "High"]
+FOLDER_NAMES : [4]string : ["Inbox", "Drafts", "Sent", "Archive"]
+
+; Widget ids. List rows use `FOLDERS + index`.
+NAME_FIELD :: 1
+SYNC :: 2
+DARK_MODE :: 3
+QUALITY_LOW :: 4
+QUALITY_MEDIUM :: 5
+QUALITY_HIGH :: 6
+VOLUME :: 7
+CANCEL :: 8
+SAVE :: 9
+FOLDERS :: 20
+
+pub State :: struct {
+    name: ui.Line,
+    sync: bool,
+    dark: bool,
+    quality: u32,
+    volume: i32,
+    folder: u32,
+    upload: i32,
+    saves: u32,
+}
+
+pub initial_state :: proc() State {
+    return State.{
+        name: ui.line(text("Ada Lovelace")),
+        sync: true,
+        dark: false,
+        quality: 1,
+        volume: 70,
+        folder: 1,
+        upload: 45,
+        saves: 0,
+    }
+}
+
+; Draws one frame of the settings window and appends a line to `log` for
+; every setting the input changed.
+pub frame :: proc(gui: ^mut ui.Ui, state: ^mut State, log: ^mut std.buffer.Buffer, alloc: std.mem.Allocator) std.mem.Error!void {
+    match state^.dark {
+        true => { gui^.theme = ui.dark_theme() }
+        false => { gui^.theme = ui.light_theme() }
+    }
+    gui^.canvas^.clear(gui^.theme.background)
+    body :: gui^.window(rect(20, 14, 440, 300), text("Settings"))
+    left :: body.x + 16
+    right :: body.x + 240
+    top :: body.y + 14
+
+    gui^.caption(left, top, text("Display name"))
+    _ = gui^.text_field(NAME_FIELD, rect(left, top + 14, 200, 24), ^state^.name)
+
+    match gui^.checkbox(SYNC, left, top + 52, text("Sync over network"), ^state^.sync) {
+        true => {
+            match state^.sync {
+                true => { try log_line(log, alloc, text("sync on")) }
+                false => { try log_line(log, alloc, text("sync off")) }
+            }
+        }
+        false => {}
+    }
+    match gui^.checkbox(DARK_MODE, left, top + 74, text("Dark mode"), ^state^.dark) {
+        true => {
+            match state^.dark {
+                true => { try log_line(log, alloc, text("dark mode on")) }
+                false => { try log_line(log, alloc, text("dark mode off")) }
+            }
+        }
+        false => {}
+    }
+
+    gui^.caption(left, top + 104, text("Quality"))
+    quality_ids : [3]u32 : [QUALITY_LOW, QUALITY_MEDIUM, QUALITY_HIGH]
+    quality_x : [3]i32 : [0, 54, 128]
+    names :: QUALITY_NAMES
+    for 0..<3 |index| {
+        option :: @intCast(u32, index)
+        match gui^.radio(quality_ids[index], left + quality_x[index], top + 120, text(names[index]), ^state^.quality, option) {
+            true => {
+                message : mut ui.Line = ui.line(text("quality "))
+                message.append(text(names[index]))
+                try log_line(log, alloc, message.bytes())
+            }
+            false => {}
+        }
+    }
+
+    gui^.caption(left, top + 150, text("Volume"))
+    _ = gui^.slider(VOLUME, rect(left + 6, top + 164, 160, 16), ^state^.volume, 0, 100)
+    volume : mut ui.Line = ui.line(text(""))
+    volume.append_number(@intCast(u32, state^.volume))
+    volume.push(37)
+    gui^.label(left + 178, top + 168, volume.bytes())
+
+    gui^.caption(right, top, text("Folder"))
+    folders :: FOLDER_NAMES
+    match gui^.list_box(FOLDERS, rect(right, top + 14, 168, 76), folders[0..4], ^state^.folder) {
+        true => {
+            message : mut ui.Line = ui.line(text("folder "))
+            message.append(text(folders[state^.folder]))
+            try log_line(log, alloc, message.bytes())
+        }
+        false => {}
+    }
+
+    gui^.caption(right, top + 104, text("Upload"))
+    gui^.progress(rect(right, top + 120, 168, 14), state^.upload, 100)
+    upload : mut ui.Line = ui.line(text(""))
+    upload.append_number(@intCast(u32, state^.upload))
+    upload.append(text("% of 2 files"))
+    gui^.caption(right, top + 140, upload.bytes())
+
+    status : mut ui.Line = ui.line(text("Saves: "))
+    status.append_number(state^.saves)
+    gui^.caption(left, body.y + body.h - 30, status.bytes())
+    _ = gui^.button(CANCEL, rect(right, body.y + body.h - 38, 76, 26), text("Cancel"), false)
+    match gui^.button(SAVE, rect(right + 88, body.y + body.h - 38, 80, 26), text("Save"), true) {
+        true => {
+            state^.saves = state^.saves + 1
+            message : mut ui.Line = ui.line(text("saved "))
+            message.append(state^.name.bytes())
+            message.append(text(", volume "))
+            message.append_number(@intCast(u32, state^.volume))
+            try log_line(log, alloc, message.bytes())
+        }
+        false => {}
+    }
+    return
+}
+
+log_line :: proc(log: ^mut std.buffer.Buffer, alloc: std.mem.Allocator, message: []u8) std.mem.Error!void {
+    try log^.append(alloc, message)
+    try log^.append_byte(alloc, 10)
+    return
+}
+
+; One frame of scripted input: where the mouse is, whether its button is
+; down, and what was typed.
+Step :: struct {
+    x: i32,
+    y: i32,
+    down: bool,
+    erase: u32,
+    typed: string,
+}
+
+step :: proc(x: i32, y: i32, down: bool) Step {
+    return Step.{x: x, y: y, down: down, erase: 0, typed: ""}
+}
+
+pub Scene :: tag {
+    settings,
+    interaction,
+}
+
+pub scene_name :: proc(scene: Scene) string {
+    match scene {
+        .settings => { return "settings" }
+        .interaction => { return "interaction" }
+    }
+}
+
+; Runs a scene's input script against a fresh window and leaves its last
+; frame in `target`.
+pub run :: proc(scene: Scene, target: ^mut Canvas, log: ^mut std.buffer.Buffer, alloc: std.mem.Allocator) std.mem.Error!void {
+    state : mut State = initial_state()
+    gui : mut ui.Ui = ui.create(target, ui.light_theme())
+    match scene {
+        .settings => {
+            ; Focus the name field, then rest the mouse on the Save button.
+            script : [3]Step : [step(120, 70, true), step(120, 70, false), step(400, 290, false)]
+            try play(script[0..3], ^gui, ^state, log, alloc)
+        }
+        .interaction => {
+            ; Turn sync off and dark mode on, retype the name, drag the
+            ; volume knob, pick a quality and a folder, then save.
+            script : [18]Step : [step(44, 113, true), step(44, 113, false), step(44, 135, true), step(44, 135, false), step(100, 81, true), step(100, 81, false), Step.{x: 100, y: 81, down: false, erase: 12, typed: ""}, Step.{x: 100, y: 81, down: false, erase: 0, typed: "Grace Hopper"}, step(154, 227, true), step(110, 227, true), step(110, 227, false), step(172, 182, true), step(172, 182, false), step(300, 134, true), step(300, 134, false), step(388, 288, true), step(388, 288, false), step(470, 325, false)]
+            try play(script[0..18], ^gui, ^state, log, alloc)
+        }
+    }
+    return
+}
+
+play :: proc(script: []Step, gui: ^mut ui.Ui, state: ^mut State, log: ^mut std.buffer.Buffer, alloc: std.mem.Allocator) std.mem.Error!void {
+    for script |input| {
+        gui^.begin_frame(ui.Input.{mouse_x: input.x, mouse_y: input.y, mouse_down: input.down, erase: input.erase, typed: text(input.typed)})
+        try frame(gui, state, log, alloc)
+        gui^.end_frame()
+    }
+    return
+}

@@ -1,0 +1,231 @@
+; Encodes `0xRRGGBB` pixels as an 8-bit RGB PNG. The image data is one
+; deflate block with the fixed Huffman codes. Each row uses the `Sub` filter,
+; and the encoder matches runs of the previous byte and of the row above,
+; which compresses the flat areas of a user interface well. The output is a
+; pure function of the pixels, so snapshots compare byte for byte.
+std :: @import("std")
+
+Buffer :: std.buffer.Buffer
+Allocator :: std.mem.Allocator
+Error :: std.mem.Error
+
+SIGNATURE : [8]u8 : [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+LENGTH_BASES : [29]u32 : [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+LENGTH_EXTRA_BITS : [29]u32 : [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+DISTANCE_BASES : [30]u32 : [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+DISTANCE_EXTRA_BITS : [30]u32 : [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+MIN_MATCH :: 3
+MAX_MATCH :: 258
+MAX_DISTANCE :: 32768
+
+pub encode :: proc(alloc: Allocator, out: ^mut Buffer, width: u32, height: u32, pixels: []u32) Error!void {
+    @assert(pixels.len == @intCast(u64, width) * @intCast(u64, height), "pixel count matches the image size")
+    signature :: SIGNATURE
+    try out^.append(alloc, signature[0..8])
+
+    header : mut [13]u8 = @splat([13]u8, 0)
+    put_u32_be(header[0..4], width)
+    put_u32_be(header[4..8], height)
+    header[8] = 8
+    header[9] = 2
+    try write_chunk(alloc, out, "IHDR", header[0..13])
+
+    raw :: try filtered_rows(alloc, width, height, pixels)
+    defer { alloc.free(u8, raw) }
+    compressed : mut Buffer = std.buffer.init()
+    defer { compressed.deinit(alloc) }
+    try zlib(alloc, ^compressed, raw, @intCast(u64, width) * 3 + 1)
+    try write_chunk(alloc, out, "IDAT", compressed.bytes())
+    try write_chunk(alloc, out, "IEND", std.bytes.of_string(""))
+    return
+}
+
+; Lays the pixels out as PNG scanlines: a filter byte, then each pixel's
+; red, green, and blue bytes minus those of the pixel to its left.
+filtered_rows :: proc(alloc: Allocator, width: u32, height: u32, pixels: []u32) Error![]mut u8 {
+    stride :: @intCast(u64, width) * 3 + 1
+    raw :: try alloc.alloc(u8, stride * @intCast(u64, height))
+    for 0..<@intCast(u64, height) |y| {
+        row :: y * stride
+        raw[row] = 1
+        previous : mut u32 = 0
+        for 0..<@intCast(u64, width) |x| {
+            pixel :: pixels[y * @intCast(u64, width) + x]
+            at :: row + 1 + x * 3
+            raw[at] = @truncate(u8, pixel bShr 16) -% @truncate(u8, previous bShr 16)
+            raw[at + 1] = @truncate(u8, pixel bShr 8) -% @truncate(u8, previous bShr 8)
+            raw[at + 2] = @truncate(u8, pixel) -% @truncate(u8, previous)
+            previous = pixel
+        }
+    }
+    return raw
+}
+
+write_chunk :: proc(alloc: Allocator, out: ^mut Buffer, kind: string, data: []u8) Error!void {
+    length : mut [4]u8 = @splat([4]u8, 0)
+    put_u32_be(length[0..4], @intCast(u32, data.len))
+    try out^.append(alloc, length[0..4])
+    kind_bytes :: std.bytes.of_string(kind)
+    try out^.append(alloc, kind_bytes)
+    try out^.append(alloc, data)
+    checksum : mut [4]u8 = @splat([4]u8, 0)
+    put_u32_be(checksum[0..4], crc32_finish(crc32_update(crc32_update(0xFFFFFFFF, kind_bytes), data)))
+    try out^.append(alloc, checksum[0..4])
+    return
+}
+
+put_u32_be :: proc(out: []mut u8, value: u32) void {
+    out[0] = @truncate(u8, value bShr 24)
+    out[1] = @truncate(u8, value bShr 16)
+    out[2] = @truncate(u8, value bShr 8)
+    out[3] = @truncate(u8, value)
+}
+
+crc32_update :: proc(state: u32, bytes: []u8) u32 {
+    crc : mut u32 = state
+    for bytes |byte| {
+        crc = crc bXor @intCast(u32, byte)
+        for 0..<8 |_| {
+            mask :: 0 -% (crc bAnd 1)
+            crc = (crc bShr 1) bXor (0xEDB88320 bAnd mask)
+        }
+    }
+    return crc
+}
+
+crc32_finish :: proc(state: u32) u32 {
+    return state bXor 0xFFFFFFFF
+}
+
+adler32 :: proc(bytes: []u8) u32 {
+    low : mut u32 = 1
+    high : mut u32 = 0
+    for bytes |byte| {
+        low = (low + @intCast(u32, byte)) % 65521
+        high = (high + low) % 65521
+    }
+    return (high bShl 16) bOr low
+}
+
+; Writes bits to a byte buffer, least significant bit first, as deflate needs.
+BitWriter :: struct {
+    out: ^mut Buffer,
+    pending: u64,
+    count: u32,
+
+    put :: proc(self: ^mut BitWriter, alloc: Allocator, value: u32, width: u32) Error!void {
+        self^.pending = self^.pending bOr (@intCast(u64, value) bShl @intCast(u64, self^.count))
+        self^.count = self^.count + width
+        while self^.count >= 8 {
+            try self^.out^.append_byte(alloc, @truncate(u8, self^.pending))
+            self^.pending = self^.pending bShr 8
+            self^.count = self^.count - 8
+        }
+        return
+    }
+
+    ; Writes a Huffman code, which deflate stores most significant bit first.
+    put_code :: proc(self: ^mut BitWriter, alloc: Allocator, code: u32, width: u32) Error!void {
+        reversed : mut u32 = 0
+        for 0..<width |bit| {
+            reversed = (reversed bShl 1) bOr ((code bShr bit) bAnd 1)
+        }
+        try self^.put(alloc, reversed, width)
+        return
+    }
+
+    flush :: proc(self: ^mut BitWriter, alloc: Allocator) Error!void {
+        match self^.count > 0 {
+            true => { try self^.put(alloc, 0, 8 - self^.count) }
+            false => {}
+        }
+        return
+    }
+
+    ; Writes a literal byte or the end-of-block symbol 256.
+    literal :: proc(self: ^mut BitWriter, alloc: Allocator, symbol: u32) Error!void {
+        match symbol {
+            0..=143 => { try self^.put_code(alloc, 0x30 + symbol, 8) }
+            144..=255 => { try self^.put_code(alloc, 0x190 + symbol - 144, 9) }
+            256..=279 => { try self^.put_code(alloc, symbol - 256, 7) }
+            _ => { try self^.put_code(alloc, 0xC0 + symbol - 280, 8) }
+        }
+        return
+    }
+
+    copy :: proc(self: ^mut BitWriter, alloc: Allocator, length: u32, distance: u32) Error!void {
+        length_bases :: LENGTH_BASES
+        length_extra :: LENGTH_EXTRA_BITS
+        length_code : mut u64 = 28
+        while length_bases[length_code] > length {
+            length_code = length_code - 1
+        }
+        try self^.literal(alloc, 257 + @intCast(u32, length_code))
+        try self^.put(alloc, length - length_bases[length_code], length_extra[length_code])
+
+        distance_bases :: DISTANCE_BASES
+        distance_extra :: DISTANCE_EXTRA_BITS
+        distance_code : mut u64 = 29
+        while distance_bases[distance_code] > distance {
+            distance_code = distance_code - 1
+        }
+        try self^.put_code(alloc, @intCast(u32, distance_code), 5)
+        try self^.put(alloc, distance - distance_bases[distance_code], distance_extra[distance_code])
+        return
+    }
+}
+
+; Wraps `data` in a zlib stream holding one fixed-Huffman deflate block.
+zlib :: proc(alloc: Allocator, out: ^mut Buffer, data: []u8, stride: u64) Error!void {
+    try out^.append_byte(alloc, 0x78)
+    try out^.append_byte(alloc, 0x01)
+    bits : mut BitWriter = BitWriter.{out: out, pending: 0, count: 0}
+    try bits.put(alloc, 1, 1)
+    try bits.put(alloc, 1, 2)
+    position : mut u64 = 0
+    while position < data.len {
+        run :: match_length(data, position, 1)
+        above :: match_length(data, position, stride)
+        match run >= MIN_MATCH or above >= MIN_MATCH {
+            true => {
+                match run >= above {
+                    true => { try bits.copy(alloc, @intCast(u32, run), 1) }
+                    false => { try bits.copy(alloc, @intCast(u32, above), @intCast(u32, stride)) }
+                }
+                position = position + std.math.max_u64(run, above)
+            }
+            false => {
+                try bits.literal(alloc, @intCast(u32, data[position]))
+                position = position + 1
+            }
+        }
+    }
+    try bits.literal(alloc, 256)
+    try bits.flush(alloc)
+    trailer : mut [4]u8 = @splat([4]u8, 0)
+    put_u32_be(trailer[0..4], adler32(data))
+    try out^.append(alloc, trailer[0..4])
+    return
+}
+
+; Returns how many bytes from `position` repeat the bytes `distance` earlier.
+match_length :: proc(data: []u8, position: u64, distance: u64) u64 {
+    match distance > position or distance > MAX_DISTANCE {
+        true => { return 0 }
+        false => {}
+    }
+    length : mut u64 = 0
+    while length < MAX_MATCH and position + length < data.len and data[position + length] == data[position + length - distance] {
+        length = length + 1
+    }
+    return length
+}
+
+test "crc32 matches the PNG chunk checksum of IEND" {
+    @assert(crc32_finish(crc32_update(0xFFFFFFFF, std.bytes.of_string("IEND"))) == 0xAE426082)
+}
+
+test "adler32 matches the zlib reference value" {
+    @assert(adler32(std.bytes.of_string("Wikipedia")) == 0x11E60398)
+}

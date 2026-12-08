@@ -1,0 +1,4 @@
+stdout = "settings: matches snapshot\ninteraction: matches snapshot\nsync off\ndark mode on\nquality High\nfolder Archive\nsaved Grace Hopper, volume 42\n"
+args = ["check", "examples/gui/snapshots"]
+interpreter = false
+interpreter_reason = "the MIR runtime does not execute native file operations; gui_render covers rendering in both"

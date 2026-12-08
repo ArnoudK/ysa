@@ -1,0 +1,430 @@
+; An immediate-mode widget toolkit. Each frame the application calls the
+; widget procedures in order; each one draws itself and reports what the
+; input did to it. Widgets are identified by caller-chosen nonzero ids.
+std :: @import("std")
+canvas_module :: @import("./canvas.ysa")
+font :: @import("./font.ysa")
+
+Canvas :: canvas_module.Canvas
+Rect :: canvas_module.Rect
+rect :: canvas_module.rect
+text_width :: canvas_module.text_width
+clamp_i32 :: canvas_module.clamp_i32
+
+pub Theme :: struct {
+    background: u32,
+    window: u32,
+    title_bar: u32,
+    title_text: u32,
+    text: u32,
+    muted_text: u32,
+    border: u32,
+    control: u32,
+    control_hover: u32,
+    control_pressed: u32,
+    accent: u32,
+    accent_hover: u32,
+    accent_text: u32,
+    field: u32,
+    track: u32,
+    shadow: u32,
+}
+
+pub light_theme :: proc() Theme {
+    return Theme.{
+        background: 0xDCE3EA,
+        window: 0xF7F8FA,
+        title_bar: 0x2F4A68,
+        title_text: 0xFFFFFF,
+        text: 0x1E2630,
+        muted_text: 0x66717D,
+        border: 0xB4BEC9,
+        control: 0xE8ECF0,
+        control_hover: 0xD9E1E9,
+        control_pressed: 0xC3CED9,
+        accent: 0x2E7BD6,
+        accent_hover: 0x4A90E2,
+        accent_text: 0xFFFFFF,
+        field: 0xFFFFFF,
+        track: 0xD3DAE1,
+        shadow: 0x7A8794,
+    }
+}
+
+pub dark_theme :: proc() Theme {
+    return Theme.{
+        background: 0x15191E,
+        window: 0x232A32,
+        title_bar: 0x0F1318,
+        title_text: 0xE6EBF0,
+        text: 0xE1E6EB,
+        muted_text: 0x8C97A3,
+        border: 0x3E4853,
+        control: 0x2F3842,
+        control_hover: 0x3A4550,
+        control_pressed: 0x46535F,
+        accent: 0xE0913A,
+        accent_hover: 0xF0A552,
+        accent_text: 0x15191E,
+        field: 0x1A2027,
+        track: 0x3A434D,
+        shadow: 0x000000,
+    }
+}
+
+; Mouse and keyboard state for one frame: the backspace count `erase`, then
+; the bytes typed during the frame.
+pub Input :: struct {
+    mouse_x: i32,
+    mouse_y: i32,
+    mouse_down: bool,
+    erase: u32,
+    typed: []u8,
+}
+
+; A short line of text with fixed storage, used for labels and text fields.
+pub Line :: struct {
+    storage: [40]u8,
+    len: u64,
+
+    pub bytes :: proc(self: ^Line) []u8 {
+        return self^.storage[0..self^.len]
+    }
+
+    ; Appends one byte; a full line ignores further bytes.
+    pub push :: proc(self: ^mut Line, byte: u8) void {
+        match self^.len < 40 {
+            true => {
+                self^.storage[self^.len] = byte
+                self^.len = self^.len + 1
+            }
+            false => {}
+        }
+    }
+
+    pub pop :: proc(self: ^mut Line) void {
+        match self^.len > 0 {
+            true => { self^.len = self^.len - 1 }
+            false => {}
+        }
+    }
+
+    pub append :: proc(self: ^mut Line, text: []u8) void {
+        for text |byte| {
+            self^.push(byte)
+        }
+    }
+
+    pub append_number :: proc(self: ^mut Line, value: u32) void {
+        digits : mut [10]u8 = @splat([10]u8, 0)
+        count : mut u64 = 0
+        remaining : mut u32 = value
+        while count == 0 or remaining > 0 {
+            digits[count] = @truncate(u8, remaining % 10) + 48
+            remaining = remaining / 10
+            count = count + 1
+        }
+        while count > 0 {
+            count = count - 1
+            self^.push(digits[count])
+        }
+    }
+}
+
+pub line :: proc(text: []u8) Line {
+    result : mut Line = Line.{storage: @splat([40]u8, 0), len: 0}
+    result.append(text)
+    return result
+}
+
+pub Ui :: struct {
+    canvas: ^mut Canvas,
+    theme: Theme,
+    input: Input,
+    was_down: bool,
+    ; The widget under the mouse this frame.
+    hot: u32,
+    ; The widget the mouse was pressed on, until the button is released.
+    active: u32,
+    ; The text field that receives typed bytes.
+    focus: u32,
+
+    pub begin_frame :: proc(self: ^mut Ui, input: Input) void {
+        self^.input = input
+        self^.hot = 0
+        match self^.mouse_pressed() {
+            true => { self^.focus = 0 }
+            false => {}
+        }
+    }
+
+    pub end_frame :: proc(self: ^mut Ui) void {
+        match self^.input.mouse_down {
+            true => {}
+            false => { self^.active = 0 }
+        }
+        self^.was_down = self^.input.mouse_down
+    }
+
+    mouse_pressed :: proc(self: ^Ui) bool {
+        return self^.input.mouse_down and not self^.was_down
+    }
+
+    mouse_released :: proc(self: ^Ui) bool {
+        return not self^.input.mouse_down and self^.was_down
+    }
+
+    ; Tracks the mouse over widget `id` in `area` and returns whether the
+    ; widget was clicked: pressed and released while the mouse was over it.
+    interact :: proc(self: ^mut Ui, id: u32, area: Rect) bool {
+        @assert(id != 0, "widget ids are nonzero")
+        over :: area.contains(self^.input.mouse_x, self^.input.mouse_y)
+        match over {
+            true => { self^.hot = id }
+            false => {}
+        }
+        match over and self^.mouse_pressed() {
+            true => { self^.active = id }
+            false => {}
+        }
+        return over and self^.mouse_released() and self^.active == id
+    }
+
+    ; The fill color of a control in its current state.
+    control_color :: proc(self: ^Ui, id: u32, normal: u32, hover: u32, pressed: u32) u32 {
+        match self^.active == id and self^.hot == id {
+            true => { return pressed }
+            false => {}
+        }
+        match self^.hot == id and self^.active == 0 {
+            true => { return hover }
+            false => { return normal }
+        }
+    }
+
+    pub label :: proc(self: ^mut Ui, x: i32, y: i32, text: []u8) void {
+        self^.canvas^.draw_text(x, y, text, self^.theme.text)
+    }
+
+    pub caption :: proc(self: ^mut Ui, x: i32, y: i32, text: []u8) void {
+        self^.canvas^.draw_text(x, y, text, self^.theme.muted_text)
+    }
+
+    ; Draws a window frame with a drop shadow and a title bar, and returns
+    ; the area inside it.
+    pub window :: proc(self: ^mut Ui, area: Rect, title: []u8) Rect {
+        theme :: self^.theme
+        self^.canvas^.blend_rect(rect(area.x + 4, area.y + 5, area.w, area.h), theme.shadow, 70)
+        self^.canvas^.panel(area, 6, theme.border, theme.window)
+        bar :: rect(area.x + 1, area.y + 1, area.w - 2, 26)
+        self^.canvas^.fill_round_rect(bar, 5, theme.title_bar)
+        self^.canvas^.fill_rect(rect(bar.x, bar.y + 13, bar.w, 13), theme.title_bar)
+        self^.canvas^.draw_text(area.x + 12, area.y + 9, title, theme.title_text)
+        close :: rect(area.x + area.w - 22, area.y + 8, 12, 12)
+        self^.canvas^.fill_round_rect(close, 6, 0xE05A4F)
+        return rect(area.x + 1, area.y + 27, area.w - 2, area.h - 28)
+    }
+
+    pub button :: proc(self: ^mut Ui, id: u32, area: Rect, text: []u8, primary: bool) bool {
+        clicked :: self^.interact(id, area)
+        theme :: self^.theme
+        fill : mut u32 = self^.control_color(id, theme.control, theme.control_hover, theme.control_pressed)
+        border : mut u32 = theme.border
+        ink : mut u32 = theme.text
+        match primary {
+            true => {
+                fill = self^.control_color(id, theme.accent, theme.accent_hover, theme.title_bar)
+                border = theme.accent
+                ink = theme.accent_text
+            }
+            false => {}
+        }
+        self^.canvas^.panel(area, 4, border, fill)
+        text_x :: area.x + (area.w - text_width(text)) / 2
+        text_y :: area.y + (area.h - font.HEIGHT) / 2 + 1
+        self^.canvas^.draw_text(text_x, text_y, text, ink)
+        return clicked
+    }
+
+    ; A box with a check mark when `value` is set; clicking it or its label
+    ; toggles the value. Returns whether the value changed.
+    pub checkbox :: proc(self: ^mut Ui, id: u32, x: i32, y: i32, text: []u8, value: ^mut bool) bool {
+        hit :: rect(x, y, 18 + text_width(text), 14)
+        clicked :: self^.interact(id, hit)
+        match clicked {
+            true => { value^ = not value^ }
+            false => {}
+        }
+        theme :: self^.theme
+        box :: rect(x, y, 14, 14)
+        match value^ {
+            true => {
+                self^.canvas^.panel(box, 3, theme.accent, theme.accent)
+                self^.check_mark(x + 3, y + 3, theme.accent_text)
+            }
+            false => {
+                fill :: self^.control_color(id, theme.field, theme.control_hover, theme.control_pressed)
+                self^.canvas^.panel(box, 3, theme.border, fill)
+            }
+        }
+        self^.canvas^.draw_text(x + 20, y + 2, text, theme.text)
+        return clicked
+    }
+
+    check_mark :: proc(self: ^mut Ui, x: i32, y: i32, color: u32) void {
+        for 0..<3 |index| {
+            step :: @intCast(i32, index)
+            self^.canvas^.fill_rect(rect(x + step, y + 4 + step, 2, 2), color)
+        }
+        for 0..<5 |index| {
+            step :: @intCast(i32, index)
+            self^.canvas^.fill_rect(rect(x + 3 + step, y + 5 - step, 2, 2), color)
+        }
+    }
+
+    ; One option of a group; `selected` holds the chosen option.
+    pub radio :: proc(self: ^mut Ui, id: u32, x: i32, y: i32, text: []u8, selected: ^mut u32, option: u32) bool {
+        hit :: rect(x, y, 18 + text_width(text), 14)
+        clicked :: self^.interact(id, hit) and selected^ != option
+        match clicked {
+            true => { selected^ = option }
+            false => {}
+        }
+        theme :: self^.theme
+        match selected^ == option {
+            true => {
+                self^.canvas^.fill_circle(x + 7, y + 7, 7, theme.accent)
+                self^.canvas^.fill_circle(x + 7, y + 7, 3, theme.accent_text)
+            }
+            false => {
+                self^.canvas^.fill_circle(x + 7, y + 7, 7, theme.border)
+                fill :: self^.control_color(id, theme.field, theme.control_hover, theme.control_pressed)
+                self^.canvas^.fill_circle(x + 7, y + 7, 6, fill)
+            }
+        }
+        self^.canvas^.draw_text(x + 20, y + 2, text, theme.text)
+        return clicked
+    }
+
+    ; A horizontal slider over `low..=high`. Pressing the track or dragging
+    ; the knob moves the value. Returns whether the value changed.
+    pub slider :: proc(self: ^mut Ui, id: u32, area: Rect, value: ^mut i32, low: i32, high: i32) bool {
+        @assert(low < high, "a slider needs a nonempty range")
+        _ = self^.interact(id, area)
+        before :: value^
+        match self^.active == id and self^.input.mouse_down {
+            true => {
+                offset :: clamp_i32(self^.input.mouse_x - area.x, 0, area.w - 1)
+                value^ = low + offset * (high - low) / (area.w - 1)
+            }
+            false => {}
+        }
+        theme :: self^.theme
+        knob_x :: area.x + (value^ - low) * (area.w - 1) / (high - low)
+        middle :: area.y + area.h / 2
+        self^.canvas^.fill_round_rect(rect(area.x, middle - 2, area.w, 4), 2, theme.track)
+        self^.canvas^.fill_round_rect(rect(area.x, middle - 2, knob_x - area.x + 1, 4), 2, theme.accent)
+        knob :: self^.control_color(id, theme.accent, theme.accent_hover, theme.accent_hover)
+        self^.canvas^.fill_circle(knob_x, middle, 7, theme.window)
+        self^.canvas^.fill_circle(knob_x, middle, 6, knob)
+        return value^ != before
+    }
+
+    pub progress :: proc(self: ^mut Ui, area: Rect, value: i32, maximum: i32) void {
+        theme :: self^.theme
+        self^.canvas^.panel(area, 4, theme.border, theme.track)
+        filled :: (area.w - 2) * clamp_i32(value, 0, maximum) / maximum
+        match filled > 0 {
+            true => { self^.canvas^.fill_round_rect(rect(area.x + 1, area.y + 1, filled, area.h - 2), 3, theme.accent) }
+            false => {}
+        }
+    }
+
+    ; A single-line text field. Clicking it takes the keyboard focus; while
+    ; focused it appends typed bytes and shows a caret.
+    pub text_field :: proc(self: ^mut Ui, id: u32, area: Rect, text: ^mut Line) bool {
+        _ = self^.interact(id, area)
+        match self^.active == id and self^.mouse_pressed() {
+            true => { self^.focus = id }
+            false => {}
+        }
+        focused :: self^.focus == id
+        changed : mut bool = false
+        match focused {
+            true => {
+                for 0..<self^.input.erase |_| {
+                    text^.pop()
+                }
+                text^.append(self^.input.typed)
+                changed = self^.input.erase > 0 or self^.input.typed.len > 0
+            }
+            false => {}
+        }
+        theme :: self^.theme
+        border : mut u32 = theme.border
+        match focused {
+            true => { border = theme.accent }
+            false => {}
+        }
+        self^.canvas^.panel(area, 4, border, theme.field)
+        text_x :: area.x + 7
+        text_y :: area.y + (area.h - font.HEIGHT) / 2 + 1
+        previous :: self^.canvas^.push_clip(area.inset(2))
+        self^.canvas^.draw_text(text_x, text_y, text^.bytes(), theme.text)
+        match focused {
+            true => {
+                caret_x :: text_x + text_width(text^.bytes()) + 1
+                self^.canvas^.fill_rect(rect(caret_x, area.y + 4, 1, area.h - 8), theme.accent)
+            }
+            false => {}
+        }
+        self^.canvas^.clip = previous
+        return changed
+    }
+
+    ; A list of rows; clicking a row selects it. Row `index` uses the widget
+    ; id `id + index`. Returns whether the selection changed.
+    pub list_box :: proc(self: ^mut Ui, id: u32, area: Rect, items: []string, selected: ^mut u32) bool {
+        theme :: self^.theme
+        self^.canvas^.panel(area, 4, theme.border, theme.field)
+        changed : mut bool = false
+        for items |index, item| {
+            row_id :: id + @intCast(u32, index)
+            row :: rect(area.x + 2, area.y + 2 + @intCast(i32, index) * 18, area.w - 4, 18)
+            match self^.interact(row_id, row) and selected^ != @intCast(u32, index) {
+                true => {
+                    selected^ = @intCast(u32, index)
+                    changed = true
+                }
+                false => {}
+            }
+            ink : mut u32 = theme.text
+            match selected^ == @intCast(u32, index) {
+                true => {
+                    self^.canvas^.fill_round_rect(row, 3, theme.accent)
+                    ink = theme.accent_text
+                }
+                false => {
+                    match self^.hot == row_id {
+                        true => { self^.canvas^.fill_round_rect(row, 3, theme.control_hover) }
+                        false => {}
+                    }
+                }
+            }
+            self^.canvas^.draw_text(row.x + 6, row.y + 5, std.bytes.of_string(item), ink)
+        }
+        return changed
+    }
+}
+
+pub create :: proc(target: ^mut Canvas, theme: Theme) Ui {
+    return Ui.{
+        canvas: target,
+        theme: theme,
+        input: Input.{mouse_x: -1, mouse_y: -1, mouse_down: false, erase: 0, typed: @sliceFromPtr(@null([*]u8), 0)},
+        was_down: false,
+        hot: 0,
+        active: 0,
+        focus: 0,
+    }
+}

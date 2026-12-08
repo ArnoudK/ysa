@@ -105,6 +105,24 @@ Done items are listed here and removed from the sections below; git history has 
   - atomic memory-model text moved;
   - `clear()` claim corrected.
 
+**Language gaps found by the GUI test application (2026-12-08)**
+- Literals: `0x`, `0o` and `0b` integers and `_` digit separators; the formatter keeps the written spelling.
+- Module constants:
+  - `NAME : T : value` declares a typed constant, and `NAME : T = value` at module level is a located error;
+  - array, struct, tag and option constants are readable at runtime;
+  - an array of only untyped numbers needs a declared type;
+  - a constant with no runtime form, such as a type, is a located error when read at runtime.
+- Operators: `!=` and `!=.`; an invalid comparison is one error, not a cascade.
+- Soundness: `^view[i]` through a read-only slice or an immutable array no longer gives a writable pointer.
+- Tags: a variant without a type carries no payload (`tag { empty, circle: u32 }`).
+- Slicing: `items[a..b]` views a fixed array in place, and returning a view of the current frame's storage is rejected.
+- `give`:
+  - a bare `give` ends a `void` catch block;
+  - cleanup blocks may target their own loops and catch blocks;
+  - a `void` call passed to `give` or `return` is a located error instead of a MIR failure.
+- Calls through a procedure alias (`twice :: lib.double`) no longer fail in MIR lowering.
+- `examples/gui`: an immediate-mode widget toolkit, a software rasterizer and a PNG encoder. The `apps/gui_snapshots` e2e case checks its snapshots byte for byte.
+
 **Repo and tooling**
 - §8 Repo: core dumps untracked; e2e ELF/`.o` files, `.codex`, `ysa.lock` and `tools/split_model.py` removed; `.gitignore` extended.
 - §8 Tooling:
@@ -129,6 +147,16 @@ Done items are listed here and removed from the sections below; git history has 
 - **[med]** A module constant cannot hold a value computed by a `comptime proc`.
 - **[med]** Local type aliases do not resolve: `T :: i32` inside a body, then `x : T = 1`, reports `expects T`.
 - **[med]** `std.platform.thread.worker.join(handle: u64)` (kernel) turns a user integer into a mapping. Worker handles should be an opaque type. `MmapBytesAllocator.free` unmaps any slice it is given.
+- **[med]** No allocator runs in the MIR interpreter: every std allocator calls libc, syscalls or the GC. A fixed-buffer allocator written in ysa cannot check its storage's alignment, because no builtin exposes a pointer's address or alignment. Programs that allocate, such as `examples/gui`, are therefore only tested natively.
+- **[med]** A view of frame storage is only checked at `return`. Storing `local[0..2]` into a field reached through a parameter, or into longer-lived storage, is not detected.
+- **[low]** A `void` call used as a value outside `give` and `return` (`x :: noop()`, `take(noop())`) fails in MIR with "unit-returning call cannot appear in an rvalue" instead of a sema error.
+- **[low]** An integer constant that does not fit its target reports "expects `u8`. Found `untyped int`" instead of naming the value and the target's range.
+- **[low]** Integer literals stop at `i64::MAX`, so a larger `u64` cannot be written as a literal.
+- **[low]** Strings have no `\x` escapes, and a byte slice cannot become a `string`. `std.file` opens only `string` paths, so a path built at runtime cannot be opened.
+- **[low]** `BorrowConflict` messages still print raw byte ranges.
+- **[low]** A payload-free tag variant has two constructor spellings: `Shape.empty` and `Shape.empty{}`.
+- **[low]** Each runtime use of a module array constant rebuilds the array; read-only static data would avoid the copy.
+- **[low]** The sema test helper `parse` ignores parse errors, so a test can pass on a module the parser only partly understood. `tests/control_flow.rs` has `analyze_clean_parse`; the other test files should use it.
 - **[low]** A failed comptime instantiation is reported once per use site, followed by a generic "could not evaluate" error.
 - **[low]** `[]u8(5)` parses with `u8` alone as the callee.
 - **[low]** Statements need no separator: `{ @assert(false) return }` is two statements on one line (see §1).
