@@ -1,0 +1,7 @@
+; A private member of a generated struct stays private to the modules that
+; wrote and instantiated it.
+instance :: @import("../const/_support/generated_instance.ysa")
+
+pub main :: proc() i32 {
+    return instance.Counter.base()
+}

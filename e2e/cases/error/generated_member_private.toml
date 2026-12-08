@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "/e2e/cases/error/generated_member_private.ysa:6:29: error: declaration `base` is private to module",
+]

@@ -85,7 +85,14 @@ pub(crate) fn resolve_container_member(
         ));
         return (Type::Unknown, None, None);
     };
-    let imported = lookup_module.is_some_and(|module| module != current_module);
+    // A generated struct's members are declared in the module that calls the
+    // factory, but the factory's module wrote them, so its members' bodies
+    // reach each other there too.
+    let written_here = aggregate
+        .generated_identity
+        .as_ref()
+        .is_some_and(|identity| identity.module == *current_module);
+    let imported = lookup_module.is_some_and(|module| module != current_module) && !written_here;
     if imported && member_decl.visibility == Visibility::Private {
         diagnostics.push(Diagnostic::private_declaration(
             member_decl.canonical_path.module.display(),

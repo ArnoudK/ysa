@@ -1,0 +1,12 @@
+; A factory whose public member calls a private one.
+pub Counter :: comptime proc(T: type) type {
+    return struct {
+        base :: proc() i32 {
+            return @intCast(i32, @sizeOf(T)) * 10
+        }
+
+        pub total :: proc() i32 {
+            return @This().base() + 2
+        }
+    }
+}

@@ -1,0 +1,7 @@
+; A generated struct's members can call its private members, even when the
+; struct is instantiated in a module other than the factory's.
+instance :: @import("./_support/generated_instance.ysa")
+
+pub main :: proc() i32 {
+    return instance.Counter.total()
+}

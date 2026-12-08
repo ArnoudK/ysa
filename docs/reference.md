@@ -745,6 +745,9 @@ Methods and constants in a generated struct capture factory locals when its
 struct expression is evaluated. Captured integers retain their declared types
 and values after the factory returns. Every other name in its members resolves
 in the factory's module, not in the module that calls the factory.
+A generated struct is declared in the module that calls the factory, so its
+private members are visible there and in the factory's module, which wrote
+them; other modules reach only the members the factory marks `pub`.
 
 Compile-time loops use the supported expression and statement forms. Range bounds
 and slice sources are evaluated once. A `while` condition is evaluated before
