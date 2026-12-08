@@ -361,6 +361,9 @@ impl DiagnosticKind {
                 "generated anonymous structs currently only support nested `proc` and `const` items".to_string()
             }
             Self::NotCallable { actual } => format!("cannot call a value of type `{actual}`"),
+            Self::ConstantNotReadableAtRuntime { name, actual } => format!(
+                "module constant `{name}` of type `{actual}` cannot be read at runtime; only numbers, booleans, strings, and arrays, structs, tags, or options of them can"
+            ),
             Self::UntypedSequence {
                 name,
                 actual,

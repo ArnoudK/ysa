@@ -33,8 +33,9 @@ Its value must be known at compile time, and `name : T = value` at module
 level is rejected because module declarations are never reassigned. The
 declared type contextualizes the value as it does for a local, so
 `MASK : u8 : 0xF0` is a `u8` and `TABLE : [3]u32 : [1, 2, 3]` is an array of
-`u32`. An array or struct constant has no runtime storage of its own: each
-runtime use reads a copy of its value. An array whose elements are all untyped
+`u32`. An array, struct, tag, or option constant has no runtime storage of its
+own: each runtime use reads a copy of its value. A constant whose value has no
+runtime form, such as a type, is a located error when read at runtime. An array whose elements are all untyped
 numbers has no runtime type, so `TABLE :: [1, 2, 3]`, or the same binding in a
 procedure, is a located error that asks for a declared element type.
 

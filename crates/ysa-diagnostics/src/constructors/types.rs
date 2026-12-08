@@ -33,6 +33,24 @@ impl Diagnostic {
         )
     }
 
+    /// Creates a structured diagnostic for a runtime read of a module
+    /// constant whose value has no runtime form.
+    #[must_use]
+    pub fn constant_not_readable_at_runtime(
+        name: impl Into<String>,
+        actual: impl Into<String>,
+        span: Option<Span>,
+    ) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::ConstantNotReadableAtRuntime {
+                name: name.into(),
+                actual: actual.into(),
+            },
+            span,
+        )
+    }
+
     /// Creates a structured diagnostic for a sequence of untyped numbers that
     /// needs a declared type.
     #[must_use]

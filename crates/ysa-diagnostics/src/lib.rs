@@ -420,6 +420,13 @@ pub enum DiagnosticKind {
     ComptimeEqualityTypeMismatch,
     /// Reports anonymous struct nested item unsupported.
     AnonymousStructNestedItemUnsupported,
+    /// Reports a runtime read of a module constant whose value has no runtime form.
+    ConstantNotReadableAtRuntime {
+        /// Name of the constant.
+        name: String,
+        /// Display form of the constant's type.
+        actual: String,
+    },
     /// Reports a binding or constant whose sequence holds only untyped numbers.
     UntypedSequence {
         /// Name of the binding or constant.

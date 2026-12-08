@@ -1,8 +1,13 @@
-; Typed module constants, base-prefixed literals, and array and struct
-; constants read at runtime.
+; Typed module constants, base-prefixed literals, and array, struct, tag, and
+; option constants read at runtime.
 Point :: struct {
     x: i32,
     y: i32,
+}
+
+Shape :: tag {
+    empty,
+    circle: u32,
 }
 
 MASK : u8 : 0xF0
@@ -10,6 +15,16 @@ WIDE : i64 : 1_000_000
 TABLE : [4]u32 : [0x1, 0b10, 0o3, 4]
 GRID : [2][3]u8 : [[1, 2, 3], [4, 5, 6]]
 ORIGIN :: Point.{x: 7, y: 9}
+DEFAULT_SHAPE :: Shape.circle{3}
+NO_SHAPE :: Shape.empty
+MAYBE : ?u32 : Some(4)
+
+radius :: proc(shape: Shape) u32 {
+    match shape {
+        .empty => { return 0 }
+        .circle |value| => { return value }
+    }
+}
 
 sum_table :: proc() u32 {
     total : mut u32 = 0
@@ -25,6 +40,7 @@ main :: proc() i32 {
     corner : u8 = GRID[row][column]
     masked : u8 = MASK bAnd 0x3C
     point : Point = ORIGIN
-    result : i64 = @intCast(i64, sum_table()) + @intCast(i64, corner) + @intCast(i64, masked) + WIDE / 1_000_000 + @intCast(i64, point.x + ORIGIN.y)
+    shapes :: radius(DEFAULT_SHAPE) + radius(NO_SHAPE) + (MAYBE orelse 0)
+    result : i64 = @intCast(i64, sum_table()) + @intCast(i64, corner) + @intCast(i64, masked) + WIDE / 1_000_000 + @intCast(i64, point.x + ORIGIN.y) + @intCast(i64, shapes)
     return @intCast(i32, result)
 }

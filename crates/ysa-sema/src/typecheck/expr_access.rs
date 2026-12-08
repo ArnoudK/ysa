@@ -1,5 +1,6 @@
 //! Name, member, pointer, field, index, and slice-range expression analysis.
 use super::expr::unknown_expr;
+use super::patterns::tagged_variant_payload_type;
 use super::{
     AggregateKind, Analyzer, Expr, ExprAnalysisCtx, ExprKind, FieldValueExpr, ResolvedKind,
     ResolvedName, ScopeStack, Type, Value, abi_kind_for_member, can_resolve_container_member,
@@ -89,33 +90,31 @@ impl Analyzer {
         let is_module_constant = resolved_to
             .as_ref()
             .is_some_and(|resolved| resolved.kind == ResolvedKind::Decl);
-        if is_module_constant
-            && let Some(value @ (Value::Array(_) | Value::Struct(_))) = &const_value
-        {
-            let Some(kind) = self.constant_literal_kind(value, &ty, name.span, ctx) else {
-                self.diagnostics.push(Diagnostic::compile_error(
-                    format!(
-                        "module constant `{}` of type `{}` cannot be read at runtime; only numbers, booleans, strings, and arrays or structs of them can",
-                        name.name,
-                        ty.display()
-                    ),
-                    Some(name.span),
-                ));
-                return unknown_expr(expr_id, name.span);
-            };
-            return Expr {
-                expr_id,
-                span: name.span,
-                kind,
-                ty,
-                const_value,
-                resolved_to,
-            };
-        }
+        let kind = match &const_value {
+            Some(
+                value @ (Value::Array(_)
+                | Value::Struct(_)
+                | Value::Variant { .. }
+                | Value::OptionSome(_)
+                | Value::OptionNone),
+            ) if is_module_constant => {
+                let Some(kind) = self.constant_literal_kind(value, &ty, name.span, ctx) else {
+                    self.diagnostics
+                        .push(Diagnostic::constant_not_readable_at_runtime(
+                            name.name.clone(),
+                            ty.display(),
+                            Some(name.span),
+                        ));
+                    return unknown_expr(expr_id, name.span);
+                };
+                kind
+            }
+            _ => ExprKind::Name(name.name.clone()),
+        };
         Expr {
             expr_id,
             span: name.span,
-            kind: ExprKind::Name(name.name.clone()),
+            kind,
             ty,
             const_value,
             resolved_to,
@@ -159,6 +158,33 @@ impl Analyzer {
                     .collect::<Option<Vec<_>>>()?;
                 Some(ExprKind::StructValueLiteral(fields))
             }
+            (Value::Variant { tag, name, payload }, Type::Aggregate(_)) => {
+                let value = match (
+                    payload,
+                    tagged_variant_payload_type(ty, name, ctx.struct_table),
+                ) {
+                    (None, _) => None,
+                    (Some(payload), Ok(Some((payload_ty, _)))) => {
+                        let payload_ty = payload_ty.clone();
+                        Some(Box::new(self.constant_literal(
+                            payload,
+                            &payload_ty,
+                            span,
+                            ctx,
+                        )?))
+                    }
+                    (Some(_), _) => return None,
+                };
+                Some(ExprKind::TagValueLiteral {
+                    tag_name: tag.name.to_string(),
+                    variant_name: name.clone(),
+                    value,
+                })
+            }
+            (Value::OptionNone, Type::Option(_)) => Some(ExprKind::OptionNone),
+            (Value::OptionSome(inner), Type::Option(inner_ty)) => Some(ExprKind::OptionSome(
+                Box::new(self.constant_literal(inner, inner_ty, span, ctx)?),
+            )),
             _ => None,
         }
     }
