@@ -1,0 +1,14 @@
+; A module constant can name a procedure, local or imported, and calls
+; through the alias reach that procedure.
+doubling :: @import("./_support/doubling.ysa")
+
+twice :: doubling.double
+next :: increment
+
+increment :: proc(value: u8) u8 {
+    return value + 1
+}
+
+pub main :: proc() u8 {
+    return twice(next(20))
+}

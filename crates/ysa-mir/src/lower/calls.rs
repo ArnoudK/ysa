@@ -531,19 +531,36 @@ impl<'a> FunctionLowerer<'a, '_> {
                 false,
             )));
         }
+        // A call resolved to a generic instantiation names it on the call
+        // itself. Otherwise the callee's procedure value names the procedure,
+        // which also sees through an alias such as `again :: local`.
         let resolved = expr
             .resolved_to
             .as_deref()
-            .or(callee.resolved_to.as_deref());
-        let Some(resolved) = resolved.filter(|resolved| resolved.decl_id.is_some()) else {
-            return Ok(None);
+            .filter(|resolved| resolved.decl_id.is_some());
+        let function = match (resolved, callee.const_value.as_ref()) {
+            (Some(resolved), _) => self.function_ids.get_resolved(resolved),
+            (
+                None,
+                Some(ysa_sema::Value::ProcRef {
+                    canonical_path,
+                    module_id,
+                    decl_id,
+                    ..
+                }),
+            ) => self.function_ids.get_proc(
+                *module_id,
+                *decl_id,
+                canonical_path.instantiation.as_ref(),
+            ),
+            (None, _) => return Ok(None),
         };
-        let function = self.function_ids.get_resolved(resolved).ok_or_else(|| {
+        let function = function.ok_or_else(|| {
             self.error(
                 Some(callee.span),
                 format!(
-                    "resolved callee `{}` has no lowered function identity",
-                    resolved.name
+                    "callee `{}` has no lowered function identity",
+                    callee_name(callee)
                 ),
             )
         })?;
@@ -717,5 +734,14 @@ fn atomic_rmw_op(kind: &ysa_syntax::BuiltinKind) -> Option<AtomicRmwOp> {
         ysa_syntax::BuiltinKind::AtomicFetchOr => Some(AtomicRmwOp::Or),
         ysa_syntax::BuiltinKind::AtomicFetchXor => Some(AtomicRmwOp::Xor),
         _ => None,
+    }
+}
+
+/// Names a callee for an internal lowering error.
+fn callee_name(callee: &Expr) -> &str {
+    match (&callee.resolved_to, &callee.kind) {
+        (Some(resolved), _) => &resolved.name,
+        (None, ysa_sema::ExprKind::Name(name)) => name,
+        (None, _) => "<expression>",
     }
 }
