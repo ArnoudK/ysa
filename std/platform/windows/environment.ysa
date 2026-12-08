@@ -5,7 +5,7 @@ result :: @import("../result.ysa")
 pub Error :: result.Error
 
 pub Value :: tag {
-    missing: void,
+    missing,
     found: []mut u8,
 }
 

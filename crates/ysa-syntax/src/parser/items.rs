@@ -3,7 +3,7 @@
 use crate::ast::{
     BlockSyntax, ConstSyntax, DirectiveSyntax, ErrorSyntax, FieldSyntax, FlagsSyntax, ItemSyntax,
     NameExprSyntax, OpaqueSyntax, ParamSyntax, ProcSyntax, ProtocolSyntax, StructMemberSyntax,
-    StructSyntax, TagSyntax, TestSyntax, UnionSyntax,
+    StructSyntax, TagSyntax, TestSyntax, TypeSyntax, UnionSyntax,
 };
 use crate::lexer::TokenKind;
 use crate::{ExprSyntax, Parser, with_visibility};
@@ -261,8 +261,23 @@ impl Parser<'_> {
                 self.synchronize_brace();
                 break;
             };
-            self.expect(TokenKind::Colon, "expected `:` after variant name");
-            let ty = self.parse_type();
+            // A variant without `: T` carries no payload, like `: void`.
+            let ty = if self.at(&TokenKind::Colon) {
+                self.bump();
+                self.parse_type()
+            } else if matches!(
+                self.current_kind(),
+                TokenKind::Comma | TokenKind::Newline | TokenKind::RBrace
+            ) {
+                TypeSyntax::Named {
+                    name: "void".to_string(),
+                    span: Span::new(variant_name_span.end, variant_name_span.end),
+                }
+            } else {
+                self.error_here("expected `,`, `:` and a payload type, or `}` after variant name");
+                self.synchronize_brace();
+                break;
+            };
             variants.push(FieldSyntax {
                 name: variant_name,
                 name_span: variant_name_span,

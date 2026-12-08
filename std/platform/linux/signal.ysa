@@ -15,9 +15,9 @@ pub Mask :: struct {
 }
 
 pub Change :: tag {
-    block: void,
-    unblock: void,
-    replace: void,
+    block,
+    unblock,
+    replace,
 }
 
 pub empty_mask :: proc() Mask {

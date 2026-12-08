@@ -2,10 +2,10 @@ mem :: @import("./mem.ysa")
 pub buffer :: @import("./buffer.ysa")
 
 pub Level :: tag {
-    debug: void,
-    info: void,
-    warning: void,
-    failure: void,
+    debug,
+    info,
+    warning,
+    failure,
 }
 
 pub append :: proc(out: ^mut buffer.Buffer, alloc: mem.Allocator, level: Level, message: []u8) mem.Error!void {

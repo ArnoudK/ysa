@@ -22,9 +22,9 @@ MAP_PRIVATE_ANONYMOUS :: 34
 INTERNAL_PAGE_BYTES :: 65536
 
 pub Protection :: tag {
-    none: void,
-    read: void,
-    read_write: void,
+    none,
+    read,
+    read_write,
 }
 
 pub Mapping :: struct {

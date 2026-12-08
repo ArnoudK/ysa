@@ -229,6 +229,6 @@ pub abort :: proc() void {
 }
 
 pub Poll :: tag {
-    running: void,
+    running,
     exited: Exit,
 }

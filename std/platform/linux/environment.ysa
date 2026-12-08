@@ -8,7 +8,7 @@ linux_result :: @import("../result.ysa")
 pub Error :: linux_result.Error
 
 pub Value :: tag {
-    missing: void,
+    missing,
     found: []mut u8,
 }
 

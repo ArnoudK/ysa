@@ -26,8 +26,8 @@ pub Error :: error {
 }
 
 pub Mode :: tag {
-    sync: void,
-    threaded: void,
+    sync,
+    threaded,
 }
 pub Group :: struct {
     canceled: bool,

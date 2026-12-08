@@ -9,8 +9,8 @@ pub Datagram :: struct {
 }
 
 pub SocketKind :: tag {
-    stream: void,
-    datagram: void,
+    stream,
+    datagram,
 }
 
 pub Endpoint :: struct {

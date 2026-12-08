@@ -19,9 +19,9 @@ pub Config :: struct {
 ; Native targets supported by the compiler. The spelling maps to the target
 ; key shown by the command line, such as `x86_64-linux`.
 pub Target :: tag {
-    x86_64_linux: void,
-    aarch64_linux: void,
-    x86_64_windows: void,
+    x86_64_linux,
+    aarch64_linux,
+    x86_64_windows,
 }
 
 pub Executable :: struct {

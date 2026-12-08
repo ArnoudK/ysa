@@ -36,8 +36,8 @@ kernel_mut_address :: proc(address: ^mut SockAddrIn) ^mut sys.SockAddrIn {
 }
 
 pub SocketKind :: tag {
-    stream: void,
-    datagram: void,
+    stream,
+    datagram,
 }
 
 pub Endpoint :: struct {

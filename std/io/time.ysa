@@ -1,11 +1,11 @@
 pub platform :: @import("../platform/time.ysa")
 
 pub Clock :: tag {
-    real: void,
-    awake: void,
-    boot: void,
-    cpu_process: void,
-    cpu_thread: void,
+    real,
+    awake,
+    boot,
+    cpu_process,
+    cpu_thread,
 }
 
 pub Duration :: struct {
@@ -18,7 +18,7 @@ pub Timestamp :: struct {
 }
 
 pub Timeout :: tag {
-    none: void,
+    none,
     duration: Duration,
     deadline: Timestamp,
 }

@@ -109,13 +109,15 @@ fn formats_nested_tag_members() {
 Node::struct{
 Kind::tag{
 leaf:void,
+bare,
+value:u32,
 }
 }
 ";
     let formatted = format_source(source).required();
     assert_eq!(
         formatted,
-        "Node :: struct {\n    Kind :: tag {\n        leaf: void,\n    }\n}\n"
+        "Node :: struct {\n    Kind :: tag {\n        leaf,\n        bare,\n        value: u32,\n    }\n}\n"
     );
 }
 

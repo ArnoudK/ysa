@@ -1,7 +1,7 @@
 //! Error-node recovery: a broken expression becomes `ExprSyntax::Invalid` and
 //! the enclosing node stays in the tree with exactly one diagnostic.
 
-use crate::{ExprSyntax, ItemSyntax, ParseResult, StmtSyntax, parse};
+use crate::{ExprSyntax, ItemSyntax, ParseResult, StmtSyntax, TypeSyntax, parse};
 
 /// Parses `body` inside `main` and returns the parse result and its statements.
 fn parse_body(body: &str) -> (ParseResult, Vec<StmtSyntax>) {
@@ -148,5 +148,34 @@ fn module_constants_take_an_optional_type_and_are_never_reassignable() {
     assert_eq!(
         messages,
         ["module declarations cannot be reassigned; write `NAME : T : value` for a typed constant"]
+    );
+}
+
+#[test]
+fn a_tag_variant_without_a_type_carries_no_payload() {
+    let parsed = parse("Mode :: tag {\n    render,\n    sized: u32,\n    check\n}\n");
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let [ItemSyntax::Tag(tag)] = parsed.module.items.as_slice() else {
+        panic!("unexpected items: {:?}", parsed.module.items);
+    };
+    let payloads: Vec<_> = tag
+        .variants
+        .iter()
+        .map(|variant| match &variant.ty {
+            TypeSyntax::Named { name, .. } => name.as_str(),
+            other => panic!("unexpected payload {other:?}"),
+        })
+        .collect();
+    assert_eq!(payloads, ["void", "u32", "void"]);
+
+    let broken = parse("Mode :: tag {\n    render check\n}\n");
+    let messages: Vec<_> = broken
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        ["expected `,`, `:` and a payload type, or `}` after variant name"]
     );
 }

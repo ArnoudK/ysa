@@ -1,9 +1,9 @@
 pub file_platform :: @import("../platform/file.ysa")
 
 pub OpenMode :: tag {
-    read_only: void,
-    write_only: void,
-    read_write: void,
+    read_only,
+    write_only,
+    read_write,
 }
 
 pub OpenOptions :: flags(u8) {

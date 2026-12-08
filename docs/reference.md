@@ -222,6 +222,23 @@ operands of the same integer type and produce that type. Wrapping operators use
 fixed-width two's-complement wraparound; saturating operators clamp at the type's
 minimum or maximum. Ordinary operators never silently select those behaviors.
 
+## Tags
+
+A tag is a closed set of variants. Each variant has a payload type, and a
+variant written without one carries no payload, as if declared `: void`:
+
+```ysa
+Shape :: tag {
+    empty,
+    circle: u32,
+}
+```
+
+`Shape.empty` and `Shape.circle{2}` construct values. A `match` over a tag
+must cover every variant, and `.circle |radius| => { ... }` binds the
+payload. Tags have no `==`; compare them with `match`. The formatter writes
+payloadless variants without `: void`.
+
 ## Unions
 
 An untagged union declares overlapping scalar members:

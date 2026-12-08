@@ -1,5 +1,5 @@
 pub Limit :: tag {
-    unlimited: void,
+    unlimited,
     limited: u64,
 }
 

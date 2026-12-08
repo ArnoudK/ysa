@@ -10,7 +10,7 @@ pub ProcessId :: struct {
 }
 
 pub ParentId :: tag {
-    none: void,
+    none,
     known: ProcessId,
 }
 
@@ -99,7 +99,7 @@ pub exit_code :: proc(status: i32) ?u32 {
 }
 
 pub WaitState :: tag {
-    pending: void,
+    pending,
     ready: WaitResult,
 }
 

@@ -256,7 +256,12 @@ impl Printer<'_> {
         for variant in &item.variants {
             self.leading_comments(variant.name_span.start, indent + 4);
             self.out.push_str(&" ".repeat(indent + 4));
-            self.format_field(variant);
+            match &variant.ty {
+                TypeSyntax::Named { name, .. } if name == "void" => {
+                    self.out.push_str(&variant.name);
+                }
+                _ => self.format_field(variant),
+            }
             self.out.push_str(",\n");
         }
         self.out.push_str(&" ".repeat(indent));

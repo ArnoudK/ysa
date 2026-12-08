@@ -26,10 +26,10 @@ pub Process :: struct {
 }
 
 pub StatKind :: tag {
-    file: void,
-    directory: void,
-    symlink: void,
-    other: void,
+    file,
+    directory,
+    symlink,
+    other,
 }
 
 pub Stat :: struct {
