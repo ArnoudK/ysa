@@ -558,7 +558,9 @@ thread boundary.
 
 A mutable reference requires exclusive access until its final use. Read-only
 references can overlap, but they cannot overlap a mutable reference to the same
-storage. Reassignment requires access compatible with all live aliases.
+storage. Reassignment requires access compatible with all live aliases. A
+conflict is reported at the access and names the binding that holds the live
+borrow, as in "cannot write `value` while `view` borrows it".
 Manual release and successful manual reallocation invalidate references into
 the old storage. These are allocator ownership contracts; the compiler does
 not infer them from method names. General custom-allocator ownership analysis

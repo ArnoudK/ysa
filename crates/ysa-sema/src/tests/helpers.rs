@@ -1,8 +1,8 @@
 pub use std::sync::{Arc, LazyLock};
 
 pub use ysa_diagnostics::{
-    AssignmentTargetReason, CallableKind, Diagnostic, DiagnosticKind, ForSourceKind,
-    SliceRangeBound, TypeMismatchGuidance, VoidValueUse,
+    AssignmentTargetReason, BorrowConflict, CallableKind, Diagnostic, DiagnosticKind,
+    ForSourceKind, SliceRangeBound, TypeMismatchGuidance, VoidValueUse,
 };
 
 /// Parses source that must be free of syntax errors, so a test cannot pass on

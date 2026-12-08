@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "/e2e/cases/error/borrow_write.ysa:5:5: error: cannot write `value` while `view` borrows it; the borrow lasts until the last use of `view`",
+]

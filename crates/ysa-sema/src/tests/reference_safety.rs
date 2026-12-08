@@ -99,8 +99,11 @@ fn rejects_overlapping_mutable_borrows() {
 
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| matches!(
-            diagnostic.kind,
-            DiagnosticKind::BorrowConflict { .. }
+            &diagnostic.kind,
+            DiagnosticKind::BorrowConflict {
+                conflict: BorrowConflict::Overlap { holder, new_is_mutable: true },
+                ..
+            } if holder == "first"
         ) && diagnostic.span.is_some()),
         "{:?}",
         analyzed.diagnostics
@@ -173,8 +176,11 @@ fn rejects_owner_write_during_a_live_borrow() {
 
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| matches!(
-            diagnostic.kind,
-            DiagnosticKind::BorrowConflict { .. }
+            &diagnostic.kind,
+            DiagnosticKind::BorrowConflict {
+                conflict: BorrowConflict::Write { owner, holder },
+                ..
+            } if owner == "value" && holder == "borrowed"
         ) && diagnostic.span.is_some()),
         "{:?}",
         analyzed.diagnostics
@@ -201,7 +207,10 @@ fn rejects_overlapping_mutable_call_arguments() {
     assert!(
         analyzed.diagnostics.iter().any(|diagnostic| matches!(
             diagnostic.kind,
-            DiagnosticKind::BorrowConflict { .. }
+            DiagnosticKind::BorrowConflict {
+                conflict: BorrowConflict::Arguments(1, 2),
+                ..
+            }
         ) && diagnostic.span.is_some()),
         "{:?}",
         analyzed.diagnostics

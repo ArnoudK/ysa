@@ -180,7 +180,6 @@ Done items are listed here and removed from the sections below; git history has 
 - **[med]** A view of frame storage is only checked at `return`. Storing `local[0..2]` into a field reached through a parameter, or into longer-lived storage, is not detected.
 - **[low]** Integer literals stop at `i64::MAX`, so a larger `u64` cannot be written as a literal.
 - **[low]** A byte slice cannot become a `string`. `std.file` opens only `string` paths, so a path built at runtime cannot be opened. This needs a decision on how the UTF-8 invariant of `string` is checked (a validating builtin or a trusted conversion).
-- **[low]** `BorrowConflict` messages still print raw byte ranges.
 - **[low]** A payload-free tag variant has two constructor spellings: `Shape.empty` and `Shape.empty{}`.
 - **[low]** Each runtime use of a module array constant rebuilds the array; read-only static data would avoid the copy.
 - **[low]** A failed comptime instantiation is reported once per use site, followed by a generic "could not evaluate" error.

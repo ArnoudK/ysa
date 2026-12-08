@@ -1,8 +1,8 @@
 //! Non-lexical borrow validation over typed procedure bodies.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use ysa_diagnostics::{Diagnostic, Span};
+use ysa_diagnostics::{BorrowConflict, Diagnostic, Span};
 use ysa_syntax::BuiltinKind;
 
 use crate::{Block, Expr, ExprKind, ForSource, Place, PlaceProjection, ProcDecl, Stmt, Type};
@@ -31,7 +31,7 @@ pub(crate) fn validate_borrows(proc: &ProcDecl) -> Vec<Diagnostic> {
 struct BorrowChecker<'a> {
     proc: &'a ProcDecl,
     env: HashMap<String, Targets>,
-    loans: HashMap<String, Loan>,
+    loans: BTreeMap<String, Loan>,
     remaining_uses: HashMap<String, usize>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -55,7 +55,7 @@ impl<'a> BorrowChecker<'a> {
         Self {
             proc,
             env,
-            loans: HashMap::new(),
+            loans: BTreeMap::new(),
             remaining_uses,
             diagnostics: Vec::new(),
         }
@@ -257,9 +257,9 @@ impl<'a> BorrowChecker<'a> {
                     continue;
                 }
                 self.diagnostics.push(Diagnostic::borrow_conflict(
-                    "the same storage cannot be passed through overlapping mutable and shared arguments",
+                    BorrowConflict::Arguments(left + 1, right + 1),
                     args[left].span,
-                    Some(args[right].span),
+                    args[right].span,
                 ));
             }
         }
@@ -312,14 +312,17 @@ impl<'a> BorrowChecker<'a> {
     }
 
     fn check_new_loan(&mut self, loan: &Loan, span: Span) {
-        for existing in self.loans.values() {
+        for (holder, existing) in &self.loans {
             if loan.targets.is_disjoint(&existing.targets) || (!loan.mutable && !existing.mutable) {
                 continue;
             }
             self.diagnostics.push(Diagnostic::borrow_conflict(
-                "cannot create overlapping mutable and shared borrows",
+                BorrowConflict::Overlap {
+                    holder: holder.clone(),
+                    new_is_mutable: loan.mutable,
+                },
                 existing.span,
-                Some(span),
+                span,
             ));
         }
     }
@@ -335,12 +338,15 @@ impl<'a> BorrowChecker<'a> {
             return;
         }
         let local = LoanTarget::Local(target.root.clone());
-        for loan in self.loans.values() {
+        for (holder, loan) in &self.loans {
             if loan.targets.contains(&local) {
                 self.diagnostics.push(Diagnostic::borrow_conflict(
-                    "cannot write storage while it is borrowed",
+                    BorrowConflict::Write {
+                        owner: target.root.clone(),
+                        holder: holder.clone(),
+                    },
                     loan.span,
-                    Some(span),
+                    span,
                 ));
             }
         }
@@ -348,12 +354,15 @@ impl<'a> BorrowChecker<'a> {
 
     fn check_local_read(&mut self, name: &str, span: Span) {
         let local = LoanTarget::Local(name.to_string());
-        for loan in self.loans.values() {
+        for (holder, loan) in &self.loans {
             if loan.mutable && loan.targets.contains(&local) {
                 self.diagnostics.push(Diagnostic::borrow_conflict(
-                    "cannot read storage through its owner while it is mutably borrowed",
+                    BorrowConflict::Read {
+                        owner: name.to_string(),
+                        holder: holder.clone(),
+                    },
                     loan.span,
-                    Some(span),
+                    span,
                 ));
             }
         }

@@ -53,6 +53,35 @@ pub enum AssignmentTargetReason {
     ImmutablePath,
 }
 
+/// An access that conflicts with a live borrow; see `DiagnosticKind::BorrowConflict`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BorrowConflict {
+    /// Two arguments of one call borrow the same storage, one of them mutably.
+    /// The positions are one-based.
+    Arguments(usize, usize),
+    /// A new borrow overlaps the live borrow that the named binding holds.
+    Overlap {
+        /// The binding that holds the live borrow.
+        holder: String,
+        /// Whether the new borrow is the mutable one.
+        new_is_mutable: bool,
+    },
+    /// The owner's storage is written while the named binding borrows it.
+    Write {
+        /// The written storage's owner.
+        owner: String,
+        /// The binding that holds the live borrow.
+        holder: String,
+    },
+    /// The owner is read while the named binding borrows it mutably.
+    Read {
+        /// The read storage's owner.
+        owner: String,
+        /// The binding that holds the live mutable borrow.
+        holder: String,
+    },
+}
+
 /// Where a `void` call was used as a value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VoidValueUse {
@@ -826,13 +855,23 @@ impl DiagnosticKind {
                 actual,
                 format!("`give` expects `{expected}`. Found `{actual}` instead."),
             ),
-            Self::BorrowConflict {
-                reason,
-                borrowed_at,
-            } => format!(
-                "{reason}; conflicting borrow starts at byte range {}..{}",
-                borrowed_at.start, borrowed_at.end
-            ),
+            Self::BorrowConflict { conflict, .. } => match conflict {
+                BorrowConflict::Arguments(first, second) => format!(
+                    "arguments {first} and {second} borrow the same storage, and one of them mutably; pass storage that does not overlap"
+                ),
+                BorrowConflict::Overlap { holder, new_is_mutable: true } => format!(
+                    "cannot borrow this storage mutably while `{holder}` borrows it; the borrow lasts until the last use of `{holder}`"
+                ),
+                BorrowConflict::Overlap { holder, new_is_mutable: false } => format!(
+                    "cannot borrow this storage while `{holder}` borrows it mutably; the borrow lasts until the last use of `{holder}`"
+                ),
+                BorrowConflict::Write { owner, holder } => format!(
+                    "cannot write `{owner}` while `{holder}` borrows it; the borrow lasts until the last use of `{holder}`"
+                ),
+                BorrowConflict::Read { owner, holder } => format!(
+                    "cannot read `{owner}` while `{holder}` borrows it mutably; read through `{holder}`, or after its last use"
+                ),
+            },
             Self::UnhandledErrorUnionExpression { ty } => {
                 format!("unhandled `{ty}`; use `try`, `catch`, or `match`")
             }

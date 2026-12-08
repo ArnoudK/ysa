@@ -978,8 +978,8 @@ pub enum DiagnosticKind {
     },
     /// Reports incompatible simultaneously-live reference access.
     BorrowConflict {
-        /// Precise access conflict.
-        reason: String,
+        /// The access that conflicts with a live borrow.
+        conflict: BorrowConflict,
         /// Source span where the earlier borrow was created.
         borrowed_at: Span,
     },

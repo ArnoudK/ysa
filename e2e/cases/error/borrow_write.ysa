@@ -1,0 +1,7 @@
+; Writing storage while a mutable reference to it is still used later.
+main :: proc() i32 {
+    value : mut i32 = 1
+    view :: ^value
+    value = 2
+    return view^
+}

@@ -1,6 +1,6 @@
 //! Reference-borrowing and lifetime diagnostics.
 
-use crate::{Diagnostic, DiagnosticKind, Severity, Span};
+use crate::{BorrowConflict, Diagnostic, DiagnosticKind, Severity, Span};
 
 impl Diagnostic {
     /// Creates a structured diagnostic for a reference lifetime violation.
@@ -16,21 +16,16 @@ impl Diagnostic {
         )
     }
 
-    /// Creates a structured diagnostic for incompatible live borrows.
+    /// Creates a structured diagnostic for an access that conflicts with a live borrow.
     #[must_use]
-    /// Creates a structured diagnostic for incompatible live borrows.
-    pub fn borrow_conflict(
-        reason: impl Into<String>,
-        borrowed_at: Span,
-        span: Option<Span>,
-    ) -> Self {
+    pub fn borrow_conflict(conflict: BorrowConflict, borrowed_at: Span, span: Span) -> Self {
         Self::from_kind(
             Severity::Error,
             DiagnosticKind::BorrowConflict {
-                reason: reason.into(),
+                conflict,
                 borrowed_at,
             },
-            span,
+            Some(span),
         )
     }
 }
