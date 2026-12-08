@@ -141,7 +141,7 @@ impl Analyzer {
                 statement.name.clone(),
                 expected,
                 actual,
-                type_mismatch_guidance(&binding_type, &value.ty),
+                type_mismatch_guidance(&binding_type, &value.ty, value.const_value.as_ref()),
                 Some(value.span),
             ));
         }
@@ -190,7 +190,7 @@ impl Analyzer {
             self.diagnostics.push(Diagnostic::assignment_type_mismatch(
                 expected,
                 actual,
-                type_mismatch_guidance(&target.ty, &value.ty),
+                type_mismatch_guidance(&target.ty, &value.ty, value.const_value.as_ref()),
                 Some(value.span),
             ));
         }
@@ -546,7 +546,11 @@ impl Analyzer {
                 expr.as_ref().and_then(|expr| expr.const_value.as_ref()),
             )
         {
-            let guidance = type_mismatch_guidance(give_type, &actual);
+            let guidance = type_mismatch_guidance(
+                give_type,
+                &actual,
+                expr.as_ref().and_then(|expr| expr.const_value.as_ref()),
+            );
             let (expected, actual) = Type::display_mismatch(give_type, &actual);
             self.diagnostics
                 .push(Diagnostic::give_type_mismatch_with_guidance(
@@ -584,7 +588,11 @@ impl Analyzer {
                 expr.as_ref().and_then(|expr| expr.const_value.as_ref()),
             )
         {
-            let guidance = type_mismatch_guidance(ctx.return_type, &actual);
+            let guidance = type_mismatch_guidance(
+                ctx.return_type,
+                &actual,
+                expr.as_ref().and_then(|expr| expr.const_value.as_ref()),
+            );
             let (expected, actual) = Type::display_mismatch(ctx.return_type, &actual);
             self.diagnostics
                 .push(Diagnostic::return_type_mismatch_with_guidance(

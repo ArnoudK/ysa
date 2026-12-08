@@ -725,7 +725,8 @@ fn invalid_struct_literal_diagnostics_are_structured() {
             DiagnosticKind::StructFieldTypeMismatch {
                 field,
                 expected,
-                actual
+                actual,
+                ..
             } if field == "left" && expected == "i32" && actual == "bool"
         )),
         "{:?}",

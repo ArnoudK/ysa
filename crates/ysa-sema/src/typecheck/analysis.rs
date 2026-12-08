@@ -158,7 +158,7 @@ pub(super) fn analyze_const_decl(
                 head.name.to_string(),
                 expected,
                 actual,
-                type_mismatch_guidance(declared_type, &value.ty),
+                type_mismatch_guidance(declared_type, &value.ty, value.const_value.as_ref()),
                 Some(value.span),
             ));
         }

@@ -218,7 +218,7 @@ main :: proc() u32 {
         found,
         [
             (
-                "Binding `SMALL` expects `u8`. Found `untyped int` instead.",
+                "`300` does not fit in `u8`, whose values are 0 to 255",
                 "300"
             ),
             (

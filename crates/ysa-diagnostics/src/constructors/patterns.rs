@@ -138,6 +138,7 @@ impl Diagnostic {
     pub fn int_pattern_mismatch(
         value: i128,
         actual: impl Into<String>,
+        range: Option<(i128, i128)>,
         span: Option<Span>,
     ) -> Self {
         Self::from_kind(
@@ -145,6 +146,7 @@ impl Diagnostic {
             DiagnosticKind::IntPatternMismatch {
                 value,
                 actual: actual.into(),
+                range,
             },
             span,
         )

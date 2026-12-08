@@ -1,6 +1,6 @@
 //! Struct, tag, union, and container diagnostics.
 
-use crate::{Diagnostic, DiagnosticKind, Severity, Span};
+use crate::{Diagnostic, DiagnosticKind, Severity, Span, TypeMismatchGuidance};
 
 impl Diagnostic {
     /// Creates a structured diagnostic for invalid tag construction.
@@ -211,6 +211,7 @@ impl Diagnostic {
         field: impl Into<String>,
         expected: impl Into<String>,
         actual: impl Into<String>,
+        guidance: Option<TypeMismatchGuidance>,
         span: Option<Span>,
     ) -> Self {
         Self::from_kind(
@@ -219,6 +220,7 @@ impl Diagnostic {
                 field: field.into(),
                 expected: expected.into(),
                 actual: actual.into(),
+                guidance,
             },
             span,
         )

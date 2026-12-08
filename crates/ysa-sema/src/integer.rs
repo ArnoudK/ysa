@@ -37,6 +37,24 @@ pub fn layout(ty: &Type) -> Option<(u32, bool)> {
     })
 }
 
+/// Returns the source name of a sized integer type.
+#[must_use]
+pub fn name(ty: &Type) -> Option<&'static str> {
+    Some(match ty {
+        Type::I8 => "i8",
+        Type::U8 => "u8",
+        Type::I16 => "i16",
+        Type::U16 => "u16",
+        Type::I32 => "i32",
+        Type::U32 => "u32",
+        Type::I64 => "i64",
+        Type::U64 => "u64",
+        Type::ISize => "isize",
+        Type::USize => "usize",
+        _ => return None,
+    })
+}
+
 /// Reads a stored value according to its signedness, without losing `u64` bits.
 ///
 /// # Errors
@@ -56,7 +74,9 @@ pub fn magnitude(ty: &Type, value: i64) -> Result<i128, IntegerError> {
     }
 }
 
-fn bounds(width: u32, signed: bool) -> (i128, i128) {
+/// Returns the smallest and largest value of an integer layout.
+#[must_use]
+pub fn bounds(width: u32, signed: bool) -> (i128, i128) {
     if signed {
         (-(1_i128 << (width - 1)), (1_i128 << (width - 1)) - 1)
     } else {

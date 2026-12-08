@@ -682,6 +682,8 @@ pub enum DiagnosticKind {
         expected: String,
         /// actual information used to render this diagnostic.
         actual: String,
+        /// Optional actionable guidance for the mismatch.
+        guidance: Option<TypeMismatchGuidance>,
     },
     /// Reports missing struct field.
     MissingStructField {
@@ -810,6 +812,8 @@ pub enum DiagnosticKind {
         value: i128,
         /// actual information used to render this diagnostic.
         actual: String,
+        /// The smallest and largest value of `actual` when it is an integer type.
+        range: Option<(i128, i128)>,
     },
     /// Reports an empty or reversed integer match range.
     InvalidMatchRange {

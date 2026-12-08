@@ -173,7 +173,7 @@ fn imported_generated_layouts_in_unexecuted_procs_refresh_after_edits() {
     let typed = crate::full_typed_module_query(&db, db.lookup_source(root));
     let diagnostics = &typed.diagnostics;
     let mismatch = diagnostics.iter().find(|diagnostic| {
-        matches!(&diagnostic.kind, ysa_diagnostics::DiagnosticKind::StructFieldTypeMismatch { field, expected, actual }
+        matches!(&diagnostic.kind, ysa_diagnostics::DiagnosticKind::StructFieldTypeMismatch { field, expected, actual, .. }
             if field == "value" && expected == "bool" && actual == "i32")
     });
     let Some(mismatch) = mismatch else {
@@ -182,7 +182,7 @@ fn imported_generated_layouts_in_unexecuted_procs_refresh_after_edits() {
     let Some(span) = mismatch.span else {
         panic!("{mismatch:?}");
     };
-    assert_eq!(&source[span.start..span.end], "value");
+    assert_eq!(&source[span.start..span.end], "number");
     assert!(
         !diagnostics
             .iter()

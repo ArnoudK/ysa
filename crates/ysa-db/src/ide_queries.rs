@@ -43,7 +43,8 @@ impl Database {
                         span: Span::new(span.start, span.start),
                         new_text: "try ".to_string(),
                     }),
-                    TypeMismatchGuidance::MatchNullable => None,
+                    TypeMismatchGuidance::MatchNullable
+                    | TypeMismatchGuidance::IntegerOutOfRange { .. } => None,
                     // Only a plain decimal literal becomes a float by adding `.0`.
                     TypeMismatchGuidance::FloatLiteral => {
                         let literal = source_text.get(span.start..span.end)?;

@@ -536,7 +536,13 @@ fn sequence_parts(ty: &Type) -> Option<SequenceParts<'_>> {
 pub(crate) fn type_mismatch_guidance(
     expected: &Type,
     actual: &Type,
+    value: Option<&Value>,
 ) -> Option<TypeMismatchGuidance> {
+    if let Some(value) = value
+        && let Some(guidance) = integer_out_of_range(expected, actual, value)
+    {
+        return Some(guidance);
+    }
     match actual {
         Type::Option(inner)
             if !matches!(expected, Type::Option(_) | Type::Unknown)
@@ -554,6 +560,44 @@ pub(crate) fn type_mismatch_guidance(
         }
         Type::ConstInt if matches!(expected, Type::F32 | Type::F64) => {
             Some(TypeMismatchGuidance::FloatLiteral)
+        }
+        _ => None,
+    }
+}
+
+/// Finds an integer constant, alone or as an element of an array literal,
+/// that lies outside the expected integer type.
+fn integer_out_of_range(
+    expected: &Type,
+    actual: &Type,
+    value: &Value,
+) -> Option<TypeMismatchGuidance> {
+    match (actual, value) {
+        (Type::ConstInt, Value::Int(value)) => {
+            let (width, signed) = crate::integer::layout(expected)?;
+            let value = crate::integer::magnitude(actual, *value).ok()?;
+            let (min, max) = crate::integer::bounds(width, signed);
+            let ty = crate::integer::name(expected)?;
+            (!(min..=max).contains(&value)).then_some(TypeMismatchGuidance::IntegerOutOfRange {
+                value,
+                ty,
+                min,
+                max,
+            })
+        }
+        (
+            Type::FixedArray {
+                element: actual_element,
+                ..
+            },
+            Value::Array(values),
+        ) => {
+            let (Type::FixedArray { element, .. } | Type::Slice { element, .. }) = expected else {
+                return None;
+            };
+            values
+                .iter()
+                .find_map(|value| integer_out_of_range(element, actual_element, value))
         }
         _ => None,
     }

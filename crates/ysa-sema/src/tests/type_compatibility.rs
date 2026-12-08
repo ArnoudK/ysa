@@ -288,3 +288,45 @@ fn integer_constants_do_not_become_floats() {
     assert_eq!(guided, 2, "{:?}", analyzed.diagnostics);
     assert_eq!(analyzed.diagnostics.len(), 2, "{:?}", analyzed.diagnostics);
 }
+
+#[test]
+fn integer_constants_outside_their_type_name_the_range() {
+    let source = r"
+            Pixel :: struct { level: u8 }
+            take :: proc(value: i8) void {}
+            main :: proc() u16 {
+                _byte : u8 = 300
+                _negative : u8 = -1
+                take(128)
+                _pixel := Pixel.{ level: 256 }
+                _levels : [2]u8 = [1, 400]
+                level : u8 = 1
+                match level {
+                    0..=999 => {}
+                    _ => {}
+                }
+                return 70000
+            }
+        ";
+
+    let analyzed = analyze(&parse(source).module);
+    let messages = analyzed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.kind.render())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        [
+            "`300` does not fit in `u8`, whose values are 0 to 255",
+            "`-1` does not fit in `u8`, whose values are 0 to 255",
+            "`128` does not fit in `i8`, whose values are -128 to 127",
+            "`256` does not fit in `u8`, whose values are 0 to 255",
+            "`400` does not fit in `u8`, whose values are 0 to 255",
+            "match pattern `999` does not fit in `u8`, whose values are 0 to 255",
+            "`70000` does not fit in `u16`, whose values are 0 to 65535",
+        ],
+        "{:?}",
+        analyzed.diagnostics
+    );
+}

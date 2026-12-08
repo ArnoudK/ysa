@@ -75,6 +75,17 @@ pub enum TypeMismatchGuidance {
     HandleErrorUnion,
     /// Write a float literal or convert explicitly where an integer constant meets a float.
     FloatLiteral,
+    /// An integer constant lies outside the expected integer type's range.
+    IntegerOutOfRange {
+        /// The constant's value.
+        value: i128,
+        /// The integer type it must fit.
+        ty: &'static str,
+        /// The smallest value of the expected type.
+        min: i128,
+        /// The largest value of the expected type.
+        max: i128,
+    },
 }
 
 impl SliceRangeBound {
@@ -110,6 +121,12 @@ fn render_type_mismatch_guidance(
                 "Expected `{expected}`. Found `{actual}` instead. Integers do not become floats: write a float literal such as `5.0`, or convert with `@floatFromInt`."
             )
         }
+        Some(TypeMismatchGuidance::IntegerOutOfRange {
+            value,
+            ty,
+            min,
+            max,
+        }) => format!("`{value}` does not fit in `{ty}`, whose values are {min} to {max}"),
         None => fallback,
     }
 }
@@ -557,9 +574,13 @@ impl DiagnosticKind {
                 field,
                 expected,
                 actual,
-            } => {
-                format!("field `{field}` expects `{expected}` but got `{actual}`")
-            }
+                guidance,
+            } => render_type_mismatch_guidance(
+                *guidance,
+                expected,
+                actual,
+                format!("field `{field}` expects `{expected}` but got `{actual}`"),
+            ),
             Self::MissingStructField { structure, field } => {
                 format!("struct value literal for `{structure}` is missing field `{field}`")
             }
@@ -647,9 +668,18 @@ impl DiagnosticKind {
             Self::OptionSomePatternMismatch { actual } => {
                 format!("`Some(...)` match pattern is not compatible with `{actual}`")
             }
-            Self::IntPatternMismatch { value, actual } => {
-                format!("match pattern `{value}` is not compatible with `{actual}`")
-            }
+            Self::IntPatternMismatch {
+                value,
+                actual,
+                range: Some((min, max)),
+            } => format!(
+                "match pattern `{value}` does not fit in `{actual}`, whose values are {min} to {max}"
+            ),
+            Self::IntPatternMismatch {
+                value,
+                actual,
+                range: None,
+            } => format!("match pattern `{value}` is not compatible with `{actual}`"),
             Self::InvalidMatchRange { range } => {
                 format!("match range `{range}` contains no values")
             }

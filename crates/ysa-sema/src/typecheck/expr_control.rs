@@ -378,7 +378,11 @@ impl Analyzer {
                 .push(Diagnostic::orelse_fallback_type_mismatch(
                     expected,
                     actual,
-                    type_mismatch_guidance(&option_inner_ty, &fallback.ty),
+                    type_mismatch_guidance(
+                        &option_inner_ty,
+                        &fallback.ty,
+                        fallback.const_value.as_ref(),
+                    ),
                     Some(fallback.span),
                 ));
         }

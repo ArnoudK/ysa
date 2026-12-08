@@ -266,7 +266,7 @@ pub(crate) fn resolve_direct_call(
                 param.binding.name.clone(),
                 expected,
                 actual,
-                type_mismatch_guidance(&expected_ty, &arg.ty),
+                type_mismatch_guidance(&expected_ty, &arg.ty, arg.const_value.as_ref()),
                 Some(arg.span),
             ));
         }
@@ -381,7 +381,7 @@ fn resolve_proc_value_call(
                     param.name.clone(),
                     expected,
                     actual,
-                    type_mismatch_guidance(&param.ty, &arg.ty),
+                    type_mismatch_guidance(&param.ty, &arg.ty, arg.const_value.as_ref()),
                     Some(arg.span),
                 ));
             }

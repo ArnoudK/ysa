@@ -193,13 +193,7 @@ pub(crate) fn analyze_match_pattern(
             analyze_struct_pattern(fields, *span, value_ty, struct_table, diagnostics)
         }
         syntax::MatchPatternSyntax::Int(value, span) => {
-            if !types_compatible_with_value(value_ty, &Type::ConstInt, Some(&Value::Int(*value))) {
-                diagnostics.push(Diagnostic::int_pattern_mismatch(
-                    (*value).into(),
-                    value_ty.display(),
-                    Some(*span),
-                ));
-            }
+            check_int_pattern(*value, *span, value_ty, diagnostics);
             MatchPattern::Int(*value, *span)
         }
         syntax::MatchPatternSyntax::IntRange {
@@ -268,6 +262,27 @@ fn analyze_struct_pattern(
     MatchPattern::Struct { fields, span }
 }
 
+/// Reports an integer pattern the matched type cannot hold; returns whether it fits.
+fn check_int_pattern(
+    value: i64,
+    span: Span,
+    value_ty: &Type,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> bool {
+    if types_compatible_with_value(value_ty, &Type::ConstInt, Some(&Value::Int(value))) {
+        return true;
+    }
+    let range = crate::integer::layout(value_ty)
+        .map(|(width, signed)| crate::integer::bounds(width, signed));
+    diagnostics.push(Diagnostic::int_pattern_mismatch(
+        value.into(),
+        value_ty.display(),
+        range,
+        Some(span),
+    ));
+    false
+}
+
 fn analyze_integer_range_pattern(
     start: i64,
     end: i64,
@@ -276,14 +291,8 @@ fn analyze_integer_range_pattern(
     value_ty: &Type,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> MatchPattern {
-    if !types_compatible_with_value(value_ty, &Type::ConstInt, Some(&Value::Int(start)))
-        || !types_compatible_with_value(value_ty, &Type::ConstInt, Some(&Value::Int(end)))
-    {
-        diagnostics.push(Diagnostic::int_pattern_mismatch(
-            start.into(),
-            value_ty.display(),
-            Some(span),
-        ));
+    if check_int_pattern(start, span, value_ty, diagnostics) {
+        check_int_pattern(end, span, value_ty, diagnostics);
     }
     if start > end || (start == end && !inclusive) {
         diagnostics.push(Diagnostic::invalid_match_range(
