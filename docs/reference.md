@@ -703,6 +703,8 @@ failed assertion inside it is a located compile error with the call stack. Any
 other call, such as `bytes_for(16)` in a runtime procedure or in a module
 constant, is a located error, because no runtime value exists for its result.
 A module constant cannot hold a value computed by a `comptime proc` yet.
+A constant that names a `comptime proc`, as in `Vec :: std.vec.Vec`, is
+another name for it: `Vec(u8)` and `std.vec.Vec(u8)` are the same type.
 
 Compile-time procedures support assignment to local bindings and struct fields.
 Assignments in a selected match arm update enclosing bindings. The usual mutability and type rules apply.

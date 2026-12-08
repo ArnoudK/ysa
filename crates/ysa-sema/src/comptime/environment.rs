@@ -281,13 +281,32 @@ pub(super) fn resolve_comptime_proc<'a>(
     container_id: ContainerId,
     callee: &[String],
 ) -> Option<&'a ComptimeProcDef<'a>> {
+    resolve_comptime_proc_path(
+        module_envs,
+        current_module,
+        container_id,
+        callee,
+        &mut Vec::new(),
+    )
+}
+
+/// Resolves `callee` in the scope of `container_id`. `aliases` holds the
+/// constants already followed, so an alias cycle resolves to nothing instead
+/// of recursing forever.
+fn resolve_comptime_proc_path<'a>(
+    module_envs: &'a ComptimeModuleEnvs<'a>,
+    current_module: &ModuleKey,
+    container_id: ContainerId,
+    callee: &[String],
+    aliases: &mut Vec<CanonicalPath>,
+) -> Option<&'a ComptimeProcDef<'a>> {
     let first = callee.first()?;
     let current_env = module_envs.get(current_module)?;
     let mut member_decl = current_env
         .decl_table
         .resolve_in_scope(container_id, first)?;
     if callee.len() == 1 {
-        return resolve_comptime_proc_decl(module_envs, current_env, member_decl);
+        return resolve_comptime_proc_decl(module_envs, current_env, member_decl, aliases);
     }
 
     let mut current_ty = member_decl
@@ -325,13 +344,14 @@ pub(super) fn resolve_comptime_proc<'a>(
     }
 
     let owner = module_envs.get(&current_module_key)?;
-    resolve_comptime_proc_decl(module_envs, owner, member_decl)
+    resolve_comptime_proc_decl(module_envs, owner, member_decl, aliases)
 }
 
 fn resolve_comptime_proc_decl<'a>(
     module_envs: &'a ComptimeModuleEnvs<'a>,
     owner: &'a ComptimeModuleEnv<'a>,
     decl: &DeclInfo,
+    aliases: &mut Vec<CanonicalPath>,
 ) -> Option<&'a ComptimeProcDef<'a>> {
     match decl.const_value.as_ref() {
         Some(Value::ProcRef {
@@ -342,6 +362,32 @@ fn resolve_comptime_proc_decl<'a>(
             .get(&canonical_path.module)?
             .proc_defs
             .get(*decl_id),
-        _ => owner.proc_defs.get(decl.decl_id),
+        _ => owner
+            .proc_defs
+            .get(decl.decl_id)
+            .or_else(|| resolve_comptime_proc_alias(module_envs, owner, decl, aliases)),
     }
+}
+
+/// A constant whose value names a compile-time procedure, as in
+/// `Vec :: std.vec.Vec`, is another name for that procedure.
+fn resolve_comptime_proc_alias<'a>(
+    module_envs: &'a ComptimeModuleEnvs<'a>,
+    owner: &'a ComptimeModuleEnv<'a>,
+    decl: &DeclInfo,
+    aliases: &mut Vec<CanonicalPath>,
+) -> Option<&'a ComptimeProcDef<'a>> {
+    let item = owner.const_defs.get(&decl.decl_id)?;
+    let target = super::lower_comptime_callee(&item.value)?;
+    if aliases.contains(&decl.canonical_path) {
+        return None;
+    }
+    aliases.push(decl.canonical_path.clone());
+    resolve_comptime_proc_path(
+        module_envs,
+        &owner.declared.module_key,
+        decl.container_id,
+        &target,
+        aliases,
+    )
 }

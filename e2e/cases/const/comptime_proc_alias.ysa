@@ -1,0 +1,19 @@
+; A constant that names a compile-time procedure is another name for it, in
+; the same module or through an import.
+std :: @import("std")
+Vec :: std.vec.Vec
+
+Box :: comptime proc(T: type) type {
+    return struct {
+        value: T,
+    }
+}
+Wrapped :: Box
+Rewrapped :: Wrapped
+
+pub main :: proc() i32 {
+    boxed : Rewrapped(i32) = Box(i32).{value: 40}
+    numbers : Vec(u8) = std.vec.Vec(u8).init()
+    @assert(numbers.len == 0, "an aliased generic type is the same type")
+    return boxed.value + 2
+}

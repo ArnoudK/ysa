@@ -642,3 +642,27 @@ fn comptime_logical_operator_reports_non_bool_operand() {
     let span = diagnostic.span.required();
     assert_eq!(&source[span.start..span.end], "value and true");
 }
+
+#[test]
+fn comptime_proc_alias_cycle_is_an_unknown_proc_at_its_use() {
+    let source = r"
+            First :: Second
+            Second :: First
+
+            main :: proc() i32 {
+                value : First(i32) = 0
+                return value
+            }
+        ";
+
+    let analyzed = analyze(&parse(source).module);
+    assert!(
+        analyzed.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            DiagnosticKind::UnknownComptimeProc { name }
+                if name == "First" && diagnostic.span.is_some()
+        )),
+        "{:?}",
+        analyzed.diagnostics
+    );
+}
