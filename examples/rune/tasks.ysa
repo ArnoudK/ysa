@@ -169,14 +169,14 @@ pub destroy :: proc(app: ^mut App) void {
 
 ; The callbacks Rune calls. Neither can return an error to Rune, so running
 ; out of memory while handling one stops the program.
-pub build_view :: proc(ui: ^mut rune.Ui, app: [*]mut u8) void {
-    view(ui, @ptrCast(^App, app))
+pub build_view :: proc(ui: ^mut rune.Ui, app: ^App) void {
+    view(ui, app)
 }
 
-pub handle_event :: proc(app: [*]mut u8, action: u32, item: u32, payload: [*]u8, payload_len: u64) void {
+pub handle_event :: proc(app: ^mut App, action: u32, item: u32, payload: [*]u8, payload_len: u64) void {
     match action_from_code(action) {
         Some(known) => {
-            update(@ptrCast(^mut App, app), known, item, @sliceFromPtr(payload, payload_len)) catch |_| {
+            update(app, known, item, @sliceFromPtr(payload, payload_len)) catch |_| {
                 @assert(false, "out of memory while handling a task list event")
                 give
             }

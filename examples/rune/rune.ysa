@@ -7,12 +7,12 @@
 ; `cargo run -p xtask -- rune-example` builds the bridge and the task list,
 ; then checks the task list's snapshots.
 ;
-; A program owns its state and gives Rune two callbacks with a pointer to it.
-; `view` describes the window with the builder procedures below whenever Rune
-; needs the element tree, and `event` receives each action a control fires.
-; Rune keeps the callbacks and the pointer until the window closes or the
-; session is closed, so the state must be allocated, not a local. Callbacks
-; receive it as `[*]mut u8`; cast it back with `@ptrCast`.
+; A program owns its state and gives Rune two callbacks with a pointer to it,
+; through `Program(State)`. The view callback describes the window with the
+; builder procedures below whenever Rune needs the element tree, and the event
+; callback receives each action a control fires. Rune keeps the callbacks and
+; the pointer until the window closes or the session is closed, so the state
+; must be allocated, not a local.
 ;
 ; Every text parameter is UTF-8 and only borrowed for the call: Rune copies
 ; what it keeps. Builder calls are valid only inside the running `view`
@@ -79,14 +79,22 @@ ffi_input :: @extern(.c, "ysa_rune_input", proc(ui: ^mut Ui, key: [*]u8, key_len
 ffi_segmented :: @extern(.c, "ysa_rune_segmented", proc(ui: ^mut Ui, key: [*]u8, key_len: u64, selected: u32, action: u32) void)
 ffi_segment :: @extern(.c, "ysa_rune_segment", proc(ui: ^mut Ui, caption: [*]u8, caption_len: u64) void)
 
-; Opens a window and runs it until it closes; 0 when it ran. `build` and
-; `handle` are the view and event callbacks, which C calls only during this
-; call, so they must be named procedures.
-pub run_window :: @extern(.c, "ysa_rune_run_window", proc(title: [*]u8, title_len: u64, width: f32, height: f32, build: proc(ui: ^mut Ui, app: [*]mut u8) void, handle: proc(app: [*]mut u8, action: u32, item: u32, payload: [*]u8, payload_len: u64) void, app: [*]mut u8) i32, @callbackBorrowed("build", "app"), @callbackBorrowed("handle", "app"))
-; Opens a headless session `width` by `height` points at `scale` pixels per
-; point. It returns null, after Rune says why, when no GPU adapter can
-; render. The session keeps `build`, `handle`, and `app` until `close`.
-pub open_session :: @extern(.c, "ysa_rune_session_open", proc(width: f32, height: f32, scale: f32, build: proc(ui: ^mut Ui, app: [*]mut u8) void, handle: proc(app: [*]mut u8, action: u32, item: u32, payload: [*]u8, payload_len: u64) void, app: [*]mut u8) ^mut Session, @callbackRetained("build", "app"), @callbackRetained("handle", "app"))
+; The entry points that keep a program's state, typed by it: the callbacks
+; get back the `^mut State` the program passed in, the view read-only.
+pub Program :: comptime proc(State: type) type {
+    return struct {
+        ; Opens a window and runs it until it closes; 0 when it ran. C calls
+        ; `build` and `handle` only during this call.
+        run_window :: @extern(.c, "ysa_rune_run_window", proc(title: [*]u8, title_len: u64, width: f32, height: f32, build: proc(ui: ^mut Ui, state: ^State) void, handle: proc(state: ^mut State, action: u32, item: u32, payload: [*]u8, payload_len: u64) void, state: ^mut State) i32, @callbackBorrowed("build", "state"), @callbackBorrowed("handle", "state"))
+
+        ; Opens a headless session `width` by `height` points at `scale`
+        ; pixels per point. It returns null, after Rune says why, when no GPU
+        ; adapter can render. The session keeps `build`, `handle`, and
+        ; `state` until `close`.
+        open_session :: @extern(.c, "ysa_rune_session_open", proc(width: f32, height: f32, scale: f32, build: proc(ui: ^mut Ui, state: ^State) void, handle: proc(state: ^mut State, action: u32, item: u32, payload: [*]u8, payload_len: u64) void, state: ^mut State) ^mut Session, @callbackRetained("build", "state"), @callbackRetained("handle", "state"))
+    }
+}
+
 ffi_session_close :: @extern(.c, "ysa_rune_session_close", proc(session: ^mut Session) void)
 ffi_click :: @extern(.c, "ysa_rune_click", proc(session: ^mut Session, key: [*]u8, key_len: u64) bool)
 ffi_type :: @extern(.c, "ysa_rune_type", proc(session: ^mut Session, typed: [*]u8, typed_len: u64) void)
