@@ -422,6 +422,9 @@ The compiler captures variables, projections, and call results during normal
 evaluation. Each occurrence runs once, in the normal evaluation order.
 Repeated expressions have separate values and locations in evaluation order.
 Skipped expressions are marked `<not evaluated>` and retain their source locations.
+A compile-time assertion also shows type values, so a failed
+`@assert(@tagRepr(Action) == u32)` reports `@tagRepr(Action) = u8`; a type name
+such as `u32`, whose value reads as itself, is not repeated.
 
 Pointer snapshots retain the pointer value. They do not copy the referenced
 storage. Slices show their length without reading their elements.

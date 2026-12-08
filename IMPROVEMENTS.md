@@ -186,7 +186,6 @@ Done items are listed here and removed from the sections below; git history has 
 - **[med]** `orelse` has no block form, and `match` is not an expression. Taking an option's value with an early exit (`value orelse { return }`) has to nest the rest of the procedure inside a `match` arm, while `catch` has a block form. A block form that ends in `return` or `give value`, like `catch`, would close the gap.
 - **[low]** A C callback argument must be a named procedure at the call site, so a bindings module cannot wrap an extern that takes callbacks in a procedure that takes them as parameters. `examples/rune` declares those two externs in `rune.Program(State, Action)`, which types the state pointer and actions without a wrapper.
 - **[low]** The formatter has no line width: a long `@extern` declaration is joined onto one line.
-- **[low]** A failed compile-time assertion on a type comparison prints only the operands it can display: `@assert(@tagRepr(Action) == u32)` reports `u32 = u32`, not what `@tagRepr(Action)` was.
 
 Resolved since the previous status: cross-module comptime factory field access, the extra "type that cannot be lowered" error after a failed module member lookup, same-name types in mismatch messages, and the sanitizer claims.
 

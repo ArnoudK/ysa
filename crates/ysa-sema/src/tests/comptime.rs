@@ -417,9 +417,16 @@ fn comptime_assertion_reports_captured_condition_and_location() {
                 "boxed( size ).value = 0 (at 13:28)",
             ],
         ),
+        (
+            "_ = size\n    @assert(@tagRepr(Wide) == u32 and size == 0, \"expected failure\")",
+            vec![
+                "@tagRepr(Wide) = u16 (at 13:13)",
+                "size = <not evaluated> (at 13:39)",
+            ],
+        ),
     ] {
         let source = format!(
-            "Boxed :: struct {{ value: i32 }}\nboxed :: comptime proc(value: i32) Boxed {{ return Boxed.{{ value: value }} }}\necho :: comptime proc(value: i32) i32 {{\n    @assert(value == value)\n    return value\n}}\nstopped :: comptime proc(value: i32) bool {{\n    @compileError(\"must not execute\")\n    return true\n}}\nChecked :: comptime proc(size: i32) type {{\n    {body}\n    return struct {{ value: i32 }}\n}}\nmain :: proc(item: Checked(0)) i32 {{ return item.value }}"
+            "Boxed :: struct {{ value: i32 }}\nboxed :: comptime proc(value: i32) Boxed {{ return Boxed.{{ value: value }} }}\necho :: comptime proc(value: i32) i32 {{\n    @assert(value == value)\n    return value\n}}\nstopped :: comptime proc(value: i32) bool {{\n    @compileError(\"must not execute\")\n    return true\n}}\nChecked :: comptime proc(size: i32) type {{\n    {body}\n    return struct {{ value: i32 }}\n}}\nmain :: proc(item: Checked(0)) i32 {{ return item.value }}\nWide :: tag(u16) {{\n    first,\n    second,\n}}"
         );
         let result = assertion_requests(&source);
         let diagnostic = result

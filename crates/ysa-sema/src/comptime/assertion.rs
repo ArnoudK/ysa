@@ -13,7 +13,8 @@ pub(super) fn capture_span(expr: &ComptimeExprIr) -> Option<Span> {
     match expr {
         ComptimeExprIr::Name(_, span)
         | ComptimeExprIr::Field { span, .. }
-        | ComptimeExprIr::Call { span, .. } => Some(*span),
+        | ComptimeExprIr::Call { span, .. }
+        | ComptimeExprIr::BuiltinCall { span, .. } => Some(*span),
         _ => None,
     }
 }
@@ -250,6 +251,10 @@ impl ComptimeVm<'_, '_> {
                 || "<not evaluated>".to_owned(),
                 |value| format_capture(value, 0),
             );
+            if value == name {
+                // A type name such as `u32` reads as itself.
+                continue;
+            }
             let _ = writeln!(
                 report,
                 "  {name} = {value} (at {}:{})",
