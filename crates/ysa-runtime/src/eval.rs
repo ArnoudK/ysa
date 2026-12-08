@@ -188,10 +188,9 @@ fn execute_function(
 
             let span = match &block.terminator {
                 Terminator::Return { source, .. } => source.map(|source| source.span),
-                Terminator::Switch { source, .. } | Terminator::Unreachable { source } => {
-                    Some(source.span)
-                }
-                Terminator::Goto { .. } => state.frame(frame).and_then(|frame| frame.current_span),
+                Terminator::Switch { source, .. }
+                | Terminator::Goto { source, .. }
+                | Terminator::Unreachable { source } => Some(source.span),
             };
             state.step(function_source_path, span)?;
             if let Some(current_frame) = state.frame_mut(frame) {
@@ -219,7 +218,7 @@ fn execute_function(
                     break Ok(value);
                 }
                 Terminator::Return { value: None, .. } => break Ok(RuntimeValue::Unit),
-                Terminator::Goto { target } => current = *target,
+                Terminator::Goto { target, .. } => current = *target,
                 Terminator::Switch {
                     source,
                     discr,

@@ -60,7 +60,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 },
             },
         );
-        self.set_terminator(success_block, Terminator::Goto { target: join_block })?;
+        self.goto(success_block, join_block, span)?;
         Ok((source_place, result_local, fallback_block, join_block))
     }
 
@@ -215,7 +215,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             }),
         )?;
         if !self.is_terminated(err_end) {
-            self.set_terminator(err_end, Terminator::Goto { target: join_block })?;
+            self.goto(err_end, join_block, span)?;
         }
         *current = join_block;
         Ok(Operand::Copy(Place {
@@ -264,7 +264,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             },
         );
         if !self.is_terminated(none_current) {
-            self.set_terminator(none_current, Terminator::Goto { target: join_block })?;
+            self.goto(none_current, join_block, span)?;
         }
         *current = join_block;
         Ok(Operand::Copy(Place {

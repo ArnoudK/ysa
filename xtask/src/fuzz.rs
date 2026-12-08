@@ -221,6 +221,7 @@ fn mutate_mir(module: &mut ysa_mir::MirModule, entropy: u64) -> Result<(), Strin
         1 => block.id = BasicBlockId(u32::MAX),
         2 => {
             block.terminator = Terminator::Goto {
+                source,
                 target: BasicBlockId(u32::MAX),
             };
         }

@@ -177,7 +177,7 @@ impl Terminator {
     /// order with a switch's `otherwise` last.
     pub fn for_each_successor(&self, mut visit: impl FnMut(BasicBlockId)) {
         match self {
-            Self::Goto { target } => visit(*target),
+            Self::Goto { target, .. } => visit(*target),
             Self::Switch {
                 arms, otherwise, ..
             } => {

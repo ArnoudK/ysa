@@ -1,6 +1,6 @@
 use ysa_sema::Type;
 
-use crate::{BasicBlockId, Local, LocalId, Statement, Terminator};
+use crate::{BasicBlockId, Local, LocalId, SourceInfo, Statement, Terminator};
 
 use super::{BasicBlockDraft, FunctionLowerer};
 
@@ -62,6 +62,23 @@ impl FunctionLowerer<'_, '_> {
         }
         self.blocks[block.0 as usize].terminator = Some(terminator);
         Ok(())
+    }
+
+    /// Ends `block` with an unconditional edge to `target`, attributed to the
+    /// source construct at `span`.
+    pub(super) fn goto(
+        &mut self,
+        block: BasicBlockId,
+        target: BasicBlockId,
+        span: ysa_diagnostics::Span,
+    ) -> Result<(), super::MirLowerError> {
+        self.set_terminator(
+            block,
+            Terminator::Goto {
+                source: SourceInfo { span },
+                target,
+            },
+        )
     }
 
     pub(super) fn is_terminated(&self, block: BasicBlockId) -> bool {

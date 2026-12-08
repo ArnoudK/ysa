@@ -351,11 +351,12 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                 ..
             }
             | Terminator::Switch { source, .. }
+            | Terminator::Goto { source, .. }
             | Terminator::Unreachable { source } => {
                 self.set_debug_location(source.span);
                 Some(source.span)
             }
-            Terminator::Return { source: None, .. } | Terminator::Goto { .. } => None,
+            Terminator::Return { source: None, .. } => None,
         };
         match terminator {
             Terminator::Unreachable { .. } => {
@@ -382,7 +383,7 @@ impl<'ctx, 'a, 'mir, 'm> FunctionLowerer<'ctx, 'a, 'mir, 'm> {
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;
                 Ok(())
             }
-            Terminator::Goto { target } => {
+            Terminator::Goto { target, .. } => {
                 self.builder
                     .build_unconditional_branch(self.block(*target)?)
                     .map_err(|error| BackendError::Llvm(error.to_string()))?;

@@ -59,7 +59,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 self.lower_block_with_give(&arm.block, arm_block, &mut arm_locals, give_target)?;
             if !self.is_terminated(arm_end) {
                 let join_block = self.ensure_join_block(&mut join, span)?;
-                self.set_terminator(arm_end, Terminator::Goto { target: join_block })?;
+                self.goto(arm_end, join_block, span)?;
             }
             let matched = if let Some(guard) = &arm.guard {
                 let guard_entry = self.try_alloc_block(Some(guard.span))?;
@@ -90,7 +90,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             )?);
         }
         if let Some(entry) = next {
-            self.set_terminator(current, Terminator::Goto { target: entry })?;
+            self.goto(current, entry, span)?;
         }
         Ok(join.unwrap_or(current))
     }
@@ -150,12 +150,7 @@ impl<'a> FunctionLowerer<'a, '_> {
         match pattern {
             MatchPattern::Wildcard(_) => {
                 let entry = self.try_alloc_block(Some(span))?;
-                self.set_terminator(
-                    entry,
-                    Terminator::Goto {
-                        target: targets.matched,
-                    },
-                )?;
+                self.goto(entry, targets.matched, span)?;
                 Ok(entry)
             }
             MatchPattern::Binding(binding) => {
@@ -276,12 +271,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 },
             },
         );
-        self.set_terminator(
-            entry,
-            Terminator::Goto {
-                target: targets.matched,
-            },
-        )?;
+        self.goto(entry, targets.matched, span)?;
         Ok(entry)
     }
 

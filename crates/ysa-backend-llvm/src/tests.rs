@@ -457,23 +457,14 @@ fn source_less_blocks_do_not_inherit_another_functions_debug_scope() {
         gc_enabled: false,
         param_count: 0,
         locals: vec![],
-        blocks: vec![
-            BasicBlock {
-                id: BasicBlockId(0),
-                statements: vec![],
-                terminator: Terminator::Goto {
-                    target: BasicBlockId(1),
-                },
+        blocks: vec![BasicBlock {
+            id: BasicBlockId(0),
+            statements: vec![],
+            terminator: Terminator::Return {
+                source: None,
+                value: Some(Operand::Const(Constant::Int(2))),
             },
-            BasicBlock {
-                id: BasicBlockId(1),
-                statements: vec![],
-                terminator: Terminator::Return {
-                    source: None,
-                    value: Some(Operand::Const(Constant::Int(2))),
-                },
-            },
-        ],
+        }],
         return_type: Type::I32,
     };
     let module = MirModule {

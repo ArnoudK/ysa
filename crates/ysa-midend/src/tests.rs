@@ -162,12 +162,14 @@ fn removes_unobserved_cycles_but_keeps_every_definition_of_a_live_local() {
 fn follows_dependencies_across_blocks_without_reordering_them() {
     let mut input = module(vec![local("value", Type::I32)], vec![], integer(0));
     input.functions[0].blocks[0].terminator = Terminator::Goto {
+        source: SOURCE,
         target: BasicBlockId(1),
     };
     input.functions[0].blocks.push(BasicBlock {
         id: BasicBlockId(1),
         statements: vec![assign(place(0), Type::I32, integer(42))],
         terminator: Terminator::Goto {
+            source: SOURCE,
             target: BasicBlockId(2),
         },
     });

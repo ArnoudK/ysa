@@ -95,12 +95,7 @@ impl<'a> FunctionLowerer<'a, '_> {
     ) -> Result<BasicBlockId, MirLowerError> {
         let target = self.resolve_loop_target(label, span)?;
         current = self.lower_defers_from(current, local_ids, target.defer_depth, false)?;
-        self.set_terminator(
-            current,
-            Terminator::Goto {
-                target: target.break_block,
-            },
-        )?;
+        self.goto(current, target.break_block, span)?;
         Ok(current)
     }
 
@@ -113,12 +108,7 @@ impl<'a> FunctionLowerer<'a, '_> {
     ) -> Result<BasicBlockId, MirLowerError> {
         let target = self.resolve_loop_target(label, span)?;
         current = self.lower_defers_from(current, local_ids, target.defer_depth, false)?;
-        self.set_terminator(
-            current,
-            Terminator::Goto {
-                target: target.continue_block,
-            },
-        )?;
+        self.goto(current, target.continue_block, span)?;
         Ok(current)
     }
 
@@ -154,12 +144,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             );
         }
         current = self.lower_defers_from(current, local_ids, give_target.defer_depth, false)?;
-        self.set_terminator(
-            current,
-            Terminator::Goto {
-                target: give_target.block,
-            },
-        )?;
+        self.goto(current, give_target.block, span)?;
         Ok(current)
     }
 

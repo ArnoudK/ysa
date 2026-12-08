@@ -73,6 +73,7 @@ fn propagates_loop_and_branch_uses_across_word_boundaries() {
                 id: BasicBlockId(0),
                 statements: vec![assign(64, Operand::Const(Constant::Int(1)))],
                 terminator: Terminator::Goto {
+                    source: SOURCE,
                     target: BasicBlockId(1),
                 },
             },
@@ -90,6 +91,7 @@ fn propagates_loop_and_branch_uses_across_word_boundaries() {
                 id: BasicBlockId(2),
                 statements: vec![assign(64, copy(129))],
                 terminator: Terminator::Goto {
+                    source: SOURCE,
                     target: BasicBlockId(1),
                 },
             },

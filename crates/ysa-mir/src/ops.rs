@@ -97,8 +97,10 @@ pub enum Terminator {
         /// The `value` operand.
         value: Option<Operand>,
     },
-    /// The `Goto` alternative.
+    /// Continues unconditionally at `target`.
     Goto {
+        /// Source construct whose control flow this edge belongs to.
+        source: SourceInfo,
         /// The `target` operand.
         target: BasicBlockId,
     },

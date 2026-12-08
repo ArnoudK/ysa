@@ -119,12 +119,7 @@ impl<'a> FunctionLowerer<'a, '_> {
         let body_block = self.try_alloc_block(Some(statement.span))?;
         let join_block = self.try_alloc_block(Some(statement.span))?;
 
-        self.set_terminator(
-            *current,
-            Terminator::Goto {
-                target: condition_block,
-            },
-        )?;
+        self.goto(*current, condition_block, statement.span)?;
         self.push_statement(
             condition_block,
             Statement::Assign {
@@ -259,18 +254,13 @@ impl<'a> FunctionLowerer<'a, '_> {
         let condition_block = self.try_alloc_block(Some(statement.span))?;
         let body_block = self.try_alloc_block(Some(statement.span))?;
         let join_block = self.try_alloc_block(Some(statement.span))?;
-        self.set_terminator(
-            current,
-            Terminator::Goto {
-                target: condition_block,
-            },
-        )?;
+        self.goto(current, condition_block, statement.span)?;
 
         if matches!(statement.condition.kind, ExprKind::Bool(true)) {
             // `while true` leaves only through `break`, as sema assumes when it
             // reports code after such a loop as unreachable, so only `break`
             // edges enter the join block.
-            self.set_terminator(condition_block, Terminator::Goto { target: body_block })?;
+            self.goto(condition_block, body_block, statement.span)?;
         } else {
             let mut condition_current = condition_block;
             let discr =
@@ -301,12 +291,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             self.lower_block_with_give(&statement.body, body_block, &mut body_locals, give_target)?;
         self.loop_targets.pop();
         if !self.is_terminated(body_end) {
-            self.set_terminator(
-                body_end,
-                Terminator::Goto {
-                    target: condition_block,
-                },
-            )?;
+            self.goto(body_end, condition_block, statement.span)?;
         }
         Ok(join_block)
     }
@@ -501,12 +486,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 },
             },
         );
-        self.set_terminator(
-            increment_target,
-            Terminator::Goto {
-                target: state.condition,
-            },
-        )?;
+        self.goto(increment_target, state.condition, statement.span)?;
         Ok(())
     }
     pub(super) fn lower_for_range(
@@ -544,12 +524,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             ..
         } = update_state;
 
-        self.set_terminator(
-            current,
-            Terminator::Goto {
-                target: condition_block,
-            },
-        )?;
+        self.goto(current, condition_block, statement.span)?;
         self.push_statement(
             condition_block,
             Statement::Assign {
@@ -604,12 +579,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             self.lower_block_with_give(&statement.body, body_block, &mut body_locals, give_target)?;
         self.loop_targets.pop();
         if !self.is_terminated(body_end) {
-            self.set_terminator(
-                body_end,
-                Terminator::Goto {
-                    target: update_block,
-                },
-            )?;
+            self.goto(body_end, update_block, statement.span)?;
         }
         self.lower_range_update(statement, ty, &update_state)?;
         Ok(join_block)
@@ -662,12 +632,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             self.lower_block_with_give(&statement.body, body_block, &mut body_locals, give_target)?;
         self.loop_targets.pop();
         if !self.is_terminated(body_end) {
-            self.set_terminator(
-                body_end,
-                Terminator::Goto {
-                    target: update_block,
-                },
-            )?;
+            self.goto(body_end, update_block, statement.span)?;
         }
         self.push_statement(
             update_block,
@@ -693,12 +658,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 },
             },
         );
-        self.set_terminator(
-            update_block,
-            Terminator::Goto {
-                target: condition_block,
-            },
-        )?;
+        self.goto(update_block, condition_block, statement.span)?;
 
         Ok(join_block)
     }

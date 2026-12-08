@@ -187,6 +187,7 @@ mod tests {
                         id: BasicBlockId(1),
                         statements: vec![assignment.clone()],
                         terminator: Terminator::Goto {
+                            source,
                             target: BasicBlockId(3),
                         },
                     },
@@ -194,6 +195,7 @@ mod tests {
                         id: BasicBlockId(2),
                         statements: vec![],
                         terminator: Terminator::Goto {
+                            source,
                             target: BasicBlockId(3),
                         },
                     },

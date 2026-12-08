@@ -301,7 +301,7 @@ pub(super) fn reachable_blocks(function: &MirFunction) -> Vec<bool> {
         }
         reachable[index] = true;
         match &function.blocks[index].terminator {
-            Terminator::Goto { target } => stack.push(target.0 as usize),
+            Terminator::Goto { target, .. } => stack.push(target.0 as usize),
             Terminator::Switch {
                 arms, otherwise, ..
             } => {

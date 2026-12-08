@@ -54,7 +54,7 @@ impl<'a> FunctionLowerer<'a, '_> {
                 },
             },
         );
-        self.set_terminator(decided_block, Terminator::Goto { target: join_block })?;
+        self.goto(decided_block, join_block, span)?;
 
         let mut rhs_current = rhs_block;
         let right =
@@ -72,7 +72,7 @@ impl<'a> FunctionLowerer<'a, '_> {
             },
         );
         if !self.is_terminated(rhs_current) {
-            self.set_terminator(rhs_current, Terminator::Goto { target: join_block })?;
+            self.goto(rhs_current, join_block, span)?;
         }
         *current = join_block;
         Ok(Operand::Copy(result))

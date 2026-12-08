@@ -242,7 +242,9 @@ fn validate_terminator(
                 }
             }
         }
-        Terminator::Goto { target } => validate_target(module, function, block, *target, None)?,
+        Terminator::Goto { source, target } => {
+            validate_target(module, function, block, *target, Some(source.span))?;
+        }
         Terminator::Switch {
             source,
             discr,
@@ -606,9 +608,10 @@ fn statement_source(statement: &Statement) -> crate::SourceInfo {
 
 fn terminator_source(terminator: &Terminator) -> Option<crate::SourceInfo> {
     match terminator {
-        Terminator::Unreachable { source } | Terminator::Switch { source, .. } => Some(*source),
+        Terminator::Unreachable { source }
+        | Terminator::Switch { source, .. }
+        | Terminator::Goto { source, .. } => Some(*source),
         Terminator::Return { source, .. } => *source,
-        Terminator::Goto { .. } => None,
     }
 }
 
@@ -850,13 +853,16 @@ mod tests {
 
     #[test]
     fn rejects_invalid_control_flow_target() {
+        let span = Span::new(3, 8);
         let module = module_with_terminator(Terminator::Goto {
+            source: SourceInfo { span },
             target: BasicBlockId(4),
         });
         let Err(error) = validate_mir(&module) else {
             panic!("expected invalid-target validation error");
         };
         assert!(error.message.contains("target block 4 does not exist"));
+        assert_eq!(error.span, Some(span));
     }
 
     #[test]
