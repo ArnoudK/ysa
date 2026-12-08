@@ -1,0 +1,16 @@
+; `while true` without a `break` leaves only by returning, so the procedure
+; needs no return after the loop.
+spin :: proc(limit: i32) i32 {
+    count : mut i32 = 0
+    while true {
+        count = count + 1
+        match count == limit {
+            true => { return count }
+            false => {}
+        }
+    }
+}
+
+pub main :: proc() i32 {
+    return spin(9)
+}

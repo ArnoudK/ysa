@@ -1,4 +1,4 @@
-use ysa_sema::{BinaryOp, Expr, ForSource, Type};
+use ysa_sema::{BinaryOp, Expr, ExprKind, ForSource, Type};
 
 use crate::{
     BasicBlockId, CompareOp, Constant, Local, LocalId, Operand, Place, PlaceProjections,
@@ -266,22 +266,29 @@ impl<'a> FunctionLowerer<'a, '_> {
             },
         )?;
 
-        let mut condition_current = condition_block;
-        let discr =
-            self.lower_expr_operand(&statement.condition, &mut condition_current, local_ids)?;
-        // The condition can add blocks (`and`/`or` branch), so the switch goes
-        // on the block where the condition finished, not on its first block.
-        self.set_terminator(
-            condition_current,
-            Terminator::Switch {
-                source: SourceInfo {
-                    span: statement.span,
+        if matches!(statement.condition.kind, ExprKind::Bool(true)) {
+            // `while true` leaves only through `break`, as sema assumes when it
+            // reports code after such a loop as unreachable, so only `break`
+            // edges enter the join block.
+            self.set_terminator(condition_block, Terminator::Goto { target: body_block })?;
+        } else {
+            let mut condition_current = condition_block;
+            let discr =
+                self.lower_expr_operand(&statement.condition, &mut condition_current, local_ids)?;
+            // The condition can add blocks (`and`/`or` branch), so the switch goes
+            // on the block where the condition finished, not on its first block.
+            self.set_terminator(
+                condition_current,
+                Terminator::Switch {
+                    source: SourceInfo {
+                        span: statement.span,
+                    },
+                    discr,
+                    arms: vec![(Constant::Bool(true), body_block)],
+                    otherwise: Some(join_block),
                 },
-                discr,
-                arms: vec![(Constant::Bool(true), body_block)],
-                otherwise: Some(join_block),
-            },
-        )?;
+            )?;
+        }
 
         let mut body_locals = local_ids.clone();
         self.loop_targets.push(LoopTarget {

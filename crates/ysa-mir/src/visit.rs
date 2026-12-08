@@ -1,7 +1,9 @@
-//! Shared, exhaustive traversal of executable MIR places and their local IDs.
+//! Shared, exhaustive traversal of executable MIR places, their local IDs,
+//! and the control-flow edges between blocks.
 
 use crate::{
-    LocalId, MirAsmDirection, Operand, Place, PlaceIndex, Projection, Rvalue, Statement, Terminator,
+    BasicBlockId, LocalId, MirAsmDirection, Operand, Place, PlaceIndex, Projection, Rvalue,
+    Statement, Terminator,
 };
 
 // Generate both borrow modes from the same operand inventory. Adding an rvalue
@@ -169,6 +171,27 @@ macro_rules! place_visitors {
 
 place_visitors!(try_visit_places,);
 place_visitors!(try_visit_places_mut, mut);
+
+impl Terminator {
+    /// Visits every block this terminator can transfer control to, in arm
+    /// order with a switch's `otherwise` last.
+    pub fn for_each_successor(&self, mut visit: impl FnMut(BasicBlockId)) {
+        match self {
+            Self::Goto { target } => visit(*target),
+            Self::Switch {
+                arms, otherwise, ..
+            } => {
+                for (_, target) in arms {
+                    visit(*target);
+                }
+                if let Some(target) = otherwise {
+                    visit(*target);
+                }
+            }
+            Self::Return { .. } | Self::Unreachable { .. } => {}
+        }
+    }
+}
 
 impl Place {
     /// Visits the base local and every local used in an index projection.

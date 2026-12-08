@@ -297,6 +297,11 @@ after its keyword (`while :outer cond { ... }`, `for :rows 0..<n |i| { ... }`);
 that label. A labeled `break` or `continue` whose name matches no enclosing
 loop is a located error.
 
+A `while true` loop ends only through a `break` that leaves it: an unlabeled
+`break` directly in its body, or a labeled one, at any depth, that names it.
+Without such a `break`, code after the loop is unreachable, a located error,
+and a procedure may end with the loop instead of a `return`.
+
 `defer { ... }` registers cleanup for the current lexical block. It executes
 when that block exits through fallthrough, `return`, `break`, `continue`, `give`,
 or error propagation. `errdefer { ... }` registers cleanup only for an error

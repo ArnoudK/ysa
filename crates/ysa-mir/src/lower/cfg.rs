@@ -67,4 +67,17 @@ impl FunctionLowerer<'_, '_> {
     pub(super) fn is_terminated(&self, block: BasicBlockId) -> bool {
         self.blocks[block.0 as usize].terminator.is_some()
     }
+
+    /// Whether control can arrive at `block`: it is the entry block, or some
+    /// terminator names it.
+    pub(super) fn is_entered(&self, block: BasicBlockId) -> bool {
+        block.0 == 0
+            || self.blocks.iter().any(|draft| {
+                let mut enters = false;
+                if let Some(terminator) = &draft.terminator {
+                    terminator.for_each_successor(|target| enters |= target == block);
+                }
+                enters
+            })
+    }
 }

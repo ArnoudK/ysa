@@ -132,20 +132,7 @@ fn successor_liveness(terminator: &Terminator, entries: &[u64], live: &mut [u64]
             *target |= *source;
         }
     };
-    match terminator {
-        Terminator::Unreachable { .. } | Terminator::Return { .. } => {}
-        Terminator::Goto { target } => union(*target),
-        Terminator::Switch {
-            arms, otherwise, ..
-        } => {
-            for (_, target) in arms {
-                union(*target);
-            }
-            if let Some(target) = otherwise {
-                union(*target);
-            }
-        }
-    }
+    terminator.for_each_successor(&mut union);
 }
 
 fn transfer_statement(statement: &Statement, live: &mut [u64]) {

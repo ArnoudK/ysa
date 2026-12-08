@@ -3,24 +3,7 @@
 use super::{
     MirFunction, MirModule, MirValidationError, block_error, statement_source, terminator_source,
 };
-use crate::{BasicBlockId, MirAsmDirection, Statement, Terminator};
-
-fn successors(terminator: &Terminator, mut visit: impl FnMut(BasicBlockId)) {
-    match terminator {
-        Terminator::Goto { target } => visit(*target),
-        Terminator::Switch {
-            arms, otherwise, ..
-        } => {
-            for (_, target) in arms {
-                visit(*target);
-            }
-            if let Some(target) = otherwise {
-                visit(*target);
-            }
-        }
-        Terminator::Return { .. } | Terminator::Unreachable { .. } => {}
-    }
-}
+use crate::{BasicBlockId, MirAsmDirection, Statement};
 
 fn define(statement: &Statement, initialized: &mut [bool]) {
     match statement {
@@ -53,10 +36,12 @@ pub(super) fn validate_initialization(
         if std::mem::replace(&mut reachable[index], true) {
             continue;
         }
-        successors(&function.blocks[index].terminator, |target| {
-            predecessors[target.0 as usize].push(index);
-            pending.push(target);
-        });
+        function.blocks[index]
+            .terminator
+            .for_each_successor(|target| {
+                predecessors[target.0 as usize].push(index);
+                pending.push(target);
+            });
     }
     let mut entry = vec![vec![true; function.locals.len()]; function.blocks.len()];
     let mut exit = entry.clone();
@@ -145,7 +130,7 @@ mod tests {
     use super::*;
     use crate::{
         BasicBlock, Constant, Local, LocalId, MirFunction, MirStructTable, Operand, Place,
-        PlaceProjections, Rvalue, SourceInfo, validate_mir,
+        PlaceProjections, Rvalue, SourceInfo, Terminator, validate_mir,
     };
     use ysa_diagnostics::Span;
     use ysa_sema::{CanonicalPath, ModuleKey, Type};

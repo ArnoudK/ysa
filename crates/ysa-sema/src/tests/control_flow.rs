@@ -321,6 +321,47 @@ fn void_calls_are_not_values_for_give_or_return() {
     assert_eq!(keywords, ["return", "give"], "{:?}", analyzed.diagnostics);
 }
 
+#[test]
+fn while_true_leaves_only_through_a_break_that_names_it() {
+    let unreachable_after = |source: &str| {
+        analyze_clean_parse(source)
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| matches!(diagnostic.kind, DiagnosticKind::UnreachableCode))
+            .count()
+    };
+    // A loop that only returns needs no return after it, and code after it
+    // is unreachable; an inner loop's unlabelled `break` does not change that.
+    let returns_only = unreachable_after(
+        r"
+            main :: proc() i32 {
+                while true {
+                    for 0..<3 |_| { break }
+                    return 1
+                }
+                return 2
+            }
+        ",
+    );
+    assert_eq!(returns_only, 1);
+    // A labelled `break` in a nested loop leaves the outer loop.
+    let labelled = analyze_clean_parse(
+        r"
+            main :: proc() i32 {
+                while :outer true {
+                    for 0..<3 |_| { break :outer }
+                }
+                return 2
+            }
+        ",
+    );
+    assert!(
+        labelled.diagnostics.is_empty(),
+        "{:?}",
+        labelled.diagnostics
+    );
+}
+
 /// Analyzes source that must parse without errors, so a test cannot pass on
 /// a module the parser only partly understood.
 fn analyze_clean_parse(source: &str) -> AnalysisResult {

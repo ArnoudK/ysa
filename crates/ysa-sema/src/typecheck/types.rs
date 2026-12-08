@@ -599,7 +599,11 @@ pub(crate) fn statement_guarantees_exit(statement: &Stmt, struct_table: &StructT
         }
         Stmt::While(while_stmt) => {
             matches!(while_stmt.condition.kind, ExprKind::Bool(true))
-                && !block_breaks_current_loop(&while_stmt.body)
+                && !block_breaks_loop(
+                    &while_stmt.body,
+                    while_stmt.label.as_ref().map(|(name, _)| name.as_str()),
+                    false,
+                )
         }
         Stmt::Asm(asm) => asm.noreturn,
         Stmt::Bind { .. }
@@ -611,26 +615,33 @@ pub(crate) fn statement_guarantees_exit(statement: &Stmt, struct_table: &StructT
     }
 }
 
-fn block_breaks_current_loop(block: &Block) -> bool {
-    block.statements.iter().any(statement_breaks_current_loop)
-}
-
-fn statement_breaks_current_loop(statement: &Stmt) -> bool {
-    match statement {
-        Stmt::Break { .. } => true,
-        Stmt::Asm(asm) => asm.noreturn,
-        Stmt::Match { arms, .. } => arms.iter().any(|arm| block_breaks_current_loop(&arm.block)),
-        Stmt::Defer { block, .. } => block_breaks_current_loop(block),
-        Stmt::Bind { .. }
+/// Whether a `break` in `block` leaves the loop whose body it is. That loop
+/// is named `label`, and `nested` says `block` sits inside another loop within
+/// it, where only a `break` naming `label` still leaves it. A `catch` block
+/// cannot break a loop, and a `defer` block owns its jumps, so neither is
+/// searched.
+fn block_breaks_loop(block: &Block, label: Option<&str>, nested: bool) -> bool {
+    block.statements.iter().any(|statement| match statement {
+        Stmt::Break { label: None, .. } => !nested,
+        Stmt::Break {
+            label: Some((name, _)),
+            ..
+        } => label == Some(name.as_str()),
+        Stmt::Match { arms, .. } => arms
+            .iter()
+            .any(|arm| block_breaks_loop(&arm.block, label, nested)),
+        Stmt::While(inner) => block_breaks_loop(&inner.body, label, true),
+        Stmt::For(inner) => block_breaks_loop(&inner.body, label, true),
+        Stmt::Asm(_)
+        | Stmt::Defer { .. }
+        | Stmt::Bind { .. }
         | Stmt::Assign { .. }
-        | Stmt::For(_)
-        | Stmt::While(_)
         | Stmt::Continue { .. }
         | Stmt::Give { .. }
         | Stmt::Return { .. }
         | Stmt::Discard(_)
         | Stmt::Expr(_) => false,
-    }
+    })
 }
 
 pub(crate) fn wrap_expr_for_expected_type(expr: &Expr, expected: &Type) -> Option<Expr> {

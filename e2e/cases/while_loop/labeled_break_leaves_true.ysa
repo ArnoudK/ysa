@@ -1,0 +1,15 @@
+; A labelled `break` in a nested loop leaves the outer `while true`, so the
+; code after it runs.
+pub main :: proc() i32 {
+    count : mut i32 = 0
+    while :outer true {
+        for 0..<5 |index| {
+            count = count + 1
+            match index == 2 {
+                true => { break :outer }
+                false => {}
+            }
+        }
+    }
+    return count
+}

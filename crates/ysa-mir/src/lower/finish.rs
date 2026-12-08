@@ -2,8 +2,8 @@ use ysa_diagnostics::Span;
 use ysa_sema::Type;
 
 use super::{
-    BasicBlock, BasicBlockId, FunctionLowerer, MirFunction, MirLowerError, RuntimeProc, Terminator,
-    lower_error, try_index_u32,
+    BasicBlock, BasicBlockId, FunctionLowerer, MirFunction, MirLowerError, RuntimeProc, SourceInfo,
+    Terminator, lower_error, try_index_u32,
 };
 
 pub(super) fn finish_lowered_function(
@@ -17,21 +17,28 @@ pub(super) fn finish_lowered_function(
 ) -> Result<MirFunction, MirLowerError> {
     let RuntimeProc { proc, export, .. } = runtime_proc;
     if !lowerer.is_terminated(end_block) {
-        if proc.return_type != Type::Unit {
+        // Nothing enters the end of a body that finishes with `while true` and
+        // no `break`; sema reports any statement after such a loop.
+        let terminator = if !lowerer.is_entered(end_block) {
+            Terminator::Unreachable {
+                source: SourceInfo {
+                    span: lowerer.definition_span,
+                },
+            }
+        } else if proc.return_type == Type::Unit {
+            Terminator::Return {
+                source: None,
+                value: None,
+            }
+        } else {
             return Err(lower_error(
                 source_path,
                 function_span,
                 Some(function),
                 "non-void procedure reaches the end without returning a value",
             ));
-        }
-        lowerer.set_terminator(
-            end_block,
-            Terminator::Return {
-                source: None,
-                value: None,
-            },
-        )?;
+        };
+        lowerer.set_terminator(end_block, terminator)?;
     }
 
     Ok(MirFunction {
