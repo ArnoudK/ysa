@@ -163,12 +163,11 @@ fn collect_comptime_call(
         arg_displays,
         call_span: span,
     };
-    if ctx
-        .seen_instantiations
-        .contains(&public_comptime_type_path(&call))
-    {
+    let path = public_comptime_type_path(&call);
+    if ctx.seen_instantiations.contains(&path) || ctx.seen_instantiations.has_failed(&path) {
         return;
     }
+    let reported = ctx.diagnostics.len();
     let Some(eval_result) = evaluate_comptime_call(
         &call,
         ctx.module_envs,
@@ -177,11 +176,18 @@ fn collect_comptime_call(
         ctx.next_container_id,
         ctx.diagnostics,
     ) else {
-        ctx.diagnostics
-            .push(Diagnostic::comptime_proc_could_not_evaluate(
-                display,
-                Some(span),
-            ));
+        ctx.seen_instantiations.record_failure(path);
+        // The evaluation's own located diagnostics already explain a failure.
+        if !ctx.diagnostics[reported..]
+            .iter()
+            .any(|diagnostic| diagnostic.severity == ysa_diagnostics::Severity::Error)
+        {
+            ctx.diagnostics
+                .push(Diagnostic::comptime_proc_could_not_evaluate(
+                    display,
+                    Some(span),
+                ));
+        }
         return;
     };
     let ComptimeVmResult { value, effects } = eval_result;

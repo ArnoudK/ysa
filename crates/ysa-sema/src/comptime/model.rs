@@ -401,6 +401,8 @@ pub(super) struct ComptimeInstantiation {
 pub(super) struct ComptimeInstantiations {
     entries: HashMap<crate::CanonicalPath, ComptimeInstantiation>,
     structs: HashMap<AggregateKey, std::sync::Arc<StructDecl>>,
+    /// Instantiations whose evaluation already failed and was reported.
+    failed: std::collections::HashSet<crate::CanonicalPath>,
 }
 
 impl ComptimeInstantiations {
@@ -426,6 +428,15 @@ impl ComptimeInstantiations {
 
     pub(super) fn contains(&self, path: &crate::CanonicalPath) -> bool {
         self.entries.contains_key(path)
+    }
+
+    /// Records that evaluating `path` failed, so later uses do not report it again.
+    pub(super) fn record_failure(&mut self, path: crate::CanonicalPath) {
+        self.failed.insert(path);
+    }
+
+    pub(super) fn has_failed(&self, path: &crate::CanonicalPath) -> bool {
+        self.failed.contains(path)
     }
 
     pub(super) fn get(&self, path: &crate::CanonicalPath) -> Option<ComptimeInstantiation> {

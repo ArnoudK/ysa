@@ -181,7 +181,6 @@ Done items are listed here and removed from the sections below; git history has 
 - **[low]** Integer literals stop at `i64::MAX`, so a larger `u64` cannot be written as a literal.
 - **[low]** A byte slice cannot become a `string`. `std.file` opens only `string` paths, so a path built at runtime cannot be opened. This needs a decision on how the UTF-8 invariant of `string` is checked (a validating builtin or a trusted conversion).
 - **[low]** Each runtime use of a module array constant rebuilds the array; read-only static data would avoid the copy.
-- **[low]** A failed comptime instantiation is reported once per use site, followed by a generic "could not evaluate" error.
 - **[med]** `ysa check` and LSP diagnostics skip `test` blocks. A test body is only analyzed when that test is selected and rewritten into `main`, so a type error in a test appears only when the test runs.
 - **[med]** `orelse` has no block form, and `match` is not an expression. Taking an option's value with an early exit (`value orelse { return }`) has to nest the rest of the procedure inside a `match` arm, while `catch` has a block form. A block form that ends in `return` or `give value`, like `catch`, would close the gap.
 - **[low]** A C callback argument must be a named procedure at the call site, so a bindings module cannot wrap an extern that takes callbacks in a procedure that takes them as parameters. `examples/rune` declares those two externs in `rune.Program(State, Action)`, which types the state pointer and actions without a wrapper.

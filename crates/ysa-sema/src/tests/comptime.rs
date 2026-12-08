@@ -528,6 +528,22 @@ fn compile_time_code_may_call_value_returning_comptime_procs() {
     );
 }
 
+#[test]
+fn a_failed_instantiation_is_reported_once_for_all_its_uses() {
+    let result = assertion_requests(
+        "Check :: comptime proc(T: type) type {\n    @assert(T == u32, \"needs u32\")\n    return struct { value: T }\n}\nfirst :: proc(item: Check(u8)) i32 { return 0 }\nsecond :: proc(item: Check(u8)) i32 { return 0 }",
+    );
+    let messages: Vec<_> = result
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.lines().next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        messages,
+        ["@compileError: assertion failed in assert-comptime.ysa::Check"]
+    );
+}
+
 fn assertion_requests(source: &str) -> RequestCollectionResult {
     let parsed = parse(source);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
