@@ -302,3 +302,68 @@ fn views_of_frame_storage_cannot_be_returned() {
         ]
     );
 }
+
+#[test]
+fn views_of_frame_storage_cannot_be_stored_through_parameters() {
+    let source = r"
+            Holder :: struct { items: []i32, first: ^i32 }
+            Box :: struct { holder: ?Holder }
+            through_pointer :: proc(holder: ^mut Holder) void {
+                local : [2]i32 = [1, 2]
+                holder^.items = local[0..2]
+            }
+            address :: proc(holder: ^mut Holder) void {
+                value : i32 = 3
+                holder^.first = ^value
+            }
+            into_slice :: proc(slots: []mut ^i32) void {
+                value : i32 = 3
+                slots[0] = ^value
+            }
+            wrapped :: proc(box: ^mut Box) void {
+                local : [2]i32 = [1, 2]
+                view :: local[0..1]
+                box^.holder = Some(Holder.{items: view, first: ^local[0]})
+            }
+            stays_in_frame :: proc(holder: ^mut Holder, other: []i32) void {
+                holder^.items = other[0..1]
+                local : mut Holder = Holder.{items: other, first: ^other[0]}
+                data : [2]i32 = [1, 2]
+                local.items = data[0..2]
+                inner :: ^local
+                inner^.items = data[0..1]
+            }
+        ";
+    let analyzed = analyze(&parse(source).module);
+    let found: Vec<_> = analyzed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let text = diagnostic
+                .span
+                .map_or("", |span| &source[span.start..span.end]);
+            (diagnostic.message.as_str(), text)
+        })
+        .collect();
+    let stored = |param: &str| {
+        format!(
+            "cannot store a view of storage in the current frame through parameter `{param}`; the storage ends when the procedure returns, but the caller can still reach the view"
+        )
+    };
+    let expected = [
+        (stored("holder"), "local[0..2]"),
+        (stored("holder"), "^value"),
+        (stored("slots"), "^value"),
+        (
+            stored("box"),
+            "Some(Holder.{items: view, first: ^local[0]})",
+        ),
+    ];
+    assert_eq!(
+        found,
+        expected
+            .iter()
+            .map(|(message, text)| (message.as_str(), *text))
+            .collect::<Vec<_>>()
+    );
+}

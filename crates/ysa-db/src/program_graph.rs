@@ -342,7 +342,8 @@ pub(crate) fn build_program_graph(
 }
 
 /// Type-checks the procedures in the program's own modules that no entry point
-/// reaches, so an error in one is reported although it is never lowered.
+/// reaches, and checks their references, so an error in one is reported
+/// although it is never lowered.
 /// Procedures with compile-time parameters and generated members are checked
 /// for each use instead, and library modules are checked by their own builds.
 fn check_unreached_bodies(
@@ -375,10 +376,9 @@ fn check_unreached_bodies(
             source,
             crate::query_index(decl_index, "unreached program declaration"),
         );
-        body_diagnostics
-            .entry(source)
-            .or_default()
-            .extend_from_slice(&body.diagnostics);
+        let diagnostics = body_diagnostics.entry(source).or_default();
+        diagnostics.extend_from_slice(&body.diagnostics);
+        diagnostics.extend(ysa_sema::validate_proc_reference_safety(&body.proc));
     }
 }
 

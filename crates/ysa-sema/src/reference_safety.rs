@@ -17,13 +17,7 @@ pub fn validate_reference_safety<'a>(
             _ => None,
         };
         for proc in module_procs(module) {
-            let mut analyzer = SafetyAnalyzer::new(proc);
-            analyzer.check_block(&proc.body);
-            diagnostics.extend(analyzer.diagnostics);
-            for diagnostic in crate::reference_borrows::validate_borrows(proc) {
-                diagnostics
-                    .push(diagnostic.with_source_path(source_path.clone().unwrap_or_default()));
-            }
+            diagnostics.extend(validate_proc_reference_safety(proc));
         }
         for diagnostic in &mut diagnostics {
             if diagnostic.source_path.is_none() {
@@ -31,6 +25,17 @@ pub fn validate_reference_safety<'a>(
             }
         }
     }
+    diagnostics
+}
+
+/// Validates reference lifetimes and borrows in one procedure body. The
+/// diagnostics carry no source path; the caller knows the declaring module.
+#[must_use]
+pub fn validate_proc_reference_safety(proc: &ProcDecl) -> Vec<Diagnostic> {
+    let mut analyzer = SafetyAnalyzer::new(proc);
+    analyzer.check_block(&proc.body);
+    let mut diagnostics = analyzer.diagnostics;
+    diagnostics.extend(crate::reference_borrows::validate_borrows(proc));
     diagnostics
 }
 
@@ -172,6 +177,7 @@ impl<'a> SafetyAnalyzer<'a> {
             } => {
                 self.check_expr(value);
                 self.check_place_write(target, *span);
+                self.check_stored_view(target, value);
             }
             Stmt::Return { value, .. } => {
                 if let Some(value) = value {
@@ -258,6 +264,55 @@ impl<'a> SafetyAnalyzer<'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Reports a view of frame storage written where the caller can reach it
+    /// after this procedure returns: through a pointer, or into the elements
+    /// of a slice or `[*]T`, that a parameter holds. Such a parameter cannot be
+    /// reassigned, so the storage it reaches is the caller's.
+    fn check_stored_view(&mut self, target: &Place, value: &Expr) {
+        let Some(param) = self
+            .proc
+            .params
+            .iter()
+            .find(|param| param.binding.name == target.root && !param.binding.mutable)
+        else {
+            return;
+        };
+        let through_view = matches!(target.projections.first(), Some(PlaceProjection::Index(_)))
+            && matches!(
+                param.binding.ty,
+                Type::Slice { .. } | Type::UnknownArray { .. }
+            );
+        let through_pointer = target
+            .projections
+            .iter()
+            .any(|projection| matches!(projection, PlaceProjection::Deref));
+        if (through_view || through_pointer) && self.holds_frame_view(value) {
+            self.diagnostics
+                .push(Diagnostic::invalid_reference_lifetime(
+                    format!(
+                        "cannot store a view of storage in the current frame through parameter `{}`; the storage ends when the procedure returns, but the caller can still reach the view",
+                        target.root
+                    ),
+                    Some(value.span),
+                ));
+        }
+    }
+
+    /// Whether `expr` is a view of frame storage, or an aggregate or option
+    /// value that contains one.
+    fn holds_frame_view(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::StructValueLiteral(fields) => fields
+                .iter()
+                .any(|field| self.holds_frame_view(&field.value)),
+            ExprKind::ArrayValueLiteral(elements) => elements
+                .iter()
+                .any(|element| self.holds_frame_view(element)),
+            ExprKind::OptionSome(inner) => self.holds_frame_view(inner),
+            _ => self.frame_view(expr),
         }
     }
 

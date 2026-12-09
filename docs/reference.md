@@ -539,7 +539,9 @@ including, `end`. On a slice or unknown-length view it keeps the view's
 mutability. On a fixed array it views the array in place, so the array must be
 stored in a binding, field, or element; slicing a temporary array is a located
 error. The view is writable only when the array place is writable. A view of
-storage in the current frame cannot be returned.
+storage in the current frame cannot be returned, and cannot be stored through a
+pointer, slice, or `[*]T` parameter, where the caller could reach it after the
+procedure returns. This applies to procedures that nothing calls.
 
 Array indices, slice bounds, and allocation lengths accept integer types, including `usize` and `isize`.
 An inferred type follows the same rules as an explicit type.

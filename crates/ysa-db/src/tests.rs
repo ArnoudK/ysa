@@ -838,6 +838,36 @@ fn mir_only_lowers_reachable_proc_bodies() {
 }
 
 #[test]
+fn reference_errors_in_unreached_procedures_are_reported() {
+    let source = r"
+            leak :: proc() []i32 {
+                local : [2]i32 = [1, 2]
+                return local[0..2]
+            }
+
+            main :: proc() i32 {
+                return 0
+            }
+        ";
+    let (db, source_id) = Database::from_source("src/main.ysa", source).required();
+    for diagnostics in [
+        db.mir_diagnostics(source_id),
+        db.full_diagnostics(source_id),
+    ] {
+        let diagnostic = diagnostics
+            .iter()
+            .find(|diagnostic| {
+                diagnostic
+                    .message
+                    .starts_with("cannot return a view of storage in the current frame")
+            })
+            .required_with("expected the frame view error");
+        let span = diagnostic.span.required();
+        assert_eq!(&source[span.start..span.end], "local[0..2]");
+    }
+}
+
+#[test]
 fn c_abi_errors_are_reported_by_check_and_ide_diagnostics() {
     let source = r#"
             Style :: tag { body, title }

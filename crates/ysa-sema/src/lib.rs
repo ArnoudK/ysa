@@ -63,7 +63,7 @@ pub use native_c_abi::{
     classify_native_c_aggregate_return_mode, validate_native_c_entry_signature,
     validate_native_c_extern_proc_signature,
 };
-pub use reference_safety::validate_reference_safety;
+pub use reference_safety::{validate_proc_reference_safety, validate_reference_safety};
 pub use specialization::{
     instantiate_proc_head_with_type_args, specialization_key_from_type_args,
     specialization_registration_request,
