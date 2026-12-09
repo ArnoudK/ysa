@@ -23,6 +23,7 @@ pub fn elaborate_declared_module_with_requests(
         source_heads: module.source_heads.clone(),
         generated_decls: Vec::new(),
         generated_containers: Vec::new(),
+        evaluated_consts: Vec::new(),
     };
     let mut diagnostics = Vec::new();
 
@@ -127,6 +128,7 @@ fn apply_registration_request(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     match request {
+        RegistrationRequest::EvaluatedConst(evaluated) => module.evaluated_consts.push(evaluated),
         RegistrationRequest::Struct {
             head,
             container,

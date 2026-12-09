@@ -54,7 +54,7 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
         match item {
             syntax::ItemSyntax::Public { item, .. } => self.collect_item(item, container_id),
             syntax::ItemSyntax::Struct(item) => self.collect_struct(item, container_id),
-            syntax::ItemSyntax::Const(item) => self.visit_expr(&item.value),
+            syntax::ItemSyntax::Const(item) => self.collect_const(item, container_id),
             syntax::ItemSyntax::Directive(_)
             | syntax::ItemSyntax::Test(_)
             | syntax::ItemSyntax::Tag(_)
@@ -65,6 +65,44 @@ impl<'a, 'b> RegistrationRequestCollector<'a, 'b> {
             | syntax::ItemSyntax::Union(_) => {}
             syntax::ItemSyntax::Proc(proc) => self.collect_proc(proc, container_id),
         }
+    }
+
+    /// A constant's initializer is compile-time code: when it calls a
+    /// `comptime proc` for a value, the whole initializer is evaluated now.
+    fn collect_const(&mut self, item: &syntax::ConstSyntax, container_id: ContainerId) {
+        self.visit_expr(&item.value);
+        if !self.calls_comptime_value_proc(&item.value) {
+            return;
+        }
+        let Some(decl_id) =
+            self.ctx
+                .current_declared
+                .source_heads
+                .iter()
+                .find_map(|head| match head {
+                    DeclHead::Const(head)
+                        if head.name == item.name && head.container_id == container_id =>
+                    {
+                        Some(head.decl_id)
+                    }
+                    DeclHead::Struct(_)
+                    | DeclHead::Protocol(_)
+                    | DeclHead::Const(_)
+                    | DeclHead::Proc(_) => None,
+                })
+        else {
+            return;
+        };
+        super::const_eval::collect_comptime_const(item, decl_id, container_id, self.ctx);
+    }
+
+    fn calls_comptime_value_proc(&self, expr: &syntax::ExprSyntax) -> bool {
+        let mut finder = ComptimeValueCall {
+            collector: self,
+            found: false,
+        };
+        finder.visit_expr(expr);
+        finder.found
     }
 
     fn collect_struct(&mut self, item: &syntax::StructSyntax, parent_container_id: ContainerId) {
@@ -273,6 +311,34 @@ impl<'s> SyntaxVisitor<'s> for RegistrationRequestCollector<'_, '_> {
                 self.ctx,
             );
         }
+    }
+}
+
+/// Finds a call to a `comptime proc` that returns a value rather than a type.
+struct ComptimeValueCall<'c, 'a, 'b> {
+    collector: &'c RegistrationRequestCollector<'a, 'b>,
+    found: bool,
+}
+
+impl<'s> SyntaxVisitor<'s> for ComptimeValueCall<'_, '_, '_> {
+    fn visit_expr(&mut self, expr: &'s syntax::ExprSyntax) {
+        if self.found {
+            return;
+        }
+        if let syntax::ExprSyntax::Call(callee, _, _) = expr
+            && let Some(callee) = lower_comptime_callee(callee)
+            && super::resolve_comptime_proc(
+                self.collector.ctx.module_envs,
+                &self.collector.ctx.current_declared.module_key,
+                self.collector.container_id,
+                &callee,
+            )
+            .is_some_and(|target| target.proc_head.return_type != Type::Type)
+        {
+            self.found = true;
+            return;
+        }
+        syntax_visit::walk_expr(self, expr);
     }
 }
 

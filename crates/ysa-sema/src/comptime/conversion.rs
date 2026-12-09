@@ -19,9 +19,15 @@ pub(super) fn display_comptime_value(value: &ComptimeValue) -> String {
         ComptimeValue::Bool(value) => value.to_string(),
         ComptimeValue::String(value) => format!("{value:?}"),
         ComptimeValue::Array(values) => format!("<array:{}>", values.len()),
-        ComptimeValue::StructValue(fields) => format!("<struct-value:{}>", fields.len()),
+        ComptimeValue::StructValue(fields) => {
+            let fields = fields
+                .iter()
+                .map(|(name, value)| format!("{name}: {}", display_comptime_value(value)))
+                .collect::<Vec<_>>();
+            format!(".{{{}}}", fields.join(", "))
+        }
         ComptimeValue::OptionNone => "None".to_string(),
-        ComptimeValue::OptionSome(_) => "Some(...)".to_string(),
+        ComptimeValue::OptionSome(value) => format!("Some({})", display_comptime_value(value)),
         ComptimeValue::ErrorUnion {
             is_error: false, ..
         } => ".ok(...)".to_string(),

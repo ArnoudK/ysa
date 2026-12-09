@@ -33,8 +33,10 @@ Done items are listed here and removed from the sections below; git history has 
 - Comptime:
   - `@sizeOf` and `@alignOf` work in compile-time code, with the runtime layout;
   - compile-time assertion reports show builtin call results such as `@tagRepr(T) = u8`, and arguments of a type call inside a type are captured;
-  - a failed instantiation is reported once, without a generic "could not evaluate" error at each use.
-- MIR: a field of a string literal (`"日本".len`) lowers as a value instead of failing with an internal error.
+  - a failed instantiation is reported once, without a generic "could not evaluate" error at each use;
+  - a constant declared outside any procedure can call a `comptime proc` for a value (`WORD_BYTES :: bytes_for(16)`): elaboration evaluates the initializer and the constant holds the result, including a struct whose type is declared or returned by the called procedure;
+  - compile-time struct and option values display as `.{x: 1, y: 2}` and `Some(...)` with the value in diagnostics.
+- MIR: a field of a string literal (`"日本".len`) or of a module string constant (`LABEL.len`) lowers as a value instead of failing with an internal error.
 - Database and CLI: `ysa check` and the editor check `test` bodies, which were only analyzed when the test ran. `ysa test` runs the tests of a file that also has a `main`.
 - Tests: sema tests fail when their source does not parse cleanly.
 
@@ -193,8 +195,8 @@ Done items are listed here and removed from the sections below; git history has 
 
 ### Open findings
 - **[med]** Named fixed-array lengths: `[N]T` with a constant `N` is rejected; the length must be a literal. Declaration heads lower types without context (`lower_type` in `decls.rs`), before module constants are evaluated, so `Type::FixedArray` needs an unresolved length that is resolved after `analyze_module_consts`.
-- **[med]** A module constant cannot hold a value computed by a `comptime proc`.
-- **[med]** `std.platform.thread.worker.join(handle: u64)` (kernel) turns a user integer into a mapping. Worker handles should be an opaque type. `MmapBytesAllocator.free` unmaps any slice it is given.
+- **[low]** A constant evaluated at compile time cannot hold a struct with struct fields, an option of a struct, or a tag variant with a payload. Compile-time struct values carry no type (`ComptimeValue::StructValue`), so only a top-level struct whose type is declared or returned by the called procedure can be written back as a constant.
+- **[med]** `std.platform.thread.worker.join(handle: u64)` (kernel) turns a user integer into a mapping. Worker handles should be an opaque type. `MmapBytesAllocator.free` unmaps any slice it is given. *Needs decision:* the hosted worker is a direct `pthread_join(u64)` extern, which is just as undefined for a bad integer, so this is about whether `std.platform` is a safe API at all. If it is, every platform module needs checked handle types; if not, the safe layer is `std.platform.thread` (`@gcSpawn`/`@gcJoin`) and `std.platform` should be documented as unchecked.
 - **[med]** No allocator runs in the MIR interpreter: every std allocator calls libc, syscalls or the GC. A fixed-buffer allocator written in ysa cannot check its storage's alignment, because no builtin exposes a pointer's address or alignment. Programs that allocate, such as `examples/gui`, are therefore only tested natively.
 - **[med]** A view of frame storage is only checked at `return`. Storing `local[0..2]` into a field reached through a parameter, or into longer-lived storage, is not detected.
 - **[low]** Integer literals stop at `i64::MAX`, so a larger `u64` cannot be written as a literal. Untyped integer constants are `i64` in sema (`Value::Int`) and in the comptime VM; the fix is an `i128` untyped domain that is narrowed when a type is known.

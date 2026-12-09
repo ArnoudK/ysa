@@ -9,13 +9,14 @@ use crate::typecheck::syntax_expr_span;
 use crate::{
     AggregateKind, AggregateType, Binding, CanonicalPath, ConstHead, Container, ContainerId,
     ContainerKind, DeclHead, DeclId, DeclaredModule, FieldDecl, InstantiationKey,
-    LinkCollectionResult, LinkDirective, LinkDirectiveKind, ModuleRoots, ParamMode, ProcHead,
-    ProcParam, ProcParams, ProcTypeParam, ProtocolConstraints, Provenance, RegistrationRequest,
-    RequestCollectionResult, StructDecl, SymbolInterner, Type, Visibility,
+    LinkCollectionResult, LinkDirective, LinkDirectiveKind, ModuleKey, ModuleRoots, ParamMode,
+    ProcHead, ProcParam, ProcParams, ProcTypeParam, ProtocolConstraints, Provenance,
+    RegistrationRequest, RequestCollectionResult, StructDecl, SymbolInterner, Type, Visibility,
 };
 
 mod assertion;
 mod comptime_collector;
+mod const_eval;
 mod conversion;
 mod environment;
 mod identity;
@@ -331,6 +332,36 @@ fn comptime_result_frame(call: &ComptimeCall<'_>) -> ComptimeFrame {
     }
 }
 
+/// The frame for compile-time code written directly in a module or container
+/// scope, such as a link directive or a constant's initializer.
+fn scope_frame(module_key: &ModuleKey, container_id: ContainerId, span: Span) -> ComptimeFrame {
+    let mut interner = SymbolInterner::new();
+    ComptimeFrame {
+        proc_head: ProcHead {
+            decl_id: DeclId(u32::MAX),
+            origin_decl_id: None,
+            container_id,
+            canonical_path: CanonicalPath::new(module_key.clone()),
+            source_name: interner.name("<module>", Span::new(0, 0)),
+            name: "<module>".into(),
+            visibility: Visibility::Private,
+            note: None,
+            comptime: true,
+            params: ProcParams::new(),
+            return_type: Type::Unit,
+        },
+        scope_module: module_key.clone(),
+        scope_container_id: container_id,
+        locals: HashMap::new(),
+        local_type_syntaxes: HashMap::new(),
+        give_type: None,
+        loop_path: Vec::new(),
+        arg_displays: Vec::new(),
+        arg_keys: Vec::new(),
+        call_span: span,
+    }
+}
+
 /// Public collect registration requests with modules semantic operation.
 pub fn collect_registration_requests_with_modules<'a>(
     current: ComptimeModuleInput<'_>,
@@ -477,32 +508,11 @@ pub fn collect_link_directives_with_modules(
     );
 
     for input in std::iter::once(current).chain(imported.iter().copied()) {
-        let mut root_interner = SymbolInterner::new();
-        let root_proc = ProcHead {
-            decl_id: DeclId(u32::MAX),
-            origin_decl_id: None,
-            container_id: input.declared.root_container,
-            canonical_path: CanonicalPath::new(input.declared.module_key.clone()),
-            source_name: root_interner.name("<module>", Span::new(0, 0)),
-            name: "<module>".into(),
-            visibility: Visibility::Private,
-            note: None,
-            comptime: true,
-            params: ProcParams::new(),
-            return_type: Type::Unit,
-        };
-        let mut frame = ComptimeFrame {
-            proc_head: root_proc,
-            scope_module: input.declared.module_key.clone(),
-            scope_container_id: input.declared.root_container,
-            locals: HashMap::new(),
-            local_type_syntaxes: HashMap::new(),
-            give_type: None,
-            loop_path: Vec::new(),
-            arg_displays: Vec::new(),
-            arg_keys: Vec::new(),
-            call_span: Span::new(0, 0),
-        };
+        let mut frame = scope_frame(
+            &input.declared.module_key,
+            input.declared.root_container,
+            Span::new(0, 0),
+        );
         let mut effects = Vec::new();
         for item in &input.module.items {
             let syntax::ItemSyntax::Directive(directive) = item else {

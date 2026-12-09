@@ -1,0 +1,6 @@
+; A constant evaluated at compile time is visible to importers.
+square :: comptime proc(n: i64) i64 {
+    return n * n
+}
+
+pub AREA :: square(6)

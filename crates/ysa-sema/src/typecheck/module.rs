@@ -81,12 +81,22 @@ fn analyze_module_consts(
     });
     for const_head in generated.chain(source) {
         let generated = context.generated_syntaxes.consts.get(const_head.decl_id);
-        let Some(const_syntax) = context
-            .source_syntaxes
-            .consts
-            .get(const_head.decl_id)
-            .copied()
-            .or_else(|| generated.map(|entry| entry.syntax))
+        let evaluated = context
+            .elaborated
+            .evaluated_consts
+            .iter()
+            .find(|evaluated| evaluated.decl_id == const_head.decl_id);
+        // A constant evaluated at compile time is analyzed with its value as
+        // the initializer; a failed evaluation has already been reported.
+        let source_syntax = match evaluated {
+            Some(evaluated) => evaluated.syntax.as_ref(),
+            None => context
+                .source_syntaxes
+                .consts
+                .get(const_head.decl_id)
+                .copied(),
+        };
+        let Some(const_syntax) = source_syntax.or_else(|| generated.map(|entry| entry.syntax))
         else {
             typed_consts.insert(const_head.decl_id, unknown_const_decl(const_head));
             continue;

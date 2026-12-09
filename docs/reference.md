@@ -766,14 +766,22 @@ Word :: comptime proc(bits: i32) type {
 ```
 
 Compile-time code, meaning another `comptime proc` (a build script's `build`
-included), can call it and use any result, as `Word` uses `bytes_for`. Other
-code can call it only where the result is compile-time-only: a `type`, as in
+included), can call it and use any result, as `Word` uses `bytes_for`. A
+constant declared outside any procedure is compile-time code too: when its
+initializer calls a `comptime proc` for a value, as in `WORD_BYTES :: bytes_for(16)`,
+the compiler evaluates the whole initializer and the constant holds the result.
+The result has the procedure's declared type, and the value must be one a
+constant can hold: a number, boolean, string, array, option, type, tag variant
+without a payload, or a struct that has no struct-typed fields. A struct
+result needs a known type: the
+constant's declared type, or the return type of the procedure that the
+initializer calls directly. Elsewhere, other code can call a `comptime proc`
+only where the result is compile-time-only: a `type`, as in
 `point : Pair(i32) = ...` or `word : Word(16) = ...`, or a `Link` value for
 `@link`. The compiler evaluates such a call once per distinct argument list; a
 failed assertion inside it is a located compile error with the call stack. Any
-other call, such as `bytes_for(16)` in a runtime procedure or in a module
-constant, is a located error, because no runtime value exists for its result.
-A module constant cannot hold a value computed by a `comptime proc` yet.
+other call, such as `bytes_for(16)` in a runtime procedure, is a located error,
+because no runtime value exists for its result.
 A constant that names a `comptime proc`, as in `Vec :: std.vec.Vec`, is
 another name for it: `Vec(u8)` and `std.vec.Vec(u8)` are the same type.
 

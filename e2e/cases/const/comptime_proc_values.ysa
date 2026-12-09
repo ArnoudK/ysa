@@ -1,0 +1,61 @@
+; A constant whose initializer calls a `comptime proc` holds the result.
+values :: @import("./_support/comptime_values.ysa")
+
+Point :: struct {
+    x: i32
+    y: i32
+}
+
+cube :: comptime proc(n: i64) i64 {
+    return n * n * n
+}
+
+is_big :: comptime proc(n: i64) bool {
+    return n > 100
+}
+
+name :: comptime proc(big: bool) string {
+    match big {
+        true => {
+            return "big"
+        }
+        false => {
+            return "small"
+        }
+    }
+}
+
+table :: comptime proc(start: u8) [3]u8 {
+    return [start, start + 1, start + 2]
+}
+
+corner :: comptime proc(size: i32) Point {
+    return Point.{x: size, y: size * 2}
+}
+
+twice :: comptime proc() i64 {
+    return VOLUME * 2
+}
+
+SIDE :: 3
+VOLUME :: cube(SIDE) + 1
+BIG :: is_big(VOLUME)
+LABEL :: name(BIG)
+ROW :: table(7)
+CORNER :: corner(5)
+DOUBLED :: twice()
+
+Box :: struct {
+    CAPACITY :: cube(2)
+}
+
+main :: proc() i32 {
+    @assert(BIG == false)
+    @assert(LABEL.len == 5)
+    @assert(ROW[2] == 9)
+    @assert(CORNER.y == 10)
+    @assert(Box.CAPACITY == 8)
+    @assert(values.AREA == 36)
+    @assert(DOUBLED == 56)
+    return @intCast(i32, VOLUME)
+}

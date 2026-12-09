@@ -148,6 +148,7 @@ pub(super) fn rewrite_exported_local_struct(
                 head.canonical_path = public_canonical_path.child(&head.name);
             }
             RegistrationRequest::ContainerMember { .. }
+            | RegistrationRequest::EvaluatedConst(_)
             | RegistrationRequest::Struct { .. }
             | RegistrationRequest::Proc { .. }
             | RegistrationRequest::Const { .. }

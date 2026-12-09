@@ -373,6 +373,13 @@ pub enum DiagnosticKind {
         /// call information used to render this diagnostic.
         call: String,
     },
+    /// Reports a constant whose compile-time initializer could not be evaluated.
+    ComptimeConstNotEvaluated {
+        /// The constant's name.
+        name: String,
+        /// Why evaluation stopped.
+        reason: ComptimeConstFailure,
+    },
     /// Reports comptime proc could not evaluate.
     ComptimeProcCouldNotEvaluate {
         /// call information used to render this diagnostic.

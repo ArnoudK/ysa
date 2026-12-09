@@ -102,8 +102,21 @@ pub struct GeneratedContainer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// A source constant whose initializer calls a `comptime proc` for a value,
+/// evaluated during elaboration.
+pub struct EvaluatedConst {
+    /// The source constant's declaration.
+    pub decl_id: DeclId,
+    /// The constant with its initializer replaced by the evaluated value, or
+    /// `None` when evaluation failed and reported why.
+    pub syntax: Option<syntax::ConstSyntax>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 /// Semantic registration request alternatives.
 pub enum RegistrationRequest {
+    /// A source constant's compile-time value.
+    EvaluatedConst(EvaluatedConst),
     /// Represents the struct semantic form.
     Struct {
         /// The `head` component of this semantic form.
@@ -176,6 +189,8 @@ pub struct ElaboratedModule {
     pub generated_decls: Vec<GeneratedDecl>,
     /// The `generated_containers` component of this semantic value.
     pub generated_containers: Vec<GeneratedContainer>,
+    /// Source constants whose initializers were evaluated at compile time.
+    pub evaluated_consts: Vec<EvaluatedConst>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

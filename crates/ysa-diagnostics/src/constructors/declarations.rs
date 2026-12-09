@@ -1,6 +1,6 @@
 //! Declaration, module, specialization, and native-linking diagnostics.
 
-use crate::{Diagnostic, DiagnosticKind, ProcSyntaxAction, Severity, Span};
+use crate::{ComptimeConstFailure, Diagnostic, DiagnosticKind, ProcSyntaxAction, Severity, Span};
 
 impl Diagnostic {
     /// Creates a structured diagnostic for this requires type container.
@@ -445,6 +445,24 @@ impl Diagnostic {
     }
 
     /// Creates a structured diagnostic for comptime proc could not evaluate.
+    /// Creates a structured diagnostic for a constant whose compile-time
+    /// initializer produced no value.
+    #[must_use]
+    pub fn comptime_const_not_evaluated(
+        name: impl Into<String>,
+        reason: ComptimeConstFailure,
+        span: Span,
+    ) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::ComptimeConstNotEvaluated {
+                name: name.into(),
+                reason,
+            },
+            Some(span),
+        )
+    }
+
     #[must_use]
     /// Creates a structured diagnostic for comptime proc could not evaluate.
     pub fn comptime_proc_could_not_evaluate(call: impl Into<String>, span: Option<Span>) -> Self {

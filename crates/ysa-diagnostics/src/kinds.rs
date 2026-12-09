@@ -82,6 +82,21 @@ pub enum BorrowConflict {
     },
 }
 
+/// Why a constant's compile-time initializer produced no value; see
+/// `DiagnosticKind::ComptimeConstNotEvaluated`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComptimeConstFailure {
+    /// The initializer has a form the compile-time evaluator does not run.
+    UnsupportedExpression,
+    /// Evaluation stopped without a more specific located error.
+    Failed,
+    /// Evaluation produced a struct value, and neither the constant's
+    /// declared type nor a directly called procedure names its type.
+    UntypedStruct,
+    /// Evaluation produced the displayed value, which no constant can hold.
+    Value(String),
+}
+
 /// Where a `void` call was used as a value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VoidValueUse {
@@ -391,13 +406,31 @@ impl DiagnosticKind {
             Self::ComptimeArgumentsCouldNotResolve { call } => {
                 format!("could not resolve comptime arguments for `{call}`")
             }
+            Self::ComptimeConstNotEvaluated { name, reason } => match reason {
+                ComptimeConstFailure::UnsupportedExpression => format!(
+                    "constant `{name}` calls a `comptime proc`, so it is evaluated at compile time, \
+                     but its initializer uses an expression compile-time code cannot evaluate"
+                ),
+                ComptimeConstFailure::Failed => {
+                    format!("could not evaluate constant `{name}` at compile time")
+                }
+                ComptimeConstFailure::UntypedStruct => format!(
+                    "constant `{name}` evaluated to a struct value, but its struct type is not \
+                     known here; declare the type, as in `{name} : Point : ...`"
+                ),
+                ComptimeConstFailure::Value(value) => format!(
+                    "constant `{name}` evaluated to `{value}`, which a constant cannot hold; \
+                     a constant holds a number, boolean, string, array, option, type, or \
+                     tag variant without a payload"
+                ),
+            },
             Self::ComptimeProcCouldNotEvaluate { call } => {
                 format!("could not evaluate comptime proc `{call}`")
             }
             Self::ComptimeProcCalledAtRuntime { name, return_type } => format!(
                 "`{name}` is a compile-time procedure returning `{return_type}`, so only \
-                 compile-time code can call it; call it from a `comptime proc`, or make \
-                 `{name}` a runtime procedure"
+                 compile-time code can call it; call it from a `comptime proc` or from a \
+                 constant declared outside any procedure, or make `{name}` a runtime procedure"
             ),
             Self::ComptimeProcReturnTypeRequired { call, actual } => {
                 format!("comptime proc `{call}` returned `{actual}` where a struct type was required")

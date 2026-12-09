@@ -699,3 +699,70 @@ fn comptime_proc_alias_cycle_is_an_unknown_proc_at_its_use() {
         analyzed.diagnostics
     );
 }
+
+#[test]
+fn a_constant_that_calls_a_comptime_proc_reports_why_it_has_no_value() {
+    let source = r#"
+Point :: struct { x: i32, y: i32 }
+checked :: comptime proc(n: i64) i64 {
+    match n > 10 {
+        true => {
+            @compileError("too large")
+        }
+        false => {}
+    }
+    return n
+}
+corner :: comptime proc() Point {
+    return Point.{x: 1, y: 2}
+}
+maybe :: comptime proc() ?Point {
+    return Some(corner())
+}
+none :: comptime proc() ?Point {
+    return None
+}
+TOO_BIG :: checked(20)
+WRAPPED :: maybe()
+FALLBACK :: none() orelse corner()
+square :: proc() i64 {
+    return checked(3)
+}
+"#;
+    let analyzed = analyze(&parse(source).module);
+    let mut found: Vec<_> = analyzed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let span = diagnostic.span.required_with("diagnostic span");
+            (
+                span.start,
+                diagnostic.message.as_str(),
+                &source[span.start..span.end],
+            )
+        })
+        .collect();
+    found.sort_unstable();
+    let found: Vec<_> = found
+        .into_iter()
+        .map(|(_, message, text)| (message, text))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("@compileError: too large", "@compileError(\"too large\")"),
+            (
+                "constant `WRAPPED` evaluated to `Some(.{x: 1, y: 2})`, which a constant cannot hold; a constant holds a number, boolean, string, array, option, type, or tag variant without a payload",
+                "maybe()"
+            ),
+            (
+                "constant `FALLBACK` evaluated to a struct value, but its struct type is not known here; declare the type, as in `FALLBACK : Point : ...`",
+                "none() orelse corner()"
+            ),
+            (
+                "`checked` is a compile-time procedure returning `i64`, so only compile-time code can call it; call it from a `comptime proc` or from a constant declared outside any procedure, or make `checked` a runtime procedure",
+                "checked"
+            ),
+        ]
+    );
+}
