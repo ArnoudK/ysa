@@ -1,0 +1,4 @@
+kind = "compile_error"
+messages = [
+  "/e2e/cases/error/unknown_field_type.ysa:4:5: error: unknown type `Nod`; no type with that name is visible here",
+]

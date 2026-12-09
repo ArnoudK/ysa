@@ -1,0 +1,14 @@
+; A misspelled type name is reported where it is written, even in a
+; procedure that nothing calls.
+Point :: struct {
+    x: i32
+}
+
+shift :: proc(p: Piont) i32 {
+    return 0
+}
+
+main :: proc() i32 {
+    origin : ?Pointt = None
+    return 0
+}

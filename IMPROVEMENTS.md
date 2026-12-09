@@ -1,6 +1,6 @@
 # YSA: improvement list
 
-Generated 2026-11-14 on branch `clinking-gc-std`; last updated 2026-12-08.
+Generated 2026-11-14 on branch `clinking-gc-std`; last updated 2026-12-09.
 
 **How this was made:** eight read-only review passes, one per area. Each item has a severity (**high / med / low**), a location (`file:line`, relative to the crate unless a full path is given) and a suggested fix.
 
@@ -28,15 +28,16 @@ Done items are listed here and removed from the sections below; git history has 
   - an integer constant that does not fit its type names the value and the type's range, in bindings, struct fields, array elements and match patterns;
   - a local constant whose value is a type (`T :: i32`, `P :: Point`) is a type alias in the rest of the body; a struct type declared inside a runtime procedure is a located error;
   - borrow conflicts name the binding that holds the live borrow instead of printing a byte range;
-  - a match pattern that names a constant gets a shadowing error that suggests a guard.
+  - a match pattern that names a constant gets a shadowing error that suggests a guard;
+  - a type name that names nothing visible is a located error where it is written: a parameter or return type (also in a procedure that nothing calls, and in each specialization of a generic one), a binding's type, or a struct field. A struct that contains such a struct no longer gets a second layout error.
 - Comptime:
   - `@sizeOf` and `@alignOf` work in compile-time code, with the runtime layout;
   - compile-time assertion reports show builtin call results such as `@tagRepr(T) = u8`, and arguments of a type call inside a type are captured;
   - a failed instantiation is reported once, without a generic "could not evaluate" error at each use.
 - MIR: a field of a string literal (`"日本".len`) lowers as a value instead of failing with an internal error.
+- Database and CLI: `ysa check` and the editor check `test` bodies, which were only analyzed when the test ran. `ysa test` runs the tests of a file that also has a `main`.
 - Tests: sema tests fail when their source does not parse cleanly.
 
-**Done on 2026-12-08**
 **Done on 2026-12-08**
 - §1 Parser:
   - parenthesized grouping `(a + b) * c`;
@@ -193,7 +194,6 @@ Done items are listed here and removed from the sections below; git history has 
 ### Open findings
 - **[med]** Named fixed-array lengths: `[N]T` with a constant `N` is rejected; the length must be a literal. Declaration heads lower types without context (`lower_type` in `decls.rs`), before module constants are evaluated, so `Type::FixedArray` needs an unresolved length that is resolved after `analyze_module_consts`.
 - **[med]** A module constant cannot hold a value computed by a `comptime proc`.
-- **[high]** An unknown type name is not reported where it is written. `f :: proc(v: Foo) i32` compiles when `f` is unused, `x : Bar = 1` reports "expects `Bar`", and `S :: struct { field: Qux }` fails in layout with "missing struct declaration for layout `Qux`" at the struct. Type lowering leaves the name as an unresolved aggregate, because comptime type parameters (`T` in `proc(comptime T: type, ...)`) are also unresolved until specialization. Fix: give type lowering the type parameters in scope and report any other unresolved name at its span.
 - **[med]** `std.platform.thread.worker.join(handle: u64)` (kernel) turns a user integer into a mapping. Worker handles should be an opaque type. `MmapBytesAllocator.free` unmaps any slice it is given.
 - **[med]** No allocator runs in the MIR interpreter: every std allocator calls libc, syscalls or the GC. A fixed-buffer allocator written in ysa cannot check its storage's alignment, because no builtin exposes a pointer's address or alignment. Programs that allocate, such as `examples/gui`, are therefore only tested natively.
 - **[med]** A view of frame storage is only checked at `return`. Storing `local[0..2]` into a field reached through a parameter, or into longer-lived storage, is not detected.

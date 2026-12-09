@@ -1,0 +1,9 @@
+; A field whose type names nothing is reported at that field.
+Node :: struct {
+    value: i32
+    next: ?^Nod
+}
+
+main :: proc() i32 {
+    return 0
+}

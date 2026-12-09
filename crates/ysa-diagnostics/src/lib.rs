@@ -659,6 +659,11 @@ pub enum DiagnosticKind {
         /// actual information used to render this diagnostic.
         actual: String,
     },
+    /// Reports a type name that names nothing visible where it is written.
+    UnknownType {
+        /// The name as written.
+        name: String,
+    },
     /// Reports unknown struct type.
     UnknownStructType {
         /// name information used to render this diagnostic.

@@ -513,6 +513,34 @@ impl Type {
             _ => false,
         }
     }
+
+    /// The first named type in this type that resolved to no declaration.
+    #[must_use]
+    pub fn unresolved_name(&self) -> Option<&str> {
+        match self {
+            Type::Aggregate(aggregate) => {
+                (!aggregate.is_resolved()).then_some(aggregate.name.as_ref())
+            }
+            Type::Slice { element, .. }
+            | Type::UnknownArray { element, .. }
+            | Type::FixedArray { element, .. }
+            | Type::Option(element)
+            | Type::Atomic(element) => element.unresolved_name(),
+            Type::ErrorUnion { error, payload } => error
+                .unresolved_name()
+                .or_else(|| payload.unresolved_name()),
+            Type::Pointer { pointee, .. } => pointee.unresolved_name(),
+            Type::Proc {
+                params,
+                return_type,
+                ..
+            } => params
+                .iter()
+                .find_map(|param| param.ty.unresolved_name())
+                .or_else(|| return_type.unresolved_name()),
+            _ => None,
+        }
+    }
 }
 
 impl PartialEq for AggregateType {

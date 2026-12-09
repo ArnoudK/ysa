@@ -162,9 +162,18 @@ impl Diagnostic {
         )
     }
 
+    /// Creates a structured diagnostic for a type name that names nothing visible.
+    #[must_use]
+    pub fn unknown_type(name: impl Into<String>, span: Span) -> Self {
+        Self::from_kind(
+            Severity::Error,
+            DiagnosticKind::UnknownType { name: name.into() },
+            Some(span),
+        )
+    }
+
     /// Creates a structured diagnostic for unknown struct type.
     #[must_use]
-    /// Creates a structured diagnostic for unknown struct type.
     pub fn unknown_struct_type(name: impl Into<String>, span: Option<Span>) -> Self {
         Self::from_kind(
             Severity::Error,

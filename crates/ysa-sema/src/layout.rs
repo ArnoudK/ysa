@@ -127,6 +127,10 @@ pub fn validate_struct_layouts_from_heads_with_imports<'a>(
     let mut diagnostics = Vec::new();
 
     for (key, decl) in &struct_decls {
+        if let Some(diagnostic) = unknown_field_type(decl) {
+            diagnostics.push(diagnostic);
+            continue;
+        }
         if let Err(error) = compute_struct_layout(
             key,
             &struct_decls,
@@ -135,7 +139,7 @@ pub fn validate_struct_layouts_from_heads_with_imports<'a>(
             default_target_layout(),
             imported,
         ) {
-            diagnostics.push(error.into_diagnostic(decl));
+            diagnostics.extend(error.into_diagnostic(decl));
         }
     }
 
@@ -258,10 +262,6 @@ pub fn layout_of_type(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "aggregate layout invariants are validated together"
-)]
 fn compute_struct_layout(
     key: &AggregateKey,
     decls: &HashMap<AggregateKey, StructDecl>,
@@ -334,7 +334,22 @@ fn compute_struct_layout(
         });
     }
     visiting.push(key.clone());
+    let layout = layout_struct_fields(decl, decls, layouts, visiting, target, imported);
+    visiting.pop();
+    let layout = layout?;
+    layouts.insert(key.clone(), layout.clone());
+    Ok(layout)
+}
 
+/// Lays out the fields of `decl`, whose key is on top of `visiting`.
+fn layout_struct_fields(
+    decl: &StructDecl,
+    decls: &HashMap<AggregateKey, StructDecl>,
+    layouts: &mut HashMap<AggregateKey, StructLayout>,
+    visiting: &mut Vec<AggregateKey>,
+    target: TargetLayout,
+    imported: &StructTable,
+) -> Result<StructLayout, LayoutError> {
     let mut offset = 0u64;
     let mut max_align = 1u64;
     let mut field_layouts = Vec::new();
@@ -398,16 +413,11 @@ fn compute_struct_layout(
         max_align = max_align.max(field_layout.align);
     }
 
-    let size = align_to(offset, max_align);
-    visiting.pop();
-
-    let layout = StructLayout {
-        size,
+    Ok(StructLayout {
+        size: align_to(offset, max_align),
         align: max_align,
         fields: field_layouts,
-    };
-    layouts.insert(key.clone(), layout.clone());
-    Ok(layout)
+    })
 }
 
 fn is_supported_union_member(ty: &Type) -> bool {
@@ -441,9 +451,7 @@ fn compute_type_layout_from_decls(
     match ty {
         Type::Aggregate(aggregate) => {
             let Some(module_key) = aggregate.module_key.clone() else {
-                return Err(LayoutError::MissingDecl {
-                    struct_name: aggregate.name.to_string(),
-                });
+                return Err(LayoutError::UnknownType);
             };
             let key = AggregateKey {
                 module: module_key,
@@ -563,6 +571,9 @@ enum LayoutError {
     MissingDecl {
         struct_name: String,
     },
+    /// A field names a type that resolved to no declaration. The struct whose
+    /// field is written that way reports it; see [`unknown_field_type`].
+    UnknownType,
     UnsupportedField {
         struct_name: String,
         field_name: String,
@@ -584,8 +595,11 @@ enum LayoutError {
 }
 
 impl LayoutError {
-    fn into_diagnostic(self, decl: &StructDecl) -> Diagnostic {
-        match self {
+    /// The diagnostic for this error in `decl`'s layout, or `None` for an
+    /// unknown field type, which the struct that writes it reports.
+    fn into_diagnostic(self, decl: &StructDecl) -> Option<Diagnostic> {
+        Some(match self {
+            LayoutError::UnknownType => return None,
             LayoutError::Recursive { struct_name } => {
                 Diagnostic::recursive_struct_layout(struct_name, Some(decl.source_name.span))
             }
@@ -633,6 +647,16 @@ impl LayoutError {
                 ),
                 Some(span),
             ),
-        }
+        })
     }
+}
+
+/// Reports the first field of `decl` whose type names nothing that resolved.
+fn unknown_field_type(decl: &StructDecl) -> Option<Diagnostic> {
+    decl.fields.iter().find_map(|field| {
+        field
+            .ty
+            .unresolved_name()
+            .map(|name| Diagnostic::unknown_type(name, field.definition_span))
+    })
 }

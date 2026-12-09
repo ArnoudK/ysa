@@ -1,6 +1,6 @@
 use super::type_lowering::{
     lower_type_expr_argument_in_body, lower_type_expr_argument_with_module,
-    lower_type_in_scope_with_module, resolve_type_in_scope_with_module,
+    lower_type_in_scope_with_module, resolve_type_in_scope_with_module, unknown_type_name_in_scope,
 };
 use super::{
     Analyzer, Arc, BinaryOp, Block, BodyAnalysisCtx, ConstAnalysisResult, ConstDecl, ConstHead,
@@ -65,6 +65,7 @@ pub fn analyze_proc_body_with_context(
             None,
         );
     }
+    report_unknown_header_types(proc, heads, analysis, module_registry, &env, &mut analyzer);
 
     let body = analyzer.analyze_block(
         &proc.body,
@@ -98,6 +99,40 @@ pub fn analyze_proc_body_with_context(
         expr_facts: analyzer.expr_facts,
         specialization_uses: analyzer.specialization_uses,
         diagnostics: analyzer.diagnostics,
+    }
+}
+
+/// Reports a parameter or return type that names no visible type. Such a type
+/// resolves to nothing, so a procedure that nothing calls would otherwise
+/// compile. A header may name the procedure's own type parameters, which
+/// `params` holds.
+fn report_unknown_header_types(
+    proc: &syntax::ProcSyntax,
+    heads: &[DeclHead],
+    analysis: ProcBodyAnalysisContext<'_>,
+    module_registry: &ModuleRegistry,
+    params: &ScopeStack,
+    analyzer: &mut Analyzer,
+) {
+    let header_types = proc
+        .params
+        .iter()
+        .map(|param| &param.ty)
+        .chain(proc.return_type.as_ref());
+    for ty in header_types {
+        if let Some((name, span)) = unknown_type_name_in_scope(
+            ty,
+            analysis.lexical_container,
+            heads,
+            analysis.decl_table,
+            analysis.module,
+            module_registry,
+            params,
+        ) {
+            analyzer
+                .diagnostics
+                .push(Diagnostic::unknown_type(name, span));
+        }
     }
 }
 

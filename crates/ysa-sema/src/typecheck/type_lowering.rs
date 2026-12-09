@@ -5,7 +5,7 @@ use super::type_paths::{
 };
 use super::{
     AggregateType, Arc, CanonicalPath, ContainerId, DeclHead, DeclTable, ExprAnalysisCtx, HashSet,
-    ModuleKey, ModuleRegistry, ProcTypeParam, ScopeStack, Type, Value, current_module_key,
+    ModuleKey, ModuleRegistry, ProcTypeParam, ScopeStack, Span, Type, Value, current_module_key,
     lower_type, resolve_type_in_heads, syntax,
 };
 
@@ -92,6 +92,39 @@ pub(super) fn lower_type_in_body(
     env: &ScopeStack,
 ) -> Type {
     TypeScopeLowerer::in_body(ctx, env).lower(ty)
+}
+
+/// The first name in `ty`, written in a procedure body, that names no type
+/// visible there, with the span of that name.
+pub(super) fn unknown_type_name_in_body<'t>(
+    ty: &'t syntax::TypeSyntax,
+    ctx: &ExprAnalysisCtx<'_>,
+    env: &ScopeStack,
+) -> Option<(&'t str, Span)> {
+    TypeScopeLowerer::in_body(ctx, env).unknown_name(ty)
+}
+
+/// The first name in `ty`, written in `container_id` of `local_module` where
+/// `locals` are visible, that names no type visible there, with the span of
+/// that name.
+pub(super) fn unknown_type_name_in_scope<'t>(
+    ty: &'t syntax::TypeSyntax,
+    container_id: ContainerId,
+    heads: &[DeclHead],
+    decl_table: &DeclTable,
+    local_module: &ModuleKey,
+    module_registry: &ModuleRegistry,
+    locals: &ScopeStack,
+) -> Option<(&'t str, Span)> {
+    TypeScopeLowerer {
+        container_id,
+        heads,
+        decl_table,
+        local_module,
+        module_registry,
+        locals: Some(locals),
+    }
+    .unknown_name(ty)
 }
 
 /// Lowers a type argument written in a procedure body, such as the `T` of
@@ -190,6 +223,47 @@ impl<'a> TypeScopeLowerer<'a> {
                 ),
             },
         }
+    }
+
+    fn unknown_name(self, ty: &syntax::TypeSyntax) -> Option<(&str, Span)> {
+        match ty {
+            syntax::TypeSyntax::Named { name, span } => {
+                (!self.names_type(name, ty)).then_some((name.as_str(), *span))
+            }
+            syntax::TypeSyntax::Slice { element, .. }
+            | syntax::TypeSyntax::UnknownArray { element, .. }
+            | syntax::TypeSyntax::FixedArray { element, .. } => self.unknown_name(element),
+            syntax::TypeSyntax::Option { inner, .. } => self.unknown_name(inner),
+            syntax::TypeSyntax::ErrorUnion { error, payload, .. } => self
+                .unknown_name(error)
+                .or_else(|| self.unknown_name(payload)),
+            syntax::TypeSyntax::Pointer { pointee, .. } => self.unknown_name(pointee),
+            syntax::TypeSyntax::Proc {
+                params,
+                return_type,
+                ..
+            } => params
+                .iter()
+                .find_map(|param| self.unknown_name(&param.ty))
+                .or_else(|| return_type.as_deref().and_then(|ty| self.unknown_name(ty))),
+            syntax::TypeSyntax::Resolved { .. }
+            | syntax::TypeSyntax::Invalid { .. }
+            | syntax::TypeSyntax::Builtin { .. }
+            | syntax::TypeSyntax::Path { .. }
+            | syntax::TypeSyntax::Call { .. }
+            | syntax::TypeSyntax::BuiltinCall { .. } => None,
+        }
+    }
+
+    /// Whether the single name `name`, written as `ty`, names a type here.
+    fn names_type(self, name: &str, ty: &syntax::TypeSyntax) -> bool {
+        syntax::BuiltinTypeSyntax::from_name(name).is_some()
+            || self.locals.is_some_and(|locals| locals.get(name).is_some())
+            || self
+                .decl_table
+                .resolve_in_scope(self.container_id, name)
+                .is_some()
+            || !matches!(self.lower_named(ty), Type::Aggregate(aggregate) if !aggregate.is_resolved())
     }
 
     /// The type a local constant such as `T :: i32` names.

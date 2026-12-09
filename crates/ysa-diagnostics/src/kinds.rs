@@ -590,6 +590,9 @@ impl DiagnosticKind {
             Self::InvalidStructLiteralTarget { actual } => {
                 format!("struct value literals require a struct type, got `{actual}`")
             }
+            Self::UnknownType { name } => {
+                format!("unknown type `{name}`; no type with that name is visible here")
+            }
             Self::UnknownStructType { name } => {
                 format!("unknown struct type `{name}`")
             }

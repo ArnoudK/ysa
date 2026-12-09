@@ -1,0 +1,5 @@
+kind = "compile_error"
+messages = [
+  "/e2e/cases/error/unknown_type.ysa:7:18: error: unknown type `Piont`; no type with that name is visible here",
+  "/e2e/cases/error/unknown_type.ysa:12:15: error: unknown type `Pointt`; no type with that name is visible here",
+]

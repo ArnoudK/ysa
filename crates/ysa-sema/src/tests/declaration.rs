@@ -232,3 +232,87 @@ main :: proc() u32 {
         ]
     );
 }
+
+/// Each diagnostic's message with the source text it points at, in source order.
+fn located_messages<'a>(source: &'a str, analyzed: &'a AnalysisResult) -> Vec<(&'a str, &'a str)> {
+    let mut found: Vec<_> = analyzed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let span = diagnostic.span.required_with("diagnostic span");
+            (
+                span.start,
+                diagnostic.message.as_str(),
+                &source[span.start..span.end],
+            )
+        })
+        .collect();
+    found.sort_unstable();
+    found
+        .into_iter()
+        .map(|(_, message, text)| (message, text))
+        .collect()
+}
+
+#[test]
+fn unknown_type_names_are_reported_where_they_are_written() {
+    let source = r"
+Point :: struct { x: i32 }
+Alias :: Point
+shift :: proc(p: Piont, q: Alias) ?[]Pointt {
+    return None
+}
+main :: proc() i32 {
+    Local :: i32
+    origin : Ponit = 1
+    known : ^Local = @null(^i32)
+    return 0
+}
+";
+    let analyzed = analyze(&parse(source).module);
+    assert_eq!(
+        located_messages(source, &analyzed),
+        [
+            (
+                "unknown type `Piont`; no type with that name is visible here",
+                "Piont"
+            ),
+            (
+                "unknown type `Pointt`; no type with that name is visible here",
+                "Pointt"
+            ),
+            (
+                "unknown type `Ponit`; no type with that name is visible here",
+                "Ponit"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_unknown_field_type_is_reported_once_at_its_field() {
+    let source = r"
+Node :: struct { value: i32, next: ?^Nod }
+Holder :: struct { node: Node }
+Inner :: struct { item: Itme }
+Outer :: struct { inner: Inner }
+Other :: struct { inner: Inner }
+main :: proc() i32 {
+    return 0
+}
+";
+    let analyzed = analyze(&parse(source).module);
+    assert_eq!(
+        located_messages(source, &analyzed),
+        [
+            (
+                "unknown type `Nod`; no type with that name is visible here",
+                "next"
+            ),
+            (
+                "unknown type `Itme`; no type with that name is visible here",
+                "item"
+            ),
+        ]
+    );
+}

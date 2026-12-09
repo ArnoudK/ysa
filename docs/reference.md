@@ -139,6 +139,10 @@ Assignment updates an existing binding and does not declare a new name.
 Diagnostics highlight the new declaration. For a source declaration, they also identify the original declaration's line and column in the same file.
 Primitive type names have no source declaration to identify.
 
+A type name must name a primitive type, a visible declaration, or a local constant whose value is a type.
+A name that names none of these is an error where it is written: in a procedure's parameter or return type, in a binding's type, or in a field's type.
+The check applies to procedures that nothing calls. A generic procedure's types are checked when it is specialized.
+
 ```ysa
 limit :: 10
 main :: proc() void {

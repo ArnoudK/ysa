@@ -3,7 +3,7 @@ use super::{
     MatchArm, MatchPattern, PatternCoverage, ScopeStack, Span, Stmt, Type, Value, WhileStmt,
     analyze_match_pattern, expr_is_place, expr_place_is_mutable, lower_type_in_body,
     resolve_for_range_type, statement_guarantees_exit, syntax, syntax_expr_span, syntax_type_span,
-    type_mismatch_guidance, types_compatible_with_value,
+    type_mismatch_guidance, types_compatible_with_value, unknown_type_name_in_body,
 };
 use crate::{AsmDirection, AsmOperand, AsmStmt};
 
@@ -88,6 +88,22 @@ impl Analyzer {
         Block { statements }
     }
 
+    /// Lowers a binding's type annotation, reporting a name in it that names
+    /// no visible type instead of carrying an unresolved type forward.
+    fn lower_annotation(
+        &mut self,
+        ty: &syntax::TypeSyntax,
+        ctx: &BodyAnalysisCtx<'_>,
+        env: &ScopeStack,
+    ) -> Type {
+        let ctx = ctx.expr();
+        if let Some((name, span)) = unknown_type_name_in_body(ty, &ctx, env) {
+            self.diagnostics.push(Diagnostic::unknown_type(name, span));
+            return Type::Unknown;
+        }
+        lower_type_in_body(ty, &ctx, env)
+    }
+
     fn analyze_binding_statement(
         &mut self,
         statement: &syntax::BindingSyntax,
@@ -109,7 +125,7 @@ impl Analyzer {
         let explicit_type = statement
             .ty
             .as_ref()
-            .map_or(Type::Unknown, |ty| lower_type_in_body(ty, &ctx.expr(), env));
+            .map_or(Type::Unknown, |ty| self.lower_annotation(ty, ctx, env));
         if explicit_type.contains_invalid_atomic_storage() {
             self.diagnostics
                 .push(Diagnostic::builtin_argument_expectation_mismatch(
