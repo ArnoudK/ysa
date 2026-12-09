@@ -19,10 +19,12 @@ pub(super) fn expr_can_lower_to_operand(expr: &Expr) -> bool {
 }
 
 /// Whether `expr` names storage through a local: a name, or a field or
-/// dereference of one. A projection of a literal or call is a value instead.
+/// dereference of one. A projection of a literal or call is a value instead,
+/// and so is a projection of a name that lowers to a constant, such as a
+/// module string constant, which has no storage.
 fn expr_is_named_place(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Name(_) => true,
+        ExprKind::Name(_) => constant_from_expr_with_hint(expr, None).is_none(),
         ExprKind::Deref(base) | ExprKind::Field(base, _) => expr_is_named_place(base),
         _ => false,
     }

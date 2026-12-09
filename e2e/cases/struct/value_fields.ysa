@@ -1,11 +1,14 @@
-; Fields of values that are not stored in a local: a string literal and a call result.
+; Fields of values that are not stored in a local: a string literal, a module
+; string constant, and a call result.
 Pair :: struct { first: i32, second: i32 }
 
+GREETING :: "hi"
+
 make :: proc() Pair {
-    return Pair.{ first: 1, second: 39 }
+    return Pair.{ first: 1, second: 37 }
 }
 
 pub main :: proc() i32 {
     letters :: "日本".len
-    return @intCast(i32, letters) - 3 + make().second
+    return @intCast(i32, letters + GREETING.len) - 3 + make().second
 }
