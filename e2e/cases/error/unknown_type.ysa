@@ -1,7 +1,7 @@
 ; A misspelled type name is reported where it is written, even in a
 ; procedure that nothing calls.
 Point :: struct {
-    x: i32
+    x: i32,
 }
 
 shift :: proc(p: Piont) i32 {

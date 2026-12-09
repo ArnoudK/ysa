@@ -2,8 +2,8 @@
 values :: @import("./_support/comptime_values.ysa")
 
 Point :: struct {
-    x: i32
-    y: i32
+    x: i32,
+    y: i32,
 }
 
 cube :: comptime proc(n: i64) i64 {
